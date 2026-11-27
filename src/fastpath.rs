@@ -1,54 +1,48 @@
 //! The scan that is sure that the analysis of a part of an item finds no entry and no error, and
 //! that finds the primitive names that the analysis records for [`Referrer::assertions()`], in its
-//! order. The same scan decides which entries [`Referrer::assume()`] removes
-//! ([`vouched_entry()`]).
+//! order. The same scan decides which entries [`Referrer::assume()`] removes ([`vouched_entry()`]).
 //!
-//! Each `intern_*` method scans the whole item first, in the order of the analysis: the header,
-//! each node, then the defaults of the type parameters. If the scan accepts every part, the Leaker
-//! records the item without analyzing it. Else the analysis runs, and records each part that the
-//! scan accepted by its primitive names, without analyzing it ([`Members`]):
+//! Each `intern_*` method scans the whole item first, in the order of the analysis: the header, each
+//! node, then the defaults of the type parameters. If the scan accepts every part, the Leaker records
+//! the item without analyzing it. Else the analysis runs, and records each part that the scan
+//! accepted by its primitive names, without analyzing it ([`Members`]):
 //!
 //! - The *header*: the attributes, the visibility and the generics (with the where clause) of the
-//!   item, the supertraits of a trait, and the trait and the self type of an impl. The analysis
-//!   reads the defaults of the type parameters last, but they are part of the header: the analysis
-//!   reads both or neither.
-//! - A *node*: a field (of a struct, a union or a variant of an enum), or an item of a trait or of
-//!   an impl. The analysis scans each node that the scan of the whole item did not reach.
+//!   item, the supertraits of a trait, and the trait and the self type of an impl. The analysis reads
+//!   the defaults of the type parameters last, but they are part of the header: it reads both or
+//!   neither.
+//! - A *node*: a field (of a struct, a union or a variant of an enum), or an item of a trait or of an
+//!   impl. The analysis scans each node that the scan of the whole item did not reach.
 //!
-//! The scan decides no error: when it is not sure, it declines, and the analysis runs. It asks the
-//! rule what the analysis asks about the paths that it accepts (the same assumption),
-//! through the answers of the call. It accepts a part if all of these hold where the analysis
-//! reads it (a new source of an entry, an error, a part or a primitive name in the analysis must
-//! be declined here):
+//! The scan decides no error: when it is not sure, it declines. It asks the rule what the analysis
+//! asks about the paths that it accepts (the same assumption), through the answers of the call. It
+//! accepts a part if all of these hold where the analysis reads it (a new source of an entry, an
+//! error, a part or a primitive name in the analysis must be declined here):
 //!
 //! - A type is a path, a reference, a raw pointer, a slice, an array, a tuple, `!`, a type in
 //!   parentheses or in a group, or a function pointer without `for<..>`, `...` and attributes. The
-//!   output of a function pointer or of `Fn(..)` has no elided lifetime of its own, and the inputs
-//!   of a function pointer do not name `Self`.
-//! - A type path has no `<T as Tr>`, and is one of:
-//!   - an absolute path of `::core`, or of a crate whose path the rule allows;
-//!   - a relative path that the rule allows (a primitive name only alone);
-//!   - `Self` alone, or `Self::A` in a trait;
-//!   - a generic in scope alone, or `T::A`.
-//!
-//!   `Self`, `Self::A` and `T::A` have no arguments, and are not in a default or in the arguments
-//!   of a trait (of a bound or of an impl). The arguments of a path are lifetimes, types, values
-//!   and `Name = Type` bindings.
+//!   output of a function pointer or of `Fn(..)` has no elided lifetime of its own, and the inputs of
+//!   a function pointer do not name `Self`.
+//! - A type path has no `<T as Tr>`, and is one of: an absolute path of `::core`, or of a crate whose
+//!   path the rule allows; a relative path that the rule allows (a primitive name only alone); `Self`
+//!   alone, or `Self::A` in a trait; a generic in scope alone, or `T::A`. `Self`, `Self::A` and
+//!   `T::A` have no arguments, and are not in a default or in the arguments of a trait (of a bound or
+//!   of an impl). The arguments of a path are lifetimes, types, values and `Name = Type` bindings.
 //! - A lifetime is `'static` or one in scope.
-//! - A bound is a lifetime, a bare `?Sized`, or a trait path that is absolute or that the rule
-//!   allows (no primitive name, `Self` or generic), without `for<..>` and parentheses.
+//! - A bound is a lifetime, a bare `?Sized`, or a trait path that is absolute or that the rule allows
+//!   (no primitive name, `Self` or generic), without `for<..>` and parentheses.
 //! - A where predicate bounds a lifetime, a generic in scope, or `Self` in a trait, without
 //!   `for<..>`.
 //! - A value (an array length, a discriminant, a const argument, the default of a const parameter,
 //!   and with `check_values` the value of an associated const) is a literal, a generic in scope, an
 //!   operation on these, or a block that holds only one.
 //! - The type of a const parameter is a primitive that a const parameter can have (`u8`, `usize`).
-//! - An attribute has a path without arguments that is no primitive name, and a literal if it has
-//!   a value. A visibility is not `pub(in ..)`.
+//! - An attribute has a path without arguments that is no primitive name, and a literal if it has a
+//!   value. A visibility is not `pub(in ..)`.
 //! - A method is not `async` and has no `...`. Its arguments are a name (not `ref`) or `_`. With
 //!   `check_bodies`, it has no body. Its type parameters have no defaults.
-//! - An associated type or const has no generics, and an associated type no default. A trait or
-//!   an impl has no macro item.
+//! - An associated type or const has no generics, and an associated type no default. A trait or an
+//!   impl has no macro item.
 //! - No name is written raw (`r#u8`).
 
 use crate::analyze::is_relaxed_sized;
@@ -62,7 +56,6 @@ use std::borrow::Cow;
 use syn::punctuated::{Pair, Punctuated};
 use syn::*;
 
-/// An item that an `intern_*` method is given, which it scans first.
 pub(crate) enum Fast<'a> {
     Struct(&'a ItemStruct),
     Enum(&'a ItemEnum),
@@ -243,12 +236,9 @@ impl<'a> Fast<'a> {
 
 /// Scans the type `ty` of an entry whose context has the generics `generics`, and returns the
 /// primitive names in it (the first of each), if it is sure that a copy may write the type as it is:
-///
-/// - it has no `Self`, and holds only the kinds of type and value that [`Scan`] accepts, with the
-///   names of `generics` as the generics in scope;
-/// - `rule` vouches for each path in it that the Leaker asks about.
-///
-/// It returns `None` when it is not sure: the entry stays.
+/// it has no `Self`, holds only the kinds of type and value that [`Scan`] accepts (the names of
+/// `generics` are the generics in scope), and `rule` vouches for each path in it that the Leaker asks
+/// about. It returns `None` when it is not sure: the entry stays.
 pub(crate) fn vouched_entry<A: Allow>(
     rule: &A,
     answers: &mut Answers,
@@ -313,9 +303,9 @@ impl<'a> Node<'a> {
     }
 }
 
-/// What the analysis of an item that the scan declined needs to record the parts of the item that
-/// the scan accepts: what `Self` is, the generics of the item, the flags, and what the scan of the
-/// whole item accepted.
+/// What the analysis of an item that the scan declined needs to record the parts that the scan
+/// accepts: what `Self` is, the generics of the item, the flags, and what the scan of the whole item
+/// accepted.
 #[derive(Clone)]
 pub(crate) struct Members {
     kind: Kind,
@@ -353,7 +343,6 @@ pub(crate) struct Members {
 const DECLINED: usize = 8;
 
 impl Members {
-    /// Returns `true` if the scan accepted the header.
     pub(crate) fn has_header(&self) -> bool {
         self.header.is_some()
     }
@@ -370,15 +359,13 @@ impl Members {
         self.defaults.take()
     }
 
-    /// Takes from `items` the nodes that the scan is sure of, one after the other, and gives
-    /// `record` the primitive names that their analysis records, in its order. Returns the first
-    /// other item (one that `node` makes no node of, or that the scan declines), or `None` at the
-    /// end. A name that the header or an earlier recorded node gave is left out
-    /// ([`Members::recorded`]).
+    /// Takes from `items` the nodes that the scan is sure of, one after the other, and gives `record` the
+    /// primitive names that their analysis records, in its order (not a name that the header or an
+    /// earlier recorded node gave: [`Members::recorded`]). Returns the first other item (one that `node`
+    /// makes no node of, or that the scan declines), or `None` at the end.
     ///
-    /// The analysis gives it the members of the item in the order of its walk, where it is directly
-    /// in the scope of the item: there a node depends only on itself, the generics of the item and
-    /// `Self`.
+    /// The analysis gives it the members of the item in the order of its walk, where it is directly in
+    /// the scope of the item: there a node depends only on itself, the generics of the item and `Self`.
     pub(crate) fn clean_run<'n, T: 'n, A: Allow>(
         &mut self,
         rule: &A,
@@ -443,11 +430,8 @@ impl Members {
 /// What `Self` is in the item.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
-    /// A struct, an enum or a union.
     Type,
-    /// The implementor of a trait.
     Trait,
-    /// The self type of an impl.
     Impl,
     /// A type that is an entry of a Referrer: it has no `Self`, and the rule is asked at every
     /// place.
@@ -457,7 +441,6 @@ enum Kind {
 /// The names that a scope declares.
 #[derive(Clone, Default)]
 struct Names {
-    /// The type and const parameters.
     params: Vec<String>,
     /// The lifetimes, with their `'`.
     lifetimes: Vec<String>,
@@ -495,12 +478,10 @@ fn each<T, P>(p: &Punctuated<T, P>) -> impl Iterator<Item = &T> {
     p.pairs().map(Pair::into_value)
 }
 
-/// The first element of `p`, without an allocation.
 fn head<T, P>(p: &Punctuated<T, P>) -> Option<&T> {
     p.pairs().next().map(Pair::into_value)
 }
 
-/// The fields of `fields`, without an allocation.
 pub(crate) fn each_field(fields: &Fields) -> impl Iterator<Item = &Field> {
     let fields = match fields {
         Fields::Named(fields) => Some(&fields.named),
@@ -510,7 +491,6 @@ pub(crate) fn each_field(fields: &Fields) -> impl Iterator<Item = &Field> {
     fields.into_iter().flat_map(each)
 }
 
-/// `Some(())` if `ok`.
 fn ensure(ok: bool) -> Option<()> {
     if ok {
         Some(())
@@ -521,19 +501,13 @@ fn ensure(ok: bool) -> Option<()> {
 
 /// The scan of a node or of a whole item, whose syntax lives for `'a`.
 struct Scan<'a, 's, A> {
-    /// The Leaker's rule.
     rule: &'s A,
-    /// The answers of the rule in the call.
     answers: &'s mut Answers,
-    /// What `Self` is.
     kind: Kind,
-    /// The Leaker reads the values of associated consts.
     check_values: bool,
-    /// The Leaker reads the bodies of methods.
     check_bodies: bool,
     /// The names of the generics of the item in scope: all, or those before a default.
     item: Cow<'s, Names>,
-    /// The names of the generics of the method being scanned.
     method: Option<Names>,
     /// In the arguments of a trait path of a bound or of an impl, where `Self` and `T::A` are left
     /// to the analysis.
@@ -555,8 +529,6 @@ struct Scan<'a, 's, A> {
 }
 
 impl<'a, 's, A: Allow> Scan<'a, 's, A> {
-    /// A scan of a part of an item of `kind` with the generics `names`, with the flags
-    /// `check_values` and `check_bodies`.
     fn new(
         rule: &'s A,
         answers: &'s mut Answers,
@@ -610,7 +582,6 @@ impl<'a, 's, A: Allow> Scan<'a, 's, A> {
             .any(|names| names.params.iter().any(|param| param == name))
     }
 
-    /// Scans the node `node`.
     #[inline(always)]
     fn node(&mut self, node: Node<'a>) -> Option<()> {
         match node {
@@ -894,7 +865,7 @@ impl<'a, 's, A: Allow> Scan<'a, 's, A> {
             Type::BareFn(f) => {
                 ensure(f.lifetimes.is_none() && f.variadic.is_none())?;
                 ensure(!output_is_elided(&f.output))?;
-                // A path in the output may hide the lifetime that the host for `Self` breaks (F133).
+                // A path in the output may hide the lifetime that the host for `Self` breaks.
                 ensure(!inputs_name_self(f.inputs.iter().map(|arg| &arg.ty)))?;
                 for arg in each(&f.inputs) {
                     ensure(arg.attrs.is_empty())?;
@@ -955,7 +926,6 @@ impl<'a, 's, A: Allow> Scan<'a, 's, A> {
         self.arguments(path)
     }
 
-    /// The arguments of the segments of `path`.
     fn arguments(&mut self, path: &'a Path) -> Option<()> {
         for seg in each(&path.segments) {
             match &seg.arguments {

@@ -89,68 +89,56 @@ pub struct CheckResult {
     pub headline: Option<String>,
 }
 
-/// What the analysis found in a type ([`CheckResult`], with the causes by their kind): the causes
-/// that make it need to be leaked, those that keep it from being leaked, and, for a conflict that
-/// is an error, what the error needs ([`report()`](crate::error::report)).
+/// What the analysis found in a type: the fields `must`, `impossible`, `is_own`, `optional`,
+/// `note`, `help` and `headline` are those of [`CheckResult`], with the causes by their kind. For
+/// a conflict that is an error it also holds what [`report()`](crate::error::report) needs.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Checked {
-    /// See [`CheckResult::must`].
     pub(crate) must: Vec<Syntax>,
-    /// See [`CheckResult::impossible`].
     pub(crate) impossible: Vec<Syntax>,
     /// What each cause of `impossible` is, in the same order: the [`Reason`] of the error.
     pub(crate) obstacles: Vec<Obstacle>,
-    /// See [`CheckResult::is_own`].
     pub(crate) is_own: bool,
-    /// See [`CheckResult::optional`].
     pub(crate) optional: bool,
-    /// See [`CheckResult::note`].
     pub(crate) note: Option<String>,
-    /// See [`CheckResult::help`].
     pub(crate) help: Option<String>,
-    /// See [`CheckResult::headline`].
     pub(crate) headline: Option<String>,
-    /// The cause of the [`ErrorItem`] if it is not the first of `must` (the default of a parameter
-    /// that names `Self` is reported whole, with the note at the `Self` in it).
+    /// The syntax of the [`ErrorItem`] if it is not the first of `must` (a default that names
+    /// `Self`).
     pub(crate) cause: Option<Syntax>,
-    /// The [`Reason`] that goes with `headline`. If it is `None`, the reason is that of the
-    /// `obstacles` ([`Checked::reason()`]).
+    /// The [`Reason`] that goes with `headline`, else that of `obstacles` ([`Checked::reason()`]).
     pub(crate) reason: Option<Reason>,
-    /// The obstacle that `note` tells and no cause of `impossible` holds: a `for<..>` lifetime or an
-    /// elided one that keeps the types in the type from being leaked alone, so the type would be
-    /// leaked whole for them. It counts after the obstacles.
+    /// The obstacle that `note` tells and no cause of `impossible` holds: a `for<..>` or elided
+    /// lifetime that keeps the types in the type from being leaked alone. It counts last.
     pub(crate) advice_obstacle: Option<Reason>,
     /// The part that the conflict leaves as written, if the Referrer has to know it.
     pub(crate) part: Option<Part>,
-    /// The relative paths that the copy writes as they are, with their kinds and without their
-    /// arguments: the heads of the type that conflicts (the [`Assumption::Resolves`] of
-    /// [`ErrorItem::assumptions`]).
+    /// The relative paths that the copy writes as they are, without their arguments: the
+    /// [`Assumption::Resolves`] of [`ErrorItem::assumptions`].
     pub(crate) paths: Vec<Syntax>,
-    /// F128: the first of `must` is a `Self` whose host breaks the elision of a signature in the
-    /// type, which cannot be leaked whole: the note, the help and the `lifetimeless` paths of the
-    /// error of `Self`, which is reported apart ([`split_hosted()`](crate::error::split_hosted)).
+    /// The first of `must` is a `Self` whose host breaks the elision of a signature in the type,
+    /// which cannot be leaked whole: the note, help and `lifetimeless` paths of the error of `Self`,
+    /// which is reported apart ([`split_hosted()`](crate::error::split_hosted)).
     pub(crate) hosted: Option<(String, String, Vec<Path>)>,
-    /// F133: the paths in the output of a signature whose elision the host for `Self` breaks, which
-    /// the copy assumes to hide no lifetime ([`Assumption::NoLifetimes`](crate::Assumption)).
+    /// The paths in the output of a signature whose elision the host for `Self` breaks: the copy
+    /// assumes that they hide no lifetime ([`Assumption::NoLifetimes`](crate::Assumption)).
     pub(crate) lifetimeless: Vec<Path>,
-    /// The const parameters whose type has no slot that keep the type from being an entry
+    /// The const parameters without a slot that keep the type from being an entry
     /// ([`Reason::ConstWithoutSlot`]): each gets an error of its own too.
     pub(crate) without_slot: Vec<Ident>,
 }
 
-/// What keeps a type from being leaked whole, as a cause of [`Checked::impossible`] records
-/// it.
+/// What keeps a type from being leaked whole, for a cause of [`Checked::impossible`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Obstacle {
     /// The reason of the error. `None` for a fault that rustc reports in crate A (a `Self` without
-    /// meaning, E0411, E0401; `Self` in the default of a parameter of a struct, E0735): no error.
+    /// meaning, `Self` in the default of a struct parameter): no error.
     pub(crate) reason: Option<Reason>,
-    /// The reason of an error is that of the first hard obstacle, if there is one.
+    /// The error takes the reason of the first hard obstacle.
     pub(crate) hard: bool,
 }
 
 impl Obstacle {
-    /// A hard obstacle with the error `reason`.
     pub(crate) fn hard(reason: Reason) -> Self {
         Self {
             reason: Some(reason),
@@ -158,7 +146,6 @@ impl Obstacle {
         }
     }
 
-    /// A soft obstacle with the error `reason`.
     pub(crate) fn soft(reason: Reason) -> Self {
         Self {
             reason: Some(reason),
@@ -175,31 +162,28 @@ impl Obstacle {
     }
 }
 
-/// A type that the Leaker copies as written, which the Referrer must not look up as an entry. It
-/// becomes a [`PartItem`] when its effect is applied, if it is [`recorded()`](Part::recorded).
+/// A syntax that the copy writes as written, which the Referrer must not look up as an entry. It
+/// becomes a [`PartItem`] if it is [`recorded()`](Part::recorded).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Part {
-    /// The type, as a [`Syntax::Type`], or the bound whose trait path conflicts (it is no type, and
-    /// whole).
+    /// The type, or the bound whose trait path conflicts (it is no type, and whole).
     pub(crate) cause: Syntax,
     /// Nothing in it is leaked (`Wrap<N>` with a bare `N` that may be a const, a reference, a type
-    /// in a predicate of the item, a type that holds a trait object that takes its lifetime from
-    /// it). Else only its own path is written as it is, and the analysis went on inside it.
+    /// in a predicate, a type that holds a trait object that takes its lifetime from it). Else
+    /// only its own path is written as it is, and the analysis went on inside it.
     pub(crate) whole: bool,
     /// The context that an entry of it would have.
     pub(crate) context: Context,
     /// In a bound or where predicate of the item (`Position::env_depth > 0`).
     pub(crate) in_predicate: bool,
-    /// Cut from the self type of an impl (`cut_conflicts()`): left as written only there, not
-    /// where an entry of the same type and context is written elsewhere.
+    /// Cut from the self type of an impl (`cut_conflicts()`): left as written only there.
     pub(crate) self_type: bool,
-    /// The innermost type around it that owns the cause of the conflict, with its context
-    /// ([`anchor_parts()`]); the part is left as written only inside it.
+    /// The innermost type around it that owns the cause ([`anchor_parts()`]): the part is left as
+    /// written only inside it.
     pub(crate) within: Option<(Type, Context)>,
     /// The signature that made it a part, if one did.
     pub(crate) mark: Option<SignatureMark>,
-    /// The primitive names in a whole part, which the copy writes as they are
-    /// ([`Referrer::assertions()`]).
+    /// The primitive names in a whole part ([`Referrer::assertions()`]).
     pub(crate) primitives: Vec<Ident>,
 }
 
@@ -224,7 +208,6 @@ impl Part {
         }
     }
 
-    /// The part as the Referrer carries it, with its contexts interned.
     pub(crate) fn item(&self, contexts: &mut Contexts) -> PartItem {
         PartItem {
             part: self.cause.clone(),
@@ -241,37 +224,26 @@ impl Part {
     }
 
     /// Returns `true` if the Referrer needs to know the part: it is whole, or only its anchor,
-    /// signature or place (the self type of an impl) tells it from an entry. Any other part has no
-    /// entry of the same tokens and context, so the visitor finds nothing to replace at its head
-    /// anyway.
+    /// signature or place (the self type of an impl) tells it from an entry.
     fn recorded(&self) -> bool {
         self.whole || self.within.is_some() || self.mark.is_some() || self.self_type
     }
 }
 
-/// A part that the Referrer leaves as written, with its contexts interned ([`Part::recorded()`];
-/// the grammar is above `FORMAT_TAG_PREFIX` in referrer.rs).
+/// A [`Part`] with its contexts interned, as the Referrer keeps it ([`Part::recorded()`]; the
+/// grammar is above `FORMAT_TAG_PREFIX` in referrer.rs). The fields are those of the part.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct PartItem {
-    /// A [`Syntax::Type`].
     pub(crate) part: Syntax,
-    /// No entry is looked up in it. Else only the type itself is not looked up, and the types in
-    /// it are.
     pub(crate) whole: bool,
-    /// The context that an entry of it would have.
     pub(crate) context: ContextId,
-    /// In a bound or where predicate of the item.
     pub(crate) in_predicate: bool,
-    /// The part is left as written only in the self type of an impl.
     pub(crate) self_type: bool,
-    /// The type that owns the cause of the conflict, with its context: the part is left as written
-    /// only inside it.
     pub(crate) within: Option<(Type, ContextId)>,
-    /// The part is left as written only in the arguments of a signature that this covers.
     pub(crate) mark: Option<SignatureMark>,
 }
 
-/// The parts that the Referrer leaves as written, in order and distinct, with their positions by
+/// The parts that the Referrer leaves as written, in order and distinct. The positions are by
 /// hash: finding one compares only those of its hash.
 #[derive(Default)]
 pub(crate) struct PartList {
@@ -308,8 +280,7 @@ impl PartList {
 }
 
 /// What a signature must have for a part to be copied as written in it: the fault that the
-/// signature gives the type ([`SignatureFacts`]; the grammar is above `FORMAT_TAG_PREFIX` in
-/// referrer.rs).
+/// signature gives the type ([`SignatureFacts`]; grammar above `FORMAT_TAG_PREFIX` in referrer.rs).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum SignatureMark {
     /// The method lifetimes of the type that the output names and no bound does: the copy would
@@ -319,20 +290,15 @@ pub(crate) enum SignatureMark {
     Elided,
 }
 
-/// The facts about a signature that a [`SignatureMark`] is about, from the signature alone: the
-/// Leaker computes them where it makes a part, the Referrer at each signature it visits, adding
-/// [`SignatureFacts::in_copy()`].
+/// The facts about a signature that a [`SignatureMark`] is about. The Leaker computes them where
+/// it makes a part, the Referrer at each signature it visits, adding [`SignatureFacts::in_copy()`].
 #[derive(Debug)]
 pub(crate) struct SignatureFacts {
-    /// The method lifetimes that the output names and no bound does.
     unconstrained: Vec<Lifetime>,
     /// Of `unconstrained`, those that the copy leaves unconstrained: no input keeps them as
-    /// written once the leaked types are replaced. `None` where it is not known (the Leaker, which
-    /// decides it by its own check).
+    /// written once the leaked types are replaced. `None` where it is not known (the Leaker).
     in_copy: Option<Vec<Lifetime>>,
-    /// What the output keeps by elision, if it relies on it.
     elision: Option<Elision>,
-    /// The facts of a probe ([`SignatureFacts::inputs_probe()`]).
     probing: bool,
 }
 
@@ -346,9 +312,8 @@ impl SignatureFacts {
         }
     }
 
-    /// The facts for the probe of the inputs of a signature ([`SignatureFacts::in_copy()`]): it
-    /// covers no part ([`SignatureFacts::covers()`]), so the visitor takes a part that a signature
-    /// made for a leaked type.
+    /// The facts for the probe of the inputs. They cover no part ([`SignatureFacts::covers()`]), so
+    /// the visitor takes a part that a signature made for a leaked type.
     pub(crate) fn inputs_probe() -> Self {
         Self {
             unconstrained: Vec::new(),
@@ -358,13 +323,10 @@ impl SignatureFacts {
         }
     }
 
-    /// Returns `true` for the facts of a probe ([`SignatureFacts::inputs_probe()`]).
     pub(crate) fn probing(&self) -> bool {
         self.probing
     }
 
-    /// The facts for the types in `input`, an argument of the signature: elision counts the
-    /// lifetimes of each apart ([`Elision::for_input()`]).
     pub(crate) fn for_input(&self, input: &FnArg) -> Self {
         Self {
             unconstrained: self.unconstrained.clone(),
@@ -377,8 +339,8 @@ impl SignatureFacts {
         }
     }
 
-    /// The facts with the lifetimes that the copy leaves unconstrained, from `copy`: the inputs of
-    /// the signature with the leaked types replaced ([`unconstrained_in_copy()`]).
+    /// The facts with the lifetimes that the copy leaves unconstrained: `copy` is the inputs with
+    /// the leaked types replaced ([`unconstrained_in_copy()`]).
     pub(crate) fn in_copy(
         mut self,
         scope: &mut impl Anchoring,
@@ -389,7 +351,6 @@ impl SignatureFacts {
         self
     }
 
-    /// The method lifetimes that the output names and no bound does.
     pub(crate) fn unconstrained(&self) -> &[Lifetime] {
         &self.unconstrained
     }
@@ -439,7 +400,6 @@ pub(crate) fn input_type(input: &FnArg) -> &Type {
 
 /// What a scan for the occurrences of a lifetime ([`scan_anchors()`]) found and keeps track of.
 pub(crate) struct OutputUse {
-    /// The lifetime that the scan looks for.
     pub(crate) lifetime: Lifetime,
     /// Each constraining occurrence in the inputs, as the types from the input down to it.
     pub(crate) anchors: Vec<Vec<usize>>,
@@ -468,10 +428,9 @@ impl OutputUse {
     }
 }
 
-/// What a scan for the occurrences of a lifetime ([`scan_anchors()`]) asks about the place it is
-/// made in: the analysis of the Leaker, or the scopes of the signature that a Referrer writes.
+/// What a scan for the occurrences of a lifetime asks about its place: the analysis of the
+/// Leaker, or the scopes of the signature that a Referrer writes.
 pub(crate) trait Anchoring {
-    /// Returns `true` if `ident` names a generic in scope.
     fn is_generic(&self, ident: &Ident) -> bool;
 
     /// Returns `true` if `path` starts with `Self` or a generic in scope.
@@ -494,7 +453,6 @@ pub(crate) trait Anchoring {
     }
 }
 
-/// Scans the inputs of a signature for the occurrences of `lifetime` (see [`scan_anchors()`]).
 pub(crate) fn scan_inputs<'a>(
     scope: &mut impl Anchoring,
     inputs: impl IntoIterator<Item = &'a FnArg>,
@@ -704,7 +662,6 @@ pub(crate) fn unconstrained_in_copy(
 
 /// A type that may be an entry, which [`Analysis::apply()`] adds to the graph.
 pub(crate) struct PendingType {
-    /// The type.
     pub(crate) ty: Type,
     /// The address of the type in the visited syntax, which `ty` is a copy of.
     pub(crate) address: usize,
@@ -716,13 +673,11 @@ pub(crate) struct PendingType {
     pub(crate) optional: bool,
     /// It may be an optional entry: it or a part is `optional`.
     pub(crate) optional_candidate: bool,
-    /// The context that an entry of it would have.
     pub(crate) context: Context,
     /// A bare identifier argument that may be a const. Its parent is leaked whole if possible; if
     /// it cannot be, the parent is copied whole, unless the rule vouches `is_type`.
     pub(crate) ambiguous: bool,
-    /// The rule vouches that the bare identifier is a type ([`Assumption::IsType`]): it may be
-    /// leaked alone.
+    /// The rule vouches that the bare identifier is a type ([`Assumption::IsType`]).
     pub(crate) is_type: bool,
     /// The type is leaked whole only for its bare identifiers: it has no cause of its own, so
     /// copied by its own path it writes no relative path.
@@ -732,7 +687,6 @@ pub(crate) struct PendingType {
     pub(crate) no_required_entry: bool,
     /// Like `no_required_entry` for an optional entry.
     pub(crate) no_optional_entry: bool,
-    /// The type is in a bound or where predicate of the item.
     pub(crate) in_predicate: bool,
     /// The relative paths the type depends on, if it is an entry ([`Checked::paths`]).
     pub(crate) paths: Vec<Syntax>,
@@ -773,7 +727,6 @@ impl PendingType {
         }
     }
 
-    /// Returns `true` if the type may become an entry, of either kind.
     fn may_be_entry(&self) -> bool {
         self.required_candidate || self.optional_candidate
     }
@@ -812,7 +765,6 @@ impl PendingType {
         inner
     }
 
-    /// The type with its context, as the analysis names an optional entry.
     fn optional_key(&self) -> (Context, String) {
         let ty = &self.ty;
         (self.context.clone(), tokens_text(ty))
@@ -840,7 +792,6 @@ impl PendingType {
 }
 
 impl Checked {
-    /// What [`View::check()`] returns: the causes as written.
     pub(crate) fn public(self) -> CheckResult {
         let tokens = |causes: Vec<Syntax>| causes.iter().map(Syntax::to_token_stream).collect();
         CheckResult {
@@ -854,9 +805,8 @@ impl Checked {
         }
     }
 
-    /// The conflict of a type leaked whole, with the causes `must`, and `impossible` with their
-    /// obstacles. Its reason is that of the obstacles. The caller sets what else it has (`note`,
-    /// `help`, `headline`, `paths`).
+    /// The conflict of a type leaked whole, with the causes `must` and `impossible` with their
+    /// obstacles. The caller sets the rest (`note`, `help`, `headline`, `paths`).
     pub(crate) fn blocked(must: Vec<Syntax>, impossible: Vec<(Syntax, Obstacle)>) -> Self {
         let (impossible, obstacles) = impossible.into_iter().unzip();
         Self {
@@ -868,8 +818,7 @@ impl Checked {
         }
     }
 
-    /// Like [`Checked::blocked()`], with the error `reason`: the causes of `impossible` are
-    /// hard obstacles of it.
+    /// Like [`Checked::blocked()`], with the error `reason` for every cause of `impossible`.
     pub(crate) fn conflict(must: Vec<Syntax>, impossible: Vec<Syntax>, reason: Reason) -> Self {
         let impossible = impossible
             .into_iter()
@@ -881,13 +830,12 @@ impl Checked {
         }
     }
 
-    /// The correction of a part copied as written with no error of its own. It has no cause that
-    /// depends on the context, so `report()` gives no error for it.
+    /// The correction of a part copied as written with no error of its own: no cause depends on
+    /// the context, so `report()` gives none.
     pub(crate) fn corrected() -> Self {
         Self::blocked(Vec::new(), Vec::new())
     }
 
-    /// Adds `cause`, an `obstacle`, after the others.
     pub(crate) fn push_impossible(&mut self, cause: Syntax, obstacle: Obstacle) {
         self.impossible.push(cause);
         self.obstacles.push(obstacle);
@@ -899,7 +847,6 @@ impl Checked {
         self.obstacles.insert(0, obstacle);
     }
 
-    /// Keeps the causes of `impossible` (and their obstacles) for which `keep` holds.
     pub(crate) fn retain_impossible(&mut self, mut keep: impl FnMut(&Syntax) -> bool) {
         let kept: Vec<bool> = self.impossible.iter().map(&mut keep).collect();
         let mut at = kept.iter();
@@ -908,8 +855,7 @@ impl Checked {
         self.obstacles.retain(|_| at.next() == Some(&true));
     }
 
-    /// Returns `true` if the conflict has obstacles and rustc reports each in crate A: it is no
-    /// error.
+    /// Returns `true` if the conflict has obstacles and rustc reports each in crate A: no error.
     pub(crate) fn left_to_rustc(&self) -> bool {
         self.advice_obstacle.is_none()
             && !self.obstacles.is_empty()
@@ -920,7 +866,6 @@ impl Checked {
     /// (then it is no error). It is `reason` if set, else that of the first hard obstacle, else
     /// that of the first soft one, else `advice_obstacle`.
     pub(crate) fn reason(&self) -> Option<Reason> {
-        // Every fault is one that rustc reports: nothing else to tell.
         if self.left_to_rustc() {
             return None;
         }
@@ -953,7 +898,6 @@ pub(crate) enum Effect {
 /// What the effects of the analysis add up to. It borrows the primitive names of the effects.
 #[derive(Default)]
 pub(crate) struct Analysis<'e> {
-    /// The types that may be entries.
     pub(crate) types: TypeGraph,
     /// The primitive names that the copy writes as they are.
     pub(crate) primitives: Vec<&'e Ident>,
@@ -1023,8 +967,8 @@ impl<'e> Analysis<'e> {
 }
 
 /// Returns the errors of an analysis in the order found: the conflicts among `effects`, then the
-/// cycles in `conflicts`. A conflict without a cause that depends on the context, or whose every
-/// fault rustc reports, is no error: `report()` gives none.
+/// cycles in `conflicts`. A conflict with no cause that depends on the context, or whose every
+/// fault rustc reports, gives none.
 pub(crate) fn scope_errors(effects: &[Effect], conflicts: &[Checked]) -> Vec<ErrorItem> {
     let mut errors = Vec::new();
     collect_errors(effects, &mut errors);
@@ -1106,9 +1050,8 @@ fn collect_errors(effects: &[Effect], errors: &mut Vec<Checked>) {
     }
 }
 
-/// Returns `true` if a type that may become an entry (of either kind), or a part copied as written,
-/// names `Self` or keeps the bounds of the item whose `Self` `declared` is, so the Referrer needs to
-/// know what `Self` is to find it.
+/// Returns `true` if a type that may become an entry, or a part copied as written, names `Self` or
+/// keeps the bounds of the item whose `Self` `declared` is: the Referrer then needs `Self` to find it.
 pub(crate) fn names_self(effects: &[Effect], declared: &SelfRequirement) -> bool {
     effects.iter().any(|effect| match effect {
         Effect::Type(pending) => {
@@ -1151,8 +1094,8 @@ pub(crate) fn optional_keys(effects: &[Effect]) -> Vec<(Context, String)> {
     keys
 }
 
-/// Makes the optional entries among `effects` whose type is at one of `addresses` no optional
-/// entries, and adds their keys to `found` ([`drop_optional()`]).
+/// Makes the optional entries among `effects` at one of `addresses` no optional entries, and adds
+/// their keys to `found` ([`drop_optional()`]).
 pub(crate) fn block_optional(
     effects: &mut [Effect],
     addresses: &HashSet<usize>,
@@ -1166,7 +1109,6 @@ pub(crate) fn block_optional(
     });
 }
 
-/// Calls `visit` on the types among `effects`, each before the types in its components.
 fn each_pending(effects: &[Effect], visit: &mut impl FnMut(&PendingType)) {
     for effect in effects {
         if let Effect::Type(pending) = effect {
@@ -1176,7 +1118,6 @@ fn each_pending(effects: &[Effect], visit: &mut impl FnMut(&PendingType)) {
     }
 }
 
-/// Like [`each_pending()`], for `visit` that changes the types.
 pub(crate) fn each_pending_mut(effects: &mut [Effect], visit: &mut impl FnMut(&mut PendingType)) {
     for effect in effects {
         if let Effect::Type(pending) = effect {
@@ -1228,9 +1169,8 @@ pub(crate) fn as_written(effects: Vec<Effect>, paths: &mut Vec<Syntax>) -> Vec<E
 }
 
 /// Pushes to `paths` the relative paths that the copy writes as written in `effects`, the types
-/// that the caller does not leak: those of the required entries in them, as [`as_written()`] pushes
-/// them, and those of the errors in them if `errors` (the caller drops them: their types are in
-/// the type that it copies whole).
+/// that the caller does not leak: those of the required entries ([`as_written()`]), and those of
+/// the errors if `errors` (the caller drops them: their types are in the type that it copies whole).
 pub(crate) fn written_paths(effects: &[Effect], errors: bool, paths: &mut Vec<Syntax>) {
     for effect in effects {
         match effect {
@@ -1253,9 +1193,8 @@ pub(crate) fn written_paths(effects: &[Effect], errors: bool, paths: &mut Vec<Sy
     }
 }
 
-/// Pushes to `found` the errors among `effects` without their parts (the copy writes the syntax
-/// they are about as it is), and the primitive names if `primitives`. A type is replaced by what
-/// `enter` returns for it: its components, or more.
+/// Pushes to `found` the errors among `effects` without their parts, and the primitive names if
+/// `primitives`. A type is replaced by what `enter` returns for it: its components, or more.
 fn written(
     effects: Vec<Effect>,
     primitives: bool,

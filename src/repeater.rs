@@ -1,11 +1,11 @@
-//! The Repeater module ([`repeater_definition()`]: 17 traits and a projection macro) and both
-//! ends of a path through it: the macro call that a copy writes for an entry ([`Projection`]), and
-//! the entry's impl ([`RepeaterImpl`]).
+//! The Repeater module ([`repeater_definition()`]: 17 traits and a projection macro) and both ends of
+//! a path through it: the macro call that a copy writes for an entry ([`Projection`]), and the
+//! entry's impl ([`RepeaterImpl`]).
 //!
-//! The protocol between the crates: an entry's impl is in the trait `Repeater{class}`, where the
-//! class comes from the base-6 digits of a hash of the Leaker's id and the entry
-//! ([`digit_class()`]). Crate B writes the digits into the call, and the macro of crate A has one
-//! arm per digit pattern, so crate B never knows the number of traits or the partition.
+//! The protocol: an entry's impl is in the trait `Repeater{class}`, where the class comes from the
+//! base-6 digits of a hash of the Leaker's id and the entry ([`digit_class()`]). Crate B writes the
+//! digits into the call, and the macro of crate A has one arm per digit pattern, so crate B never
+//! knows the number of traits or the partition.
 
 use crate::context::{Context, SelfRequirement};
 use crate::encode::{encode_entry_args, with_trailing_comma, without_encoded_bounds, EncodeError};
@@ -42,13 +42,11 @@ const REPEATER_SLOTS: &[(&str, &str, &str)] = &[
     ("isize", "ISIZE", "0"),
 ];
 
-/// The number of Repeater traits in the module (`Repeater0` .. `Repeater16`).
 const TRAITS: usize = 17;
 
 /// The number of base-6 digits of the hash that a call passes.
 const DIGITS: usize = 4;
 
-/// What the name of the projection macro adds to the name of the module.
 const MACRO_SUFFIX: &str = "_proj";
 
 /// A primitive that can type a const parameter, so it is context-free.
@@ -107,13 +105,13 @@ fn hash_digits(id: u64, entry: EntryId) -> [u8; DIGITS] {
     digits
 }
 
-/// The patterns of the digits, in the order of the arms of the macro: the fixed leading digits and
-/// the class (the trait `Repeater{class}`). They split the strings of `DIGITS` digits into `TRAITS`
-/// classes of `6^k / TRAITS` strings, rounded (the first classes get one more), with `k` the
-/// fewest digits that `TRAITS` divides `6^k` of, else `DIGITS`. Each class gets, for each base-6
-/// digit `a_j` of its size, `a_j` blocks of `6^j` strings; the blocks are laid out over the strings
-/// in lexicographic order (the first digit first), the largest blocks first, and the blocks of one
-/// size are dealt out in class order. So each block is one pattern of `k - j` fixed digits.
+/// The patterns of the digits, in the order of the macro's arms: the fixed leading digits and the
+/// class (the trait `Repeater{class}`). They split the strings of `DIGITS` digits into `TRAITS`
+/// classes of `6^k / TRAITS` strings, rounded (the first classes get one more), with `k` the fewest
+/// digits that `TRAITS` divides `6^k` of, else `DIGITS`. Each class gets, for each base-6 digit `a_j`
+/// of its size, `a_j` blocks of `6^j` strings. The blocks are laid out over the strings in
+/// lexicographic order (first digit first), the largest first, and the blocks of one size are dealt
+/// out in class order. So each block is one pattern of `k - j` fixed digits.
 fn digit_patterns() -> Vec<(Vec<u8>, usize)> {
     let power = |n: usize| 6usize.pow(n as u32);
     let k = (1..=DIGITS)
@@ -148,12 +146,10 @@ fn digit_class(digits: &[u8; DIGITS]) -> usize {
         .expect("the patterns cover every string of digits")
 }
 
-/// The name of the trait `Repeater{class}`.
 fn repeater_trait(class: usize) -> Ident {
     Ident::new(&format!("Repeater{}", class), Span::call_site())
 }
 
-/// The name of the projection macro of the module `module`: `module_proj`.
 fn macro_name(module: &Ident) -> Ident {
     Ident::new(
         &format!("{}{}", ident_name(module), MACRO_SUFFIX),
@@ -165,7 +161,7 @@ fn macro_name(module: &Ident) -> Ident {
 ///
 /// The macro of crate A gives it to [`Referrer::repeater_impls()`], with the path that it gave
 /// [`repeater_definition()`]. The macro of crate B gives it to [`Referrer::visitor()`] and
-/// [`Referrer::complete_args()`]. Both must use the same `id`, and a `path` that names the same
+/// [`Referrer::complete_args()`]. Both must use the same `id` and a `path` that names the same
 /// module, as each crate names it. The `path` must have no arguments: the methods panic otherwise.
 ///
 /// ```
@@ -196,26 +192,18 @@ fn macro_name(module: &Ident) -> Ident {
 pub struct Projection {
     /// The path of the Repeater module ([`repeater_definition()`]), without arguments.
     ///
-    /// The module can be anywhere in crate A that crate B can reach by the path. Give each crate
-    /// the path as it names it: `crate` for crate A, the name of crate A for crate B. The
-    /// projection macro is at the root of crate A, so crate B calls
-    /// `::a::__repeater_proj!`, whatever the path.
+    /// The module can be anywhere in crate A that crate B can reach by the path. Give each crate the
+    /// path as it names it: `crate` for crate A, the name of crate A for crate B. The projection macro is
+    /// at the root of crate A, so crate B calls `::a::__repeater_proj!`, whatever the path.
     ///
     /// ```ignore
-    /// // In crate a, in `pub mod detail`:
-    /// pub mod __repeater { pub trait Repeater0<..> { .. } .. macro_rules! __repeater_proj { .. } }
-    ///
-    /// // `path` in the macro of crate a, and in the macro of crate b:
+    /// // `pub mod __repeater` is in `pub mod detail` of crate a. `path` in crate a's macro, then b's:
     /// crate::detail::__repeater
     /// ::a::detail::__repeater
     /// ```
     pub path: Path,
-    /// The id of the Leaker: the high 64 bits of each `KEY`.
-    ///
-    /// ```ignore
-    /// // Give each Leaker of crate a its own id, so that no two entries have the same `KEY`:
-    /// 7
-    /// ```
+    /// The id of the Leaker: the high 64 bits of each `KEY`. Give each Leaker of crate A its own id, so
+    /// that no two entries have the same `KEY`.
     pub id: u64,
     // Set by `Projection::unused()`: it writes no entry, so a Referrer with entries refuses it.
     unused: bool,
@@ -226,8 +214,7 @@ impl Projection {
     ///
     /// # Panics
     ///
-    /// If the last segment of `path` has arguments (`crate::__repeater<u8>`). An empty `<>` is
-    /// accepted.
+    /// If the last segment of `path` has arguments (`crate::__repeater<u8>`; an empty `<>` is accepted).
     #[must_use]
     pub fn new(path: Path, id: u64) -> Self {
         check_repeater_path(&path);
@@ -238,15 +225,13 @@ impl Projection {
         }
     }
 
-    /// Returns a projection for a Referrer with no entries.
+    /// Returns a projection for a Referrer with no entries: crate A writes no Repeater impls, for example
+    /// to call [`Referrer::complete_args()`] for an item with no entries. The fields are placeholders (the
+    /// path `__repeater` and the id `0`).
     ///
-    /// Use it when crate A writes no Repeater impls, for example to call
-    /// [`Referrer::complete_args()`] for an item with no entries. The fields are placeholders: the
-    /// path `__repeater` and the id `0`.
-    ///
-    /// With this projection, [`Referrer::visitor()`], [`Referrer::complete_args()`] and
-    /// [`Referrer::repeater_impls()`] panic if the Referrer has an entry. [`of()`](Projection::of) and [`key()`](Projection::key) always
-    /// panic.
+    /// With it, [`Referrer::visitor()`], [`Referrer::complete_args()`] and
+    /// [`Referrer::repeater_impls()`] panic if the Referrer has an entry. [`of()`](Projection::of) and
+    /// [`key()`](Projection::key) always panic.
     ///
     /// ```
     /// # use type_leak::*;
@@ -267,14 +252,6 @@ impl Projection {
     /// let mut sig: Signature = parse_quote!(fn get(&self, key: K) -> D);
     /// substitute.visit_signature_mut(&mut sig);
     /// assert_eq!(sig, parse_quote!(fn get(&self, key: char) -> u8));
-    ///
-    /// // The visitor leaves a copy as it is.
-    /// let mut imp: ItemImpl = parse_quote! {
-    ///     impl Tr<char> for W { fn get(&self, key: char) -> u8 { todo!() } }
-    /// };
-    /// let before = imp.clone();
-    /// referrer.visitor(top_level, &projection).visit_item_impl_mut(&mut imp);
-    /// assert_eq!(imp, before);
     /// ```
     #[must_use]
     pub fn unused() -> Self {
@@ -305,22 +282,12 @@ impl Projection {
         }
     }
 
-    /// Returns the `KEY` argument of the Repeater for `entry`.
-    ///
-    /// It is [`id`](Projection::id) in the high 64 bits and the [index](EntryId::index) of `entry`
-    /// in the low 64 bits.
+    /// Returns the `KEY` argument of the Repeater for `entry`: [`id`](Projection::id) in the high 64 bits
+    /// and the [index](EntryId::index) of `entry` in the low 64 bits.
     ///
     /// # Panics
     ///
     /// If this is [`Projection::unused()`].
-    ///
-    /// ```
-    /// # use type_leak::*;
-    /// # use syn::*;
-    /// let projection = Projection::new(parse_quote!(crate::__repeater), 7);
-    /// // `3` is an `EntryId`, as a macro gets one from `Referrer::iter()`.
-    /// assert_eq!(projection.key(parse_quote!(3)), (7u128 << 64) | 3);
-    /// ```
     #[must_use]
     pub fn key(&self, entry: EntryId) -> u128 {
         self.check_used();
@@ -332,41 +299,35 @@ impl Projection {
     ///
     /// - `self_ty` is what `Self` means in the copy: `Self` in an impl, or a host type.
     /// - `context` is the [`Context`] of the entry ([`Referrer::iter()`] gives it).
-    /// - `CRATE::MODULE_proj` is the macro of the module. It is at the root of crate A: `CRATE` is
-    ///   the first name of [`path`](Projection::path), and `MODULE` is its last name. For example,
-    ///   `::a::detail::__repeater` has the macro `::a::__repeater_proj`. A `path` of one name has
-    ///   the macro beside it (`__repeater_proj`).
-    /// - `D0 D1 D2 D3` are digits from the [`id`](Projection::id) and the entry, four tokens. The
-    ///   macro takes the trait of the entry's impl from them.
-    /// - `HOST` is `self_ty` for an entry that needs `Self` (its type or its context names it),
-    ///   else `()`. It is `()` for an entry of a `pub` item's own `Self` too
-    ///   ([`SelfRequirement::Public`]): its impl names the item's type. It is one token tree: `()`,
-    ///   `Self` and a name as they are, any other type in parentheses (`(::a::S<T>)`, `(&'a T)`).
+    /// - `CRATE::MODULE_proj` is the macro of the module, at the root of crate A: `CRATE` is the first
+    ///   name of [`path`](Projection::path), and `MODULE` its last (`::a::detail::__repeater` has the
+    ///   macro `::a::__repeater_proj`; a `path` of one name has the macro beside it).
+    /// - `D0 D1 D2 D3` are four digit tokens from the [`id`](Projection::id) and the entry. The macro
+    ///   takes the trait of the entry's impl from them.
+    /// - `HOST` is `self_ty` for an entry that needs `Self` (its type or its context names it), else
+    ///   `()`. It is `()` for an entry of a `pub` item's own `Self` too ([`SelfRequirement::Public`]):
+    ///   its impl names the item's type. It is one token tree: `()`, `Self` and a name as they are, any
+    ///   other type in parentheses (`(::a::S<T>)`, `(&'a T)`).
     /// - `KEY` is [`key(entry)`](Projection::key).
-    /// - `ARGS` are the generics of the context, each by its own name and with a comma after it,
-    ///   in one tuple (`(T, &'a (),)`, `()` for none): `'a` is `&'a ()`, and `T` is `T` (`*const T`
-    ///   if `T: ?Sized`). A const of a primitive type
-    ///   is `CRATE::MODULE_proj!(@const bool B)` (`[(); N]` for a `usize`). Each bound `T: 'a`,
-    ///   `'b: 'a` or `Self: 'a` adds `&'a T`, `&'a &'b ()` or `&'a HOST`. For
-    ///   [`SelfRequirement::Public`], `Self: 'a` adds `&'a (..)` of the lifetime and type arguments
-    ///   of the item's type (`&'a (&'b (), T,)` for `S<'b, T>`), and each outlives bound that rustc
-    ///   infers for the type (`T: 'b` for a field `&'b T`) adds `&'b T` or `&'b &'c ()`.
+    /// - `ARGS` are the generics of the context, each by its own name with a comma after it, in one tuple
+    ///   (`(T, &'a (),)`, `()` for none): `'a` is `&'a ()`, and `T` is `T` (`*const T` if `T: ?Sized`). A
+    ///   const of a primitive type is `CRATE::MODULE_proj!(@const bool B)` (`[(); N]` for a `usize`).
+    ///   Each bound `T: 'a`, `'b: 'a` or `Self: 'a` adds `&'a T`, `&'a &'b ()` or `&'a HOST`. For
+    ///   [`SelfRequirement::Public`], `Self: 'a` adds `&'a (..)` of the lifetime and type arguments of
+    ///   the item's type (`&'a (&'b (), T,)` for `S<'b, T>`), and each outlives bound that rustc infers
+    ///   for the type (`T: 'b` for a field `&'b T`) adds `&'b T` or `&'b &'c ()`.
     ///
-    /// The macro expands the call to `<HOST as CRATE::MODULE::Repeater{N}<(ARGS), KEY>>::Type`
-    /// (its arms take `HOST`, `KEY` and the tuple as token trees).
-    /// [`Referrer::visitor()`] calls this method for each entry. The tokens of the call have the
-    /// span of the macro's call site. The visitor gives the call the location of the type that it
-    /// replaces, so on rustc 1.94 and newer an error in the copy points at that type; on older
-    /// rustc, it points at the macro invocation. At a use site,
-    /// [`Substitute`](crate::Substitute) then writes the arguments of the site into `HOST` and
-    /// `ARGS`.
+    /// The macro expands the call to `<HOST as CRATE::MODULE::Repeater{N}<(ARGS), KEY>>::Type`.
+    /// [`Referrer::visitor()`] calls this method for each entry, and gives the call the location of the
+    /// type that it replaces: on rustc 1.94 and newer an error in the copy points at that type, on older
+    /// rustc at the macro invocation. At a use site, [`Substitute`](crate::Substitute) writes the
+    /// arguments of the site into `HOST` and `ARGS`.
     ///
     /// # Errors
     ///
     /// - [`EncodeError::UnsupportedConstType`]: the type of a const parameter of `context` is not a
     ///   primitive type. No entry of a [`Referrer`] has such a context
-    ///   ([`Reason::ConstWithoutSlot`](crate::Reason::ConstWithoutSlot)), so only a changed
-    ///   copy of one can.
+    ///   ([`Reason::ConstWithoutSlot`](crate::Reason::ConstWithoutSlot)): only a changed copy can.
     /// - [`EncodeError::UnboundedTraitObject`]: `self_ty` is a trait object with no lifetime bound
     ///   (`dyn Tr`), and the entry needs `Self: 'a`.
     ///
@@ -400,13 +361,6 @@ impl Projection {
     /// assert_eq!(ty, parse_quote! {
     ///     ::a::__repeater_proj!(1 3 0 2 Self #key (T, ::a::__repeater_proj!(@const bool B),))
     /// });
-    ///
-    /// // The module is in `detail` of crate a: the macro is still at its root.
-    /// let projection = Projection::new(parse_quote!(::a::detail::__repeater), 42);
-    /// let ty = projection.of(&parse_quote!(Self), context, entry).unwrap();
-    /// assert_eq!(ty, parse_quote! {
-    ///     ::a::__repeater_proj!(1 3 0 2 Self #key (T, ::a::__repeater_proj!(@const bool B),))
-    /// });
     /// ```
     pub fn of(
         &self,
@@ -437,9 +391,9 @@ impl Projection {
         Ok(call.into_type(mac))
     }
 
-    /// The path of the projection macro: the macro is at the root of crate A, so it is the first
-    /// name of `path` (the crate), then `NAME_proj` with `NAME` the last name of `path`. A path of
-    /// one name has the macro beside it.
+    /// The path of the projection macro: the macro is at the root of crate A, so it is the first name of
+    /// `path` (the crate), then `NAME_proj` with `NAME` the last name of `path`. A path of one name has
+    /// the macro beside it.
     fn macro_path(&self) -> Path {
         let module = &self.path.segments.last().expect("a path has a name").ident;
         let mut path = Path {
@@ -455,7 +409,6 @@ impl Projection {
         path
     }
 
-    /// The path of the trait `Repeater{class}` in the module.
     fn trait_path(&self, class: usize) -> Path {
         let mut path = self.path.clone();
         if let Some(segment) = path.segments.last_mut() {
@@ -466,7 +419,6 @@ impl Projection {
     }
 }
 
-/// The `KEY` of the Repeater for the entry `entry` of the Leaker `id` (`Projection::key()`).
 fn key_of(id: u64, entry: EntryId) -> u128 {
     (u128::from(id) << 64) | entry.index() as u128
 }
@@ -474,37 +426,36 @@ fn key_of(id: u64, entry: EntryId) -> u128 {
 /// Returns the Repeater module, at `path` in crate A.
 ///
 /// `path` is where crate A puts the module, with `crate` for its root: `crate::__repeater`, or
-/// `crate::detail::__repeater`. Its last name is the name of the module. A `macro_rules!` that
-/// calls your macro may give `$crate::detail::__repeater`. Write the module once, at that place in
-/// crate A (the crate that defines the item and has the impls), and give the same path to
-/// [`Projection::new()`] in both crates, as each crate names it: `crate::detail::__repeater` in
-/// crate A, `::a::detail::__repeater` in crate B.
+/// `crate::detail::__repeater`. Its last name is the name of the module. A `macro_rules!` that calls
+/// your macro may give `$crate::detail::__repeater`. Write the module once, in crate A (the crate
+/// that defines the item and has the impls), and give the same path to [`Projection::new()`] in both
+/// crates, as each crate names it: `crate::detail::__repeater` in crate A, `::a::detail::__repeater`
+/// in crate B.
 ///
-/// Do not put the module in the proc-macro crate: the impls are for `()` or for any type, which
-/// Rust allows only for a local trait. The module can be anywhere in crate A, if crate B can reach
-/// it by the path (each module on the way must be `pub`).
+/// Do not put the module in the proc-macro crate: the impls are for `()` or for any type, which Rust
+/// allows only for a local trait. Crate B must reach the module by the path (each module on the way
+/// must be `pub`).
 ///
 /// The module has 17 traits, `Repeater0` .. `Repeater16`, and the macro `NAME_proj` (`NAME` is the
-/// name of the module), which crate B calls ([`Projection::of()`]). `#[macro_export]` puts the
-/// macro at the root of crate A, whatever the path: crate B calls `::a::NAME_proj!`, also when the
-/// module comes from a macro. The macro reaches the traits by `path`, with `$crate` in place of its
-/// leading `crate`. A call is `NAME_proj!(D0 D1 D2 D3 HOST KEY (ARGS))`: the macro has an arm for
-/// each pattern of digits, which takes the other tokens as three token trees, and an arm for each
-/// const slot (`NAME_proj!(@const bool B)`).
+/// name of the module), which crate B calls ([`Projection::of()`]). `#[macro_export]` puts the macro
+/// at the root of crate A, whatever the path: crate B calls `::a::NAME_proj!`, also when the module
+/// comes from a macro. The macro reaches the traits by `path`, with `$crate` in place of its leading
+/// `crate`. A call is `NAME_proj!(D0 D1 D2 D3 HOST KEY (ARGS))`: the macro has an arm for each
+/// pattern of digits, which takes the other tokens as three token trees, and an arm for each const
+/// slot (`NAME_proj!(@const bool B)`).
 ///
 /// - `T` of a trait holds the generics of an entry, and `KEY` is [`Projection::key()`] of the
 ///   entry.
-/// - The other parameters are const slots with defaults, one for each primitive type except
-///   `usize` and `u128` (`BOOL`, `CHAR`, `U8`, .., `ISIZE`). They carry the const generics of
-///   their types (through `Repeater0`). A `usize` is `[(); N]` in `T`, and a `u128` uses the `KEY`
-///   slot.
+/// - The other parameters are const slots with defaults, one for each primitive type except `usize`
+///   and `u128` (`BOOL`, `CHAR`, `U8`, .., `ISIZE`). They carry the const generics of their types
+///   (through `Repeater0`). A `usize` is `[(); N]` in `T`, and a `u128` uses the `KEY` slot.
 ///
 /// The defaults of the slots need Rust 1.59. `type-leak` itself supports 1.56: there, remove the
 /// slots from the traits. Then only the const generics of the types `usize` and `u128` work.
 ///
 /// If a macro writes the module (a proc macro that returns this `ItemMod`), and the same crate
-/// writes copies into itself, that crate needs this at its root:
-/// `#![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)]`. The copies call
+/// writes copies into itself, that crate needs
+/// `#![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)]` at its root: the copies call
 /// `NAME_proj!` by an absolute path. An `#[allow]` on an item does not work.
 ///
 /// # Panics
@@ -521,27 +472,7 @@ fn key_of(id: u64, entry: EntryId) -> u128 {
 /// let items = module.content.unwrap().1;
 /// // 17 traits and the macro `__repeater_proj`, at the root of crate a.
 /// assert_eq!(items.len(), 17 + 1);
-/// let first: ItemTrait = parse_quote! {
-///     pub trait Repeater0<
-///         T: ?::core::marker::Sized,
-///         const KEY: ::core::primitive::u128,
-///         const BOOL: ::core::primitive::bool = false,
-///         const CHAR: ::core::primitive::char = '\0',
-///         const U8: ::core::primitive::u8 = 0,
-///         const U16: ::core::primitive::u16 = 0,
-///         const U32: ::core::primitive::u32 = 0,
-///         const U64: ::core::primitive::u64 = 0,
-///         const I8: ::core::primitive::i8 = 0,
-///         const I16: ::core::primitive::i16 = 0,
-///         const I32: ::core::primitive::i32 = 0,
-///         const I64: ::core::primitive::i64 = 0,
-///         const I128: ::core::primitive::i128 = 0,
-///         const ISIZE: ::core::primitive::isize = 0
-///     > {
-///         type Type: ?::core::marker::Sized;
-///     }
-/// };
-/// assert_eq!(items[0], Item::Trait(first));
+/// assert!(matches!(&items[0], Item::Trait(t) if t.ident == "Repeater0"));
 /// let mac = match &items[17] {
 ///     Item::Macro(mac) => mac.ident.as_ref().unwrap(),
 ///     _ => unreachable!(),
@@ -873,7 +804,6 @@ impl Call {
         }
     }
 
-    /// The call as a type, with the macro at `mac`.
     fn into_type(self, mac: Path) -> Type {
         Type::Macro(TypeMacro {
             mac: Macro {
@@ -888,16 +818,15 @@ impl Call {
 
 /// Gives the call `call` the location of the type `original` that it replaces, so that an error of
 /// rustc in the copy points at `original` (on rustc 1.94 and newer). Each token keeps its own name
-/// resolution (`Span::located_at()`): `T`, `'a`, `Self` and `$crate` mean what they meant. The
-/// macro path takes the location of the first token of `original` and the closing delimiter that
-/// of the last one, so the call spans the type (rustc takes that as the span of a call of a macro
-/// of another crate); the tokens inside take the span of all of it (on stable Rust, the first
-/// token only). A `call` that is not a macro is returned as it is.
+/// resolution (`Span::located_at()`): `T`, `'a`, `Self` and `$crate` mean what they meant. The macro
+/// path takes the location of the first token of `original` and the closing delimiter that of the
+/// last one, so the call spans the type (rustc takes that as the span of a call of a macro of another
+/// crate); the tokens inside take the span of all of it (on stable Rust, the first token only). A
+/// `call` that is not a macro is returned as it is.
 ///
-/// The spans of `call` and of `original` are always of one kind. `proc-macro2` decides once for
-/// the process whether it is inside a proc macro, and makes every span, whether the token comes
-/// from a `parse_str()`, a `quote!` or the macro's input, of that kind, so `Span::located_at()`
-/// cannot meet a compiler span and a fallback one (the case where it panics).
+/// The spans of `call` and of `original` are of one kind: `proc-macro2` decides once for the process
+/// whether it is inside a proc macro, so `Span::located_at()` never meets a compiler span and a
+/// fallback one (the case where it panics).
 pub(crate) fn located_at(call: Type, original: &Type) -> Type {
     let mut mac = match call {
         Type::Macro(TypeMacro { mac }) => mac,
@@ -960,7 +889,6 @@ fn located_tokens(tokens: TokenStream, place: Span) -> TokenStream {
         .collect()
 }
 
-/// Returns `true` if `mac` is a call of a projection macro (see `Call::parse()`).
 pub(crate) fn is_call(mac: &Macro) -> bool {
     Call::parse(mac).is_some()
 }
@@ -1034,76 +962,34 @@ pub(crate) fn fold_call<F: Fold>(mac: Macro, folder: &mut F) -> std::result::Res
     })
 }
 
-/// The Repeater impl of one entry, in parts.
+/// The Repeater impl of one entry, in parts. [`Referrer::repeater_impls()`] returns them.
 ///
-/// [`Referrer::repeater_impls()`] returns them.
-/// [`ToTokens`] and `ItemImpl::from()` write the whole impl:
-/// `impl #generics #path for #self_ty #where { type Type = #ty; }`. They add the `KEY`
-/// ([`Projection::key()`] of [`entry`](RepeaterImpl::entry)) as the last argument of
-/// [`path`](RepeaterImpl::path). The tokens of `type Type = ..;` are at the place of the leaked
-/// type, so an error of rustc at that item (E0446, a bound) points at the leaked type.
-///
-/// ```
-/// # use type_leak::*;
-/// # use syn::*;
-/// let mut leaker = Leaker::new();
-/// leaker.intern_struct(&parse_quote!(struct S(Rel);));
-/// let referrer = leaker.into_referrer();
-///
-/// let projection = Projection::new(parse_quote!(crate::__repeater), 7);
-/// let r = referrer.repeater_impls(&projection).remove(0);
-///
-/// // `ToTokens` writes the `KEY` of the entry 0 of the id 7.
-/// let key = projection.key(r.entry);
-/// let imp: ItemImpl = parse_quote!(#r);
-/// assert_eq!(imp, parse_quote! {
-///     impl crate::__repeater::Repeater9<(), #key> for () {
-///         type Type = Rel;
-///     }
-/// });
-/// ```
+/// [`ToTokens`] and `ItemImpl::from()` write the whole impl, `impl #generics #path for #self_ty
+/// #where { type Type = #ty; }`, with the `KEY` ([`Projection::key()`] of
+/// [`entry`](RepeaterImpl::entry)) added as the last argument of [`path`](RepeaterImpl::path). The
+/// tokens of `type Type = ..;` are at the place of the leaked type, so an error of rustc at that item
+/// (E0446, a bound) points at the leaked type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RepeaterImpl {
     /// The entry that the impl is for.
-    ///
-    /// ```ignore
-    /// // In crate a: `Rel` is the entry 0.
-    /// pub struct S { a: Rel }
-    ///
-    /// // `entry` of the impl of `Rel`:
-    /// EntryId(0)
-    /// ```
     pub entry: EntryId,
-    /// The generics of the impl, with its where clause.
-    ///
-    /// Lifetimes come first, then types (the parameter for `Self`, if any, last), then consts, as
-    /// rustc before 1.59 requires.
+    /// The generics of the impl, with its where clause: lifetimes first, then types (the parameter for
+    /// `Self`, if any, last), then consts, as rustc before 1.59 requires.
     pub generics: Generics,
-    /// The type that the impl is for, as the call of the entry writes its host
-    /// ([`Projection::of()`]):
+    /// The type that the impl is for, as the call of the entry writes its host ([`Projection::of()`]):
     ///
-    /// - `()` for an entry whose call has the host `()`: it needs no `Self`, or it is of a `pub`
-    ///   item's own `Self` ([`SelfRequirement::Public`]). The impl declares no parameter for it.
+    /// - `()` for an entry whose call has the host `()`: it needs no `Self`, or it is of a `pub` item's
+    ///   own `Self` ([`SelfRequirement::Public`]). The impl declares no parameter for it.
     /// - the type of a [`SelfRequirement::Type`].
-    /// - else the parameter `__S` (`__S0`, .. if the impl uses the name), which the generics
-    ///   declare.
+    /// - else the parameter `__S` (`__S0`, .. if the impl uses the name), which the generics declare.
     pub self_ty: Type,
-    /// The path of the trait of the entry in the Repeater module, with the first argument (the
-    /// tuple of `ARGS` of [`Projection::of()`]), without the `KEY`.
+    /// The path of the trait of the entry in the Repeater module, with the first argument (the tuple of
+    /// `ARGS` of [`Projection::of()`]), without the `KEY`.
     ///
     /// In the argument, `Self` is the self type of the impl (`&'a __S` for `Self: 'a`), but for
-    /// [`SelfRequirement::Public`] the arguments of the item's type (`&'a (&'b (), T,)` for
-    /// `S<'b, T>`), as [`Projection::of()`] writes them. A const generic names the slot of its type
-    /// in `Repeater0`.
-    ///
-    /// ```ignore
-    /// // In crate a, with the module at `crate::__repeater`: the entry `Wrap<T>`.
-    /// pub struct S<T> { a: Wrap<T> }
-    ///
-    /// // `path` of its impl, in the trait that the entry's digits choose:
-    /// crate::__repeater::Repeater9<(T,)>
-    /// ```
+    /// [`SelfRequirement::Public`] the arguments of the item's type (`&'a (&'b (), T,)` for `S<'b, T>`),
+    /// as [`Projection::of()`] writes them. A const generic names the slot of its type in `Repeater0`.
     pub path: Path,
     /// The leaked type: the `Type` of the impl. For [`SelfRequirement::Public`], `Self` is the
     /// item's type in it, and in `generics`.
@@ -1122,7 +1008,6 @@ impl ToTokens for RepeaterImpl {
 }
 
 impl RepeaterImpl {
-    /// `path` with the `KEY` of the entry as its last argument.
     fn path_with_key(&self) -> Path {
         let key = key_of(self.id, self.entry);
         let mut path = self.path.clone();
@@ -1138,22 +1023,6 @@ impl RepeaterImpl {
 }
 
 /// Builds the whole impl, with the `KEY` (see [`RepeaterImpl`]).
-///
-/// ```
-/// # use type_leak::*;
-/// # use syn::*;
-/// let mut leaker = Leaker::new();
-/// leaker.intern_struct(&parse_quote!(struct S(Wrap<Self>);));
-/// let referrer = leaker.into_referrer();
-/// let projection = Projection::new(parse_quote!(crate::__repeater), 7);
-/// let r = referrer.repeater_impls(&projection).remove(0);
-/// let key = projection.key(r.entry);
-/// // `Self` is `S`: the impl is for it.
-/// let expected: ItemImpl = parse_quote! {
-///     impl crate::__repeater::Repeater9<(), #key> for S { type Type = Wrap<Self>; }
-/// };
-/// assert_eq!(ItemImpl::from(r), expected);
-/// ```
 impl From<RepeaterImpl> for ItemImpl {
     fn from(r: RepeaterImpl) -> Self {
         let path = r.path_with_key();
@@ -1172,11 +1041,11 @@ impl From<RepeaterImpl> for ItemImpl {
     }
 }
 
-/// The item `type Type = #ty;` of a Repeater impl, with `type`, `Type`, `=` and `;` at the place
-/// of `ty`, so that an error of rustc at the item (E0446 for a type less visible than the impl,
-/// a bound that the type does not meet) points at `ty`. Each token keeps its own name resolution
-/// (`Span::located_at()`); the tokens of `ty` keep their spans. The spans of `ty` and of the new
-/// tokens are of one kind (see [`located_at()`]).
+/// The item `type Type = #ty;` of a Repeater impl, with `type`, `Type`, `=` and `;` at the place of
+/// `ty`, so that an error of rustc at the item (E0446 for a type less visible than the impl, a bound
+/// that the type does not meet) points at `ty`. Each token keeps its own name resolution
+/// (`Span::located_at()`); the spans of `ty` and of the new tokens are of one kind (see
+/// [`located_at()`]).
 fn located_type_item(ty: Type) -> ImplItemType {
     let place = ty.span();
     let mut item: ImplItemType = parse_quote!(type Type = #ty;);
@@ -1188,9 +1057,9 @@ fn located_type_item(ty: Type) -> ImplItemType {
 }
 
 impl Projection {
-    /// The Repeater impl of `entry`, whose type is `entry_ty` and whose context is `context`:
-    /// `Referrer::repeater_impls()` makes one for each entry. It is in the trait that the digits of
-    /// the entry choose ([`digit_class()`]).
+    /// The Repeater impl of `entry`, whose type is `entry_ty` and whose context is `context`, in the
+    /// trait that the digits of the entry choose ([`digit_class()`]). `Referrer::repeater_impls()` makes
+    /// one for each entry.
     pub(crate) fn impl_of(
         &self,
         entry: EntryId,

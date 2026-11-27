@@ -1,22 +1,16 @@
-//! Findings of the property test `tests/prop_cross_crate`, as library-level tests.
+//! Findings of the property test `tests/prop_cross_crate`, each minimized to a test of the API.
 //!
-//! The property test generates crates, builds them, and reports what is wrong in them: a Leaker's
-//! crate or a Referrer's crate that does not compile, or an item that should have been rejected.
-//! Each finding is minimized here to a test of the API of `type-leak`, with no generated crate and
-//! no `cargo` build. A test asserts what the library produces today: what a fix made it produce
-//! (`fixed`), or what the docs of `Leaker` document (`limitation`). The doc of each test `fN_..`
-//! says the trigger, the cause and the fix of the finding FN.
+//! The doc of a test `fN_..` says the trigger, the cause and the fix (`fixed`) or the limit
+//! (`limitation`) of the finding FN. A test asserts what the library produces today.
 //!
 //! Most fixes are rejections: the Leaker reports an error for an item whose copy rustc cannot
-//! compile. The test of such an item asserts the rejection, with the exact headline of the error
-//! and its note (`assert_rejected()`, `assert_unstable()`). The controls, the items that compile,
-//! are asserted accepted, with their exact entries or copy.
+//! compile. Such a test asserts the exact headline and note (`assert_rejected()`,
+//! `assert_unstable()`); the controls, which compile, are asserted accepted with their exact
+//! entries or copy.
 //!
-//! A macro replaces every entry through the Repeater: the `Referrer` does not tell the entries that
-//! depend on the context from the optional ones, the types of another crate. A type of another
-//! crate (`::foo::X`) is an entry, unless the rule of the Leaker allows its path
-//! (`Rules::external_crates()`, `or_if(starts_with(..))`): it is no entry then, and the copy
-//! writes it as it is.
+//! A macro replaces every entry through the Repeater. A type of another crate (`::foo::X`) is an
+//! entry too, unless the Leaker's rule allows its path (`Rules::external_crates()`,
+//! `or_if(starts_with(..))`): then the copy writes it as it is.
 
 use crate::common;
 use crate::common::Clean;
@@ -59,12 +53,11 @@ fn errors_of<A: Allow>(leaker: Leaker<A>) -> Vec<ErrorItem> {
     leaker.into_referrer().errors().to_vec()
 }
 
-/// Asserts that the Leaker rejected `item`, with exactly the `messages` (the headline of each error,
-/// in order, joined with a line break by `messages()`), and returns the errors.
+/// Asserts that the Leaker rejected `item` with exactly the `messages` (each error's headline, in
+/// order; `messages()` joins them with a line break), and returns the errors.
 ///
-/// A bug input has to be rejected. A loop that skips the rejected items (`let Ok(..) = .. else {
-/// continue }`) runs its checks on none of them, and pins nothing: it would be the same if the
-/// rejection regressed, and the checks run for the items that are accepted only.
+/// A bug input must be rejected: a loop that skips the rejected items checks none of them, and pins
+/// nothing.
 fn assert_rejected<T, E: std::ops::Deref<Target = [ErrorItem]>>(
     item: &impl template_quote::ToTokens,
     result: std::result::Result<T, E>,
@@ -159,11 +152,10 @@ enum Blames<'a> {
     LeakedInImpl,
 }
 
-/// Asserts that the Leaker rejected `item` for the type `ty` (as the error writes it) in a bound or
-/// where predicate, because the bound `bound` of its generics is one that the environment of the
-/// copy cannot prove. The error has the headline, and the one note, that say what the bound
-/// `blames` (`env_cycle()` and `self_env_cycle()` of `src/analyze/predicates.rs`). `ty` is `Self`
-/// for the self type of an impl.
+/// Asserts that the Leaker rejected `item` for the type `ty` in a bound or where predicate, because
+/// the environment of the copy cannot prove the bound `bound` of its generics. The error has the
+/// headline and the one note that say what the bound `blames`. `ty` is `Self` for an impl's self
+/// type.
 fn assert_unstable<T, E: std::ops::Deref<Target = [ErrorItem]>>(
     item: &impl template_quote::ToTokens,
     result: std::result::Result<T, E>,
@@ -276,11 +268,9 @@ fn assert_unstable<T, E: std::ops::Deref<Target = [ErrorItem]>>(
     err
 }
 
-/// Like `assert_unstable()` for a type `ty` of the self type `self_ty` of an impl (as the note
-/// writes it) whose bound `bound` the environment of the copy cannot prove, when a bound or where
-/// predicate names `Self` (F127): the copy writes `ty` as it is, so `Self` is no path through the
-/// Repeater. The error has the two notes, the headline and the help that say what the bound
-/// `blames`.
+/// Like `assert_unstable()` for a type `ty` of the self type `self_ty` of an impl, when a bound or
+/// where predicate names `Self` (F127): the copy writes `ty` as it is. The error has the two notes,
+/// the headline and the help that say what the bound `blames`.
 fn assert_self_cut<T, E: std::ops::Deref<Target = [ErrorItem]>>(
     item: &impl template_quote::ToTokens,
     result: std::result::Result<T, E>,
@@ -446,15 +436,10 @@ fn impl_generics(result: &Referrer, ix: usize) -> Generics {
 
 /// F1 (fixed): a `?Sized` type parameter is encoded as a bare tuple element.
 ///
-/// Trigger: `struct S<T: ?Sized, U>(Rel<T, U>)`. The Repeater's arguments of the entry `Rel<T, U>`
-/// were the tuple `(T, U)`, and the impl that a macro emits did not compile (E0277).
-///
-/// Cause: a tuple is well-formed only if all its elements but the last are `Sized`.
-///
-/// Fix: a parameter with a `?Sized` bound is encoded as `*const T`, which is `Sized` whatever `T`
-/// is. Both sides encode the same generics of the entry's context, so they agree. The exact
-/// encodings are in `an_unsized_parameter_is_encoded_as_a_pointer_to_it` in
-/// `tests/referrer/encode.rs`.
+/// Trigger: `struct S<T: ?Sized, U>(Rel<T, U>)`: the arguments `(T, U)` of the Repeater made the
+/// impl fail (E0277).
+/// Cause: all tuple elements but the last must be `Sized`.
+/// Fix: a `?Sized` parameter is encoded as `*const T`, on both sides.
 #[test]
 fn f01_unsized_type_param_encoding() {
     // The item, and the encoding of the arguments of its entry. The bound is on the parameter,
@@ -511,19 +496,12 @@ fn f01_unsized_type_param_encoding() {
 }
 
 // ── F2 ───────────────────────────────────────────────────────────────────────
-/// F2 (fixed): a bound that names an entry, and a where predicate that names an entry, in one item.
+/// F2 (fixed): a bound and a where predicate that both name an entry, in one item.
 ///
-/// Trigger: `struct S<T: Fn(Rel)>(Wrap<T>) where Wrap<T>: Sized` (also in a trait, with `T` a
-/// generic of the trait or of a method). `Rel` and `Wrap<T>` are entries. The Repeater's impl for
-/// `Wrap<T>` has `T: Fn(Rel)`, the copy has `T: Fn(<() as Repeater<..>>::Type)`, and the predicate
-/// `<..>::Type: Sized` makes rustc normalize `Wrap<T>` in the environment, which needs that impl:
-/// E0277 "expected an `Fn(Rel)` closure, found `T`" (E0275 or E0284 for other bounds).
-///
-/// Cause: rustc does not normalize a projection in a bound or where predicate while it checks the
-/// bounds, so the copy's bound is not the one that the impl needs.
-///
-/// Fix: the Leaker rejects the item (see "Bounds that name leaked types" in the `Leaker` docs).
-/// The control `Tr3` (`where T: Sized`) compiles and stays accepted.
+/// Trigger: `struct S<T: Fn(Rel)>(Wrap<T>) where Wrap<T>: Sized` (also in a trait): the impl for
+/// `Wrap<T>` needs `T: Fn(Rel)` as written, the copy has the projection (E0277, E0275, E0284).
+/// Cause: rustc does not normalize a projection in a bound while it checks bounds.
+/// Fix: rejected (`Leaker` docs, "Bounds that name leaked types").
 #[test]
 fn f02_bound_names_leaked_type_env_cycle() {
     let items: Vec<Item> = vec![
@@ -576,13 +554,9 @@ fn f02_bound_names_leaked_type_env_cycle() {
 
 /// F3 (fixed): a where predicate that names a lifetime drags its type parameter into the context.
 ///
-/// Trigger: `struct S<'a, T> where T: Iterator<Item = Bl<'a>> {..}`. The context of the entry
-/// `Bl<'a>` became `<'a, T: Iterator<Item = Bl<'a>>>`, whereas with the inline bound it is `<'a>`.
-/// The Visitor computed the context without `T`, never found the entry, and left
-/// `crate::base::Bl<'a>` as written, which another crate cannot resolve.
-///
-/// Fix: a where predicate on a generic is a bound of it, as the inline one is, so the context is
-/// `<'a>` in both. The test asserts that the entry is rewritten in each form.
+/// Trigger: `struct S<'a, T> where T: Iterator<Item = Bl<'a>> {..}`: the context of `Bl<'a>` was
+/// `<'a, T: ..>`, not `<'a>` as with an inline bound, so the Visitor never found the entry.
+/// Fix: a where predicate on a generic is a bound of it, as the inline one is.
 #[test]
 fn f03_where_predicate_pulls_param_into_context() {
     let items: Vec<Item> = vec![
@@ -623,16 +597,11 @@ fn f03_where_predicate_pulls_param_into_context() {
 
 /// F5 (limitation): no `T: 'a` is recorded for a path with a lifetime; a written bound is.
 ///
-/// Trigger: `impl<'a, T> E<'a, T>` with `struct E<'a, T> { f: &'a mut T }`, where rustc infers
-/// `T: 'a`. The impl compiles through the implied bounds of its self type, but the Repeater's impl
-/// for the entry `E<'a, T>` has no `T: 'a`: E0309 in the Leaker's crate.
-///
-/// Cause: the Leaker cannot read the definition of a path, so a lifetime argument records nothing
-/// (the `Leaker` docs, "Outlives bounds").
-///
-/// Limitation: a guessed bound would make the copy stricter than the original for a path that
-/// needs none (`struct Unrelated<'a, T>(&'a (), T)`). Write the bound: it is recorded, and encoded
-/// in the Repeater's arguments as `&'a T`, which the impl does not declare.
+/// Trigger: `impl<'a, T> E<'a, T>` with `struct E<'a, T> { f: &'a mut T }`: rustc infers `T: 'a`,
+/// the Repeater's impl for `E<'a, T>` has none (E0309).
+/// Cause: the Leaker cannot read a path's definition (`Leaker` docs, "Outlives bounds").
+/// Limitation: a guessed bound would make the copy stricter than the original. Write the bound: it
+/// is recorded.
 #[test]
 fn f05_inferred_outlives_of_self_type() {
     let encode = |result: &Referrer, ix: usize| {
@@ -674,16 +643,10 @@ fn f05_inferred_outlives_of_self_type() {
 
 /// F6 (fixed): `intern_impl` accepts `Self::A` of the implemented trait in a leaked type.
 ///
-/// Trigger: `impl ::leaker::m::Tr for u8 { type A = u8; fn f(&self, x: Rel<Self::A>) {} }`. The
-/// entry gives `impl Repeater<..> for u8 { type Type = Rel<Self::A>; }`, where `A` is no
-/// associated type of the Repeater (E0220).
-///
-/// Cause: the context says that `Self` is `u8`, and nothing says which trait `A` belongs to.
-///
-/// Fix: an error that asks for `<Self as ::leaker::m::Tr>::A`, also where only a bound of the
-/// entry's generics names `Self::A`. A type that holds `Self::A` is never leaked whole: without a
-/// relative path (`Vec<Self::A>`) it is copied as written, else its parts are the entries. The
-/// trait named (`<Self as ::leaker::m::Tr>::A`), and `Self::A` in a trait, are accepted.
+/// Trigger: `impl ::leaker::m::Tr for u8 { type A = u8; fn f(&self, x: Rel<Self::A>) {} }`: the
+/// impl `type Type = Rel<Self::A>;` names no trait for `A` (E0220).
+/// Fix: an error that asks for `<Self as ::leaker::m::Tr>::A`. A type that holds `Self::A` is
+/// copied as written if it has no relative path, else its parts are the entries.
 #[test]
 fn f06_impl_assoc_type_of_self_in_repeater() {
     let item: ItemImpl = parse_quote! {
@@ -790,15 +753,10 @@ fn f06_impl_assoc_type_of_self_in_repeater() {
 
 /// F7 (fixed): a method lifetime in a leaked path, and in the return type.
 ///
-/// Trigger: `fn f<'x>(&self, a: Wrap<'x>) -> &'x u8` (or `-> Wrap<'x>`) in a trait, with
-/// `Wrap<'x>` leaked. `'x` is late-bound in the trait, but the copy names it only in
-/// `<Self as Repeater<(&'x (),), ..>>::Type`: E0195 for the impl of the trait.
-///
-/// Cause: a projection does not constrain a lifetime, so rustc makes `'x` early-bound in the copy.
-///
-/// Fix: an error with the E0195 note (the `Leaker` docs, "Method lifetimes"). Accepted: another
-/// input keeps `'x` as written (`&'x u8`, `&'x self`, `Option<&'x str>`, a function pointer), a
-/// bound makes it early-bound in both, no input or no output names it, or it is the trait's.
+/// Trigger: `fn f<'x>(&self, a: Wrap<'x>) -> &'x u8` in a trait, `Wrap<'x>` leaked: the copy names
+/// `'x` only in a projection, so rustc makes it early-bound (E0195).
+/// Fix: an error with the E0195 note (`Leaker` docs, "Method lifetimes"), unless another input
+/// keeps `'x` as written, a bound makes it early-bound in both, or it is the trait's.
 #[test]
 fn f07_method_lifetime_in_leaked_path() {
     let rejected: Vec<ItemTrait> = vec![
@@ -897,17 +855,11 @@ fn f07_method_lifetime_in_leaked_path() {
 
 /// F8 (fixed): the bounds of a generic are merged and printed with an ambiguous `+`.
 ///
-/// Trigger: `struct S<T: Clone>(Rel<T>) where T: Fn(()) -> &'static dyn Any`. The where predicate
-/// is merged into the bounds of `T`, printed `T: Fn(()) -> &'static dyn Any + Clone`, where
-/// `+ Clone` joins the trait object (rustc: "ambiguous `+` in a type", which has no code, and
-/// E0225 for the non-auto `Clone`).
-///
-/// Cause: the return type of the `Fn` sugar needs parentheses when another bound follows it.
-///
-/// Fix: the canonical bounds of a context parenthesize such a return type when another bound
-/// follows or it has several bounds itself (`-> (&'static dyn Any) + Clone`), whatever the order
-/// and parentheses of the source. The test checks the generics of the Repeater's impl as printed
-/// (syn parses what rustc rejects).
+/// Trigger: `struct S<T: Clone>(Rel<T>) where T: Fn(()) -> &'static dyn Any` was printed `Fn(()) ->
+/// &'static dyn Any + Clone` (E0225).
+/// Cause: the return type of `Fn` sugar needs parentheses when another bound follows.
+/// Fix: the canonical bounds parenthesize it. The test checks the printed generics (syn parses what
+/// rustc rejects).
 #[test]
 fn f08_merged_bound_ambiguous_plus() {
     // The bounds of three shapes, sorted: `Fn() -> (..)` is parenthesized before another bound.
@@ -986,15 +938,11 @@ fn f08_merged_bound_ambiguous_plus() {
 // ── F9 ───────────────────────────────────────────────────────────────────────
 /// F9 (fixed): `Self` replaced by a reference to a function pointer is printed without parentheses.
 ///
-/// Trigger: a trait method with `where Self: 'y`, copied for the host `&'static unsafe fn(i32,
-/// R0)` (`with_self()`). The copy has `&'static unsafe fn(i32, R0): 'y`, which rustc does not
-/// parse ("return types are denoted using `->`").
-///
-/// Cause: after a function pointer with no output, rustc reads the `:` as its return type.
-///
-/// Fix: the replacement of `Self` parenthesizes a bounded type that needs it (`(&fn(..)): 'y`), in
-/// the Visitor, in the generics of an entry and where the Leaker rewrites a bound for another
-/// `Self`. It does the same for a pointee with several bounds (`&(dyn Any + Send)`).
+/// Trigger: `where Self: 'y` copied for the host `&'static unsafe fn(i32, R0)`: `&'static unsafe
+/// fn(i32, R0): 'y` does not parse.
+/// Cause: after a function pointer with no output, rustc reads `:` as its return type.
+/// Fix: the replacement of `Self` parenthesizes a bounded type that needs it, wherever it is
+/// written.
 #[test]
 fn f09_fn_pointer_self_predicate_print() {
     let item: ItemTrait = parse_quote! {
@@ -1062,15 +1010,10 @@ fn f09_fn_pointer_self_predicate_print() {
 
 /// F11 (limitation): a copy of an impl whose self type is an entry.
 ///
-/// Trigger: `impl<T> ::p::Tr for Imp<T> {}` with `Imp` a relative path. The copy is `impl<T>
-/// ::p::Tr for <() as Repeater<(T,), ..>>::Type {}`: E0207 "the type parameter `T` is not
-/// constrained by the impl trait, self type, or predicates" (E0118 or E0116 for an inherent impl).
-///
-/// Cause: rustc does not count a projection as constraining `T`, and the replacement of an entry
-/// is never a type that rustc sees through.
-///
-/// Limitation: a macro should check such an impl, not copy it. The test pins what the library
-/// does: the entry is the whole self type, with `T` as its argument.
+/// Trigger: `impl<T> ::p::Tr for Imp<T> {}` with `Imp` relative: the copy's self type is a
+/// projection, which does not constrain `T` (E0207; E0118 or E0116 inherent).
+/// Limitation: a macro should check such an impl, not copy it. The test pins the entry: the whole
+/// self type.
 #[test]
 fn f11_copied_impl_param_constrained_only_by_leaked_type() {
     let item: ItemImpl = parse_quote! {
@@ -1145,9 +1088,8 @@ impl<'ast> Visit<'ast> for ElidedOutput {
     fn visit_parenthesized_generic_arguments(&mut self, _: &'ast ParenthesizedGenericArguments) {}
 }
 
-/// The signatures that are left in a copy: the sugar of `Fn(..) -> ..` and the function pointers,
-/// and those whose elided output lifetime elision cannot resolve (it needs exactly one lifetime in
-/// the inputs).
+/// The signatures that a copy leaves: the sugar of `Fn(..) -> ..`, function pointers, and those
+/// whose elided output lifetime elision cannot resolve.
 #[derive(Default)]
 struct Signatures {
     /// How many there are.
@@ -1228,15 +1170,10 @@ fn f12_copy_with<A: Allow>(
 /// F12 (fixed): an elided output lifetime in the `Fn` sugar or a function pointer, next to an entry
 /// that has lifetimes.
 ///
-/// Trigger: `Box<dyn Fn(&Rel<T>) -> &u8>` in `trait Tr<'a, T: 'a>`. The entry `Rel<T>` has the
-/// generics `<'a, T: 'a>`, so its replacement names lifetimes (`<() as Repeater<(&'a (), T, &'a
-/// T), ..>>::Type`): E0106 "missing lifetime specifier". `Tr1<T>`, without `'a`, works.
-///
-/// Cause: elision needs exactly one lifetime in the inputs, and the replacement adds more.
-///
-/// Fix: the whole holder is the entry (`type Type = dyn Fn(&Rel<T>) -> &u8;`), which keeps the
-/// elision as written. Where nothing can hold it (a bound, a method without a reference receiver,
-/// a trait object under an elided reference) it is an error with the E0106 note.
+/// Trigger: `Box<dyn Fn(&Rel<T>) -> &u8>` in `trait Tr<'a, T: 'a>`: the replacement of `Rel<T>`
+/// names `'a`, so elision sees more input lifetimes (E0106).
+/// Fix: the whole holder is the entry, which keeps the elision as written. Where nothing can hold
+/// it (a bound, a receiver that is no reference), an error with the E0106 note.
 #[test]
 fn f12_elided_lifetime_in_fn_sugar_with_generics() {
     // Where the entry has lifetimes, the holder is the entry, whatever it is.
@@ -1358,9 +1295,7 @@ fn type_contains(ty: &Type, needle: &str) -> bool {
 }
 
 /// The entries that the Referrer cannot replace: the entry is the self type of its own context, or
-/// a type in it, and the generics of that context name `Self`. What the copy writes for `Self` is
-/// the self type with the entry replaced, `<Self as Repeater<..>>::Type` where `Self` is that same
-/// projection.
+/// a type in it, and that context's generics name `Self`.
 fn self_referential_entries(referrer: &Referrer) -> Vec<String> {
     common::types(referrer)
         .enumerate()
@@ -1375,21 +1310,13 @@ fn self_referential_entries(referrer: &Referrer) -> Vec<String> {
         .collect()
 }
 
-/// F13 (fixed): a bound of the generics of an impl names `Self`, and the self type is an entry.
+/// F13 (fixed): a bound of an impl's generics names `Self`, and the self type is an entry.
 ///
-/// Trigger: `impl<T> S<T> where T: AsRef<Option<Self>> { fn f(&self, a: Rel) {} }` (also inline,
-/// in an impl of a trait, or a type in the self type: `impl<T: AsRef<Self>> ::p::W<Rel<T>>`). The
-/// entry `S<T>` has `Self` = `S<T>` in its context, and the copy replaces `S<T>`: the entry is its
-/// own `Self`, so no type can be written for `Self`.
-///
-/// Cause: rewriting the bound for the self type names the entry in its own bound (E0277), the type
-/// for `Self` in the copy is a cycle (E0391), and the self type has no parts to leak instead.
-///
-/// Fix: the Leaker rejects it ("is in the self type of the impl, and a bound of its generics names
-/// `Self`"), also in a nested impl. Accepted: an optional self type (`::ext::S<T>`, then copied as
-/// written), a self type that is not an entry, bounds without `Self`, and the bound on a generic
-/// that no entry of the self type uses (`impl<T: AsRef<Self>, U> ::p::W<T, Rel<U>>`): rustc
-/// normalizes `Self` with the impls of those entries only (F19).
+/// Trigger: `impl<T> S<T> where T: AsRef<Option<Self>> { fn f(&self, a: Rel) {} }` (also inline, in
+/// a trait impl, or `impl<T: AsRef<Self>> ::p::W<Rel<T>>`): the entry `S<T>` is its own `Self`
+/// (E0277, E0391).
+/// Fix: rejected, also nested. Not rejected: an optional self type, a self type that is no entry, a
+/// bound on a generic that no entry of the self type uses (F19).
 #[test]
 fn f13_impl_bound_names_self_of_leaked_self_type() {
     let rejected: Vec<ItemImpl> = vec![
@@ -1656,21 +1583,15 @@ fn f14_copy(item: &ItemImpl) -> std::result::Result<ItemImpl, ReferrerError> {
 /// the error names.
 type Outcome<'a> = std::result::Result<&'a str, (&'a str, &'a str)>;
 
-/// F14 (fixed): a where predicate of a method names `Self::A`, in an impl of a trait whose own
-/// bound names a leaked type.
+/// F14 (fixed): a method's where predicate names `Self::A`, in an impl whose own bound names a
+/// leaked type.
 ///
 /// Trigger: `impl<T> ::p::Tr<T> for u8 where T: Fn(Rel) { type A1 = u8; fn m<X>(&self, a: Rel)
-/// where X: Into<Self::A1> {} }` (also the bound inline, or the predicate on `u8`). The copy has
-/// `T: Fn(<() as Repeater<..>>::Type)`. rustc normalizes `Self::A1` while it builds the environment
-/// of `m`, with the impl of `Tr<T>` for `u8`, which needs `T: Fn(Rel)`: E0277 "expected an
-/// `Fn(Rel)` closure, found `T`".
-///
-/// Cause: it is F2, but the contexts of `Rel` and `Self::A1` have no generics, so the check of F2
-/// did not see the bounds of the impl that rustc proves.
-///
-/// Fix: in an impl, the bounds of the impl count for `Self::A` in a predicate. Accepted: a bound
-/// that names no leaked type, `Self::A1` outside the predicates, and a bound with a type of another
-/// crate (`T: Fn(::ext::Rel)`), which is no entry there and is written as it is.
+/// where X: Into<Self::A1> {} }`: rustc normalizes `Self::A1` with the impl, which needs `T:
+/// Fn(Rel)` as written (E0277).
+/// Cause: the contexts of `Rel` and `Self::A1` have no generics, so F2's check missed the impl's
+/// bounds.
+/// Fix: in an impl, the impl's bounds count for `Self::A` in a predicate.
 #[test]
 fn f14_impl_predicate_names_self_projection_with_leaked_bound() {
     let items: Vec<(ItemImpl, Outcome)> = vec![
@@ -1771,9 +1692,8 @@ fn f14_impl_predicate_names_self_projection_with_leaked_bound() {
 
 // ── F15 ──────────────────────────────────────────────────────────────────────
 
-/// The copy of a struct, an enum or a union that a macro makes with `Referrer::visitor(..)
-/// .with_self(self_ty)`, where `self_ty` is the type as the Leaker's crate names it
-/// (`::p::S<'a, T>`), and the entries of the item. Each entry is replaced by `P<ix>`.
+/// The copy of a struct, enum or union that a macro makes with `with_self(self_ty)`, `self_ty` as
+/// the Leaker's crate names it (`::p::S<'a, T>`). Each entry is replaced by `P<ix>`.
 fn f15_copy(item: &Item) -> std::result::Result<(Vec<String>, Item), ReferrerError> {
     let (ident, generics) = match item {
         Item::Struct(i) => (&i.ident, &i.generics),
@@ -1796,17 +1716,11 @@ fn f15_copy(item: &Item) -> std::result::Result<(Vec<String>, Item), ReferrerErr
 /// F15 (fixed): `with_self(ty)` writes `Self` into a signature with an elided output lifetime, and
 /// `ty` has lifetimes.
 ///
-/// Trigger: `struct S<'a> { f: fn(&Self) -> &u8, g: &'a u8 }` copied with
-/// `with_self(::p::S<'a>)`. The copy `fn(&::p::S<'a>) -> &u8` has two lifetimes in its input:
-/// E0106 "missing lifetime specifier". The same for `Fn(&Self) -> &u8` and `&Self::A`.
-///
-/// Cause: rustc counts no lifetime for `Self`, and the Referrer replaced it without looking at the
-/// signature.
-///
-/// Fix: where the inputs show their one lifetime, the Referrer names it with a fresh `for<'e>`
-/// binder (F23). Where a path hides it (`fn(::core::slice::Iter<u8>, Self) -> &u8`, F28), the
-/// signature is the entry, or an error with the E0106 note in a bound. An entry in the inputs
-/// makes the signature the entry, as in F12. The copy of an impl or a trait keeps `Self`.
+/// Trigger: `struct S<'a> { f: fn(&Self) -> &u8, g: &'a u8 }` with `with_self(::p::S<'a>)`: two
+/// input lifetimes (E0106); also `Fn(&Self) -> &u8` and `&Self::A`.
+/// Fix: where the inputs show one lifetime, the Referrer names it with a fresh `for<'e>` (F23).
+/// Where a path hides it (F28) the signature is the entry, or an error in a bound. An entry in the
+/// inputs makes the signature the entry (F12).
 #[test]
 fn f15_self_rewritten_in_elided_signature() {
     // The inputs show their one lifetime: the Referrer names it (F23), so `Self` leaks nothing.
@@ -2051,20 +1965,13 @@ fn generics_say_outlives(generics: &Generics, name: &str, lifetime: &str) -> boo
         })
 }
 
-/// F16 (fixed): the outlives bound that a method signature implies for `&'x Self::A` is recorded in
-/// the context of the entry, as the where predicate `Self::A: 'x`.
+/// F16 (fixed): the outlives bound that a signature implies for `&'x Self::A` is recorded in the
+/// entry's context.
 ///
 /// Trigger: `trait Tr<'a, T> { type A0; fn m<'x>(&'x self, a: Rel<&'x mut Self::A0>) where Self:
-/// 'x; }`. The type of `a` implies `<Self as Tr<'a, T>>::A0: 'x`, but the Repeater's impl of the
-/// entry has no signature around it: E0309 "the associated type `<__S as Tr<'a, T>>::A0` may not
-/// live long enough" in the Leaker's crate.
-///
-/// Cause: the Leaker recorded only `Self: 'x` for the reference.
-///
-/// Fix: `Self::A0: 'x` is recorded as if written, and the impl declares it; the Referrer computes
-/// the same context from the signature. The components (`T: 'x`, `'a: 'x`) are not recorded: the
-/// copy would be stricter than the original (E0491 in an impl for a host). `Self: 'x` is recorded
-/// only where a where clause writes it (F34).
+/// 'x; }`: the type implies `Self::A0: 'x`, but the entry's impl has no signature (E0309).
+/// Fix: `Self::A0: 'x` is recorded as if written. The components (`T: 'x`) are not: the copy would
+/// be stricter than the original (E0491). `Self: 'x` only where a where clause writes it (F34).
 #[test]
 fn f16_implied_outlives_of_self_projection_lost() {
     // `Self: 'x` is recorded where a where clause writes it, and not for the projection alone (F34:
@@ -2158,17 +2065,11 @@ fn f16_implied_outlives_of_self_projection_lost() {
 /// F17 (fixed): an optional entry in a where predicate that names a lifetime, a predicate of the
 /// entry's own context.
 ///
-/// Trigger: `struct S<'a, T: 'a> where T: Fn(&'a ::ext::W<T, ::ext::B0>) -> u8 { f0: u8 }`, with
-/// `::ext` not allowed. The reference is an optional entry (it holds `::ext::B0`) whose context
-/// has the predicate that names it. The copy has `T: Fn(<() as Repeater<..>>::Type)`, while the
-/// Repeater's impl needs it as written: E0277 "expected an `Fn(&W<T, B0>)` closure, found `T`".
-///
-/// Cause: the rule of F2 (an optional type in such a bound is written as it is) did not cover an
-/// optional type leaked whole (a reference with a lifetime) whose own context names it.
-///
-/// Fix: such a type is no entry, nor are the optional types in it (its parts cannot stand for it).
-/// The items and the controls (`::ext::W<T>` alone, or no lifetime around it) are accepted, with
-/// their exact entries.
+/// Trigger: `struct S<'a, T: 'a> where T: Fn(&'a ::ext::W<T, ::ext::B0>) -> u8 { f0: u8 }`, `::ext`
+/// not allowed: the impl needs the predicate as written, the copy replaced it (E0277).
+/// Cause: F2's rule (an optional type in such a bound is written as it is) missed an optional type
+/// leaked whole, such as a reference.
+/// Fix: such a type is no entry, nor are the optional types in it.
 #[test]
 fn f17_optional_entry_in_own_context() {
     // The item, and its entries: the optional type that the bound of its own context names is none.
@@ -2230,19 +2131,13 @@ fn f17_optional_entry_in_own_context() {
 
 /// F18 (fixed): a type of another crate that holds a method lifetime is copied as written.
 ///
-/// Trigger: `trait Tr { fn m<'x>(&self, a: ::ext::W<&'x u8>) -> Rel<'x>; }`, with `::ext` not
-/// allowed. `'x` is late-bound in the trait, but the copy was `fn m<'x>(&self, a: P<1>) -> P<0>`:
-/// projections do not constrain `'x`, and the impl in the Referrer's crate was E0195 "lifetime
-/// parameters differ in whether they are early- or late-bound".
-///
-/// Cause: the check of F7 counted the optional type as an input that keeps `'x`, which holds only
-/// for a copy that writes it as it is.
-///
-/// Fix: if the only inputs that keep a method lifetime (outside the types leaked whole) are types
-/// of another crate, they are no entries, so every copy keeps them; their crate must resolve in the
-/// Referrer's crate. Another input that keeps it (`&'x u8`, `&'x self`), an output without it, a
-/// lifetime of the trait, or an inherent impl (F22) leaves them entries. Each case is an item, its
-/// entries and the copy (`P<ix>` for an entry).
+/// Trigger: `trait Tr { fn m<'x>(&self, a: ::ext::W<&'x u8>) -> Rel<'x>; }`, `::ext` not allowed:
+/// the copy has only projections, so `'x` is early-bound (E0195).
+/// Cause: F7's check counted the optional type as an input that keeps `'x`, true only if the copy
+/// writes it as it is.
+/// Fix: if only such types keep the lifetime, they are no entries (their crate must resolve in the
+/// Referrer's crate). Another keeper, a trait lifetime or an inherent impl (F22) leaves them
+/// entries.
 #[test]
 fn f18_the_optional_entries_that_hold_a_method_lifetime_are_copied_as_written() {
     let cases: Vec<(Item, &[&str], &str)> = vec![
@@ -2426,22 +2321,17 @@ fn f19_referrer_with<A: Allow>(
     Ok((result, referrer, copy))
 }
 
-/// F19 (fixed): in an impl whose self type is leaked, a method has a bound that names `Self` on a
-/// generic, and a predicate that names a leaked type that uses the generic.
+/// F19 (fixed): in an impl whose self type is leaked, a method bound names `Self` on a generic that
+/// a predicate's leaked type uses.
 ///
-/// Trigger: `impl S { fn m<X>(&self) where X: Fn(Self) -> u8, Rel<X>: Default {} }`, with `S` and
-/// `Rel` leaked. The Repeater's impl of `Rel<X>` has `X: Fn(S) -> u8`; the copy has `X: Fn(Self)
-/// -> u8` with `Self` the replaced self type, not normalized yet where rustc proves the predicate:
-/// E0277 "expected an `Fn(S)` closure, found `X`" (E0271 for a `for<'h>` bound).
-///
-/// Cause: it is F2 with `Self` as the leaked type, and the check looked only at the generics of the
-/// impl, not at those of a method.
-///
-/// Fix: a bound is unstable if it names a leaked type, `Self` where the copy replaces the self type
-/// or a part of it, `Self::A` (F20) or an associated type that rustc normalizes (F21); an entry in
-/// a predicate whose context has one is an error. For `Self` only the bounds of the generics that
-/// the entries of the self type use count (F13, F24). The controls (the entry in a position, a
-/// bound without `Self`) are accepted.
+/// Trigger: `impl S { fn m<X>(&self) where X: Fn(Self) -> u8, Rel<X>: Default {} }`: the impl of
+/// `Rel<X>` has `X: Fn(S) -> u8`, the copy `Fn(Self)` not normalized yet where rustc proves the
+/// predicate (E0277).
+/// Cause: F2 with `Self` as the leaked type; the check looked at the impl's generics, not the
+/// method's.
+/// Fix: a bound is unstable if it names a leaked type, `Self` (replaced in the copy), `Self::A`
+/// (F20) or a normalized associated type (F21); an entry in a predicate whose context has one is an
+/// error. For `Self`, only bounds of generics that the self type's entries use count (F13, F24).
 #[test]
 fn f19_impl_self_in_bound_of_entry_in_predicate() {
     let items: Vec<Item> = vec![
@@ -2660,18 +2550,11 @@ fn f19_impl_self_in_bound_of_entry_in_predicate() {
     }
 }
 
-/// F20 (fixed): in a trait, a method has a bound that names `Self::A` on a generic, and a predicate
-/// that names a leaked type that uses the generic.
+/// F20 (fixed): the same as F19 in a trait, with `Self::A` in the method's bound.
 ///
-/// Trigger: `trait Tr { type A0; fn m<X>(&self) where X: Fn(&Self::A0) -> u8, Rel<X>: Default; }`.
-/// The Repeater's impl of `Rel<X>` has `X: Fn(&<__S as Tr>::A0) -> u8`. The copy for a host has
-/// `X: Fn(&<Host as Tr>::A0) -> u8`, not normalized yet where rustc proves `<Host as
-/// Repeater<(X,), ..>>::Type: Default`: E0277 "expected an `Fn(&u8)` closure, found `X`".
-///
-/// Cause: the rule for `Self::A` looked at the bounds of the trait, not at those of a method.
-///
-/// Fix: with F19, a bound that names `Self::A` is unstable, so the entry in a predicate is an
-/// error. The controls (the entry in a position, a bound without `Self::A`) are accepted.
+/// Trigger: `trait Tr { type A0; fn m<X>(&self) where X: Fn(&Self::A0) -> u8, Rel<X>: Default; }`:
+/// the host's `<Host as Tr>::A0` is not normalized yet where rustc proves the predicate (E0277).
+/// Fix: a bound that names `Self::A` is unstable, so the entry in a predicate is an error.
 #[test]
 fn f20_trait_assoc_in_bound_of_entry_in_predicate() {
     let items: Vec<Item> = vec![
@@ -2736,25 +2619,15 @@ fn f20_trait_assoc_in_bound_of_entry_in_predicate() {
 
 // ── F21 ──────────────────────────────────────────────────────────────────────
 
-/// F21 (fixed): a bound names the `Item` of an iterator, and a predicate of an inner item equates
-/// the `Item` to a leaked type.
+/// F21 (fixed): a bound names the `Item` of an iterator, and an inner predicate equates the `Item`
+/// to a leaked type.
 ///
 /// Trigger: `trait Tr<T: Iterator> where T: Fn(<T as Iterator>::Item) { fn m(&self) where T:
-/// Iterator<Item = Rel<T>>; }` (also an impl). The Repeater's impl of `Rel<T>` has `T:
-/// Fn(T::Item)`, and the copy has `T: Iterator<Item = <() as Repeater<(T,), ..>>::Type>`: rustc
-/// proves that impl while it normalizes `T::Item`, which the entry defines: E0275 "overflow
-/// evaluating the requirement" (E0277 for a tuple).
-///
-/// Cause: the check of F2 did not see it: the bound names no leaked type, only the `Item`, and it
-/// is a bound of an enclosing item.
-///
-/// Fix: with F19, a bound that names the `Item` (or the `Output` of `Fn(..)`, or a projection that
-/// an impl defines) is unstable if an equation of it is in scope. The controls (the `Item` in a
-/// position, a bound without `Item`) are accepted.
-///
-/// Since F119 the equation of the method is a bound of `T` in the context of the entry: in the
-/// triggers it names the entry itself, which the check of F2 rejects first (rustc: E0275), and F26
-/// leaves the bound that names the `Item` out. The old controls are rejected so too.
+/// Iterator<Item = Rel<T>>; }`: rustc proves the impl of `Rel<T>` while normalizing `T::Item`,
+/// which the entry defines (E0275).
+/// Fix: a bound that names the `Item` (or an `Fn` `Output`, or a projection an impl defines) is
+/// unstable if an equation of it is in scope. Since F119 the method's equation names the entry in
+/// `T`'s bound, which F2's check rejects first.
 #[test]
 fn f21_iterator_item_in_bound_of_entry_in_item_binding() {
     let items: Vec<Item> = vec![
@@ -2893,18 +2766,12 @@ fn f21_iterator_item_in_bound_of_entry_in_item_binding() {
 
 // ── F22 ──────────────────────────────────────────────────────────────────────
 
-/// F22 (fixed): the check of F7 for E0195 also rejected a free function and an inherent method.
+/// F22 (fixed): F7's E0195 check also rejected a free function and an inherent method.
 ///
 /// Trigger: `pub fn f<'x>(a: crate::Wrap<'x>) -> &'x u8 { .. }` visited by a `View`, and `impl
-/// ::p::W { fn f<'x>(&self, a: Wrap<'x>) -> &'x u8 { .. } }`: rejected with the note of F7,
-/// although their copies compile.
-///
-/// Cause: E0195 is about a method whose lifetime is early-bound where the trait's is late-bound. A
-/// free function or an inherent method has no trait signature to differ from.
-///
-/// Fix: the check runs only for a method of a trait or of an impl of a trait (still rejected, also
-/// with `&'x dyn RelTrait`), nested or not. A signature that a `View` visits alone may be a
-/// trait's, so it is checked.
+/// ::p::W { fn f<'x>(&self, a: Wrap<'x>) -> &'x u8 { .. } }`: rejected, though the copies compile.
+/// Fix: the check runs only for a method of a trait or trait impl, and for a signature that a
+/// `View` visits alone (it may be a trait's).
 #[test]
 fn f22_method_lifetime_in_free_function_and_inherent_method() {
     // The controls: the copy of a trait, and of an impl of a trait, has the E0195 of F7.
@@ -3043,16 +2910,10 @@ fn f22_method_lifetime_in_free_function_and_inherent_method() {
 /// lifetime.
 ///
 /// Trigger: `struct S<'a, F: Fn(&Self) -> &u8>(&'a F)` (also a where predicate, or a field `f:
-/// fn(&Self) -> &u8`). F15 leaked such a signature whole where `with_self()` adds lifetimes for
-/// `Self` (E0106), and rejected it where nothing can hold it, even with no call of `with_self()`.
-///
-/// Cause: `Self` counts no lifetime for rustc, so the elided output has the lifetime of the only
-/// `&`, which the Referrer can name.
-///
-/// Fix: where `with_self()` writes a type with lifetimes for a `Self` in the inputs of a function
-/// pointer or `Fn(..)` whose output is elided and whose inputs show exactly one lifetime, the
-/// Visitor names it with a fresh binder (`for<'e> Fn(&'e ::p::S<'a, F>) -> &'e u8`), or writes the
-/// inputs' name in the output. The Leaker accepts these items with no entry.
+/// fn(&Self) -> &u8`): F15 rejected it where nothing can hold the signature.
+/// Fix: `Self` counts no lifetime, so the output has the lifetime of the only `&`: where
+/// `with_self()` writes a type with lifetimes, the Visitor names it with a fresh binder (`for<'e>
+/// Fn(&'e ::p::S<'a, F>) -> &'e u8`) or writes its name in the output.
 #[test]
 fn f23_self_in_elided_signature_where_referrer_can_rewrite() {
     let items: Vec<Item> = vec![
@@ -3123,20 +2984,16 @@ fn f23_self_in_elided_signature_where_referrer_can_rewrite() {
 
 // ── F24 ──────────────────────────────────────────────────────────────────────
 
-/// F24 (fixed): a bound that names a leaked type, on a generic that the entries of the self type do
-/// not use, made a bare `Self` in a predicate an error.
+/// F24 (fixed): a bound that names a leaked type on a generic that the self type's entries do not
+/// use made a bare `Self` in a predicate an error.
 ///
-/// Trigger: `impl<T: Fn(Rel2<u8>), U> ::p::Tr<U> for ::p::W2<T, Rel<U>> where Self: Clone {}`
-/// (also `fn m<X: AsRef<Self>>(&self, x: X)`). The entries are `Rel2<u8>` and `Rel<U>`, rustc
-/// normalizes `Self` with the impl for `Rel<U>`, whose context has no bound, and the copy compiles.
-///
-/// Cause: the check looked at every type of the self type that may be chosen as an entry, the
-/// whole `W2<T, Rel<U>>` too, whose context has `T: Fn(Rel2<u8>)`; the parts are chosen instead.
-///
+/// Trigger: `impl<T: Fn(Rel2<u8>), U> ::p::Tr<U> for ::p::W2<T, Rel<U>> where Self: Clone {}`:
+/// rustc normalizes `Self` with the impl for `Rel<U>`, whose context has no bound: the copy
+/// compiles.
+/// Cause: the check also looked at `W2<T, Rel<U>>`, whose context has `T: Fn(Rel2<u8>)`.
 /// Fix: with a bare `Self` in a predicate, such a type is kept from being an entry when nothing
-/// forces it, so its parts are the entries and the check looks at them. Where an entry that must
-/// be one uses `T` (`::p::W2<Rel<T>, U>`) it is an error, and since F127 that entry is the error,
-/// written as it is, not `Self`.
+/// forces it, so its parts are. Where an entry that must be one uses `T` (`::p::W2<Rel<T>, U>`), it
+/// is the error, not `Self` (F127).
 #[test]
 fn f24_self_in_predicate_with_leaked_bound_of_unused_generic() {
     let items: Vec<ItemImpl> = vec![
@@ -3223,16 +3080,11 @@ fn f24_self_in_predicate_with_leaked_bound_of_unused_generic() {
 /// generic is in a predicate.
 ///
 /// Trigger: `trait Tr<T: ::p::WIter> where T: Fn(T::Item) { fn m(&self) where Rel<T>: Default; }`,
-/// with `trait WIter: Iterator<Item = u8> {}` in the Leaker's crate. The Repeater's impl has `T:
-/// Fn(T::Item)`, normalized to `T: Fn(u8)`; the environment of the copy has it not normalized yet
-/// where rustc proves the predicate: E0277 "expected an `Fn(u8)` closure, found `T`".
-///
-/// Cause: it is F21 with the equation in a supertrait, which the Leaker cannot read.
-///
-/// Fix (F26): the context of `Rel<T>` leaves out `T: Fn(T::Item)`, as another bound of `T` (a
-/// trait not of the standard library) may fix an associated type, so the impl has `T: ::p::WIter`
-/// only. A bound of another generic (`U: Fn(T::Item)`) stays, and is rejected: a projection of a
-/// generic with such a trait bound counts as one that rustc normalizes.
+/// `trait WIter: Iterator<Item = u8> {}`: the impl has `T: Fn(u8)`, the copy's environment not
+/// (E0277).
+/// Fix (F26): the entry's context leaves out `T: Fn(T::Item)`, as another bound of `T` (a non-std
+/// trait) may fix an associated type. Another generic's bound (`U: Fn(T::Item)`) stays, and is
+/// rejected.
 #[test]
 fn f25_supertrait_item_in_bound_of_entry_in_predicate() {
     let accepted: Vec<Item> = vec![
@@ -3422,9 +3274,8 @@ fn f25_supertrait_item_in_bound_of_entry_in_predicate() {
     );
 }
 
-/// The Repeater's impl of the entry `ix`, for `()` or the implementor `__S` (what a macro writes),
-/// with the key of `id` and the entry. Its trait is written `crate::Repeater`, as the tables name
-/// it: the trait of the module that the digits of the entry choose is not what they check.
+/// The Repeater's impl of the entry `ix`, for `()` or the implementor `__S`, with the key of `id`
+/// and the entry. Its trait is written `crate::Repeater`, as the tables name it.
 fn repeater_impl_item(result: &Referrer, ix: usize, id: u64) -> ItemImpl {
     let r = result
         .repeater_impls(&Projection::new(repeater(), id))
@@ -3441,10 +3292,10 @@ fn key_of(result: &Referrer, id: u64, n: usize) -> u128 {
     common::key(id, common::entry_id_at(&result.clone().clean(), n))
 }
 
-/// The copy of `item` (nested in the scope `context`, held by a `mod`) that a macro makes: each
-/// entry is the projection of the Repeater with `id`, with `Self` as the implementor (the own
-/// `Self` of the nested item, for the entries for any type; the others are left as written, as the
-/// macro gives no closure to `with_nested_self()`). The file has the item.
+/// The copy of `item`, nested in the scope `context` held by a `mod`: each entry is the projection
+/// of the Repeater with `id`, with `Self` as the implementor (the nested item's own `Self` for
+/// entries for any type; the others stay as written, as the macro gives no closure to
+/// `with_nested_self()`).
 fn macro_copy(referrer: &Referrer, context: ContextId, item: &Item, id: u64) -> File {
     let mut copy = file_of(vec![parse_quote!(mod w { #item })]);
     let projection = common::projection(parse_quote!(Repeater), id);
@@ -3469,23 +3320,14 @@ fn generics_text(generics: &Generics) -> String {
 /// F26 (fixed): a type alias hides the projection that a bound names.
 ///
 /// Trigger: `trait Tr<T: Iterator<Item = u8>> where T: Fn(::p::WIt<T>) { fn m(&self) where Rel<T>:
-/// Default; }` with `type WIt<T> = <T as Iterator>::Item;`. The Leaker saw no projection, and the
-/// copy is E0277 "expected an `Fn(u8)` closure, found `T`", as in F21 and F25.
-///
-/// Cause: the Repeater's impl of `Rel<T>` carried every bound of `T`. rustc proves its where clause
-/// normalized (`T: Fn(u8)`) while it builds the environment of the method, which has the bound as
-/// written. The Leaker cannot tell the alias from a struct (`::p::WFoo<T>`, which compiles), so
-/// it cannot reject the alias alone.
-///
-/// Fix: the context of an entry leaves out a bound of `T` that names `T` in the arguments of its
-/// path (`T: Fn(X<T>)`) if another bound of `T` fixes an associated type: an equation, or a trait
-/// not of the standard library that does not name `T`. An entry that names `Self` or writes out
-/// the self type keeps every bound, and is rejected in a predicate where such a bound may hide a
-/// projection (F64).
-///
-/// Limitation: a leaked type that needs the bound left out (`struct Rel<T: Fn(X<T>)>`) is E0277 in
-/// the Leaker's crate; an alias in a bound of another generic (`U: Fn(::p::WIt<T>)`) is not seen
-/// (E0277 in the copy).
+/// Default; }`, `type WIt<T> = <T as Iterator>::Item;`: as F21 and F25 (E0277); the Leaker cannot
+/// tell the alias from a struct.
+/// Fix: the entry's context leaves out a bound of `T` that names `T` in a path's arguments (`T:
+/// Fn(X<T>)`) if another bound of `T` fixes an associated type (an equation, or a non-std trait
+/// that does not name `T`). An entry that names `Self` or writes out the self type keeps every
+/// bound, and is rejected in a predicate where one may hide a projection (F64).
+/// Limitation: a leaked type that needs the dropped bound is E0277 in the Leaker's crate; an alias
+/// in another generic's bound is not seen.
 #[test]
 fn f26_alias_hides_projection_in_bound_of_entry_in_predicate() {
     let alias: Item = parse_quote!(
@@ -3853,19 +3695,15 @@ fn has_replacement_in_predicate(item: &Item) -> bool {
 
 // ── F27 ──────────────────────────────────────────────────────────────────────
 
-/// F27 (fixed): the bounds of an argument-position `impl Trait` were not checked as the bounds of a
+/// F27 (fixed): the bounds of an argument-position `impl Trait` were not checked as bounds of a
 /// generic.
 ///
-/// Trigger: `trait Tr<T: Fn(Rel0)> { fn m(&self, x: impl Into<Wrap<T>>); }` (also nested, as in
-/// `Vec<impl Into<Wrap<T>>>`). The Repeater's impl for `Wrap<T>` needs `T: Fn(Rel0)`, which the
-/// copy has only with `Rel0` rewritten: E0277 "expected an `Fn(Rel0)` closure, found `T`".
-///
-/// Cause: `x: impl Into<Wrap<T>>` is `x: X` with the bound `X: Into<Wrap<T>>`, the cycle of F2,
-/// but the check took a bound inside an `impl Trait` for the bound of a trait object or a path.
-///
-/// Fix: the bounds of an `impl Trait` anywhere in the type of a function argument are bounds of
-/// the item, as those of a generic are, so the item is rejected. A return-position `impl Trait`
-/// stays accepted: its bound is proved where the body is.
+/// Trigger: `trait Tr<T: Fn(Rel0)> { fn m(&self, x: impl Into<Wrap<T>>); }` (also `Vec<impl
+/// Into<Wrap<T>>>`): the impl for `Wrap<T>` needs `T: Fn(Rel0)` as written (E0277).
+/// Cause: `impl Into<Wrap<T>>` is `X: Into<Wrap<T>>`, F2's cycle, but the check took it for a trait
+/// object's bound.
+/// Fix: an `impl Trait` anywhere in an argument's type has bounds of the item. A return-position
+/// one stays accepted.
 #[test]
 fn f27_argument_impl_trait_bound_names_leaked_type_env_cycle() {
     let accepted: Vec<Item> = vec![
@@ -3971,18 +3809,12 @@ fn f27_argument_impl_trait_bound_names_leaked_type_env_cycle() {
 /// F28 (fixed): a path that hides a lifetime in the inputs of an elided signature, next to an entry
 /// that adds lifetimes.
 ///
-/// Trigger: `trait Tr<'a, T: 'a> { fn f(&self, x: fn(::p::WRef<u8>, Rel<T>) -> &u8); }` with
-/// `struct WRef<'a, T: ?Sized>(&'a T)`. The output takes the only input lifetime, which `WRef<u8>`
-/// hides; the copy of the entry `Rel<T>` names `'a`, so the inputs have two: E0106 "which one of
-/// argument 1's 2 lifetimes it is borrowed from".
-///
-/// Cause: the Leaker did not see the hidden lifetime (F12 is the same for `&`).
-///
-/// Fix: an elided output lifetime with no input lifetime that the Leaker sees can only be a hidden
-/// one, so it counts as the one elision uses. The holder is leaked whole, or, where nothing can
-/// hold it (a bound, a function whose receiver is no reference), the item is rejected with a note
-/// that a path hides the lifetime. A hidden lifetime in the output (`fn(&Rel<T>) -> WRef<u8>`) is
-/// still not seen (E0106).
+/// Trigger: `trait Tr<'a, T: 'a> { fn f(&self, x: fn(::p::WRef<u8>, Rel<T>) -> &u8); }`, `struct
+/// WRef<'a, T: ?Sized>(&'a T)`: `WRef<u8>` hides the one input lifetime, the copy of `Rel<T>` names
+/// `'a`: two (E0106).
+/// Fix: an elided output with no visible input lifetime counts the hidden one. The holder is leaked
+/// whole, or, where nothing can hold it, rejected with a note. A hidden lifetime in the output (`->
+/// WRef<u8>`) is still not seen.
 #[test]
 fn f28_hidden_lifetime_in_elided_signature_with_generics() {
     // What compiles, and stays accepted.
@@ -4142,15 +3974,11 @@ fn f28_hidden_lifetime_in_elided_signature_with_generics() {
 
 /// F29 (limitation): an entry that hides a lifetime.
 ///
-/// Trigger: `trait Tr0 { fn f(&self, x: fn(RelRef<u8>) -> &u8); }` (or `x: RelRef<u8>`) with
-/// `struct RelRef<'a, T>(&'a T)` in the Leaker's crate. The entry `RelRef<u8>` has no generics,
-/// and its Repeater's impl (`type Type = RelRef<u8>;`) cannot elide the lifetime: E0106 "missing
-/// lifetime specifier" in the Leaker's crate.
-///
-/// Cause: whether `RelRef` has a lifetime is in its definition, which the Leaker does not see.
-///
-/// Limitation: the error is not silent. The way out is to name the lifetime (`RelRef<'a, u8>`);
-/// `RelRef<'_, u8>` is rejected, as `'_` cannot be leaked whole.
+/// Trigger: `trait Tr0 { fn f(&self, x: fn(RelRef<u8>) -> &u8); }`, `struct RelRef<'a, T>(&'a T)`
+/// in the Leaker's crate: the impl `type Type = RelRef<u8>;` cannot elide the lifetime (E0106 in
+/// the Leaker's crate).
+/// Limitation: the Leaker does not see `RelRef`'s definition, but the error is loud. Name the
+/// lifetime (`RelRef<'a, u8>`); `RelRef<'_, u8>` is rejected.
 #[test]
 fn f29_entry_hides_lifetime() {
     for item in [
@@ -4194,20 +4022,14 @@ fn f29_entry_hides_lifetime() {
 
 // ── F30 ──────────────────────────────────────────────────────────────────────
 
-/// F30 (fixed): the outlives bound that a signature implies for `&'x T::Item`, with `T` a generic,
-/// is in the context of the entry as the where predicate `T::Item: 'x`, not as `T: 'x`.
+/// F30 (fixed): the outlives bound that a signature implies for `&'x T::Item` is `T::Item: 'x`, not
+/// `T: 'x`.
 ///
-/// Trigger: `trait Tr<'x, T: Iterator> { fn m(&self, x: Rel<&'x T::Item>); }`. The Leaker recorded
-/// `T: 'x`, which the impl of the copy for a host type cannot prove: E0309 "the parameter type `T`
-/// may not live long enough".
-///
-/// Cause: the projection was split into its components, but the signature implies `T::Item: 'x`.
-///
-/// Fix: the context has the predicate `T::Item: 'x`, which the Repeater's impl declares and the
-/// copy's signature implies; `T: 'x` only where `T` is named apart (`&'x (T, T::Item)`). The
-/// components stay where no predicate fits: a lifetime of a `for<..>` binder, a projection of a
-/// type that is no generic, and one that a bound equates (`Item = U` gives `U: 'x`), as rustc
-/// normalizes it and does not decompose the result.
+/// Trigger: `trait Tr<'x, T: Iterator> { fn m(&self, x: Rel<&'x T::Item>); }`: the Leaker recorded
+/// `T: 'x`, which the impl for a host cannot prove (E0309).
+/// Fix: the context has `T::Item: 'x`; `T: 'x` only where `T` is named apart. The components stay
+/// where no predicate fits: a `for<..>` lifetime, a projection of a non-generic type, one that a
+/// bound equates.
 #[test]
 fn f30_implied_outlives_of_generic_projection_recorded_as_component() {
     let items: Vec<OutlivesCase> = vec![
@@ -4449,17 +4271,11 @@ fn f30_implied_outlives_of_generic_projection_recorded_as_component() {
 /// F31 (limitation): a function pointer or `Fn(..)` inside an input has its own signature only for
 /// rustc 1.64 and later.
 ///
-/// Trigger: `trait Tr<'a, T: 'a> { fn f(&self, x: fn(&for<'x> fn(&'x Rel<T>) -> &'x u8) ->
-/// &u8); }` (also with `Box<dyn Fn(..)>`). The copy of the entry `Rel<T>` in the inner signature
-/// names `'a`. rustc 1.64 and later do not count it for the outer signature, which has one
-/// lifetime (the `&`); earlier versions count two and reject the copy (E0106).
-///
-/// Cause: the Leaker does not know the toolchain that expands its macros, so it follows the
-/// current one (F12's rule): `Rel<T>` alone is the entry.
-///
-/// Limitation: the copy fails on rustc before 1.64 (the MSRV is 1.56). Leaking the outer holder
-/// whole, as the Leaker does where the inner signature has no binder (`fn(&fn(&Rel<T>) -> &u8) ->
-/// &u8`), would work on all of them at the cost of more entries.
+/// Trigger: `trait Tr<'a, T: 'a> { fn f(&self, x: fn(&for<'x> fn(&'x Rel<T>) -> &'x u8) -> &u8);
+/// }`: the copy of `Rel<T>` names `'a`; rustc 1.64+ do not count it for the outer signature,
+/// earlier ones do and reject (E0106).
+/// Limitation: the Leaker follows the current rustc (F12's rule), so the copy fails before 1.64
+/// (the MSRV is 1.56). Leaking the outer holder whole would work everywhere, with more entries.
 #[test]
 fn f31_nested_signature_has_its_own_lifetimes() {
     for item in [
@@ -4497,19 +4313,10 @@ fn f31_nested_signature_has_its_own_lifetimes() {
 
 /// F32 (fixed): the encoding parenthesized a trait object that needs no parentheses.
 ///
-/// Trigger: a `T: ?Sized` parameter whose argument is a trait object with one bound: its encoding
-/// was `(*const (dyn Tr),)`. `*const dyn Tr` means the same, so rustc's `unused_parens` lint says
-/// "unnecessary parentheses around type" where the code is compiled with it on.
-///
-/// Cause: the encoding of an unsized argument parenthesized every trait object, as two bounds need
-/// (`*const (dyn Tr + Send)`, else rustc says "ambiguous `+` in a type").
-///
-/// Fix: the pointee is parenthesized by the rule for a reference, only for a trait object with
-/// several bounds; the Leaker and the Referrer share it, so they print the same tokens. The other
-/// parentheses that the library adds are needed ("ambiguous `+` in a type", or "return types are
-/// denoted using `->`"):
-/// `&'a (dyn A + 'a)`, `Fn() -> (&dyn A) + Send` in the bounds of a context, `(&fn(u8)): 'a` as
-/// the bounded type of a predicate. The test asserts the exact outputs.
+/// Trigger: a `?Sized` parameter given a trait object with one bound was encoded `(*const (dyn
+/// Tr),)`: the `unused_parens` lint fires.
+/// Fix: only a trait object with several bounds is parenthesized (`*const (dyn Tr + Send)`), in
+/// both crates. The other parentheses the library adds are needed.
 #[test]
 fn f32_parentheses_only_where_rustc_needs_them() {
     // The encoding of the arguments of a `T: ?Sized`, at a use site of the entry `Rel<T>`.
@@ -4636,25 +4443,13 @@ fn f32_parentheses_only_where_rustc_needs_them() {
 
 // ── F33 ──────────────────────────────────────────────────────────────────────
 
-/// F33 (fixed): a where predicate of the context of an entry names the `Item` of an iterator, and a
-/// predicate of an inner item equates the `Item` to a leaked type.
+/// F33 (fixed): a where predicate of an entry's context names the `Item` of an iterator, and an
+/// inner predicate equates the `Item` to a leaked type.
 ///
-/// Trigger: `trait Tr<T: Iterator> where Vec<T::Item>: Default { fn m(&self) where T:
-/// Iterator<Item = Rel<T>>; }` (also `u8: Into<T::Item>`, `T::Item: Clone`). The Repeater's impl
-/// of `Rel<T>` has the predicate, and rustc proves it in the copy while it normalizes the
-/// projection that defines `T::Item`: E0275 "overflow evaluating the requirement `<() as
-/// Repeater<(T,), 0, 0>>::Type == <T as Iterator>::Item`".
-///
-/// Cause: it is the cycle of F21 and F25, but the check read only the bounds of a generic and of a
-/// predicate on a generic, and took the rest as proved by an impl, though it names the `Item`.
-///
+/// Trigger: `trait Tr<T: Iterator> where Vec<T::Item>: Default { fn m(&self) where T: Iterator<Item
+/// = Rel<T>>; }`: rustc proves the impl's predicate while it normalizes `T::Item` (E0275).
 /// Fix: the whole predicate counts if it names a projection that a bound or predicate in scope
-/// defines (`Self::A` and a projection of a type that an impl defines do not). Limitation: one
-/// that compiles (`T: Iterator<Item = u8>` with `Vec<T::Item>: Default`) is rejected too.
-///
-/// Since F119 the equation of the method is a bound of `T` in the context of the entry: where it
-/// names the entry (`T: Iterator<Item = Rel<T>>`), the check of F2 rejects it first, also where
-/// no predicate names the `Item` (rustc: E0275).
+/// defines. Limitation: a predicate that compiles (`T: Iterator<Item = u8>`) is rejected too.
 #[test]
 fn f33_where_predicate_names_item_that_a_predicate_in_scope_defines() {
     let items: Vec<Item> = vec![
@@ -4957,10 +4752,10 @@ type OutlivesCase<'a> = (
     &'a str,
 );
 
-/// Checks the case: the context of the entry has the where predicates listed, the lifetimes that
-/// `Self` outlives, the generics that `: 'x` bounds (those listed and no other), and the encoded
-/// arguments; the Referrer replaces the entry in a copy of the trait and in a copy where `Self` is
-/// the host. Returns the Referrer and the context of the trait.
+/// Checks the case: the context of the entry has the listed where predicates, `Self`-outlives
+/// lifetimes, `: 'x` generics (those and no other) and encoded arguments, and the Referrer replaces
+/// the entry in a copy of the trait and in a copy with the host as `Self`. Returns the Referrer and
+/// the trait's context.
 fn check_outlives_case(case: &OutlivesCase) -> (Referrer, ContextId) {
     let (item, needle, expected, self_expected, outlived, encoded) = case;
     let mut leaker = common::std_leaker();
@@ -5040,21 +4835,15 @@ fn check_outlives_case(case: &OutlivesCase) -> (Referrer, ContextId) {
     (referrer, context)
 }
 
-/// F34 (fixed): the outlives bound that a signature implies for `&'x P`, with `P` a projection of
-/// `Self` other than the bare `Self::A`, was recorded as the components of `P`.
+/// F34 (fixed): the outlives bound that a signature implies for `&'x P`, `P` a projection of `Self`
+/// other than the bare `Self::A`, was recorded as `P`'s components.
 ///
 /// Trigger: `trait Tr<'a, T> { type A0; fn m<'x>(&'x self, a: Rel<&'x <Self as Tr<'a, T>>::A0>)
-/// where Self: 'x; }` (also a GAT `Self::A<'b>`, `<Self::A0 as Tr2>::B`). The context had `'a:
-/// 'x`, `T: 'x` and `Self: 'x`, which the impl of the copy for a host type cannot prove: E0491 "in
-/// type `&'x &'a ()`, reference has a longer lifetime than the data it references".
-///
-/// Cause: only the bare `Self::A` (F16) and a projection of a generic (F30) were kept whole.
-///
-/// Fix: any projection of `Self` is a unit: the context has the predicate `P: 'x`, no component,
-/// and `Self: 'x` only where it is written or `Self` is named apart. Where a bound equates it
-/// (`where Self: Iterator<Item = (Vec<T>, u8)>`), what it equals outlives instead (`T: 'x`), as
-/// rustc does not decompose the normalized predicate (E0309). A supertrait that equates it is not
-/// read (a limitation): E0309 in the Leaker's crate until the trait writes `T: 'x`.
+/// where Self: 'x; }` (also a GAT `Self::A<'b>`): the context had `'a: 'x`, `T: 'x`, `Self: 'x`,
+/// which the impl for a host cannot prove (E0491).
+/// Fix: any projection of `Self` is a unit: the context has `P: 'x`, and `Self: 'x` only where
+/// written. Where a bound equates it, what it equals outlives instead (`T: 'x`). A supertrait that
+/// equates it is not read: E0309 in the Leaker's crate until the trait writes `T: 'x`.
 #[test]
 fn f34_implied_outlives_of_self_projection_forms_recorded_as_components() {
     let items: Vec<OutlivesCase> = vec![
@@ -5318,22 +5107,14 @@ fn f34_implied_outlives_of_self_projection_forms_recorded_as_components() {
 
 // ── F35 ──────────────────────────────────────────────────────────────────────
 
-/// F35 (fixed): a generic associated type whose where clause says `Self: 'b` makes `Self::G<'x>`
-/// well-formed only if `Self: 'x`, which F34 stopped recording for the projection.
+/// F35 (fixed): a GAT whose where clause says `Self: 'b` makes `Self::G<'x>` well-formed only if
+/// `Self: 'x`, which F34 stopped recording.
 ///
 /// Trigger: `trait Tr { type G<'b> where Self: 'b; fn m<'x>(&'x self, a: Rel<&'x Self::G<'x>>) ->
-/// u8; }`. The signature implies `Self: 'x` through the where clause of `G`, but the Repeater's
-/// impl, with only the predicate `(<__S>::G<'x>): 'x`, is E0309 on `__S`.
-///
-/// Cause: the Leaker did not read the where clause of `G`.
-///
-/// Fix: the Leaker reads the where clauses and bounds of the GATs of the trait it analyzes; a
-/// projection that names one adds their outlives relations, with the parameters substituted by
-/// the projection's arguments (`Self: 'x`, `T: 'x`, `'a: 'x`, `Self::A: 'x`), next to F34's
-/// predicate. The Referrer computes the same context, also from a serialized Referrer.
-///
-/// Limitation: a GAT that the Leaker cannot see (of a supertrait, or of a generic's trait) adds
-/// nothing: the method must write the bound (`where Self: 'x`).
+/// u8; }`: the signature implies `Self: 'x`, the impl has only `(<__S>::G<'x>): 'x` (E0309).
+/// Fix: the Leaker reads the where clauses and bounds of the trait's GATs; a projection that names
+/// one adds their outlives relations, with the parameters substituted (the Referrer computes the
+/// same). A GAT it cannot see (a supertrait's) adds nothing: write `where Self: 'x`.
 #[test]
 fn f35_gat_where_clause_of_self_projection_not_recorded() {
     let items: Vec<OutlivesCase> = vec![
@@ -5580,8 +5361,8 @@ fn f35_gat_where_clause_of_self_projection_not_recorded() {
 type NestedCalls = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
 
 /// A visitor for the copy in the scope `context`, with `with_nested_self()`: each entry becomes
-/// `P<ix>`, those that depend on the own `Self` of a nested item too, written for the type
-/// `Nested` that the closure returns. The calls of the closure are recorded.
+/// `P<ix>`, those that depend on a nested item's own `Self` written for the type `Nested` that the
+/// closure returns. The closure's calls are recorded.
 fn nested_visitor(referrer: &Referrer, context: ContextId) -> (impl VisitMut + '_, NestedCalls) {
     let calls = NestedCalls::default();
     let log = calls.clone();
@@ -5711,19 +5492,15 @@ fn nested_run<A: Allow>(
 }
 
 /// F36 (fixed): an entry that names the own `Self` of an item nested in a scope was recorded, but
-/// the Visitor never found it in the copy.
+/// the Visitor never found it.
 ///
 /// Trigger: `struct S<T> { b: Rel<T>, c: Vec<Rel2<Self>> }` visited by `View::visit_item()` (also
-/// an enum, a union, a trait or an impl). The copy kept `Rel2<Self>`, which the Referrer's crate
-/// cannot resolve (E0412, E0425, E0433).
-///
+/// enum, union, trait, impl): the copy kept `Rel2<Self>`, unresolvable in the Referrer's crate.
 /// Cause: inside a nested item the Visitor skipped every entry that names `Self`, as meant for the
-/// `Self` around, which the item hides; so it skipped the item's own `Self` too.
-///
-/// Fix: the Visitor tracks the `Self` that the Leaker gave each nested item, so it finds the entry,
-/// and `Visitor::with_nested_self()` writes it: its closure gets the item's `SelfRequirement` once
-/// and returns the type (only the macro knows the Leaker's type for it). The test runs each kind
-/// with the copy in a method body and in a `mod`.
+/// outer `Self`.
+/// Fix: the Visitor tracks the `Self` the Leaker gave each nested item;
+/// `Visitor::with_nested_self()` writes it: its closure gets the item's `SelfRequirement` once and
+/// returns the type.
 #[test]
 fn f36_nested_item_self_entry_not_rewritten() {
     struct Case {
@@ -5837,9 +5614,8 @@ fn f36_nested_item_self_entry_not_rewritten() {
     }
 }
 
-/// F36: without `Visitor::with_nested_self()`, the entries that name the own `Self` of a nested
-/// item (`Type`, `Bound`) are left as written, and the others are rewritten: the visitor does not
-/// know what to write for a `Self` that is not its own.
+/// F36: without `with_nested_self()`, entries that name the item's own `Self` (`Type`, `Bound`)
+/// stay as written; the others are rewritten.
 #[test]
 fn f36_without_with_nested_self_the_entry_of_the_own_self_is_left() {
     let item: Item = parse_quote!(
@@ -5873,9 +5649,8 @@ fn f36_without_with_nested_self_the_entry_of_the_own_self_is_left() {
     assert_eq!(s(&copy), s(&expected));
 }
 
-/// F36: a closure of `with_nested_self()` that returns `None` leaves the entries of that item as
-/// written, as no closure does, and is asked once for each item that has such an entry, not for an
-/// item that has none.
+/// F36: a closure that returns `None` leaves that item's entries as written. It is asked once for
+/// each item that has such an entry.
 #[test]
 fn f36_a_closure_that_returns_none_leaves_the_entry_and_is_asked_once_for_each_item() {
     let outer: ItemMod = parse_quote!(
@@ -5941,9 +5716,8 @@ fn rel2_of(referrer: &Referrer, self_ty: &str) -> usize {
     found[0]
 }
 
-/// F36: the `Self` of the nested item hides the one around. The entry of the outer `Self` and the
-/// one of the nested item's are two entries, and an item the Leaker did not analyze, which has yet
-/// another `Self`, keeps `Rel2<Self>`: no entry has its context.
+/// F36: the nested item's `Self` hides the outer one: two entries. An item the Leaker did not
+/// analyze keeps `Rel2<Self>`.
 #[test]
 fn f36_the_own_self_hides_the_one_around() {
     let nested: Item = parse_quote!(
@@ -5992,10 +5766,9 @@ fn f36_the_own_self_hides_the_one_around() {
     assert_eq!(calls.take(), ["Self = V"]);
 }
 
-/// F36: an entry whose context names the own `Self` of a nested item through a bound (`Rel<T>` with
-/// `T: ::p::Tr<Self>`), a `Self: 'a` or a generic associated type of a trait is written by the
-/// closure of `with_nested_self()`. In a struct, an enum or a union the first is for any type, and
-/// the copy passes its own `Self` (F37).
+/// F36: an entry whose context names the nested item's `Self` through a bound (`Rel<T>` with `T:
+/// ::p::Tr<Self>`), `Self: 'a` or a GAT is written by the closure. In a struct, enum or union the
+/// first is for any type, and the copy passes its own `Self` (F37).
 #[test]
 fn f36_a_bound_or_an_outlives_that_names_the_own_self() {
     // The item, the copy, and how many times the closure is asked: not for the struct whose bound
@@ -6059,8 +5832,8 @@ fn nested_analysis(item: &Item) -> Referrer {
 }
 
 /// Asserts that `result`, the analysis of `item`, has the entry `ty` for any type
-/// (`SelfRequirement::Any`), whose impl is for the parameter `__S`, and that the serialized
-/// Referrer keeps it. Returns the index of the entry, and the impl.
+/// (`SelfRequirement::Any`) with an impl for `__S`, and that the serialized Referrer keeps it.
+/// Returns the entry's index and the impl.
 fn assert_any_entry(item: &Item, result: &Referrer, ty: &str) -> (usize, RepeaterImpl) {
     let what = format!("`{}`", s(item));
     let referrer = assert_accepted_as(&what, result.clone().finished());
@@ -6085,9 +5858,9 @@ fn assert_any_entry(item: &Item, result: &Referrer, ty: &str) -> (usize, Repeate
     (ix, r)
 }
 
-/// The items of F37 that are supported: a struct, an enum or a union with a generic whose bound
-/// names its `Self` (`S<T: AsRef<Self>>`, `where T: AsRef<(Self, u8)>`), and a field that uses
-/// the generic in a type that does not name `Self` (`Rel<T>`).
+/// The items of F37 that are supported: a struct, enum or union with a generic whose bound names
+/// its `Self` (`S<T: AsRef<Self>>`), and a field that uses the generic in a type that does not name
+/// `Self`.
 fn f37_supported() -> Vec<(Item, &'static str)> {
     vec![
         (
@@ -6163,20 +5936,15 @@ fn f37_rejected() -> Vec<(Item, &'static str)> {
     ]
 }
 
-/// F37 (fixed): a struct, an enum or a union nested in a scope, whose generic has a bound that
-/// names its `Self`, and a field that uses the generic.
+/// F37 (fixed): a nested struct, enum or union whose generic has a bound that names its `Self`, and
+/// a field that uses the generic.
 ///
 /// Trigger: `struct S<T: AsRef<Self>> { b: Rel<T> }` (or `where T: AsRef<(Self, u8)>`) visited by
-/// `View::visit_item()`. The Referrer's crate failed with E0277 "the trait bound `T: AsRef<..>` is
-/// not satisfied", required for the Leaker's `S` to implement the Repeater.
-///
-/// Cause: the copy of a nested item is a type of its own, but the Repeater's impl was for the
-/// Leaker's `S<T>` and needed the bound for that type, which the copy's environment does not have.
-///
-/// Fix: the type of the entry does not name `Self`, so the entry is for any type that the bound
-/// holds for (`SelfRequirement::Any`): `impl<T: AsRef<__S>, __S: ?Sized> Repeater<(T,), KEY> for
-/// __S { type Type = Rel<T>; }`, and the copy passes its own `Self`. An `ImplSelf::Marker` fails
-/// with `EncodeError::NeedsSelf`. The item analyzed as itself (`intern_*`) is as before.
+/// `View::visit_item()`: the impl for the Leaker's `S<T>` needs the bound for that type, which the
+/// copy lacks (E0277).
+/// Fix: the entry is for any type that the bound holds for (`SelfRequirement::Any`): `impl<T:
+/// AsRef<__S>, __S: ?Sized> Repeater<(T,), KEY> for __S { type Type = Rel<T>; }`; the copy passes
+/// its own `Self`.
 #[test]
 fn f37_nested_type_with_a_bound_that_names_its_own_self_is_supported() {
     for (item, ty) in &f37_supported() {
@@ -6201,15 +5969,13 @@ fn f37_nested_type_with_a_bound_that_names_its_own_self_is_supported() {
     }
 }
 
-/// F37: the Repeater's impl of an entry for any type declares `__S: ?Sized` unless a bound needs
-/// it `Sized`. With `__S: Sized`, the copy of a struct whose last field is the entry is E0275
-/// "overflow evaluating the requirement `S<T>: Sized`" on rustc 1.56 to 1.66.
+/// F37: the impl for any type declares `__S: ?Sized` unless a bound needs `Sized`. With `Sized`,
+/// the copy of a struct whose last field is the entry is E0275 on rustc 1.56 to 1.66.
 ///
 /// `?Sized` is used where every `__S` in the bounds is a whole argument of a std trait or type with
-/// a `?Sized` parameter (`AsRef<__S>`, `Box<__S>`), or is behind a reference or a pointer.
-/// Limitation: any other use (a tuple, a slice, a trait of the user, an associated type) keeps
-/// `Sized`, so on rustc before 1.70 the entry in the last field is still E0275; the ways out are
-/// another field, `where Self: Sized` on the item, or an absolute path for the type of the entry.
+/// a `?Sized` parameter (`AsRef<__S>`, `Box<__S>`) or is behind a pointer. Limitation: any other
+/// use keeps `Sized`, so before rustc 1.70 the entry in a last field is E0275; the ways out are
+/// another field, `where Self: Sized`, or an absolute path.
 #[test]
 fn f37_the_impl_is_sized_only_where_the_bounds_need_it() {
     // Every `Self` in the bounds is a whole argument of a trait or type with a `?Sized` parameter,
@@ -6395,9 +6161,8 @@ fn f37_the_impl_is_sized_only_where_the_bounds_need_it() {
     assert_eq!(imp, expected);
 }
 
-/// F37: the copy of such an item. The Visitor finds the entry in the copy of the nested item, for
-/// which `Self` is any type (`SelfRequirement::Any`), and writes the path with the copy's own type,
-/// `Self`, as the implementor.
+/// F37: the Visitor finds the entry in the nested item's copy, and writes the path with the copy's
+/// own `Self` as the implementor.
 #[test]
 fn f37_the_copy_passes_its_own_type() {
     let item: Item = parse_quote!(
@@ -6451,11 +6216,9 @@ fn f37_the_copy_passes_its_own_type() {
     assert!(text.contains(&c), "{} in {}", c, text);
 }
 
-/// F37: a default that names `Self` (`U = Rel2<Self, T>` with `T: AsRef<Self>`) is no entry: the
-/// copy cannot write `Self` in a default, and neither can the original (E0735), so rustc reports it
-/// in crate A and the Leaker reports nothing (it was an error, `SelfInDefault`, until the reasons
-/// named the obstacle). A default that does not use the generic (`U = Rel`) is accepted, and its
-/// entries need no `Self`.
+/// F37: a default that names `Self` (`U = Rel2<Self, T>` with `T: AsRef<Self>`) is no entry:
+/// neither the copy nor the original can write `Self` in a default (E0735), so rustc reports it. A
+/// default that does not use the generic (`U = Rel`) is accepted, its entries need no `Self`.
 #[test]
 fn f37_a_default_that_names_self_with_a_bound_that_names_it_is_left_to_rustc() {
     let item: Item = parse_quote!(
@@ -6479,10 +6242,8 @@ fn f37_a_default_that_names_self_with_a_bound_that_names_it_is_left_to_rustc() {
 }
 
 /// F37: an entry whose type names `Self` too (`Rel2<Self, T>` with `T: AsRef<Self>`) is for any
-/// type, and what it needs of `Self` is not known (F42). It is no error (it was the risk error
-/// `NestedSelfInBounds`, which a macro had to allow): the Leaker's limitations tell it, and the way
-/// out of F38 is an absolute path. As the item itself (`intern_*`), `Self` is the Leaker's type,
-/// which has the bound: accepted.
+/// type, and what it needs of `Self` is not known (F42). It is no error; the way out of F38 is an
+/// absolute path. As the item itself (`intern_*`) it is accepted.
 #[test]
 fn f37_a_type_that_names_self_with_a_bound_that_names_it_is_an_entry_for_any_type() {
     for (item, ty) in &f37_rejected() {
@@ -6523,20 +6284,14 @@ fn f37_a_type_that_names_self_with_a_bound_that_names_it_is_an_entry_for_any_typ
 
 // ── F38 ──────────────────────────────────────────────────────────────────────
 
-/// F38 (fixed): an absolute type that names the own `Self` of a struct, an enum or a union nested
-/// in a scope was an optional entry, so the copy replaced it with the Leaker's `Self`.
+/// F38 (fixed): an absolute type that names the own `Self` of a nested struct, enum or union was an
+/// optional entry, so the copy replaced it with the Leaker's `Self`.
 ///
-/// Trigger: `struct Node { next: ::std::boxed::Box<Self> }` visited by `View::visit_item()`. The
-/// copy wrote the Leaker's `Node` for `Self`, so it was not recursive, and `::c::Rel2<Self, T>`
-/// with `T: AsRef<Self>` meant two types in one item.
-///
-/// Cause: the Leaker leaked it like any absolute type, though it resolves the same in the copy and
-/// its only link to the item is `Self`, which there is the copy's own type.
-///
-/// Fix: such a type is no entry, also where the graph would find it cheaper than its parts
-/// (`::c::Both<::d::X, ::d::Y, Self>`): it is copied as written. Its parts that must be leaked
-/// still are entries (`Rel<T>` in `::c::Rel2<Self, Rel<T>>`), and so are the relative types that
-/// name `Self` and a reference with a lifetime. It is the way out that F37's error suggests.
+/// Trigger: `struct Node { next: ::std::boxed::Box<Self> }` visited by `View::visit_item()`: the
+/// copy wrote the Leaker's `Node` for `Self`, so it was not recursive.
+/// Fix: such a type is no entry, also where the graph would find it cheaper than its parts: it is
+/// copied as written. Its parts that must be leaked still are entries (`Rel<T>` in `::c::Rel2<Self,
+/// Rel<T>>`), and so are relative types that name `Self` and a reference with a lifetime.
 #[test]
 fn f38_an_absolute_type_that_names_the_own_self_is_copied_as_written() {
     // The item, its entries, and the copy (`P<ix>` for an entry), or `None` if it is the item.
@@ -6722,10 +6477,9 @@ fn f38_an_absolute_type_that_names_the_own_self_is_copied_as_written() {
     }
 }
 
-/// F38, the controls: the types that must be leaked and name the own `Self` are entries, written
-/// by `with_nested_self()`, and the item analyzed as itself (`intern_*`), a nested trait and a
-/// nested impl are as before: their optional entries that name `Self` stay entries, and the copy
-/// replaces them.
+/// F38, the controls: types that must be leaked and name the own `Self` are entries, written by
+/// `with_nested_self()`. The item analyzed as itself, a nested trait and a nested impl keep their
+/// optional entries that name `Self`.
 #[test]
 fn f38_the_relative_types_and_the_other_items_are_unchanged() {
     // Relative types that name `Self` are entries: the copy holds what the macro writes. The
@@ -6857,21 +6611,16 @@ fn f38_the_relative_types_and_the_other_items_are_unchanged() {
 
 // ── F39 ──────────────────────────────────────────────────────────────────────
 
-/// F39 (fixed): the default of a parameter of a nested trait, with an entry that needs the trait's
+/// F39 (fixed): the default of a nested trait's parameter, with an entry that needs the trait's
 /// `Self`, was left as written by the Visitor.
 ///
 /// Trigger: `trait Tr<T: AsRef<Self>, U = Rel<T>> { fn f(&self, u: U); }` visited by
-/// `View::visit_item()`. The copy kept the relative `Rel<T>`, which the Referrer's crate cannot
-/// resolve; the same type in a method was replaced.
-///
-/// Cause: the Leaker analyzed the default with the trait's own `Self`, and the Visitor looked it up
-/// without, so the contexts differed.
-///
+/// `View::visit_item()`: the copy kept `Rel<T>`; the same type in a method was replaced.
+/// Cause: the Leaker analyzed the default with the trait's own `Self`, the Visitor looked it up
+/// without.
 /// Fix: a default that does not name `Self` is analyzed alone, as for a trait the macro entered
-/// (F65): its entry has no `Self` requirement and needs no closure. A default that names `Self`
-/// (`U = Rel<Self>`) is an entry for `Self: Tr<T, U>`, written by `with_nested_self()`; its
-/// Repeater arguments name `U`, which a declaration cannot pass to its own default (E0128), so the
-/// macro passes a type that the host implements the trait for.
+/// (F65). One that names `Self` (`U = Rel<Self>`) is an entry for `Self: Tr<T, U>`, written by
+/// `with_nested_self()`.
 #[test]
 fn f39_the_default_of_a_nested_trait_that_needs_its_self_is_written_through_the_host() {
     let item: Item = parse_quote!(
@@ -6978,8 +6727,7 @@ fn f39_the_default_of_a_nested_trait_that_needs_its_self_is_written_through_the_
 }
 
 /// F39, the controls: a nested trait whose default does not need its `Self` is replaced as before,
-/// and so is a method that does. Nothing in a trait is for any type (`SelfRequirement::Any`), and
-/// an associated type or a constant that uses the generic is replaced like the default.
+/// and so is a method that does. Nothing in a trait is for any type.
 #[test]
 fn f39_the_other_traits_are_unchanged() {
     // The item, and its copy with `P` for each entry.
@@ -7129,16 +6877,10 @@ fn entries_of(referrer: &Referrer, ty: &str) -> Vec<(usize, bool)> {
         .collect()
 }
 
-/// F39: the default of a trait analyzed as the item itself (`intern_trait()`, `enter_trait()`) and
-/// copied with `with_self(host)` is analyzed alone (without `Self`, with the parameters before it),
-/// and the Visitor looks it up the same way, also when another entry (`Rel2<Self>`) gives the scope
-/// a `Self` (a lookup with that `Self` missed it, and the copy kept `Rel<T>`). The same type in a
-/// method stays an entry for the trait's `Self`.
-///
-/// The default is recorded once: the walk of the trait must not analyze it again. It did in
-/// `View::enter_trait()` and in `view.visit_item()` of the same trait after `enter_trait()`, which
-/// gave a second entry for the trait's `Self` and a second Repeater impl. A different trait visited
-/// inside is analyzed in full, with entries of its own.
+/// F39: the default of a trait analyzed as the item (`intern_trait()`, `enter_trait()`) and copied
+/// with `with_self(host)` is analyzed alone, and the Visitor looks it up the same way, also when
+/// another entry (`Rel2<Self>`) gives the scope a `Self`. It is recorded once: the walk must not
+/// analyze it again (`View::enter_trait()` then `visit_item()` gave a second entry and impl).
 #[test]
 fn f39_the_default_of_the_trait_itself_is_looked_up_without_self() {
     let host: Type = parse_quote!(Host);
@@ -7272,9 +7014,9 @@ fn f39_the_default_of_the_trait_itself_is_looked_up_without_self() {
     assert!(matches!(rel2[..], [(_, false)]), "{:?}", rel2);
 }
 
-/// F39, the contrast: the same default in a struct nested in a scope has an entry without `Self`
-/// and without the bound that names it (the copy cannot write `Self` in a default, E0735), whereas
-/// a trait's keeps the bound (F65), as does the struct analyzed as itself.
+/// F39, the contrast: the same default in a nested struct has an entry without `Self` and without
+/// the bound that names it (E0735), whereas a trait's keeps the bound (F65), as does the struct
+/// analyzed as itself.
 #[test]
 fn f39_a_nested_struct_has_no_self_in_the_entry_of_the_default() {
     let item: Item = parse_quote!(
@@ -7299,9 +7041,8 @@ fn f39_a_nested_struct_has_no_self_in_the_entry_of_the_default() {
 
 // ── F40 ──────────────────────────────────────────────────────────────────────
 
-/// A Leaker that reads the values and the bodies (`check_values`, `check_bodies`), as the
-/// downstream crate of F40 has it: primitive types and the names of the standard prelude are
-/// allowed.
+/// A Leaker that reads values and bodies (`check_values`, `check_bodies`), as F40's downstream
+/// crate has it: primitive types and the standard prelude are allowed.
 fn values_leaker() -> Leaker<impl Allow> {
     let mut leaker = Leaker::with_rule(common::std_config());
     leaker.check_values = true;
@@ -7351,17 +7092,12 @@ fn f40_errors(source: &str) -> Vec<(String, String)> {
 
 /// F40 (fixed): a type in a value is an entry when the Leaker reads the values.
 ///
-/// Trigger: `trait Tr { const N: usize = ::core::mem::size_of::<inner::Local>(); }`. The Leaker
-/// found no entry for `inner::Local`, so the copy of the default kept a relative path that does
-/// not resolve in the Referrer's crate (E0433). With `check_values` every relative path in a
-/// value was rejected, a type too.
-///
-/// Cause: a value was read only to reject its relative paths; a type in it was never analyzed,
-/// though the Visitor replaces a type where it stands in an expression.
-///
+/// Trigger: `trait Tr { const N: usize = ::core::mem::size_of::<inner::Local>(); }`: `inner::Local`
+/// was no entry, so the copy kept a path that does not resolve in the Referrer's crate (E0433);
+/// with `check_values` every relative path was rejected, a type too.
 /// Fix: with `check_values` (and `check_bodies` for a body), a type in a type position of a value
-/// is analyzed like any type of the item, with the generics and `Self` in scope, and is an entry.
-/// A path that is no type is still rejected. Without `check_values` a value is not read.
+/// is analyzed like any type of the item, with the generics and `Self` in scope. A path that is no
+/// type is still rejected. Without `check_values` a value is not read.
 #[test]
 fn f40_a_type_in_the_default_of_an_associated_const_is_carried() {
     let source = "trait Tr { const N: usize = ::core::mem::size_of::<inner::Local>(); }";
@@ -7402,8 +7138,8 @@ fn f40_a_type_in_the_default_of_an_associated_const_is_carried() {
     );
 }
 
-/// F40: the default body of a method, and the body of a method of an impl, are read the same way,
-/// in the generics of the method.
+/// F40: the default body of a method, and the body of an impl's method, are read the same way, in
+/// the method's generics.
 #[test]
 fn f40_a_type_in_a_default_body_is_carried_in_the_generics_of_the_method() {
     let source = "trait Tr<T: ::core::default::Default> {
@@ -7494,9 +7230,9 @@ fn f40_a_type_in_a_default_body_is_carried_in_the_generics_of_the_method() {
     assert_eq!(s(&copy), s(&expected));
 }
 
-/// F40: every type position that the Visitor walks in a value is read and replaced (a cast, a
-/// `let`, a closure, the arguments of a path, a method call, a struct literal or a pattern, a
-/// qualified path, a block, a branch, an array length).
+/// F40: every type position that the Visitor walks in a value is read and replaced (cast, `let`,
+/// closure, path arguments, method call, struct literal, pattern, qualified path, block, branch,
+/// array length).
 #[test]
 fn f40_every_type_position_of_a_value_is_replaced() {
     // The body, the entries in order of the `@k`, and the body the copy must have.
@@ -7598,9 +7334,8 @@ fn f40_every_type_position_of_a_value_is_replaced() {
     }
 }
 
-/// F40: an absolute type in a value is an entry as in a signature: one that holds a relative type
-/// is one required entry, one that holds none an optional entry, which is no entry when the
-/// Leaker's rule allows its crate.
+/// F40: an absolute type in a value is an entry as in a signature: required if it holds a relative
+/// type, else optional (no entry when the rule allows its crate).
 #[test]
 fn f40_an_absolute_type_of_a_value_is_an_optional_entry() {
     let source =
@@ -7637,7 +7372,7 @@ fn f40_an_absolute_type_of_a_value_is_an_optional_entry() {
 }
 
 /// F40, the nested trait: the `Self` of a trait nested in a scope is its own, and an entry of a
-/// value that names it is written by `with_nested_self()`, as one of a signature is.
+/// value that names it is written by `with_nested_self()`.
 #[test]
 fn f40_a_nested_trait_writes_the_entry_that_names_its_self() {
     let item: Item = parse_quote!(
@@ -7671,8 +7406,8 @@ fn f40_a_nested_trait_writes_the_entry_that_names_its_self() {
 }
 
 /// F40, the controls: a path that is no type, a type that names what the value declares, a type
-/// with `_`, the tokens of a macro and an item nested in a body are not leaked whole. `Self` in a
-/// trait's body is the implementor; in a function nested in a scope it has no meaning.
+/// with `_`, macro tokens and an item nested in a body are not leaked whole. `Self` in a trait's
+/// body is the implementor; in a function nested in a scope it has no meaning.
 #[test]
 fn f40_what_is_not_a_type_position_stays_rejected() {
     let rejected = |path: &str| format!("use absolute path: '{}'", plain(path));
@@ -7794,8 +7529,8 @@ fn f40_what_is_not_a_type_position_stays_rejected() {
     assert!(result.clean().is_empty());
 }
 
-/// F40: a type of a body that names a lifetime of the method is an entry for it. The body is no
-/// input of the signature, so leaking the type does not leave the lifetime unconstrained (E0195).
+/// F40: a type of a body that names a lifetime of the method is an entry: the body is no input of
+/// the signature (no E0195).
 #[test]
 fn f40_a_lifetime_of_the_method_in_a_type_of_its_body() {
     let source = "trait Tr {
@@ -7829,8 +7564,8 @@ fn f40_a_lifetime_of_the_method_in_a_type_of_its_body() {
     assert_eq!(f40_copy(&referrer, context, &item), s(&expected));
 }
 
-/// F40: a function that a scope visits (`enter_generics()` and `View::visit_item()`) has its body
-/// read too.
+/// F40: a function that a scope visits (`enter_generics()`, `View::visit_item()`) has its body read
+/// too.
 #[test]
 fn f40_a_function_visited_through_a_scope() {
     let item: Item = parse_quote! {
@@ -7862,10 +7597,9 @@ fn f40_a_function_visited_through_a_scope() {
 
 // ── F41 ──────────────────────────────────────────────────────────────────────
 
-/// The items of F41, with the name of the item and the generics of the context of the entry in
-/// the default: a struct, an enum or a union nested in a scope, whose default (`U = Wrap<T>`) uses a
-/// generic with a bound that names the item's `Self`. The bounds that name `Self` are not in the
-/// context; the others are (`Clone`).
+/// The items of F41, with the item's name and the generics of the default entry's context: a nested
+/// struct, enum or union whose default (`U = Wrap<T>`) uses a generic with a bound that names
+/// `Self`. The context lacks the bounds that name `Self`.
 fn f41_items() -> Vec<(Item, &'static str)> {
     vec![
         (
@@ -7931,21 +7665,14 @@ fn f41_items() -> Vec<(Item, &'static str)> {
     ]
 }
 
-/// F41 (fixed): a nested struct, enum or union whose default uses a generic with a bound that
-/// names `Self` was rejected, though rustc accepts it.
+/// F41 (fixed): a nested struct, enum or union whose default uses a generic with a bound that names
+/// `Self` was rejected, though rustc accepts it.
 ///
 /// Trigger: `pub struct S<T: Clone + AsRef<Self>, U = Wrap<T>>(pub T, pub U);` nested in a scope:
-/// "`Wrap < T >` is in the default of a parameter, and a bound of its generics names `Self`".
-///
-/// Cause: by F37 the entry is for any type that the bound holds for, and the copy passes its own
-/// type; but a copy cannot write `Self` in a default (E0735).
-///
+/// by F37 the entry is for any type, but a default cannot write `Self` (E0735).
 /// Fix: rustc checks a default where it is used, so its entry needs no `Self`: the context is the
-/// generics before it without the bounds that name `Self` (`T: Clone`), the impl is `impl<T:
-/// Clone> Repeater<(T,), KEY> for ()`, and the copy writes an ordinary default.
-///
-/// Limitation: if `Wrap` needs a bound that only a dropped bound implies (`struct Wrap<A:
-/// Iterator>` with `T: Iterator<Item = Self>`), the generated impl fails with E0277.
+/// generics before it without the bounds that name `Self`, and the copy writes an ordinary default.
+/// Limitation: if `Wrap` needs a bound that only a dropped bound implies, the impl fails (E0277).
 #[test]
 fn f41_a_default_that_needs_self_only_through_a_bound_is_accepted() {
     for (item, generics) in &f41_items() {
@@ -7988,9 +7715,8 @@ fn f41_a_default_that_needs_self_only_through_a_bound_is_accepted() {
     assert_eq!(imp, expected);
 }
 
-/// F41: the Visitor finds the entry of the default without the bounds that name `Self`; the copy
-/// keeps the bound and writes an ordinary default (`U = Repeater_proj!(D0 D1 D2 D3 () KEY (T,))`, which
-/// was `<() as Repeater<(T,), KEY>>::Type` before format 17).
+/// F41: the Visitor finds the default's entry without the bounds that name `Self`; the copy keeps
+/// the bound and writes an ordinary default.
 #[test]
 fn f41_the_copy_writes_an_ordinary_default() {
     for (item, _) in &f41_items() {
@@ -8037,8 +7763,8 @@ fn f41_the_copy_writes_an_ordinary_default() {
 }
 
 /// F41: a default and a field of the same type (`Wrap<T>`) are two entries, one without `Self` and
-/// one for any type (`SelfRequirement::Any`); a second default that names the first (`V =
-/// Pair<Rel, U>`) has its own entry, with the generic `U` only.
+/// one for any type; a second default that names the first (`V = Pair<Rel, U>`) has its own entry,
+/// with `U` only.
 #[test]
 fn f41_the_default_and_the_field_have_their_own_entries() {
     let item: Item = parse_quote!(
@@ -8079,9 +7805,8 @@ fn f41_the_default_and_the_field_have_their_own_entries() {
     }
 }
 
-/// F41, the control: a bound that names no `Self` stays in the context of the default. (Allowing
-/// `NestedSelfInBounds` changes nothing for the items of F41: `f42_the_controls_are_unchanged`.
-/// A nested trait keeps the bound that names `Self` in the context of its default: F39.)
+/// F41, the control: a bound that names no `Self` stays in the default's context. A nested trait
+/// keeps the bound that names `Self` (F39).
 #[test]
 fn f41_the_controls_are_unchanged() {
     // No bound names `Self`: the entry has the bound, as ever.
@@ -8095,10 +7820,9 @@ fn f41_the_controls_are_unchanged() {
 
 // ── F42 ──────────────────────────────────────────────────────────────────────
 
-/// The items of F42, with the name of the item, the type of the entry, and its Repeater's impl (with
-/// `KEY` for the key of the entry): the items of `f37_rejected()` and the others that F37 rejected.
-/// The entry is for any type that the bounds hold for; `Self` is the parameter in the type too, and
-/// the generics of the item that the type does not use are not in the impl (`U`).
+/// The items of F42, with the item's name, the entry's type, and its impl (`KEY` for the entry's
+/// key): the items that F37 rejected. The entry is for any type that the bounds hold for; `Self` is
+/// the parameter in the type too.
 fn f42_items() -> Vec<(Item, &'static str, &'static str)> {
     vec![
         (
@@ -8181,18 +7905,12 @@ fn f42_items() -> Vec<(Item, &'static str, &'static str)> {
 /// F42 (fixed): a nested struct, enum or union whose bound and type both name its `Self` was
 /// rejected.
 ///
-/// Trigger: `struct S<T: AsRef<Self>> { b: Rel2<Self, T> }` nested in a scope: "has a generic
-/// whose bound mentions `Self`, which cannot be leaked".
-///
-/// Cause: an entry for the Leaker's type fails in the copy (E0277): there the bound holds for the
-/// copy's own type only.
-///
+/// Trigger: `struct S<T: AsRef<Self>> { b: Rel2<Self, T> }` nested in a scope: an entry for the
+/// Leaker's type fails in the copy, where the bound holds for the copy's own type only (E0277).
 /// Fix: the entry is for any type that the bound holds for (`SelfRequirement::Any`), with `Self`
-/// the impl's parameter in the type too (`impl<T: AsRef<__S>, __S> .. for __S { type Type =
-/// Rel2<__S, T>; }`); the copy passes its own `Self`. `__S` is `?Sized` only where nothing needs
-/// `Sized`. The entry has the risk error `NestedSelfInBounds`, which `assume()` drops. Risks: a
-/// bound on the parameter of the leaked type that gets `Self` (`struct Rel2<A: Clone, B>`) fails
-/// at the impl (E0277); rustc before 1.70 gives E0275 for the entry in a struct's last field.
+/// the impl's parameter in the type too; the copy passes its own `Self`. Risks: a bound on the
+/// leaked type's parameter that gets `Self` fails at the impl (E0277); before rustc 1.70, E0275 for
+/// the entry in a last field.
 #[test]
 fn f42_a_type_that_names_self_with_a_bound_that_names_it_is_an_entry_with_a_risk() {
     for (item, ty, expected) in &f42_items() {
@@ -8210,8 +7928,8 @@ fn f42_a_type_that_names_self_with_a_bound_that_names_it_is_an_entry_with_a_risk
     }
 }
 
-/// F42: the Visitor finds the entry in the copy of the nested item and writes it with the copy's
-/// own `Self` as the implementor.
+/// F42: the Visitor finds the entry in the nested item's copy, and writes it with the copy's own
+/// `Self`.
 #[test]
 fn f42_the_copy_passes_its_own_type() {
     for (item, ty, _) in &f42_items() {
@@ -8258,9 +7976,9 @@ fn f42_the_copy_passes_its_own_type() {
     assert_eq!(common::compact(&copy.items[0]), common::compact(&expected));
 }
 
-/// F42: the impl of a risk entry is `?Sized` only if every `Self` in the type is directly behind a
-/// reference or raw pointer (`&'static Self`) or an argument that `std` takes unsized
-/// (`Box<Self>`); `Self` in `&Wrap<Self>`, a slice or a macro keeps `Sized`.
+/// F42: the impl is `?Sized` only if every `Self` in the type is directly behind a reference or raw
+/// pointer, or an argument that `std` takes unsized (`Box<Self>`); `&Wrap<Self>`, a slice or a
+/// macro keeps `Sized`.
 #[test]
 fn f42_the_impl_of_a_risk_entry_is_sized_as_the_uses_of_self_in_its_type_need() {
     let cases: [(&str, bool); 11] = [
@@ -8310,11 +8028,9 @@ fn f42_the_impl_of_a_risk_entry_is_sized_as_the_uses_of_self_in_its_type_need() 
     }
 }
 
-/// F42, the controls: with the risk allowed, a type that names `Self` under bounds that do not is
-/// for the Leaker's type (`SelfRequirement::Type`); what F37 and F41 accepted, and the nested items
-/// that name `Self` in no bound that the environment proves, are accepted with entries and give the
-/// same Referrer; an absolute type that names `Self` is copied as written; and `Self::A` in a bound
-/// is rejected.
+/// F42, the controls: a type that names `Self` under bounds that do not is for the Leaker's type
+/// (`SelfRequirement::Type`); what F37 and F41 accepted gives the same Referrer; an absolute type
+/// that names `Self` is copied as written; `Self::A` in a bound is rejected.
 #[test]
 fn f42_the_controls_are_unchanged() {
     // The bound names no `Self`: the entry is for the Leaker's type, whose impl has the bounds.
@@ -8473,13 +8189,10 @@ fn without_parts(referrer: &Referrer) -> Referrer {
     parse2(tokens.into_iter().collect()).unwrap()
 }
 
-/// F43 (gone): a type copied as written because its context could not be written (a bound of a
-/// generic of the item around names that item's `Self`) was unknown to the Referrer: in
-/// `enter_trait(Tr<T: AsRef<Self>>)` around an impl that uses `T`, a whole part `::p::W<'a, T, dyn
-/// RelTr>` had its `dyn RelTr` replaced (E0308). The fix gave such a part no context (`unwritable`
-/// in the serialized form). Only a nested item that uses a generic of the item around makes one,
-/// which Rust refuses (E0401), so the fix is gone (2026-11-18): such a type is no entry and has no
-/// part, and the parser refuses `unwritable`.
+/// F43 (gone): a part copied as written because its context could not be written was unknown to the
+/// Referrer, so a whole part `::p::W<'a, T, dyn RelTr>` had its `dyn RelTr` replaced (E0308). Only
+/// a nested item that uses a generic of the item around makes such a part, which Rust refuses
+/// (E0401): such a type is now no entry and has no part.
 #[test]
 fn f43_a_part_always_has_a_context() {
     assert_parts_read_back(
@@ -8537,14 +8250,10 @@ fn f44_copies(referrer: &Referrer, context: ContextId, item: &ItemTrait) -> [Str
 /// Visitor replaced the types inside it.
 ///
 /// Trigger: `trait Tr where Rel<Self, Other>: Sized { fn g(&self, y: Other); }`: the part
-/// `Rel<Self, Other>` (`BoundCycle`) had `Other` replaced. With a position-sensitive
-/// entry (`dyn Tr` under a path with a lifetime parameter) the copy is E0308.
-///
-/// Cause: the top-level context of the scope recorded `Self` only if an entry named it, so the
-/// Visitor computed the part's context without `Self`, and it never matched.
-///
-/// Fix: a part copied as written whose context depends on `Self` counts too, so the top-level
-/// context has `Self` and the Visitor finds the part, with `Self` or with a host.
+/// `Rel<Self, Other>` (`BoundCycle`) had `Other` replaced; with a position-sensitive entry the copy
+/// is E0308.
+/// Fix: a part copied as written whose context depends on `Self` counts too (the top-level context
+/// recorded `Self` only if an entry named it).
 #[test]
 fn f44_a_part_that_names_self_is_found_when_no_entry_does() {
     // BoundCycle; the entry beside is `Other`, in `g`.
@@ -8583,9 +8292,8 @@ fn f44_a_part_that_names_self_is_found_when_no_entry_does() {
 }
 
 /// F44: `BoundCycle` (`impl<T> S<T, (Other,)> where T: AsRef<Option<Self>>`): the self type keeps
-/// its head as written, and `Other` is replaced in the self type and in the method. (A bare `Other`
-/// in the self type makes it whole too, F123. The `Self` of the bound has no error of its own and
-/// no part, F127.)
+/// its head as written, and `Other` is replaced in the self type and in the method (a bare `Other`
+/// in the self type makes it whole, F123; the bound's `Self` has no error and no part, F127).
 #[test]
 fn f44_the_self_type_of_an_impl_is_found_when_no_entry_names_self() {
     let item: ItemImpl = parse_quote!(
@@ -8629,13 +8337,9 @@ fn f44_the_self_type_of_an_impl_is_found_when_no_entry_names_self() {
 /// `with_nested_self()`, so the types inside it were replaced.
 ///
 /// Trigger: a nested `pub trait Tr where Rel<Self, Other>: Sized { fn g(&self, y: Other); }`
-/// (`BoundCycle`, copied as written): the copy replaced `Other` in the part.
-///
-/// Cause: such a Visitor looks nothing up whose context names the `Self` of a nested item (`Self`
-/// means something else there), and that rule hid the part too.
-///
-/// Fix: a part matches whether the Visitor looks up the entries of the nested `Self` or not: a
-/// part is protected, not replaced. The test runs with and without the closure.
+/// (`BoundCycle`): the copy replaced `Other` in the part.
+/// Fix: a part matches whether or not the Visitor looks up the nested `Self`'s entries: a part is
+/// protected, not replaced.
 #[test]
 fn f45_a_part_in_a_nested_item_is_left_as_written() {
     let items: Vec<(Item, &str, usize)> = vec![
@@ -8684,10 +8388,9 @@ fn f45_a_part_in_a_nested_item_is_left_as_written() {
 /// path in the Leaker's crate.
 ///
 /// Trigger: `trait Tr: core::fmt::Debug {}`: the help said "write `core::fmt::Debug` with an
-/// absolute path (e.g. `::my_crate::core::fmt::Debug`)", but the crate itself is meant.
-///
+/// absolute path (e.g. `::my_crate::core::fmt::Debug`)".
 /// Fix: the example is the path with leading colons (`::core::fmt::Debug`). Any other relative
-/// path, also one with the name in a later segment (`m::core::X`), keeps the Leaker's crate.
+/// path, also `m::core::X`, keeps the Leaker's crate.
 #[test]
 fn f46_the_help_for_a_relative_std_path_suggests_the_crate_itself() {
     let help_of = |item: Item| -> Vec<String> {
@@ -8764,19 +8467,15 @@ fn f46_the_help_for_a_relative_std_path_suggests_the_crate_itself() {
 
 // ── F47 ──────────────────────────────────────────────────────────────────────
 
-/// F47 (fixed): `Self: 'x` made the context of an entry keep the bounds that F26 leaves out.
+/// F47 (fixed): `Self: 'x` made an entry's context keep the bounds that F26 leaves out.
 ///
 /// Trigger: `trait Tr { fn m<'x, Y: 'x + Iterator<Item = u8>>(&self) where Self: 'x, Y:
-/// Fn(::p::WIt<Y>) -> u8, Rel<Y>: Default; }` (or the same in an impl): E0277 "expected an
-/// `Fn(u8)` closure, found `Y`" in the copy.
-///
-/// Cause: `Rel<Y>` does not name `Self`, but `Y: 'x` pulls in `Self: 'x`, so its context depended
-/// on `Self`, and such a context kept every bound of every generic, `Y: Fn(WIt<Y>)` too (F26).
-///
+/// Fn(::p::WIt<Y>) -> u8, Rel<Y>: Default; }`: E0277 in the copy.
+/// Cause: `Y: 'x` pulls in `Self: 'x`, so `Rel<Y>`'s context depended on `Self`, and such a context
+/// kept every bound (F26).
 /// Fix: an entry that names `Self` or writes out the self type keeps every bound; one that depends
 /// on `Self` only through a bound or an outlives predicate keeps the bounds of the generics that
-/// the description of `Self` names (`impl<T> S<T>`, `Tr<T>`) and leaves out the others. The bound
-/// that stays is the one that F64 rejects in a predicate.
+/// the description of `Self` names (`impl<T> S<T>`, `Tr<T>`).
 #[test]
 fn f47_self_in_an_outlives_predicate_keeps_the_bounds_of_the_description_of_self_only() {
     let leaked = |item: &Item| f19_copy_with(common::p_leaker(), item).unwrap();
@@ -8916,18 +8615,13 @@ fn f48_copies(referrer: &Referrer, contexts: &[ContextId], items: &[Item]) -> Ve
 
 /// F48 (fixed): a type copied as written for the signature it is in was left so everywhere.
 ///
-/// Trigger: `fn f<'x>(&self, a: Wrap<'x>) -> &'x u8` in a trait. Leaked, `Wrap<'x>` would leave
-/// `'x` unconstrained (E0195), so it is an `UnconstrainedLifetime` error and, allowed, copied as
-/// written. The part had no anchor, so the copy left every `Wrap<'x>` of the context as written
-/// (`fn g<'x>(&self, a: Wrap<'x>)`, a field of `struct S<'x>`), where the Referrer's crate may not
-/// name `Wrap` (E0412). The same for E0106 (`fn f(x: &u8, y: Wrap<T>) -> &u8` in `trait Tr<'a, T:
-/// 'a>`, where the projection of `Wrap<T>` names `'a`).
-///
-/// Fix: the part carries a mark: `sig ('x)` (the method lifetimes of the type that the output
-/// names and no bound does) or `sig (elided)` (the signature relies on elision and the type adds
-/// lifetimes). The Visitor leaves it as written only in the inputs of a signature with the same
-/// fault (for `sig ('x)`, where the copy leaves the lifetime unconstrained, F72): not in another
-/// item, an output, a bound, or a type visited alone.
+/// Trigger: `fn f<'x>(&self, a: Wrap<'x>) -> &'x u8` in a trait: `Wrap<'x>` leaked would leave `'x`
+/// unconstrained (E0195), so it is an error and, allowed, copied as written. The part had no
+/// anchor, so every `Wrap<'x>` of the context stayed as written (`fn g<'x>(&self, a: Wrap<'x>)`, a
+/// field: E0412). Same for E0106 (`fn f(x: &u8, y: Wrap<T>) -> &u8` in `trait Tr<'a, T: 'a>`).
+/// Fix: the part carries a mark: `sig ('x)` (method lifetimes that the output names and no bound
+/// does) or `sig (elided)` (the signature relies on elision and the type adds lifetimes). The
+/// Visitor applies it only in the inputs of a signature with the same fault (F72).
 #[test]
 fn f48_a_type_corrected_for_a_signature_is_left_only_in_a_signature_like_it() {
     // E0195. `Tr::f` and `Tr2::f` output the lifetime, `Tr3::f` does not, and `Tr4::f` names it in
@@ -9110,19 +8804,13 @@ fn f48_a_mark_is_serialized_and_read_back() {
 
 /// F49 (fixed): the E0106 check ignored a lifetime that another input keeps.
 ///
-/// Trigger: `fn f(x: &'a u8, y: Wrap<T>) -> &u8` in `trait Tr<'a, T: 'a>`. The copy of `Wrap<T>`
-/// names `'a` in its projection (`T: 'a` is in its context), so two inputs have a lifetime and the
-/// elided output fails with E0106.
-///
-/// Cause: the check left out the lifetimes that the inputs keep, but rustc counts each input
-/// apart: an elided output needs exactly one input with any lifetime (named, `'static`, elided or
-/// hidden by a path), and that input with one distinct lifetime. A reference receiver gives its
-/// lifetime to the output whatever the others have.
-///
-/// Fix: the Leaker and the Referrer count per input (of a method, a function pointer and
-/// `Fn(..)`). A type in an input that does not hold the lifetime the inputs keep adds it: it is
-/// copied as written and reported (`sig (elided)`, F48), or the function pointer is leaked whole.
-/// A type in the input that names it (`x: &'a Wrap<T>`) adds nothing.
+/// Trigger: `fn f(x: &'a u8, y: Wrap<T>) -> &u8` in `trait Tr<'a, T: 'a>`: the copy of `Wrap<T>`
+/// names `'a`, so two inputs have a lifetime and the elided output fails (E0106).
+/// Cause: rustc counts each input apart: an elided output needs exactly one input with a lifetime,
+/// with one distinct lifetime; a reference receiver gives its lifetime to the output.
+/// Fix: the Leaker and the Referrer count per input (method, function pointer, `Fn(..)`). A type in
+/// an input that does not hold the lifetime the inputs keep adds it: copied as written and reported
+/// (`sig (elided)`, F48), or the function pointer is leaked whole.
 #[test]
 fn f49_a_lifetime_that_another_input_keeps_breaks_elision() {
     // `f` and `g` are broken, in either order. The others are controls: `Wrap<T>` is the entry.
@@ -9202,7 +8890,7 @@ fn f49_a_lifetime_that_another_input_keeps_breaks_elision() {
 }
 
 /// F49: a function pointer and `Fn(..)` count each input too: in a type the whole signature is
-/// leaked (`fn(&'a u8, Wrap<T>) -> &u8`, `dyn Fn(..)`), in a bound it is an error.
+/// leaked, in a bound it is an error.
 #[test]
 fn f49_a_function_pointer_and_fn_sugar_count_each_input() {
     let items: Vec<Item> = vec![
@@ -9288,17 +8976,11 @@ fn f50_paths(result: &Referrer, at: usize) -> Vec<String> {
 /// F50 (fixed): a path rule given to `assume()` dropped the error of a value's path and left the
 /// relative types in its arguments as written.
 ///
-/// Trigger: `core::mem::size_of::<*const Rel>()` in a default method, with `check_values` and
-/// `check_bodies`. The error's only path was `core::mem::size_of`, so `assume()` with
-/// `Rules::std_crates()` dropped it and `Rel` stayed relative in the copy, though a Leaker given
-/// the rule leaks it.
-///
-/// Cause: the whole path of the value was copied as written, its arguments too.
-///
-/// Fix: only the path of the value is written as it is; the types in its arguments are leaked as
-/// in any type position of a value. So the rule drops the error, and the Referrer equals that of a
-/// Leaker given the rule. The same for `Vec::<Rel>::new()` with `prelude()` and the trait of a
-/// qualified path.
+/// Trigger: `core::mem::size_of::<*const Rel>()` in a default method, `check_values` and
+/// `check_bodies`: `Rules::std_crates()` dropped the error for `core::mem::size_of`, and `Rel`
+/// stayed relative in the copy.
+/// Fix: only the value's path is written as it is; the types in its arguments are leaked as in any
+/// type position of a value.
 #[test]
 fn f50_the_relative_types_in_the_arguments_of_a_value_path_are_leaked() {
     // The value, the rule (`std`, `crate` or `prelude`) given to `assume()` and to the config, the
@@ -9445,15 +9127,12 @@ fn f50_the_relative_types_in_the_arguments_of_a_value_path_are_leaked() {
 /// F51 (fixed): a nested item with the risk allowed took a bound that names a leaked type that
 /// names `Self`, which `intern_struct()` rejects.
 ///
-/// Trigger: `struct S<T: Clone + AsRef<R1<Self>>> { f0: T, f1: R1<(Self, T)> }` nested in a scope,
-/// with `NestedSelfInBounds` allowed: the copy failed with E0277 `T: AsRef<R1<S<T>>>`.
-///
-/// Cause: nested, the entry `R1<Self>` in the bound is for any type, and its context has no
-/// generic (`T` is not in the type), so the check of the bounds of its context found none.
-///
-/// Fix: an entry in a predicate that is for any type because it names `Self` is checked with the
-/// context of the type of `Self`, as `intern_struct()` does: `BoundCycle`, also when no entry
-/// uses `T`.
+/// Trigger: `struct S<T: Clone + AsRef<R1<Self>>> { f0: T, f1: R1<(Self, T)> }` nested in a scope:
+/// E0277 `T: AsRef<R1<S<T>>>` in the copy.
+/// Cause: the entry `R1<Self>` in the bound is for any type, and its context has no generic, so the
+/// check of its bounds found none.
+/// Fix: such an entry in a predicate is checked with the context of the type of `Self`, as
+/// `intern_struct()` does: `BoundCycle`.
 #[test]
 fn f51_a_nested_item_with_a_bound_that_names_a_leaked_type_is_rejected() {
     let items: Vec<Item> = vec![
@@ -9515,17 +9194,13 @@ fn f51_a_nested_item_with_a_bound_that_names_a_leaked_type_is_rejected() {
 /// F52 (fixed): an unrelated error made the optional entries of a trait's predicates entries.
 ///
 /// Trigger: `trait Tr<T> where T: Fn(&::ext::B2<T, ::ext::B0>) -> u8 { type A0; fn m<Y>(&self)
-/// where Y: RelTr<Self::A0>; }` with `::ext` not allowed: the copy replaced `::ext::B0`, and the
-/// host's impl failed with E0277 "expected an `Fn(&B2<T, B0>)` closure, found `T`".
-///
-/// Cause: `Self::A0` in a predicate is resolved by the host's impl with the bounds as written, so
-/// `::ext::B0` must stay as written (F17). But `RelTr<..>` is an error copied whole, and the visit
-/// that keeps `B0` did not run inside it.
-///
+/// where Y: RelTr<Self::A0>; }`, `::ext` not allowed: the copy replaced `::ext::B0`, and the host's
+/// impl failed (E0277).
+/// Cause: `Self::A0` in a predicate is resolved with the bounds as written, so `::ext::B0` must
+/// stay (F17); but `RelTr<..>` is an error copied whole, and the visit that keeps `B0` did not run
+/// inside it.
 /// Fix: the probe inside the part keeps what its `Self` and `Self::A` make not optional.
-///
-/// Limitation: a part with no relative path to probe for (an error of a lifetime, say) is not
-/// probed.
+/// Limitation: a part with no relative path to probe for is not probed.
 #[test]
 fn f52_an_unrelated_error_does_not_make_an_optional_entry_of_the_predicate() {
     let item = |method: &str| -> ItemTrait {
@@ -9594,17 +9269,11 @@ fn f53_declared(result: &Referrer, entry: &str) -> (String, String) {
 
 /// F53 (fixed): the parameter for the implementor was declared after the const parameters.
 ///
-/// Trigger: `trait Tr<'a, T: 'a, const N: usize> { fn f(&self, x: &'a Wrap<T, N>); }` with
-/// `ImplSelf::Param` (or `Bucket`, for an entry that needs `Self`): the impl was `impl<'a, T,
-/// const N: usize, __S: ?Sized> ..`, which rustc before 1.59 rejects ("type parameters must be
-/// declared prior to const parameters"), though the library supports rustc 1.56.
-///
-/// Fix: `repeater_impls()` declares the parameter after the lifetimes and the types, before the
-/// first const parameter.
-///
-/// `ImplSelf` was removed in format 17: the impl of every entry is in a trait of the module. An
-/// entry that needs no `Self` has an impl for `()` that declares no parameter, so only the entries
-/// of a trait's `Self` and of a nested item whose bound names its `Self` declare `__S`.
+/// Trigger: `trait Tr<'a, T: 'a, const N: usize> { fn f(&self, x: &'a Wrap<T, N>); }` with an impl
+/// that declares `__S`: `impl<'a, T, const N: usize, __S: ?Sized>` is rejected before rustc 1.59
+/// (the MSRV is 1.56).
+/// Fix: `repeater_impls()` declares the parameter after the lifetimes and types, before the first
+/// const parameter.
 #[test]
 fn f53_the_parameter_for_the_implementor_is_declared_before_the_const_parameters() {
     let analyze =
@@ -9660,12 +9329,9 @@ fn f53_the_parameter_for_the_implementor_is_declared_before_the_const_parameters
 /// F54 (fixed): serializing a Referrer panicked for an entry headed by `::crate`, `::self`,
 /// `::super` or `::Self`.
 ///
-/// Trigger: `struct S { a: ::crate::X }`, which the Leaker accepts (the path is absolute; rustc
-/// rejects the item later). The crate `crate` was recorded in the entry's list of crates, and
-/// writing it as `r#crate` panics: these names cannot be raw identifiers.
-///
-/// Fix: the Referrer carries no list of crates any more, so the panic cannot happen; the test
-/// keeps the round trip of such an entry.
+/// Trigger: `struct S { a: ::crate::X }` (the Leaker accepts it; rustc rejects it later): the
+/// entry's crate list held `crate`, and `r#crate` panics.
+/// Fix: the Referrer has no crate list any more. The test keeps the round trip.
 #[test]
 fn f54_an_entry_headed_by_a_path_keyword_serializes() {
     for head in ["crate", "self", "super", "Self"] {
@@ -9710,9 +9376,8 @@ fn f54_an_entry_headed_by_a_path_keyword_serializes() {
 
 // ── F56 ──────────────────────────────────────────────────────────────────────
 
-/// What the Leaker finds in `source`, a struct or an enum, analyzed with `Rules::primitive()`: the
-/// cause of each error, and then the entries. `check_values` is on and off, which must not matter
-/// (an enum discriminant and the default of a const parameter are read either way).
+/// What the Leaker finds in `source`, a struct or an enum, under `Rules::primitive()`: each error's
+/// cause, then the entries. `check_values` on and off must not matter.
 fn f56_read(source: &str) -> (Vec<String>, Vec<String>) {
     let item: Item = parse_str(source).unwrap();
     let mut found = Vec::new();
@@ -9742,20 +9407,14 @@ fn f56_read(source: &str) -> (Vec<String>, Vec<String>) {
     read
 }
 
-/// F56 (fixed): a relative macro or struct literal in an enum discriminant or in the default of a
-/// const parameter was no error, and a local binding there was one.
+/// F56 (fixed): a relative macro or struct literal in an enum discriminant or a const parameter's
+/// default was no error, and a local binding there was one.
 ///
-/// Trigger: `enum E { B = two!() }` and `struct S<const N: usize = { Rel { a: 1 }.a }>(..)` gave
-/// no error, though the copy resolves `two!` and `Rel` in the Referrer's crate; `enum E { B = {
-/// let x: Rel = 1; x } }` reported the binding `x` as a relative path.
-///
-/// Cause: they were read at the item's depth, with no scope: a macro was a cause only in a type, a
-/// struct literal had no node, and only the value walk of `check_values` tracked bindings.
-///
-/// Fix: both are read by that walk, with or without `check_values`: a binding, an item, a generic
-/// or `Self` is local; a relative macro, struct literal, function or constant is a `NotAType`
-/// error; a type in a type position is leaked. The cause of `<::p::S as Rel>::N` is the trait
-/// `Rel`, and its self type is an entry.
+/// Trigger: `enum E { B = two!() }` and `struct S<const N: usize = { Rel { a: 1 }.a }>(..)` gave no
+/// error; `enum E { B = { let x: Rel = 1; x } }` reported `x`.
+/// Fix: the value walk reads both, with or without `check_values`: a binding, item, generic or
+/// `Self` is local; a relative macro, struct literal, function or constant is `NotAType`; a type in
+/// a type position is leaked.
 #[test]
 fn f56_a_discriminant_and_the_default_of_a_const_parameter_are_read_like_a_value() {
     // The source, the causes of the errors, the entries.
@@ -9885,10 +9544,9 @@ fn f57_names(tokens: proc_macro2::TokenStream) -> Vec<String> {
     names
 }
 
-/// The primitive names that the assertions of `source` check with `Rules::primitive()`, which must
-/// be those with a rule that drops every error whose cause is no bare path besides (the analysis
-/// leaks the same paths: it is asked about bare paths only), and the same again: the text of the
-/// assertions does not change.
+/// The primitive names that `source`'s assertions check under `Rules::primitive()`: the same with a
+/// rule that drops every error whose cause is no bare path, and again: the assertions' text does
+/// not change.
 fn f57_assertions(source: &str, check_values: bool) -> Vec<String> {
     let item: Item = parse_str(source).unwrap();
     let mut texts = Vec::new();
@@ -9915,17 +9573,12 @@ fn f57_assertions(source: &str, check_values: bool) -> Vec<String> {
 
 /// F57 (fixed): `Leaker::assertions()` left out the primitive names in a part copied as written.
 ///
-/// Trigger: `struct A { a: Rel<'_, u8> }`, `struct A { a: &dyn RelTr<u8> }` or `struct A<T:
-/// Into<u32>> { a: T }` with `Rules::primitive()`: the assertions were empty. The copy writes `u8`
-/// as it is, which is another type if the Leaker's crate shadows `u8`; the assertion is for that.
-///
-/// Cause: a conflicting type is copied whole, and the primitive names that the visit of its
-/// components recorded were dropped with them; a conflicting bound or path of a value
-/// (`Into<u32>`, `rel_fn::<u8>`) was not visited at all.
-///
-/// Fix: a part keeps the primitive names that it is copied with: those of its components and of
-/// the types leaked whole in it, or, for a bound or the path of a value, those of its syntax. A
-/// type replaced by its entry asserts nothing.
+/// Trigger: `struct A { a: Rel<'_, u8> }` (also `&dyn RelTr<u8>`, `T: Into<u32>`) with
+/// `Rules::primitive()`: no assertion for `u8`, which the copy writes as it is.
+/// Cause: a conflicting type is copied whole and its components' primitive names were dropped; a
+/// conflicting bound or value path was not visited at all.
+/// Fix: a part keeps the primitive names it is copied with: its components' and those of the types
+/// leaked whole in it, or, for a bound or value path, those of its syntax.
 #[test]
 fn f57_the_primitive_names_in_a_part_copied_as_written_are_asserted() {
     let cases: &[(&str, &[&str])] = &[
@@ -10025,9 +9678,8 @@ fn f57_the_primitive_names_in_a_part_copied_as_written_are_asserted() {
 
 // ── F58 ──────────────────────────────────────────────────────────────────────
 
-/// What `intern_impl()` and the scope are compared by: the serialized Referrer (with
-/// each error with its notes and help), and the headlines and helps of the errors, for a failure
-/// that can be read.
+/// What `intern_impl()` and the scope are compared by: the serialized Referrer, and the errors'
+/// headlines and helps (for a readable failure).
 fn f58_snapshot(result: Referrer) -> (String, Vec<String>, Vec<String>) {
     let errors = result.errors();
     let messages = errors.iter().map(|e| e.message.clone()).collect();
@@ -10055,18 +9707,10 @@ fn f58_entered(item: &ItemImpl) -> (String, Vec<String>, Vec<String>) {
 /// F58 (fixed): `enter_impl()` could not say whether the impl is inherent or of which trait.
 ///
 /// Trigger: `impl S { fn f<'a>(&self, x: Wrap<'a>) -> &'a u8 { .. } }` walked in `enter_impl()`
-/// gave E0195 (`UnconstrainedLifetime`) and no entry for `Wrap<'a>`, while `intern_impl()` accepts
-/// it. `impl RelTr for S {}` had no error, and the help for `Self::A` in a trait impl named a
-/// placeholder instead of the trait.
-///
-/// Cause: only `intern_impl()` passed the trait to the scope and marked an impl inherent, which
-/// the check of a method's signature reads: it compares a method with the trait's signature unless
-/// the impl is inherent.
-///
-/// Fix: `enter_impl(generics, self_ty, trait_: Option<&Path>, f)`. `None` is an inherent impl,
-/// whose methods are not compared; `Some(path)` is the trait, which the scope checks and the help
-/// for `Self::A` names. With the walk `syn::visit::visit_item_impl(view, &item)` the scope gives
-/// what `intern_impl()` gives, but for the self type of an impl whose bound names `Self` (below).
+/// gave E0195 and no entry, while `intern_impl()` accepts it; `impl RelTr for S {}` had no error,
+/// and the help for `Self::A` named a placeholder.
+/// Fix: `enter_impl(generics, self_ty, trait_: Option<&Path>, f)`: `None` is inherent (methods not
+/// compared), `Some(path)` is the trait.
 #[test]
 fn f58_enter_impl_is_told_the_trait_of_the_impl() {
     // The inherent impl: no error, two entries (`u8` is allowed).
@@ -10138,7 +9782,7 @@ fn f58_enter_impl_is_told_the_trait_of_the_impl() {
 }
 
 /// F58: `enter_impl()` with the trait and the walk of the impl gives what `intern_impl()` gives,
-/// for inherent and trait impls (absolute or relative), with a method lifetime or a `Self::A`.
+/// for inherent and trait impls, with a method lifetime or a `Self::A`.
 #[test]
 fn f58_the_scope_of_an_impl_gives_what_intern_impl_gives() {
     let impls: Vec<ItemImpl> = vec![
@@ -10216,19 +9860,15 @@ fn f58_the_scope_of_an_impl_gives_what_intern_impl_gives() {
     assert!(errors >= 8, "{}", errors);
 }
 
-/// F58 (fixed): the walk of the whole impl in `enter_impl()` did not cut the entries of the self
-/// type of an impl whose bound names `Self`.
+/// F58 (fixed): the walk of a whole impl in `enter_impl()` did not cut the entries of the self type
+/// of an impl whose bound names `Self`.
 ///
-/// `impl<T> ::p::S<Rel<T>> where T: AsRef<Self> {}`: `intern_impl()` reports `Rel<T>` in the self
-/// type (`BoundCycle`: the copy would write `Self` as a projection that stands for itself,
-/// E0391), and copies an optional self type (`impl<T> ::p::S<T> ..`) as written, as it walks the
-/// self type apart. `syn::visit::visit_item_impl(view, &item)` visits the self type like any type:
-/// it reported the `Self` of the bound only, which had no assumption, and `::p::S<T>` was an
-/// optional entry.
-///
-/// Fix: at the end of the scope of `enter_impl()`, a predicate that names `Self` makes the Leaker
-/// walk and cut the self type as `intern_impl()` does: the same error, at the self type only, and
-/// no optional entry.
+/// Trigger: `impl<T> ::p::S<Rel<T>> where T: AsRef<Self> {}`: `intern_impl()` reports `Rel<T>`
+/// (`BoundCycle`, E0391) and copies an optional self type as written;
+/// `syn::visit::visit_item_impl(view, &item)` reported only the bound's `Self`, and `::p::S<T>` was
+/// an optional entry.
+/// Fix: at the end of the scope, a predicate that names `Self` makes the Leaker cut the self type
+/// as `intern_impl()` does.
 #[test]
 fn f58_the_walk_in_the_scope_does_not_cut_the_self_type_of_the_impl() {
     let reasons =
@@ -10295,15 +9935,11 @@ fn f59_trait() -> (ItemTrait, Referrer, ContextId) {
 
 /// F59 (fixed): the arguments of a use site were taken by position and nothing was checked.
 ///
-/// Trigger: `trait Tr<'a, T, U = Rel2<T>>` and the arguments of `impl Tr<'static, Item = u8, u8>`
-/// as written: `Rel<U>` was encoded as `(u8,)`, the argument of `T`, as the third argument was
-/// taken for `U`. Too many arguments, or one of another kind, were taken as they came too.
-///
-/// Fix: `Referrer::complete_args()` fails with `UnexpectedArgument` for more arguments than
-/// parameters or one of the wrong kind, and with `MissingArgument` for a missing one without a
-/// default; a binding is no argument. The encoder and `substitute_args()` fail with
-/// `UnexpectedArgument` for a value that does not fit its place (a lifetime for a type). A name
-/// with no answer stays.
+/// Trigger: `trait Tr<'a, T, U = Rel2<T>>` with `impl Tr<'static, Item = u8, u8>`: `Rel<U>` was
+/// encoded as `(u8,)`, `T`'s argument; too many arguments or a wrong kind were taken as they came.
+/// Fix: `complete_args()` fails with `UnexpectedArgument` (too many, or the wrong kind) or
+/// `MissingArgument`; a binding is no argument. The encoder and `substitute_args()` fail with
+/// `UnexpectedArgument` for a value that does not fit its place. A name with no answer stays.
 #[test]
 fn f59_the_arguments_of_a_use_site_are_checked_against_the_parameters() {
     let (tr, referrer, context) = f59_trait();
@@ -10413,8 +10049,8 @@ fn f59_the_arguments_of_a_use_site_are_checked_against_the_parameters() {
     assert_eq!(generic_args, [parse_quote!(u8)]);
 }
 
-/// F59: a const parameter takes a const argument, a block, or a bare identifier (which syn parses
-/// as a type); anything else is `UnexpectedArgument`, in the encoder and in `complete_args()`.
+/// F59: a const parameter takes a const argument, a block, or a bare identifier (syn parses it as a
+/// type); anything else is `UnexpectedArgument`.
 #[test]
 fn f59_a_const_parameter_takes_a_const_a_block_or_an_identifier() {
     let tr: ItemTrait = parse_quote!(
@@ -10465,15 +10101,13 @@ fn f59_a_const_parameter_takes_a_const_a_block_or_an_identifier() {
     ));
 }
 
-/// F60 (fixed): a macro had no way to write the types of a copy that are not entries with the
-/// arguments of the use site.
+/// F60 (fixed): a macro had no way to write the copy's non-entry types with the use site's
+/// arguments.
 ///
-/// Trigger: `t: T` in `impl Tr<u8> for ..`: the Visitor leaves it as written, and each macro wrote
-/// its own substitution, with gaps (lifetimes, consts, `Self`, a trait object behind a reference).
-///
-/// Fix: `substitute_args()` writes a type at the site in one pass: each name replaced by what the
-/// site answers (a root parameter by its argument, `Self` by the self type), what replaces a name
-/// not substituted again, and a trait object with several bounds parenthesized behind a pointer.
+/// Trigger: `t: T` in `impl Tr<u8> for ..` stays as written, and each macro wrote its own
+/// substitution, with gaps (lifetimes, consts, `Self`, a trait object behind a reference).
+/// Fix: `substitute_args()` writes a type in one pass: each name replaced by what the site answers,
+/// never again; a trait object with several bounds is parenthesized behind a pointer.
 #[test]
 fn f60_a_type_is_written_at_the_use_site() {
     let params: Punctuated<GenericParam, Token![,]> = parse_quote!('a, T, const N: usize);
@@ -10584,15 +10218,11 @@ fn f60_a_type_is_written_at_the_use_site() {
 
 /// F62 (fixed): macros wrote the Repeater's projection by hand.
 ///
-/// Trigger: `<X as Repeater<#args, #id, #ix>>::Type` in a macro broke in its users' crates when
-/// the Repeater's parameters changed (`ID` and `NTH` became one `KEY`).
-///
-/// Fix: `Projection::of(self_ty, context, entry)` writes `<X as Repeater<args, KEY>>::Type` for
-/// the Repeater path it was given, with `KEY = Projection::key(entry)`.
-///
-/// Format 17 writes a call of the macro of the Repeater module instead,
-/// `MODULE_proj!(D0 D1 D2 D3 HOST KEY (ARGS))`, with `HOST` the given type only for an entry that
-/// needs `Self`.
+/// Trigger: `<X as Repeater<#args, #id, #ix>>::Type` in a macro broke when the Repeater's
+/// parameters changed.
+/// Fix: `Projection::of(self_ty, context, entry)` writes the projection. Format 17 writes a call of
+/// the module's macro, `MODULE_proj!(D0 D1 D2 D3 HOST KEY (ARGS))`, with `HOST` the given type only
+/// for an entry that needs `Self`.
 #[test]
 fn f62_the_repeater_path_and_the_projection_are_what_a_macro_wrote_by_hand() {
     let tr: ItemTrait = parse_quote! {
@@ -10654,9 +10284,7 @@ fn f62_the_repeater_path_and_the_projection_are_what_a_macro_wrote_by_hand() {
 }
 
 /// F62: the impl that `RepeaterImpl` writes as tokens (with the `KEY`, which `path` lacks) is the
-/// impl a macro writes by hand, for several Leakers (the Leaker's id chooses the trait of the
-/// module). (It was checked for `ImplSelf::Param`, `Marker` and `Bucket`; `ImplSelf` was removed
-/// with format 17.)
+/// impl a macro writes by hand, for several Leakers.
 #[test]
 fn f62_the_impl_written_through_the_path_is_the_impl_written_by_hand() {
     let traits: [ItemTrait; 2] = [
@@ -10732,19 +10360,14 @@ fn f63_leak<A: Allow>(config: A, item: &ItemTrait) -> (String, Vec<(Reason, Stri
 }
 
 /// F63 (fixed): a method lifetime that the output names and only leaked types keep was reported on
-/// the outermost of them only, and the types inside it that keep it too were still leaked.
+/// the outermost of them only; the types inside it that keep it too were still leaked.
 ///
-/// Trigger: `fn m<'x>(&mut self, a0: crate::base::B2<Result<RU<255>, I0>, *mut
-/// crate::base::BL<'x, i64>>) -> &'x u8` in a trait: `B2<..>` is reported
-/// (`UnconstrainedLifetime`) and only its head is written as is, so `BL<'x, i64>` stayed an entry
-/// and `'x` was only in a projection: E0195. No error named `BL`, so allowing every cause did not
-/// help.
-///
-/// Fix: after the types that are errors, the check looks again along the ways to the lifetime,
-/// past them: while every way still meets a type leaked whole, the next type on each way is an
-/// error too, with its own head path (`B2`, then `BL`) and the same signature mark. A way that
-/// reaches the lifetime ends it (`B2<A, &'x u8>` is one error). The optional types on the way are
-/// no entries either (`::ext::W` in `B2<::ext::W<BL<'x, i64>>>`).
+/// Trigger: `fn m<'x>(&mut self, a0: crate::base::B2<Result<RU<255>, I0>, *mut crate::base::BL<'x,
+/// i64>>) -> &'x u8` in a trait: `B2<..>` is reported and written as is, so `BL<'x, i64>` stayed an
+/// entry and `'x` only in a projection (E0195), with no error naming `BL`.
+/// Fix: after the error types, the check looks again along the ways to the lifetime: while every
+/// way still meets a type leaked whole, the next type on each way is an error too (`B2`, then
+/// `BL`). A way that reaches the lifetime ends it. Optional types on the way are no entries.
 #[test]
 fn f63_the_types_that_hold_a_method_lifetime_inside_a_type_written_as_it_is_are_errors_too() {
     let item: ItemTrait = parse_quote!(
@@ -10915,19 +10538,14 @@ fn f63_the_types_that_hold_a_method_lifetime_inside_a_type_written_as_it_is_are_
 
 /// F64 (fixed): a bound that names its generic through a type alias was not an unstable bound.
 ///
-/// Trigger: `impl<T, U: Iterator<Item = u8>> S<T, U> where U: Fn(WIt<U>) -> u8 { fn m(&self, a:
-/// u8) where T: Fn(&Self) -> u8 {} }`, `type WIt<T> = <T as Iterator>::Item;`: E0277 "expected an
-/// `Fn(u8)` closure, found `U`" in the Referrer's crate.
-///
-/// Cause: an entry that names `Self` keeps the bounds that F26 leaves out of other contexts, so
-/// its impl proves `U: Fn(u8)` against the method's environment, which has `U: Fn(WIt<U>)` as
-/// written (the cycle of F21, F25, F26). A projection there was rejected, an alias was not.
-///
-/// Fix: a bound that names its type parameter in its path's arguments is unstable (an
-/// `BoundCycle` error) if another bound of it fixes an associated type, or an equation on it
-/// is in a scope around the entry. Limitation: a struct there (`U: Fn(WFoo<U>)`) is rejected too,
-/// as it cannot be told from an alias; a bound of another generic behind an alias (`T:
-/// Fn(WIt<U>)` with the equation on `U`) is not covered.
+/// Trigger: `impl<T, U: Iterator<Item = u8>> S<T, U> where U: Fn(WIt<U>) -> u8 { fn m(&self, a: u8)
+/// where T: Fn(&Self) -> u8 {} }`, `type WIt<T> = <T as Iterator>::Item;`: E0277 in the Referrer's
+/// crate.
+/// Cause: an entry that names `Self` keeps the bounds that F26 leaves out (F21, F25, F26's cycle);
+/// a projection there was rejected, an alias was not.
+/// Fix: a bound that names its parameter in its path's arguments is unstable (`BoundCycle`) if
+/// another bound of it fixes an associated type, or an equation on it is in scope. Limitation: a
+/// struct there (`U: Fn(WFoo<U>)`) is rejected too.
 #[test]
 fn f64_an_alias_in_a_bound_that_the_context_keeps_is_rejected_in_a_predicate() {
     let wit = "Fn (:: p :: WIt < U >) -> u8";
@@ -11224,17 +10842,12 @@ fn f65_analysis(shape: F65Shape, tr: &ItemTrait) -> (Referrer, ContextId) {
 /// earlier parameter names `Self`.
 ///
 /// Trigger: `pub trait Tr<T: AsRef<Self>, U = R1<T>>` visited by `view.visit_item()`: the default
-/// `R1<T>` was not written through the Repeater, so the copy named `R1`, which the Referrer's crate
-/// does not have. With `intern_trait()`, or with `T: Clone`, it was written.
-///
-/// Cause: a nested trait's default was analyzed with the trait's own `Self`, so its entry was for
-/// the implementors (`Self: Tr<T, U>`); that names `U`, the parameter the default fills, so it
-/// cannot be written before `U` exists. `T: Clone` gives the entry no `Self`.
-///
+/// `R1<T>` was not written through the Repeater (`intern_trait()` was fine).
+/// Cause: the default was analyzed with the trait's own `Self`, so its entry named `U`, which the
+/// default fills.
 /// Fix: a nested trait analyzes the defaults that do not name `Self` alone, as `intern_trait()`
-/// does: the entry has no `Self` requirement, and the Visitor writes it like the default of the
-/// trait itself. A default that names `Self` (`U = R1<Self>`) keeps its entry for the trait's
-/// `Self`, left as written without `with_nested_self()`.
+/// does. One that names `Self` (`U = R1<Self>`) keeps its entry, left as written without
+/// `with_nested_self()`.
 #[test]
 fn f65_the_default_of_a_nested_trait_is_found() {
     for bound in ["AsRef<Self>", "Clone"] {
@@ -11333,15 +10946,10 @@ fn f65_the_default_of_a_nested_trait_is_found() {
 /// F66 (fixed): `substitute_args()` and `complete_args()` doubled the braces of a braced use of a
 /// const parameter.
 ///
-/// Trigger: the site `<const N: usize>` with `[M]`: `[u8; { N }]` became `[u8; { { M } }]`, which
-/// rustc rejects for a generic `M` ("generic parameters may not be used in const operations");
-/// `Rel<{ N }>` and a default `U = [u8; { N }]` likewise.
-///
-/// Cause: the substitution walked into the block and replaced the path `N` there by the braced
-/// argument, so the argument was braced twice.
-///
-/// Fix: a block that holds the parameter alone is the parameter, so the argument is braced once.
-/// Any other block is walked.
+/// Trigger: the site `<const N: usize>` with `[M]`: `[u8; { N }]` became `[u8; { { M } }]`,
+/// rejected for a generic `M`; likewise `Rel<{ N }>` and a default `U = [u8; { N }]`.
+/// Fix: a block that holds the parameter alone is the parameter: braced once. Any other block is
+/// walked.
 #[test]
 fn f66_a_braced_const_parameter_is_braced_once_at_a_use_site() {
     let params: Punctuated<GenericParam, Token![,]> = parse_quote!(const N: usize);
@@ -11398,16 +11006,11 @@ fn f66_a_braced_const_parameter_is_braced_once_at_a_use_site() {
 /// F67 (fixed): of the optional types around a trait object bounded by a method lifetime, only the
 /// outermost was kept from being an entry.
 ///
-/// Trigger: `fn m<'x>(a0: ::std::vec::Vec<::std::boxed::Box<dyn ::core::ops::Fn(R0) + 'x>>) ->
-/// &'x ()` in a trait, with `::std` not allowed. Only `Vec` was written as is; `Box<dyn Fn(R0) +
-/// 'x>` holds `R0`, so it was a required entry, and the copy had `'x` only in a projection: E0195.
-///
-/// Cause: F18 keeps the optional types between an input and the lifetime from being entries, but
-/// its scan stopped at the first such type.
-///
-/// Fix: the scan goes on inside the types that stopped it, until a way reaches the lifetime or
-/// none is left. Every optional type on the way is written as it is, and only `R0` is replaced. A
-/// leaked type that keeps the lifetime is still the error of F63 (`Wrap<'x, R0<u8>>`).
+/// Trigger: `fn m<'x>(a0: ::std::vec::Vec<::std::boxed::Box<dyn ::core::ops::Fn(R0) + 'x>>) -> &'x
+/// ()` in a trait, `::std` not allowed: only `Vec` was written as is; `Box<dyn Fn(R0) + 'x>` was an
+/// entry, so `'x` was only in a projection (E0195).
+/// Fix: F18's scan goes on inside the types that stopped it until a way reaches the lifetime: every
+/// optional type on the way is written as is, only `R0` is replaced.
 #[test]
 fn f67_the_optional_types_on_the_way_to_a_method_lifetime_are_all_written_as_they_are() {
     let shapes: Vec<ItemTrait> = vec![
@@ -11557,16 +11160,10 @@ fn f68_copy<A: Allow>(config: A, item: &ItemImpl) -> (Vec<Reason>, Vec<String>, 
 /// bound that names `Self`.
 ///
 /// Trigger: `impl ::ext::BI<0> { fn m<X>(&self, a0: X) where X: AsRef<(&'static ::ext::B0, bool)>,
-/// X: Fn(&Self) -> u8, crate::base::B1<X>: Default { .. } }` with `::ext` not allowed: E0277
-/// "expected an `Fn(&BI<0>)` closure, found `X`". The context of `B1<X>` has `X: Fn(&Self)`, and
-/// the copy replaced the self type, so `Self` was a projection that rustc does not normalize where
-/// it proves the predicate.
-///
-/// Cause: the check that keeps optional types out of such cycles looked at the first unstable
-/// bound of the context only (`X: AsRef<..>`, whatever the order), so only `B0` was blocked.
-///
-/// Fix: every unstable bound counts, so one bound that names `Self` keeps the optional self type
-/// from being an entry, and the copy writes `::ext::BI<0>` as it is. No error.
+/// X: Fn(&Self) -> u8, crate::base::B1<X>: Default { .. } }`, `::ext` not allowed: `Self` was a
+/// projection rustc does not normalize in the predicate (E0277).
+/// Fix: every unstable bound counts, not the first only: one that names `Self` keeps the optional
+/// self type from being an entry. No error.
 #[test]
 fn f68_every_unstable_bound_keeps_an_optional_self_type_from_being_an_entry() {
     let b1 = "crate :: base :: B1 < X >".to_string();
@@ -11723,20 +11320,15 @@ fn f68_every_unstable_bound_keeps_an_optional_self_type_from_being_an_entry() {
 // ── F69 ──────────────────────────────────────────────────────────────────────
 
 /// F69 (fixed): `substitute_args()` and `complete_args()` wrote an argument with lifetimes into a
-/// function pointer or `Fn(..)` whose output elides its lifetime: E0106.
+/// function pointer or `Fn(..)` whose output elides its lifetime (E0106).
 ///
-/// Trigger: the site `<U>` with `[&'static str]`: `fn(&::core::cell::Cell<[U; 1]>) -> &u8` became
-/// `fn(&::core::cell::Cell<[&'static str; 1]>) -> &u8`, whose inputs have two lifetimes. The same
-/// for `&dyn Fn(&U) -> &u8`, a `Self` with lifetimes, and a completed default `U = fn(&T) -> &u8`.
-///
-/// Cause: the substitution left the output as written; rustc resolves the original's elision first.
-///
+/// Trigger: the site `<U>` with `[&'static str]`: `fn(&::core::cell::Cell<[U; 1]>) -> &u8` got two
+/// input lifetimes; same for `&dyn Fn(&U) -> &u8`, a `Self` with lifetimes, and a completed default
+/// `U = fn(&T) -> &u8`.
 /// Fix: where the inputs then show more than one lifetime, the elided one is named with a fresh
-/// binder: `for<'__tl_s0> fn(&'__tl_s0 ::core::cell::Cell<[&'static str; 1]>) -> &'__tl_s0 u8`.
-/// Inputs that name their lifetime (`fn(&'a U) -> &u8`) give it to the output.
-///
-/// Limitation: a lifetime that a path hides (`fn(::core::cell::Ref<U>) -> &u8`) cannot be named:
-/// the copy is as written, and E0106 for an argument with lifetimes.
+/// binder (`for<'__tl_s0> fn(&'__tl_s0 ..) -> &'__tl_s0 u8`); inputs that name their lifetime give
+/// it to the output. Limitation: a lifetime a path hides (`fn(::core::cell::Ref<U>) -> &u8`) cannot
+/// be named.
 #[test]
 fn f69_the_elided_lifetime_of_a_signature_is_named_where_a_use_site_adds_lifetimes() {
     let params: Punctuated<GenericParam, Token![,]> = parse_quote!(U);
@@ -11907,10 +11499,9 @@ fn f69_the_elided_lifetime_of_a_signature_is_named_where_a_use_site_adds_lifetim
 
 // ── F70 ──────────────────────────────────────────────────────────────────────
 
-/// The copy of `item`, a struct that has the entry `::std::vec::Vec<T>`, that a macro makes at a
-/// use site: the visitor writes the path through the Repeater by the generics of the entry (`Self`
-/// is written as `self_ty` if given), and one pass writes the arguments `args` of the site into the
-/// fields (`self_ty` is a type at the site).
+/// The copy of `item`, a struct with the entry `::std::vec::Vec<T>`, that a macro makes at a use
+/// site: the visitor writes the path through the Repeater (`Self` as `self_ty` if given), then one
+/// pass writes the site's `args` into the fields.
 fn f70_copy(item: &ItemStruct, args: &[&str], self_ty: Option<Type>) -> ItemStruct {
     let mut leaker = common::std_leaker();
     let context = leaker.intern_struct(item);
@@ -11937,18 +11528,12 @@ fn f70_copy(item: &ItemStruct, args: &[&str], self_ty: Option<Type>) -> ItemStru
 /// F70 (fixed): an entry's projection in the inputs of a function pointer or `Fn(..)` whose output
 /// elides its lifetime broke the elision once a site gave it a lifetime (E0106).
 ///
-/// Trigger: `struct S<T> { f: fn(&::std::vec::Vec<T>) -> &u8 }` with `::std` not allowed, at the
-/// site `T := &'static str`: `fn(&<Self as Repeater<(&'static str,), KEY>>::Type) -> &u8` has two
-/// lifetimes in its inputs. The same for `dyn Fn(&Vec<T>) -> &u8`.
-///
+/// Trigger: `struct S<T> { f: fn(&::std::vec::Vec<T>) -> &u8 }`, `::std` not allowed, at the site
+/// `T := &'static str` (also `dyn Fn(&Vec<T>) -> &u8`).
 /// Cause: the elided lifetime was named only for `Self` (F15).
-///
-/// Fix: the Visitor reads what the original signature relies on before it folds it, and names the
-/// lifetime that the path it writes or `Self` adds (`'__tl_e<n>`); the site's pass
-/// (`substitute_args()`, and `complete_args()` for a default) names the one its arguments add.
-///
-/// Limitation: a lifetime that the inputs name inside an entry (`fn(&'a Vec<T>) -> &u8`, entry
-/// `&'a Vec<T>`) or that a path hides (F69) is not named; the copy is as written.
+/// Fix: the Visitor reads what the signature relies on before it folds it, and names the lifetime
+/// that its path or `Self` adds (`'__tl_e<n>`); the site's pass names the one its arguments add.
+/// Limitation: a lifetime named inside an entry or hidden by a path (F69) is not named.
 #[test]
 fn f70_the_elided_lifetime_of_a_signature_is_named_where_the_visitor_writes_lifetimes_into_its_inputs(
 ) {
@@ -12140,11 +11725,9 @@ fn f70_the_elided_lifetime_of_a_signature_is_named_where_the_visitor_writes_life
     );
 }
 
-/// F70: a const in the path of the entry is read with the types of the call: the arguments that the
-/// site gives (`&'static str` for `T`, `true` for the const `B`) are written into the call, the
-/// lifetime that the first one adds is named, and the value of the const stays one token tree in
-/// its `@const` call. (Added with format 17, where the const is a call of the macro in the call of
-/// the entry.)
+/// F70: a const in the path of the entry is read with the types of the call: the site's arguments
+/// are written into the call, the lifetime that the first adds is named, and the const stays one
+/// token tree in its `@const` call.
 #[test]
 fn f70_a_const_in_the_path_of_an_entry_is_read_like_its_types() {
     let item: ItemStruct = parse_quote!(
@@ -12198,20 +11781,12 @@ fn f71_copy<A: Allow>(config: A, item: &Item) -> (Vec<Reason>, Vec<String>, Stri
 
 /// F71 (fixed): an optional type in a where predicate that a context carries is written as it is.
 ///
-/// Trigger: `struct S<T> where ::std::vec::Vec<T>: Clone { cl: Cl<T> }`. `Vec<T>` and `Cl<T>` were
-/// entries, each with `where Vec<T>: Clone` on its Repeater impl, which the copy cannot prove, as
-/// it has the predicate only through the Repeater: E0277 "the trait bound `T: Clone` is not
-/// satisfied".
-///
-/// Cause: the Leaker took a predicate that is not on a generic as proven by an impl, which
-/// `Vec<T>: Clone` is not without `T: Clone`.
-///
-/// Fix: an optional type in any where predicate of a context is no entry and is written as it is,
-/// as in the bound cycles (F17, F18, F68). A type that names no generic (`Vec<u8>: Into<U>`) has an
-/// empty context and stays an entry.
-///
-/// Limitation: a type that must be an entry there (a relative `Pair<T, T>: Clone`) is still
-/// replaced: E0277 in the copy, and the Leaker does not reject it.
+/// Trigger: `struct S<T> where ::std::vec::Vec<T>: Clone { cl: Cl<T> }`: `Vec<T>` and `Cl<T>` were
+/// entries, each impl with `where Vec<T>: Clone`, which the copy cannot prove (E0277).
+/// Fix: an optional type in any where predicate of a context is no entry (as F17, F18, F68). A type
+/// that names no generic (`Vec<u8>: Into<U>`) has an empty context and stays an entry. Limitation:
+/// a type that must be an entry there (a relative `Pair<T, T>: Clone`) is still replaced: E0277 in
+/// the copy, not rejected.
 #[test]
 fn f71_an_optional_type_in_a_where_predicate_that_a_context_carries_is_written_as_it_is() {
     // The entries of the item, and the copy: the item with each entry replaced by `P<ix>`.
@@ -12503,20 +12078,12 @@ fn f72_first_input(copy: &ItemTrait, name: &str) -> String {
 /// F72 (fixed): a type copied as written for a method lifetime is so only where the copy leaves the
 /// lifetime unconstrained.
 ///
-/// Trigger: `fn f<'x>(&self, a: Wrap<'x>) -> &'x u8;` and
-/// `fn g<'x>(&self, a: Wrap<'x>, b: &'x u8) -> &'x u8;` in one trait. `f` reports `Wrap<'x>`
-/// (`UnconstrainedLifetime`) and keeps it as written (F48); in `g`, where `b` keeps `'x`, it is an
-/// entry, but the copy of `g` kept it as written too: a relative path of the Leaker's crate in the
-/// Referrer's (E0412).
-///
-/// Cause: the Visitor applied the part to every signature whose output names the lifetime and no
-/// bound does, though another input (`&'x u8`, `(u8, &'x u8)`, `&'x self`) may keep it.
-///
+/// Trigger: `fn f<'x>(&self, a: Wrap<'x>) -> &'x u8;` and `fn g<'x>(&self, a: Wrap<'x>, b: &'x u8)
+/// -> &'x u8;` in one trait: `f` keeps `Wrap<'x>` as written (F48); in `g`, where `b` keeps `'x`,
+/// it is an entry, but the copy kept it as written too (E0412).
 /// Fix: the Visitor scans the inputs with the entries replaced, with the Leaker's own scan, and
-/// applies the part only where the copy leaves the lifetime unconstrained.
-///
-/// Limitation: the choice is per signature, not per place: an entry inside a culprit
-/// (`R2<Rel<'x>, &'x u8>`) is written as it is where another signature gives it a part.
+/// applies the part only where the lifetime stays unconstrained. Limitation: per signature, not per
+/// place.
 #[test]
 fn f72_a_type_copied_as_written_for_a_method_lifetime_is_left_only_where_the_copy_leaves_it_unconstrained(
 ) {
@@ -12705,16 +12272,11 @@ fn f72_a_type_copied_as_written_for_a_method_lifetime_is_left_only_where_the_cop
 /// F73 (fixed): `Referrer::complete_args()` braced a braced const argument twice, where
 /// `substitute_args()` braces it once (F66).
 ///
-/// Trigger: `trait Tr<const N: usize, U = [u8; { N }], V = Rel<{ N }>>` and
-/// `impl<const M: usize> Tr<{ M }> for G<M>`: the default became `[u8; { { M } }]`, which rustc
-/// rejects for a generic `M` ("generic parameters may not be used in const operations"). Fixture
-/// 9246.
-///
-/// Cause: the completion braced the given block `{ M }` as it was, where `substitute_args()` takes
-/// the block off first.
-///
+/// Trigger: `trait Tr<const N: usize, U = [u8; { N }], V = Rel<{ N }>>` and `impl<const M: usize>
+/// Tr<{ M }> for G<M>`: the default became `[u8; { { M } }]` (fixture 9246).
+/// Cause: the completion braced the given block `{ M }` as it was.
 /// Fix: both write the value with one helper: a block that holds the value alone is taken off, then
-/// the value is braced once. Each completed default equals what `substitute_args()` writes.
+/// the value is braced once.
 #[test]
 fn f73_complete_args_braces_a_braced_const_argument_once() {
     let params: Punctuated<GenericParam, Token![,]> = parse_quote!(
@@ -12758,17 +12320,11 @@ fn f73_complete_args_braces_a_braced_const_argument_once() {
 
 // ── F75 ──────────────────────────────────────────────────────────────────────
 
-/// F75 (fixed): the generics of a `RepeaterImpl` that declared the parameter for the implementor
-/// had no angle brackets, so `ItemImpl::from(r)` was not equal to the impl written by hand.
+/// F75 (fixed): a `RepeaterImpl` that declared the parameter for the implementor had generics
+/// without angle brackets, so `ItemImpl::from(r)` differed from the impl written by hand.
 ///
-/// Trigger: `trait Tr { fn f(&self) -> Rel<Self>; }`: the impl declares `__S` alone. Its tokens
-/// were right, but `syn` compares `<` and `>` as `Option`s, so it was not equal to
-/// `impl<__S: ?Sized + Tr> Repeater<(), KEY> for __S { .. }` parsed by `syn`. (An entry that needs
-/// no `Self` has an impl for `()`, with no generics and no brackets, as `syn` reads it.)
-///
-/// Cause: the parameter was inserted into the empty generics of the context, whose `<` and `>` are
-/// `None`.
-///
+/// Trigger: `trait Tr { fn f(&self) -> Rel<Self>; }`: the impl declares `__S` alone; the tokens
+/// were right, but `syn` compares `<` and `>` as `Option`s.
 /// Fix: the impl sets them when it inserts the parameter. The test compares each impl with what
 /// `syn` reads from its tokens.
 #[test]
@@ -12853,22 +12409,14 @@ fn f75_the_generics_of_a_repeater_impl_have_their_angle_brackets() {
 
 // ── F74 ──────────────────────────────────────────────────────────────────────
 
-/// F74 (fixed): `Referrer::complete_args()` left the associated type of an earlier parameter in a
-/// default as written (`U = T::Item`), where `substitute_args()` writes `<value>::Item`.
+/// F74 (fixed): `complete_args()` left the associated type of an earlier parameter in a default as
+/// written (`U = T::Item`), where `substitute_args()` writes `<value>::Item`.
 ///
 /// Trigger: `trait Tr<T: Iterator, U = T::Item>` and `impl<I: Iterator> Tr<I> for G<I>`: the
 /// completed arguments were `[I, T::Item]`, and `T` is not in the impl (E0433). No fixture: stable
-/// rustc rejects `T::Item` in a default (E0220).
-///
-/// Cause: the completion replaced a type that is the name of an earlier parameter, but walked into
-/// other paths as they were, so `T::Item` kept its `T`.
-///
-/// Fix: `T::A..` with `T` an earlier parameter is written `<value>::A..`, as `substitute_args()`
-/// writes it; an argument that is no identifier gets the trait of the one bound (F90).
-///
-/// Limitation: a path in an expression of a default (`[u8; T::LEN]`) is not written so; stable
-/// rustc rejects such a default ("generic parameters may not be used in const operations"), so it
-/// needs `generic_const_exprs` (nightly).
+/// rustc rejects `T::Item` in a default.
+/// Fix: `T::A..` with `T` an earlier parameter is written `<value>::A..`; an argument that is no
+/// identifier gets the trait of the one bound (F90).
 #[test]
 fn f74_complete_args_writes_the_associated_type_of_an_earlier_parameter() {
     // The trigger.
@@ -12937,23 +12485,13 @@ fn plain_repeater(imp: ItemImpl) -> ItemImpl {
     common::with_plain_repeater(imp, &common::repeater(), &parse_quote!(crate::Repeater))
 }
 
-/// F76 (fixed): the parameter that an impl declares for `Self` (`ImplSelf::Param`, or the `param`
-/// of `ImplSelf::Bucket`) clashed with a generic of the entry that has the same name.
+/// F76 (fixed): the parameter that an impl declares for `Self` clashed with a generic of the entry
+/// that has the same name.
 ///
-/// `ImplSelf` was removed in format 17: the parameter is always `__S` and the impl is in a trait of
-/// the module (the tables below name the trait `crate::Repeater`, as `common::with_plain_repeater()`
-/// writes it), and there are no Bucket and Marker impls, so their cases are gone. An entry that
-/// needs no `Self` has an impl for `()` that declares no parameter, so the cases that need one are
-/// traits whose entries name `Self` (a struct has no parameter for its own `Self`).
-///
-/// Trigger: `struct S<__S>(Rel<__S>)` with `ImplSelf::Param(__S)`, or a trait `Tr<__S>` whose
-/// method returns `Rel<Self, __S>`: the impl declared `__S` twice (`impl<__S, __S: ?Sized> ..`,
-/// E0403 in the Leaker's crate). Fixture 9248.
-///
-/// Cause: the impl declared the given name whatever the entry, its context and its bound used.
-///
-/// Fix: the impl takes the given name unless one of them uses it, else the first of `{name}0`,
-/// `{name}1`, .. that none uses. A lifetime of that name is no clash.
+/// Trigger: `struct S<__S>(Rel<__S>)`, or a trait `Tr<__S>` whose method returns `Rel<Self, __S>`:
+/// the impl declared `__S` twice (E0403, fixture 9248). Only traits need the case now.
+/// Fix: the impl takes the given name unless the entry, its context or its bound uses it, else the
+/// first free of `{name}0`, `{name}1`, ... A lifetime of that name is no clash.
 #[test]
 fn f76_the_parameter_for_self_does_not_clash_with_a_generic_of_the_entry() {
     let repeater = common::repeater();
@@ -13060,9 +12598,8 @@ fn f76_the_parameter_for_self_does_not_clash_with_a_generic_of_the_entry() {
     assert_eq!(impls_of(item), [expected]);
 }
 
-/// F76: a name that only the tokens of a macro use (`::p::m!(__S)`) is taken too, and the parameter
-/// of an entry for any type (`SelfRequirement::Any`) is renamed as well, in the bound that names
-/// `Self` too.
+/// F76: a name that only the tokens of a macro use (`::p::m!(__S)`) is taken too, and so is the
+/// parameter of an entry for any type, in the bound that names `Self` too.
 #[test]
 fn f76_the_name_in_the_tokens_of_a_macro_is_taken_and_so_is_the_one_of_an_any_entry() {
     let repeater = common::repeater();
@@ -13184,22 +12721,14 @@ fn f76_the_name_in_the_tokens_of_a_macro_is_taken_and_so_is_the_one_of_an_any_en
 
 // ── F77 ──────────────────────────────────────────────────────────────────────
 
-/// F77 (fixed): a path of the Repeater that had arguments was not refused, and each place that
-/// wrote the trait's arguments put them after those of the path.
+/// F77 (fixed): a path of the Repeater with arguments was not refused, and each place that wrote
+/// the trait's arguments put them after the path's.
 ///
-/// Trigger: `crate::Repeater<u8>` as the path of the Repeater: the impls, the projections and the
-/// const slots were written `crate::Repeater<u8><(T,)>`, which `parse_quote!` refused late, with a
-/// message about the tokens.
-///
-/// Cause: three places wrote `parse_quote!(#repeater<..>)` each.
-///
-/// Fix: one helper appends the arguments to the last segment, and panics, naming the path, if it
-/// has any ("the path of the Repeater names the trait without arguments: `..`"). An empty `<>` or
-/// `::<>` counts as none. `Projection::new()` checks the path, and so do `repeater_impls()` and
-/// `Projection::of()` for a path put into the public field afterwards, before any item.
-///
-/// In format 17 the path is that of the module and the panic says "the path of the Repeater module
-/// has no arguments: `..`"; the trait is `MODULE::Repeater{N}`, and `ImplSelf` is gone.
+/// Trigger: `crate::Repeater<u8>` as the Repeater's path: impls, projections and slots were written
+/// `crate::Repeater<u8><(T,)>`, which `parse_quote!` refused late.
+/// Fix: one helper appends the arguments to the last segment and panics, naming the path, if it has
+/// any ("the path of the Repeater module has no arguments: `..`"; an empty `<>` counts as none).
+/// `Projection::new()`, `repeater_impls()` and `Projection::of()` check it first.
 #[test]
 fn f77_the_path_of_the_repeater_is_checked_before_it_is_used() {
     let item: Item = parse_quote!(
@@ -13336,11 +12865,7 @@ fn f77_the_path_of_the_repeater_is_checked_before_it_is_used() {
 /// F78 (fixed): the panic for a context id that the Referrer does not have did not name it.
 ///
 /// Trigger: `visitor()` with a `ContextId` of another Referrer panicked with `no entry found for
-/// key`, which names neither the call nor the id. A macro that reads the ids from the tokens of
-/// another macro meets it.
-///
-/// Cause: the lookup was `self.contexts[&context]`.
-///
+/// key`.
 /// Fix: `visitor()` panics with `the context N is not one of this Referrer`.
 #[test]
 fn f78_an_id_that_the_referrer_does_not_have_is_named_in_the_panic() {
@@ -13389,22 +12914,11 @@ fn f78_an_id_that_the_referrer_does_not_have_is_named_in_the_panic() {
 
 // ── F79 ──────────────────────────────────────────────────────────────────────
 
-/// F79 (fixed, docs only): the docs said that the rule is never asked about a path that starts
-/// with `Self`, but a rule on `Self` accepts the error of a `Self` that has no meaning.
+/// F79 (fixed, docs only): the docs said that the rule is never asked about a path that starts with
+/// `Self`, but a rule on `Self` accepts the error of a `Self` that has no meaning.
 ///
-/// Trigger: `Rel<Self>` in `enter_generics()` of no generics is the error `SelfWithoutMeaning`,
-/// with the cause `Self` and no [`paths`](ErrorItem::paths). A rule that allows
-/// `Cause::Type(Self)` drops it, given to `Leaker::with_rule()` or to `Referrer::assume()`.
-///
-/// Cause: the sentence was about the walk of the analysis, which does not ask about `Self`; the
-/// filter of the errors asks about the cause of an error with no paths.
-///
-/// Fix: the docs of `Allow` and `Reason::SelfWithoutMeaning` say so. The rule is asked about `Self`
-/// once for the error, never as a path of the walk.
-///
-/// Later: `Reason::SelfWithoutMeaning` is gone, and the error became rustc's (E0411 in crate A).
-/// Neither `Self` alone nor `Rel<Self>` has an error now (the type around it is written as
-/// written), and the rule is never asked about `Self` at all.
+/// That error (`SelfWithoutMeaning`) is gone: rustc reports a `Self` without meaning (E0411),
+/// `Self` and `Rel<Self>` have no error, and the rule is never asked about `Self`.
 #[test]
 fn f79_a_rule_on_self_is_never_asked_and_accepts_nothing() {
     let ty: Type = parse_quote!(Rel<Self>);
@@ -13444,20 +12958,13 @@ fn f79_a_rule_on_self_is_never_asked_and_accepts_nothing() {
 
 // ── F81 ──────────────────────────────────────────────────────────────────────
 
-/// F81 (fixed): the error of a bound that names a `Self` that has no name (`UnnameableSelf`, no
-/// error any more: Rust refuses such nesting, E0401) named a different generic from run to run.
+/// F81 (fixed): the error of a bound that names a `Self` that has no name (no error now: Rust
+/// refuses such nesting, E0401) named a different generic from run to run.
 ///
-/// Trigger: `enter_trait(Tr, <T: AsRef<Self>, U: Into<Self>, V: From<Self>>)` with, inside,
-/// `enter_type(N, <>)` and `visit_type(Rel<T, U, V>)`: the error said "the bound of `T`", `U` or
-/// `V` by chance, so the carried `@ [..]` and the `compile_error!` differed between builds. The
-/// crate-private list of the outer `Self` that a context depends on varied in order too.
-///
-/// Cause: the walk over the generics that the type and their bounds name used a stack filled from
-/// `HashSet`s, whose order varies, and it returns the first failure it finds.
-///
-/// Fix: the names go on the stack in declaration order (outer scopes first), so the walk is the
-/// same every time. (Since such a bound is no longer rewritten for the outer `Self`, the type is no
-/// entry, and the list is gone.)
+/// Trigger: `enter_trait(Tr, <T: AsRef<Self>, U: Into<Self>, V: From<Self>>)` with `enter_type(N,
+/// <>)` and `visit_type(Rel<T, U, V>)` inside: the error named `T`, `U` or `V` by chance.
+/// Cause: the walk used a stack filled from `HashSet`s and returned the first failure.
+/// Fix: the names go on the stack in declaration order, outer scopes first.
 #[test]
 fn f81_the_unnameable_self_is_found_in_declaration_order() {
     // The errors (none), and what keeps the type from being leaked.
@@ -13492,17 +12999,11 @@ fn f81_the_unnameable_self_is_found_in_declaration_order() {
 /// lifetime to the elided output, as rustc does only from 1.81 (the MSRV is 1.56).
 ///
 /// Trigger: `impl S { fn m<'a, T: 'a>(self: &Box<Self>, y: &u8, x: Rel<T>) -> &u8 { .. } }` was
-/// accepted with the entry `Rel<T>`, whose copy names `'a` in `x`. rustc before 1.81 leaves such a
-/// receiver out of the count, so the copy's inputs have two lifetimes: E0106.
-///
-/// Cause: the Leaker took any reference in the type of the receiver for one that gives its
-/// lifetime.
-///
-/// Fix: only a reference to `Self` counts (`&self`, `self: &mut Self`, `Pin<&Self>`,
-/// `Box<&Self>`), or to another type, which may be the impl's (`&S`). Another receiver is left out
-/// of the count, so `Rel<T>` is an error, as for `self: Box<Self>`.
-///
-/// Limitation: `&Box<S>`, the impl's type written out, counts as a reference to another type.
+/// accepted with the entry `Rel<T>`, whose copy names `'a`: before 1.81 the receiver is not
+/// counted, so the inputs have two lifetimes (E0106).
+/// Fix: only a reference to `Self` (`&self`, `self: &mut Self`, `Pin<&Self>`, `Box<&Self>`) or to
+/// another type that may be the impl's (`&S`) counts; another receiver is left out, so `Rel<T>` is
+/// an error. Limitation: `&Box<S>` counts as a reference to another type.
 #[test]
 fn f82_a_reference_to_a_box_of_self_gives_no_lifetime_to_the_output() {
     let analyze = |receiver: FnArg| -> Vec<String> {
@@ -13567,16 +13068,12 @@ fn f82_a_reference_to_a_box_of_self_gives_no_lifetime_to_the_output() {
 /// the block that names one by the entry of the same tokens outside.
 ///
 /// Trigger: `impl S { pub fn f(_x: b) { use ::p::m::b::{self}; let _y: b = b::X; } }` with
-/// `check_values`: `b` of the parameter is an entry, `b` in the body is what the block imports. The
-/// copy wrote `let _y: <H as Repeater<..>>::Type = b::X;` (E0308). The same for a block's
-/// `const fn n` with `[u8; n()]` (fixture 9249) and a `macro_rules!` named like a type.
-///
-/// Cause: the Referrer left out `self` of `use a::b::{self}` and the names of a `fn` and a
-/// `macro_rules!`; the Leaker kept a list of its own.
-///
-/// Fix: one list of declared names serves both: types, traits, consts, statics, functions,
-/// modules, `macro_rules!`, extern crates, and what a `use` brings in (`self` names what is before
-/// the group; `as _` and a glob bring none). Namespaces are not told apart.
+/// `check_values`: the parameter's `b` is an entry, the body's `b` is what the block imports; the
+/// copy replaced both (E0308). Same for a block's `const fn n` with `[u8; n()]` (fixture 9249) and
+/// a `macro_rules!` named like a type.
+/// Fix: one list of declared names serves Leaker and Referrer: types, traits, consts, statics,
+/// functions, modules, `macro_rules!`, extern crates, and what a `use` brings in (`as _` and a glob
+/// bring none). Namespaces are not told apart.
 #[test]
 fn f83_a_block_hides_the_entries_that_name_what_it_declares() {
     let copy = |item: &ItemImpl| -> String {
@@ -13744,17 +13241,12 @@ fn f83_a_block_hides_the_entries_that_name_what_it_declares() {
 // ── F84 ──────────────────────────────────────────────────────────────────────
 
 /// F84 (fixed): a where predicate whose bounded type is a generic in parentheses (`where (T): ..`)
-/// or in an invisible group (`$t:ty` of a `macro_rules!`) was not a bound of the generic.
+/// or in an invisible group (`$t:ty`) was not a bound of the generic.
 ///
 /// Trigger: `fn f<'b, T>(&self, t: T) where (T): ::p::Bound<&'b dyn RelTr>;` in a trait was
-/// rejected (`BoundCycle`, no entry), where `T: ::p::Bound<..>` has the entry `&'b dyn RelTr`.
-/// The context of an entry also changed when the Referrer was written and read back.
-///
-/// Cause: the code that tells a bound of the generic from another predicate, and the code that
-/// moves it to the generic, matched only a bounded type that is the bare path.
-///
-/// Fix: both look through parentheses and groups, so the predicate moves to the parameter: the
-/// same context, errors and entries as `T: ..`.
+/// rejected (`BoundCycle`), where `T: ::p::Bound<..>` has the entry `&'b dyn RelTr`.
+/// Fix: the code that tells a generic's bound from another predicate, and the code that moves it to
+/// the generic, look through parentheses and groups.
 #[test]
 fn f84_a_predicate_on_a_generic_in_parentheses_or_a_group_is_a_bound_of_it() {
     // Wraps the bounded type of each predicate in an invisible group.
@@ -13871,11 +13363,10 @@ fn f84_a_predicate_on_a_generic_in_parentheses_or_a_group_is_a_bound_of_it() {
 
 // ── F86 ──────────────────────────────────────────────────────────────────────
 
-/// Analyzes the type `[u8; block]` as a field and in the default of a type parameter (of a struct,
-/// as a second parameter, of an enum, a union and a trait), with `check_values` and without, and
-/// asserts that each default gives the entries of the field, and that the generics `<T = [u8;
-/// block]>` give no error in `enter_generics()` and `enter_type()`. Returns the entries of the
-/// field, with whether their context has `Self`.
+/// Analyzes `[u8; block]` as a field and in a type parameter's default (of a struct as a second
+/// parameter, an enum, a union, a trait), with `check_values` on and off. Asserts that each default
+/// gives the field's entries, and that `<T = [u8; block]>` gives no error in `enter_generics()` and
+/// `enter_type()`. Returns the field's entries, with whether their context has `Self`.
 fn assert_default_like_field(name: &str, block: &Expr) -> Vec<(String, bool)> {
     let ty: Type = parse_quote!([u8; #block]);
     let entries = |item: &Item, check_values: bool| {
@@ -13942,17 +13433,11 @@ fn assert_default_like_field(name: &str, block: &Expr) -> Vec<(String, bool)> {
 /// relative path.
 ///
 /// Trigger: `struct S<T = [u8; { struct Z<U>(U); 3 }]>(T)` made the array an entry (as a field it
-/// is none), and `struct Z<U>(U, Option<Self>)` there gave `SelfInDefault`. The same for a `fn`, an
-/// enum, a union, a trait or an impl in the block, and in the default of a trait.
-///
-/// Cause: the defaults of the root item's type parameters are analyzed by a visitor of their own,
-/// which started outside every item, so it took the nested item for the outermost one: `U` was a
-/// relative path, and its `Self` the one of the scope.
-///
-/// Fix: that visitor starts inside the scope, so an item in a default is nested, with its own
-/// generics and `Self`: a default has the same errors and entries as the same type in a field, with
-/// `check_values` or not. The harness also holds F85's input, a value block in the default of a
-/// type parameter (`[u8; { const C: usize = rel::N; 3 }]`), which F101 made an entry like a field.
+/// is none); same for a `fn`, enum, union, trait or impl in the block, and in a trait's default.
+/// Cause: the visitor for a root item's defaults started outside every item, so `U` was a relative
+/// path.
+/// Fix: that visitor starts inside the scope: an item in a default is nested, with its own generics
+/// and `Self`.
 #[test]
 fn f86_the_generics_of_an_item_in_the_default_of_a_type_parameter_are_its_own() {
     // The block, and the entries of the type: none where the generics of the item are its own.
@@ -14065,15 +13550,11 @@ fn f86_the_generics_of_an_item_in_the_default_of_a_type_parameter_are_its_own() 
 /// F88 (fixed): a `Self` projection in parentheses or an invisible group, in a bound, was reported
 /// twice.
 ///
-/// Trigger: `struct S<T: ::p::Bound<(Self::A)>>(T)` gave two `BoundCycle` (`Self::A` and
-/// `(Self::A)`; `((Self::A))` three) and two parts in the recovered Referrer, where
-/// `Bound<Self::A>` gives one of each. The same with the group of a `$t:ty`, for `<Self as Tr>::A`,
-/// `Self::A::B`, one in the arguments of a path, and the bare `Self` in a bound of an impl.
-///
-/// Cause: the check of a type in a predicate that names `Self` looks through the wrappers, and it
-/// runs for each type the walk decides: the one inside and the wrapper.
-///
-/// Fix: the check skips the wrapper, so the type inside has the error once, as without it.
+/// Trigger: `struct S<T: ::p::Bound<(Self::A)>>(T)` gave two `BoundCycle` (`((Self::A))` three) and
+/// two parts; same with a `$t:ty` group, `<Self as Tr>::A`, `Self::A::B`, and a bare `Self` in an
+/// impl's bound.
+/// Cause: the check looks through wrappers and ran for the wrapper and the type inside.
+/// Fix: the check skips the wrapper.
 #[test]
 fn f88_a_self_projection_in_parentheses_or_a_group_has_one_error() {
     // Wraps each type headed by `Self` (`Self`, `Self::A`, `<Self as Tr>::A`) `times` times in
@@ -14222,21 +13703,14 @@ fn f88_a_self_projection_in_parentheses_or_a_group_has_one_error() {
 
 // ── F89 ──────────────────────────────────────────────────────────────────────
 
-/// F89 (fixed): the outlives relations of the where clause of a generic associated type were
-/// written for the wrong generics when the argument for its parameter is not a name.
+/// F89 (fixed): the outlives relations of a GAT's where clause were written for the wrong generics
+/// when the argument for its parameter is not a name.
 ///
 /// Trigger: `trait Tr { type G<'b, U: Deref> where U: 'b, U::Target: 'b; fn f<'x, W: Deref>(&self,
-/// u: W, a: Rel<&'x Self::G<'x, &'x u8>>); }`: the context of `Rel<..>` had `U::Target: 'x`, with
-/// the GAT's own `U`, which the Repeater's impl does not declare (E0412; fixture 9251). The same
-/// for a parameter of the trait (`V::Item: 'x` with `<Self as Tr<&'x mut T>>::G<'x>`).
-///
-/// Cause: `U::Item` with `U` replaced by `Arg` was written as the segments of `Arg` then `Item`,
-/// a projection only if `Arg` is a name, and left as `U::Item` where `Arg` is no path (`&'x u8`).
-///
-/// Fix: a name is replaced as before (`T::Item`); any other argument gives `<Arg>::Item`, whose
-/// parts are what the context requires (`T: 'x` for `&'x mut T`). This can be stricter than the
-/// original (`T::IntoIter: 'x` for `<T::IntoIter as Iterator>::Item: 'x`), as the context keeps no
-/// trait bound of the GAT.
+/// u: W, a: Rel<&'x Self::G<'x, &'x u8>>); }`: the context had `U::Target: 'x` with the GAT's own
+/// `U`, which the impl does not declare (E0412; fixture 9251).
+/// Fix: a name is replaced as before (`T::Item`); any other argument gives `<Arg>::Item`. It can be
+/// stricter than the original (`T::IntoIter: 'x` for `<T::IntoIter as Iterator>::Item: 'x`).
 #[test]
 fn f89_the_arguments_of_a_generic_associated_type_replace_its_parameters_in_its_where_clause() {
     // The context of the entry `Rel<..>` of the method `f` of the trait: its generics and its
@@ -14350,22 +13824,17 @@ fn f89_the_arguments_of_a_generic_associated_type_replace_its_parameters_in_its_
 
 // ── F90 ──────────────────────────────────────────────────────────────────────
 
-/// F90 (fixed): `substitute_args()` and `Referrer::complete_args()` wrote the associated type of an
-/// argument that is not a type parameter as `<arg>::A`, which rustc rejects.
+/// F90 (fixed): `substitute_args()` and `complete_args()` wrote the associated type of an argument
+/// that is no type parameter as `<arg>::A`, which rustc rejects.
 ///
-/// Trigger: `trait Tr<T: Iterator> { fn f(&self) -> Option<T::Item>; }` and
-/// `impl Tr<::std::vec::IntoIter<u8>> for ..`: the copy had
-/// `Option<<::std::vec::IntoIter<u8>>::Item>`, E0223 "ambiguous associated type" (fixture 9252).
-///
-/// Cause: F60 and F74 wrote `<value>::A` for every value; it resolves only for a type parameter.
-///
+/// Trigger: `trait Tr<T: Iterator> { fn f(&self) -> Option<T::Item>; }` with `impl
+/// Tr<::std::vec::IntoIter<u8>> for ..`: `<::std::vec::IntoIter<u8>>::Item` is E0223 (fixture
+/// 9252).
 /// Fix: one identifier keeps `<V>::A`. Otherwise `complete_args()` writes `<value as Trait>::A`
-/// with the parameter's one trait bound (inline or in a where clause, bindings dropped). With none,
-/// several or a `for<'a>` binder, and always in `substitute_args()`, which knows no bounds, the
-/// call fails with `EncodeError::AmbiguousAssociatedType` and changes nothing.
-///
-/// Limitations: the trait must declare the type itself (`F: Fn(u8) -> u8` gives the refused
-/// `<V as Fn(u8)>::Output`), and one identifier may name a concrete type.
+/// with the parameter's one trait bound; with none, several or a `for<'a>` binder, and always in
+/// `substitute_args()`, the call fails with `EncodeError::AmbiguousAssociatedType` and changes
+/// nothing. Limits: the trait must declare the type itself; one identifier may name a concrete
+/// type.
 #[test]
 fn f90_the_associated_type_of_an_argument_is_written_through_a_bound_or_refused() {
     let complete = |params: Punctuated<GenericParam, Token![,]>, given: &[&str]| {
@@ -14554,20 +14023,13 @@ fn f90_the_associated_type_of_an_argument_is_written_through_a_bound_or_refused(
 // ── F91 ──────────────────────────────────────────────────────────────────────
 
 /// F91 (fixed): a copy wrote `where <Host>::A: Clone` as its first where predicate, which rustc
-/// rejects: it reads `where <Host>` as generics of the `where` ("generic parameters on `where`
-/// clauses are reserved for future use").
+/// reads as generics of the `where`.
 ///
-/// Trigger: `fn m(&self) -> Rel where Self::A: Clone` copied with `Visitor::with_self(Host)`, which
-/// writes `<Host>::A`; or `where T::Item: Clone` of `trait Tr<T: Iterator>` written for
-/// `impl<I: Iterator> Tr<I> for ..` by the `Substitute` of `Referrer::complete_args()`, which
-/// writes `<I>::Item` (fixture 9254).
-///
-/// Cause: the Repeater's impl guarded its own where clause, but the Visitor and the `Substitute`
-/// did not.
-///
-/// Fix: both parenthesize the first predicate of a where clause whose bounded type is a qualified
-/// path without `as` (`where (<Host>::A): Clone`). Other predicates, one with a binder
-/// (`for<'a> <Host>::A: Clone`) and `<Host as Tr>::A` stay, as rustc takes them.
+/// Trigger: `fn m(&self) -> Rel where Self::A: Clone` copied with `with_self(Host)`, or `where
+/// T::Item: Clone` written for `impl<I: Iterator> Tr<I> for ..` by `complete_args()`'s `Substitute`
+/// (fixture 9254).
+/// Fix: the Visitor and the `Substitute` parenthesize the first predicate whose bounded type is a
+/// qualified path without `as` (`where (<Host>::A): Clone`), as the Repeater's impl did.
 #[test]
 fn f91_a_qualified_path_at_the_start_of_a_where_predicate_is_parenthesized() {
     let projection = common::projection(parse_quote!(Repeater), 7);
@@ -14695,15 +14157,11 @@ fn f91_a_qualified_path_at_the_start_of_a_where_predicate_is_parenthesized() {
 // ── F92 ──────────────────────────────────────────────────────────────────────
 
 /// F92 (fixed): `Referrer::complete_args()` wrote a trait object with several bounds behind a
-/// reference or a pointer without parentheses, where `substitute_args()` writes them.
+/// reference or pointer without parentheses, where `substitute_args()` writes them.
 ///
-/// Trigger: `trait Tr<T: ?Sized, U = &'static T>` with `dyn A + Send` for `T` and `U` left out: the
-/// default became `&'static dyn A + Send`, "ambiguous `+` in a type", and the copy had it
-/// (fixture 9255).
-///
-/// Cause: the completion did not parenthesize the pointee, where `substitute_args()` does.
-///
-/// Fix: the completion does the same; a trait object with one bound needs none.
+/// Trigger: `trait Tr<T: ?Sized, U = &'static T>` with `dyn A + Send` for `T`: the default became
+/// `&'static dyn A + Send`, "ambiguous `+`" (fixture 9255).
+/// Fix: the completion parenthesizes the pointee as `substitute_args()` does; one bound needs none.
 #[test]
 fn f92_complete_args_parenthesizes_a_trait_object_with_several_bounds_behind_a_pointer() {
     let only_t: Punctuated<GenericParam, Token![,]> = parse_quote!(T: ?Sized);
@@ -14763,17 +14221,13 @@ fn f92_complete_args_parenthesizes_a_trait_object_with_several_bounds_behind_a_p
 
 // ── F93 ──────────────────────────────────────────────────────────────────────
 
-/// F93 (fixed): the `Debug` text of `Substitute`, `Referrer`, `LeakerResult` (now merged into
-/// `Referrer`) and `Visitor` differed from run to run for the same value.
+/// F93 (fixed): the `Debug` text of `Substitute`, `Referrer` and `Visitor` differed from run to run
+/// for the same value.
 ///
-/// Trigger: `format!("{:?}", value)` of a value built twice from the same input (many parameters,
-/// entries or errors).
-///
-/// Cause: some fields are `HashMap`s and `HashSet`s, and the derived `Debug` prints them in the
-/// order they iterate, which differs from map to map.
-///
+/// Cause: some fields are `HashMap`s and `HashSet`s, which the derived `Debug` prints in iteration
+/// order.
 /// Fix: those fields are wrapped in a crate-private type whose `Debug` lists the entries sorted by
-/// text. Lookups and the public API do not change.
+/// text.
 #[test]
 fn f93_the_debug_of_the_public_types_is_the_same_in_every_run() {
     // The same value 20 times, from the same input, in this process. The names of the types that
@@ -14876,16 +14330,11 @@ fn f93_the_debug_of_the_public_types_is_the_same_in_every_run() {
 /// F95 (fixed): a conflict that holds a bare identifier (`N`, which may be a const) was copied with
 /// its parts leaked, where the same rule given to the Leaker copies it whole (`UnknownKind`).
 ///
-/// Trigger: `struct S(Rel<N, [u8; { let _f = || 0; 3 }]>)` (the closure is a hard cause, `Rel`
-/// the type's own) or `Rel<N, Self::A>` in an impl, with `Leaker::new()`, then `assume()` of every
-/// assumption and `finish()`: `N` was an entry, so the Repeater's impl wrote a const as a type (E0573)
-/// and the copy wrote a type where rustc may expect a const (E0747). Fixture 9256.
-///
-/// Cause: the search for bare identifiers stopped at a type that has a cause of its own, so the
-/// conflict was not made whole.
-///
-/// Fix: such a conflict is copied whole, with the identifier among the paths of its error, so both
-/// stages give the same Referrer.
+/// Trigger: `struct S(Rel<N, [u8; { let _f = || 0; 3 }]>)` or `Rel<N, Self::A>` in an impl, then
+/// `assume()` of every assumption: `N` was an entry, so the impl wrote a const as a type (E0573)
+/// and the copy a type where a const may be expected (E0747). Fixture 9256.
+/// Cause: the search for bare identifiers stopped at a type that has a cause of its own.
+/// Fix: such a conflict is copied whole, with the identifier among the paths of its error.
 #[test]
 fn f95_a_conflict_that_holds_a_bare_identifier_is_copied_whole() {
     let items: Vec<Item> = vec![
@@ -14961,16 +14410,10 @@ fn f95_a_conflict_that_holds_a_bare_identifier_is_copied_whole() {
 /// bound (`dyn Shape`) because of an entry that the host is never written for.
 ///
 /// Trigger: one Leaker analyzes `trait Borrowing<'a> where Self: 'a { fn get(&self) -> Ref<'a,
-/// Self>; }` and `trait Plain { fn name(&self) -> Name<Self>; }`; `visitor(plain, ..)
-/// .with_self(dyn Shape)` was `Err(UnboundedTraitObject)`. The same for an item nested in the
-/// visited one (`trait Inner<'a> where Self: 'a`, also in a method body).
-///
-/// Cause: `with_self()` checked every live entry, but the host is written only for the entries of
-/// the visited item's `Self`; another item, or a nested one, has a `Self` of its own.
-///
-/// Fix: `with_self()` checks only the entries whose `self_ty` is the visited context's; a scope
-/// with none (`enter_generics()`) checks no entry. An entry of the visited `Self` with `Self: 'a`
-/// still refuses `dyn Shape`, and `dyn Shape + 'static` fits.
+/// Self>; }` and `trait Plain { fn name(&self) -> Name<Self>; }`: `visitor(plain, ..).with_self(dyn
+/// Shape)` was `Err(UnboundedTraitObject)` (also for a nested item).
+/// Fix: `with_self()` checks only the entries whose `self_ty` is the visited context's. An entry of
+/// the visited `Self` with `Self: 'a` still refuses `dyn Shape`; `dyn Shape + 'static` fits.
 #[test]
 fn f94_with_self_checks_only_the_entries_of_the_visited_self() {
     let projection = common::projection(parse_quote!(Repeater), 7);
@@ -15149,18 +14592,13 @@ fn f94_with_self_checks_only_the_entries_of_the_visited_self() {
 /// F101 (fixed): an item in a block in an array length is part of the type, whatever
 /// `Leaker::check_values` says.
 ///
-/// Trigger: `struct S<T>([Rel<T>; { const X: usize = rel::N; 3 }])`. With `check_values` off the
-/// value of `X` was not read, so `Rel<T>` alone was the entry and the copy wrote `rel::N`
-/// unresolved (E0425); with it on it was the error `NotAType`. The same for a `static`, a `fn`,
-/// a nested trait's defaults, an enum discriminant and the default of a const parameter.
-///
-/// Cause: the value of a nested item was read with the walk of a value, which needs `check_values`
-/// and rejects relative paths, though a type that holds one cannot be rewritten: it must be an
-/// entry whole, as with `{ let _x = rel::N; 3 }`.
-///
-/// Fix: in a type the value or body is read as the rest of the length is. Outside a type
-/// `check_values` keeps its meaning. A closure, an assignment or a macro in a nested body that
-/// names a relative path is still an error, as in a `let`.
+/// Trigger: `struct S<T>([Rel<T>; { const X: usize = rel::N; 3 }])`: with `check_values` off `X`'s
+/// value was not read, so `Rel<T>` alone was the entry and the copy wrote `rel::N` unresolved
+/// (E0425); on, `NotAType`. Same for a `static`, `fn`, a nested trait's defaults, an enum
+/// discriminant, a const parameter's default.
+/// Fix: in a type the value or body is read as the rest of the length is; a type that holds a
+/// relative path is an entry whole. Outside a type `check_values` keeps its meaning. A closure,
+/// assignment or macro in a nested body that names a relative path is still an error.
 #[test]
 fn f101_a_value_in_a_block_in_an_array_length_is_part_of_the_type() {
     let found = |check_values: bool, array: &Type| {
@@ -15404,19 +14842,15 @@ fn f101_a_value_in_a_block_in_an_array_length_is_part_of_the_type() {
 // ── F96 ──────────────────────────────────────────────────────────────────────
 
 /// F96 (fixed): a const argument that starts a statement or a match arm was written as a block that
-/// is the left operand of an operator, a cast or a call (`{ 3 + 0 } * 2`), which rustc reads as a
-/// statement that ends at the block (E0308, E0614).
+/// is the left operand of an operator, cast or call (`{ 3 + 0 } * 2`), which rustc reads as a
+/// statement ending at the block.
 ///
-/// Trigger: `Referrer::complete_args()` for `trait Tr<const N: usize>` with `{ 3 + 0 }`, then
-/// `Substitute` over `impl Tr<{ 3 + 0 }> for Host { fn len(&self) -> usize { N * 2 } }`. The same
-/// for `N.pow(2)`, `N as u64`, and `substitute_args()` on `{ N * 2 }`.
-///
-/// Cause: a const is written as the block `{ value }` wherever its name is an expression, and `syn`
-/// before 2.0.67 prints `Binary(Block, *, 2)` without parentheses.
-///
+/// Trigger: `complete_args()` for `trait Tr<const N: usize>` with `{ 3 + 0 }`, then `Substitute`
+/// over `fn len(&self) -> usize { N * 2 }` (also `N.pow(2)`, `N as u64`; `substitute_args()` on `{
+/// N * 2 }`): E0308, E0614.
+/// Cause: `syn` before 2.0.67 prints `Binary(Block, *, 2)` without parentheses.
 /// Fix: a block written as the leftmost operand of an expression that starts a statement or an arm
-/// gets parentheses (`({ 3 + 0 }) * 2`). A block that was there stays, and so does a const in
-/// another place (`let x = { 3 } * 2;`). An arm visited by itself is not covered.
+/// gets parentheses (`({ 3 + 0 }) * 2`). A block that was there, and a const elsewhere, stay.
 #[test]
 fn f96_a_const_that_starts_a_statement_or_an_arm_is_written_in_parentheses() {
     let generics: Generics = parse_quote!(<const N: usize>);
@@ -15512,20 +14946,16 @@ fn f96_a_const_that_starts_a_statement_or_an_arm_is_written_in_parentheses() {
 
 // ── F97 ──────────────────────────────────────────────────────────────────────
 
-/// F97 (fixed): the head of a path in an expression was substituted only for `Self` and in the
+/// F97 (fixed): the head of a path in an expression was substituted only for `Self`, in the
 /// qualified form: `T::LEN` and `T::default()` kept the parameter, which the copy does not declare
-/// (E0433), where `<T>::LEN` was written.
+/// (E0433).
 ///
-/// Trigger: `Referrer::complete_args()` for `trait Tr<K: Default>` with `u8`, then `Substitute`
-/// over `fn make(&self) -> K { let a: K = K::default(); a }` gave `let a: u8 = K::default();`.
-/// `substitute_args()` on `{ T::LEN }` kept `T::LEN` the same way.
-///
-/// Cause: a path in an expression was written only when it started with `Self`; `T::f` is no type,
-/// so the substitution of types does not see it.
-///
-/// Fix: the first segment of a path in an expression whose answer is a type is written
-/// `<value>::f`. An answer that is no type leaves the path as written and is no error (`a::f()` is
-/// a module path, and `a` may name a lifetime), except for `Self`.
+/// Trigger: `complete_args()` for `trait Tr<K: Default>` with `u8`, then `Substitute` over `fn
+/// make(&self) -> K { let a: K = K::default(); a }` gave `K::default()`; `substitute_args()` on `{
+/// T::LEN }` the same.
+/// Fix: the first segment of an expression path whose answer is a type is written `<value>::f`. An
+/// answer that is no type leaves the path as written (`a::f()` may be a module path), except for
+/// `Self`.
 #[test]
 fn f97_the_head_of_a_path_in_an_expression_is_substituted() {
     // The trigger.
@@ -15618,18 +15048,13 @@ fn f97_the_head_of_a_path_in_an_expression_is_substituted() {
 // ── F98 ──────────────────────────────────────────────────────────────────────
 
 /// F98 (fixed): the help of a relative path wrote an absolute example that disagreed with other
-/// helps: `crate::m!` gave `::my_crate::crate::m!`, `std::line!` gave `::my_crate::std::line!`, and
-/// `Self::Output` in `impl core::ops::Add` gave `<Self as ::my_crate::core::ops::Add>::Output`.
+/// helps (`crate::m!` gave `::my_crate::crate::m!`).
 ///
-/// Trigger: `check_values` with `crate::m!(1)`, `super::m!()`, `std::line!()` or `include!("x.rs")`
-/// in the value of a const, and
-/// `impl<T: core::ops::Add<Output = Self::Output>> core::ops::Add for W<Rel<T>>`.
-///
-/// Cause: three helps wrote the example, each its own way.
-///
-/// Fix: one function writes it: `::{path}` for a path of two segments or more under `std`, `core`
-/// or `alloc`, else `::my_crate::{path}` without `crate`, `self` and `super`. `include!` and
-/// `is_x86_feature_detected!` are in the table of the standard macros.
+/// Trigger: `check_values` with `crate::m!(1)`, `super::m!()`, `std::line!()`, `include!("x.rs")`
+/// in a const's value, and `impl<T: core::ops::Add<Output = Self::Output>> core::ops::Add for
+/// W<Rel<T>>`.
+/// Fix: one function writes the example: `::{path}` for a path of two or more segments under `std`,
+/// `core` or `alloc`, else `::my_crate::{path}` without `crate`, `self`, `super`.
 #[test]
 fn f98_the_example_of_an_absolute_path_is_the_same_for_every_help() {
     let help_of = |value: &str| -> Vec<String> {
@@ -15703,18 +15128,14 @@ fn f98_the_example_of_an_absolute_path_is_the_same_for_every_help() {
 
 // ── F99 ──────────────────────────────────────────────────────────────────────
 
-/// F99 (fixed): the help and the span of `BoundCycle` blamed the first `Self` in the where
-/// clause of the impl, not the `Self: 'a` that ties the entry to `Self`.
+/// F99 (fixed): the help and span of `BoundCycle` blamed the first `Self` in the impl's where
+/// clause, not the `Self: 'a` that ties the entry to `Self`.
 ///
-/// Trigger: `impl<'a, T, U> Tr<U> for W<'a, Rel<'a, T>> where U: Into<Self::Y>, Self: 'a {}`. The
-/// context of `Rel<'a, T>` has no `U`, so `U: Into<Self::Y>` is not what makes its context depend
-/// on `Self`: `Self: 'a` is. The help said "or the bound of its generics without `Self::Y`".
-///
-/// Cause: a `Self: 'a` that the context has moves into `self_outlives`, so the search for the
-/// mention of `Self` fell back to the first `Self` anywhere in the where clause.
-///
-/// Fix: the fallback looks only at the predicates `Self: 'a` whose lifetime is in `self_outlives`.
-/// The span (the `Self` of that predicate) is checked in `tests/crates/spans`.
+/// Trigger: `impl<'a, T, U> Tr<U> for W<'a, Rel<'a, T>> where U: Into<Self::Y>, Self: 'a {}`:
+/// `Rel<'a, T>`'s context has no `U`; `Self: 'a` makes it depend on `Self`, but the help named `U:
+/// Into<Self::Y>`.
+/// Fix: the search looks only at the predicates `Self: 'a` whose lifetime is in `self_outlives`.
+/// The span is checked in `tests/crates/spans`.
 #[test]
 fn f99_the_self_that_ties_the_entry_is_the_one_in_the_outlives_predicate() {
     let item: ItemImpl = parse_quote!(
@@ -15762,13 +15183,10 @@ fn f99_the_self_that_ties_the_entry_is_the_one_in_the_outlives_predicate() {
 /// generics do".
 ///
 /// Trigger: `trait Tr<'a> where Self: 'a { fn f(&self) -> Rel<'a>; }`: neither `Rel<'a>` nor `<'a>`
-/// names `Self`; its context has `Self: 'a`, which is why the impl cannot be for a marker.
-///
-/// Fix: "(it names it, or its context does)", also in the docs of `ImplSelf` and `has_self()`.
-///
-/// Removed with `ImplSelf` in format 17: `EncodeError::NeedsSelf` and its text are gone. What is
-/// left is the rule behind it, that an entry whose context has `Self: 'a` needs `Self` as much as
-/// one that names it: the host of its call is `Self`, where it is `()` for an entry that does not.
+/// names `Self`; its context has `Self: 'a`.
+/// Fix: "(it names it, or its context does)". `NeedsSelf` is gone (format 17); the rule stays: an
+/// entry whose context has `Self: 'a` needs `Self` as much as one that names it (its call's host is
+/// `Self`, `()` otherwise).
 #[test]
 fn f100_an_entry_whose_context_has_self_outlives_needs_self_as_one_that_names_it() {
     let projection = Projection::new(parse_quote!(Repeater), 7);
@@ -15810,17 +15228,11 @@ fn f100_an_entry_whose_context_has_self_outlives_needs_self_as_one_that_names_it
 // ── F102 ─────────────────────────────────────────────────────────────────────
 
 /// F102 (fixed): the `Self` of an item nested in the default of a type parameter was taken for the
-/// `Self` of the scope.
+/// scope's `Self`.
 ///
 /// Trigger: `struct S<T = [u8; { struct Z<U>(U, Rel<Self>); 3 }]>(T)` was rejected with
-/// `SelfInDefault` (also for a trait and `enter_type()`), and
-/// `enter_generics(<T = [u8; { struct Z(Option<Box<Self>>); 3 }]>)` with `SelfWithoutMeaning` (now
-/// rustc's error). As a field there was no error, but the entry's context had `Self = S` for
-/// nothing.
-///
-/// Cause: entering the nested item did not leave the default, and the item's mention of `Self`
-/// reached the type that owns the block.
-///
+/// `SelfInDefault` (also a trait, `enter_type()`); as a field it had no error, but the entry's
+/// context had `Self = S` for nothing.
 /// Fix: a nested item clears the default and the mention of `Self` while it is visited (it cannot
 /// name the scope's `Self`: E0401). A `Self` outside the item in the default still keeps the type
 /// around it from being leaked.
@@ -15930,13 +15342,11 @@ fn f102_the_self_of_an_item_in_the_default_of_a_parameter_is_its_own() {
 /// F103 (fixed): the default of a const parameter was not read when the type of the parameter is
 /// relative.
 ///
-/// Trigger: `struct S<const N: Idx = { rel::X }> { a: [u8; N] }` reported `Idx` only. With a rule
-/// that allows `Idx` given to the Leaker, `rel::X` was reported; given to the Referrer after the
-/// analysis (`assume()`), `finish()` was `Ok` and the copy wrote `{ rel::X }` unchecked.
-///
+/// Trigger: `struct S<const N: Idx = { rel::X }> { a: [u8; N] }` reported `Idx` only; with `Idx`
+/// allowed, given to the Referrer by `assume()`, `finish()` was `Ok` and the copy wrote `{ rel::X
+/// }` unchecked.
 /// Cause: `visit_const_param()` returned after the error for the type.
-///
-/// Fix: the default is read after the error too, as the analysis goes on after any error.
+/// Fix: the default is read after the error too.
 #[test]
 fn f103_the_default_of_a_const_parameter_is_read_when_its_type_is_relative() {
     let item: ItemStruct = parse_quote!(
@@ -15972,18 +15382,11 @@ fn f103_the_default_of_a_const_parameter_is_read_when_its_type_is_relative() {
 
 /// F104 (fixed): the `Self` of an item that a value declares was checked against the scope.
 ///
-/// Trigger: with `check_values`, `enter_generics(<>, |view| view.visit_item(..))` of
-/// `fn f() { struct L; impl L { fn g() -> Self { L } } }` gave `SelfWithoutMeaning`, and a trait
-/// in the block of a const with a default method naming `Self::X` gave it twice. Under
-/// `intern_struct()` and the like the scope has a `Self`, so there was no error. (Now the error of
-/// a `Self` of the value itself is rustc's; the Leaker reports only the relative path around it,
-/// as in `Rel<Self>`.)
-///
-/// Cause: the walk of a value took the `Self` of a struct, enum, union, trait or impl in a block
-/// for the one of the scope.
-///
-/// Fix: inside such an item the walk does not check `Self`: it is the item's own, and the copy
-/// writes it as it is. A `Self` of the value itself, outside such an item, is still an error.
+/// Trigger: with `check_values`, `enter_generics(<>, |view| view.visit_item(..))` of `fn f() {
+/// struct L; impl L { fn g() -> Self { L } } }` was an error for `Self` (twice for a trait with a
+/// default method naming `Self::X`).
+/// Fix: inside a struct, enum, union, trait or impl in a block the walk does not check `Self`: it
+/// is the item's own, and the copy writes it as is.
 #[test]
 fn f104_the_self_of_an_item_that_a_value_declares_is_its_own() {
     let analyze = |item: &Item| -> Vec<(Reason, String)> {
@@ -16187,14 +15590,10 @@ fn f104_the_self_of_an_item_that_a_value_declares_is_its_own() {
 /// user.
 ///
 /// Trigger: with `check_values` and `Rules::std_crates()`, `::alloc::vec!["{x}"]` and
-/// `std::vec!["{x}"]` gave a false `NotAType` for `x`: the string was read as a format string,
-/// which a macro of the user may have. `::std::vec!["{x}"]` gave none.
-///
+/// `std::vec!["{x}"]` gave a false `NotAType` for `x`: the string was read as a format string.
 /// Cause: the walk knew a library macro only by a bare name, or under `::core::` and `::std::`.
-///
 /// Fix: `::alloc::` counts too, and so does a relative path to `std`, `core` or `alloc` that the
-/// rule allows and the value does not declare. A relative path that the rule does not allow is
-/// still rejected, and its string read as a format string.
+/// rule allows and the value does not declare.
 #[test]
 fn f105_a_macro_of_alloc_or_a_relative_std_macro_is_one_of_the_library() {
     fn messages<A: Allow>(rule: A, item: &Item) -> Vec<String> {
@@ -16272,16 +15671,12 @@ fn f105_a_macro_of_alloc_or_a_relative_std_macro_is_one_of_the_library() {
 
 /// F106 (fixed): a qualified struct literal or pattern was reported as a path of its own.
 ///
-/// Trigger: with `Leaker::check_values`, `<T as Tr2>::Out { a: 1 }` was reported as the expression
-/// `Tr2::Out`, whereas `<T as Tr2>::OUT` is the trait `Tr2`: a rule that asks for the kind of the
-/// cause, and the paths of the error, differed. The same for the patterns
-/// `<T as Tr2>::Out { a }` and `<T as Tr2>::Out(a)`.
-///
-/// Cause: the walk of a value took the path of a struct literal or pattern, with the trait inside
-/// it, as one path, whereas it splits the path of a qualified expression.
-///
-/// Fix: a struct literal, a struct pattern and a tuple struct pattern go through the same check as
-/// an expression path, then their fields are read.
+/// Trigger: with `check_values`, `<T as Tr2>::Out { a: 1 }` was reported as the expression
+/// `Tr2::Out`, whereas `<T as Tr2>::OUT` is the trait `Tr2`; same for the patterns `<T as Tr2>::Out
+/// { a }` and `::Out(a)`.
+/// Cause: the walk took the struct literal's or pattern's path, with the trait inside it, as one
+/// path.
+/// Fix: they go through the same check as an expression path, then their fields are read.
 #[test]
 fn f106_a_qualified_struct_literal_or_pattern_is_checked_like_a_qualified_path() {
     let causes = |body: &str| -> (Vec<String>, Vec<Vec<Assumption>>) {
@@ -16351,19 +15746,14 @@ fn f106_a_qualified_struct_literal_or_pattern_is_checked_like_a_qualified_path()
 
 // ── F107 ─────────────────────────────────────────────────────────────────────
 
-/// F107 (fixed): the Visitor did not replace an entry that names a generic associated type through
-/// the trait with its arguments (`<Self as Tr<B, A>>::G<'x>`) when the trait's parameters were not
-/// declared in the order the context writes them (types by name, consts last).
+/// F107 (fixed): the Visitor did not replace an entry that names a GAT through the trait with its
+/// arguments (`<Self as Tr<B, A>>::G<'x>`) when the trait's parameters were not declared in the
+/// order the context writes them (types by name, consts last).
 ///
 /// Trigger: `trait Tr<B, A> { type G<'b> where B: 'b; fn m<'x>(&self, a: Rel<<Self as Tr<B,
-/// A>>::G<'x>>); }`: the copy left `a: Rel<..>` as written; with `Tr<A, B>` and `where A: 'b` it
-/// was replaced. The same for `Tr<Item, Error>`, and a const parameter before a type.
-///
-/// Cause: the written arguments were paired with the scope's parameters by position, and the
-/// Visitor's outermost scope had them in the context's order: the bound `B: 'b` became `A: 'x`.
-///
-/// Fix: the scope of a context keeps the parameters as declared, and pairs the arguments with
-/// those.
+/// A>>::G<'x>>); }`: the copy left `a: Rel<..>` as written; with `Tr<A, B>` it was replaced.
+/// Fix: the scope keeps the parameters as declared and pairs the written arguments with those, not
+/// by the context's order (`B: 'b` had become `A: 'x`).
 #[test]
 fn f107_the_trait_arguments_of_a_gat_projection_are_paired_with_the_declared_parameters() {
     for (name, generics, outlives, args) in [
@@ -16399,24 +15789,16 @@ fn f107_the_trait_arguments_of_a_gat_projection_are_paired_with_the_declared_par
 // ── F108 ─────────────────────────────────────────────────────────────────────
 
 /// F108 (fixed): `Self::LEN` in the tokens of a macro became `Vec<u8>::LEN` for the host `Vec<u8>`,
-/// which is not an expression (`<Vec<u8>>::LEN` is, and is what the same path gets outside a
-/// macro). A host like `dyn A + B` broke every `Self::..` in tokens the same way.
+/// which is no expression (`<Vec<u8>>::LEN` is); a host like `dyn A + B` broke every `Self::..` in
+/// tokens.
 ///
 /// Trigger: `substitute_args()` on `{ m!(Self::LEN) }`, and `Visitor::with_self()` on a copy that
 /// keeps a macro as written.
-///
-/// Cause: the tokens of a macro are not parsed, so `Self` was replaced by the tokens of the host
-/// wherever it stood.
-///
-/// Fix: a `Self` that a `::` follows is replaced by `<host>`, unless the host is a path with no
-/// arguments (`Host`, `a::Host`), which stays as it was (`m!(Host::LEN)`).
-///
-/// Limit, F118 (checked, not a bug): the `::` is a `Joint` colon and a colon, as the lexer (also
-/// for `Self :: X`), `quote!`, `Token![::]` and syn write it. Two `Alone` colons (`Self : : X`, or
-/// two `Punct::new(':', Spacing::Alone)` that a macro builds by hand) are no path to rustc (1.56,
-/// stable and nightly: "expected type" / "macro expansion ignores `:`") nor to syn ("unexpected
-/// token"), so there `Self` is replaced by the host as it was. The `Alone` first colon is also
-/// what tells `Self: ::p::Tr` from a path.
+/// Fix: a `Self` that a `::` follows is replaced by `<host>`, unless the host is a path without
+/// arguments (`Host`, `a::Host`).
+/// Limit, F118 (not a bug): the `::` must be a `Joint` colon and a colon, as the lexer, `quote!`
+/// and syn write it; two `Alone` colons are no path to rustc or syn, so `Self` is replaced as
+/// before.
 #[test]
 fn f108_self_with_a_path_after_it_in_macro_tokens_is_written_in_angle_brackets() {
     for (host, written, expected) in [
@@ -16514,19 +15896,14 @@ fn f108_self_with_a_path_after_it_in_macro_tokens_is_written_in_angle_brackets()
 
 // ── F109 ─────────────────────────────────────────────────────────────────────
 
-/// F109 (fixed): `Referrer::complete_args()` took the one bound of `T` for the trait of `T::Out`
-/// when a where predicate with its own binder (`where for<'a> T: Other<'a>`) was a second bound.
+/// F109 (fixed): `complete_args()` took the one bound of `T` for the trait of `T::Out` when a where
+/// predicate with its own binder (`where for<'a> T: Other<'a>`) was a second bound.
 ///
-/// Trigger: `trait Tr<T: ::p::Iter, U = T::Out> where for<'a> T: ::p::Other<'a>`, with `Out`
-/// declared by `Other`, completed for `::std::vec::IntoIter<u8>`: the default was
-/// `<IntoIter<u8> as ::p::Iter>::Out`, which rustc refuses as the wrong trait (E0576, "cannot find
-/// associated type `Out` in trait `p::Iter`"). The copy fails either way: only rustc's message was
-/// wrong. No fixture: stable rustc rejects `T::Out` in a default (E0220).
-///
-/// Cause: the search for the single bound read only the predicates without a binder.
-///
-/// Fix: a trait bound in a predicate with a binder ends the search, as a bound with a binder does:
-/// `AmbiguousAssociatedType`, or `<V>::Out` for an argument that is one identifier.
+/// Trigger: `trait Tr<T: ::p::Iter, U = T::Out> where for<'a> T: ::p::Other<'a>`, `Out` declared by
+/// `Other`, for `::std::vec::IntoIter<u8>`: `<IntoIter<u8> as ::p::Iter>::Out` is the wrong trait
+/// (E0576). The copy fails either way; only rustc's message was wrong. No fixture.
+/// Fix: a trait bound in a predicate with a binder ends the search: `AmbiguousAssociatedType`, or
+/// `<V>::Out` for an identifier.
 #[test]
 fn f109_a_where_predicate_with_a_binder_is_not_a_single_bound() {
     let into_iter = ["::std::vec::IntoIter<u8>"];
@@ -16561,23 +15938,15 @@ fn f109_a_where_predicate_with_a_binder_is_not_a_single_bound() {
 
 // ── F110 ─────────────────────────────────────────────────────────────────────
 
-/// F110 (fixed): a name that a block in a type declares (a `let` binding, a parameter of a closure
-/// or of a nested function, an item of the block) was taken for a relative path.
+/// F110 (fixed): a name that a block in a type declares (a `let` binding, a closure or function
+/// parameter, an item of the block) was taken for a relative path.
 ///
-/// Trigger: `struct S<T>([Rel<T>; { let c = |a: u8| a; 3 }])` was the error `NotAType` at `a`,
-/// "it cannot be leaked as a whole because of `| a : u8 | a`", which sends the user to a wrong fix.
-/// Without a closure a local (`{ let x = 3; let _y = x; 3 }`) made the whole array the entry, where
-/// `Rel<T>` alone does. The same for a match arm, `if let`, `for`, a label, a receiver, and a block
-/// in a const argument of a bound.
-///
-/// Cause: the visitor took every name in an expression of a type for a relative path; a closure,
-/// which the Repeater's impl cannot copy, made that an error.
-///
-/// Fix: the walk of an expression in a type keeps the names its blocks declare, as the walk of a
-/// value does: a `let` binds from the next statement, parameters, arms and loops in their bodies,
-/// items and labels in the whole block (not `use`, `extern crate` or `macro_rules!`). A nested item
-/// does not see the bindings around it. Since F113 the names of a `use` are local too, and its root
-/// is read.
+/// Trigger: `struct S<T>([Rel<T>; { let c = |a: u8| a; 3 }])` was `NotAType` at `a`; without a
+/// closure a local (`{ let x = 3; let _y = x; 3 }`) made the whole array the entry. Same for a
+/// match arm, `if let`, `for`, a label, a receiver, and a block in a bound's const argument.
+/// Fix: the walk keeps the names its blocks declare, as the walk of a value does: a `let` binds
+/// from the next statement, parameters, arms and loops in their bodies, items and labels in the
+/// whole block. A nested item does not see the bindings around it.
 #[test]
 fn f110_a_name_that_a_block_in_a_type_declares_is_no_relative_path() {
     let found = |check_values: bool, block: &Block| {
@@ -16913,19 +16282,12 @@ fn f110_a_name_that_a_block_in_a_type_declares_is_no_relative_path() {
 /// F111 (fixed): an array that is an optional entry only through its length was replaced, though it
 /// is the only input that keeps a method lifetime.
 ///
-/// Trigger, E0195: `fn m<'x>(&self, a0: [&'x String; ::l::base::BLEN]) -> super::base::Bl<'x>` in
-/// a trait, with `::l` not allowed. The length names a const of another crate, so the array was an
-/// optional entry and the copy `fn m<'x>(&self, a0: P<1>) -> P<0>`: `'x` only in projections, so
-/// early-bound in the copy's impl where the trait has it late-bound. No error.
-///
-/// Cause: the check of F18 (an optional type that alone keeps a lifetime is written as it is) runs
-/// only for a lifetime that no input keeps as written, and that search looked into the array as
-/// into a tuple, taking `&'x String` for a keeper, though the copy replaces the whole array.
-///
-/// Fix: the search does not look into an array whose length names another crate, so the array is
-/// no optional entry and is written as it is (its crate must resolve in the Referrer's crate); a
-/// relative type in it is the entry (`[&'x Rel; ..]`). Beside such an array, a trait object of
-/// this crate behind `&'x` is now the error `UnconstrainedLifetime`.
+/// Trigger: `fn m<'x>(&self, a0: [&'x String; ::l::base::BLEN]) -> super::base::Bl<'x>` in a trait,
+/// `::l` not allowed: the length names another crate's const, so the array was an optional entry
+/// and the copy had `'x` only in projections (E0195). No error.
+/// Fix: F18's search no longer looks into an array whose length names another crate (it took `&'x
+/// String` for a keeper), so the array is no entry and is written as it is (its crate must resolve
+/// in the Referrer's crate); a relative type in it is the entry.
 #[test]
 fn f111_an_array_optional_through_its_length_that_keeps_a_method_lifetime_is_written_as_it_is() {
     // An item, the errors, the entries and the copy (`P<ix>` for an entry).
@@ -17072,22 +16434,12 @@ fn f111_an_array_optional_through_its_length_that_keeps_a_method_lifetime_is_wri
 
 /// F112 (fixed): a raw identifier was a name of its own, though Rust takes `r#T` for `T`.
 ///
-/// Trigger: `struct S<r#T>(T, Rel<r#T>, Rel<T>)` gave two entries; `'r#a` (a raw lifetime, edition
-/// 2021) was not the parameter `'a`, so the impl of `Rel<'a, T>` had no `'a` (E0261);
-/// `?r#Sized` and `const N: r#usize` were errors, `r#Option` and `r#u8` entries under
-/// `Rules::prelude()` and `primitive()`, `::r#std::..` was not allowed by `Rules::std_crates()` and
-/// `::r#core::..` was an optional entry; a body that declares `struct r#Rel` did not hide the entry
-/// `Rel`, so the copy replaced the type of a local (E0308); `Referrer::complete_args()` did not
-/// write `T` for the parameter `r#T`.
-///
-/// Cause: the Leaker and the Referrer compared identifiers by their text, `r#` included: the names
-/// of generics, lifetimes and locals, the prelude, primitive and std names, and the keys of types,
-/// contexts and causes (their token text).
-///
-/// Fix: each comparison takes the name without `r#`, and the keys compare the token text with the
-/// raw identifiers written without it. What is written keeps the spelling: an entry has the first
-/// one met, and the copy and the impls keep `r#`. The serialized form is unchanged, and is read
-/// back with the same keys.
+/// Trigger: `struct S<r#T>(T, Rel<r#T>, Rel<T>)` gave two entries; `'r#a` was not `'a` (E0261);
+/// `r#Option`, `r#u8`, `::r#std::..` were entries or errors; a body declaring `struct r#Rel` did
+/// not hide the entry `Rel` (E0308).
+/// Fix: every comparison (names, lifetimes, prelude, primitive and std names, type/context/cause
+/// keys) takes the name without `r#`. What is written keeps its spelling: an entry has the first
+/// one met. The serialized form is unchanged.
 #[test]
 fn f112_a_raw_identifier_is_its_name_without_r_hash() {
     // The entries with their generics, and the causes of the errors.
@@ -17165,8 +16517,8 @@ fn f112_a_raw_identifier_is_its_name_without_r_hash() {
     }
 }
 
-/// F112: the copy finds the entry whatever the spelling, also read back from tokens, keeps the
-/// raw identifiers it writes, and a local of a body hides the entry of its name.
+/// F112: the copy finds the entry whatever the spelling, also read back from tokens, keeps the raw
+/// identifiers it writes, and a local of a body hides the entry of its name.
 #[test]
 fn f112_the_copy_takes_a_raw_identifier_for_its_name() {
     let copy = |item: &str, copied: &str| -> (String, String) {
@@ -17220,8 +16572,8 @@ fn f112_the_copy_takes_a_raw_identifier_for_its_name() {
     assert!(serialized.ends_with("2 < r#T > ; (Rel < r#T >) declared < r#T > ; ()"));
 }
 
-/// F112: a raw lifetime of a method is its parameter, also in the tokens of a macro (a panic
-/// before: `"'r#a" is not a valid lifetime name`). `Rel<'a>` alone keeps `'r#a`, as with `'a`.
+/// F112: a raw lifetime of a method is its parameter, also in macro tokens (it panicked before:
+/// `"'r#a" is not a valid lifetime name`).
 #[test]
 fn f112_a_raw_lifetime_of_a_method_is_its_parameter() {
     let leak = |item: &str| -> (Vec<Reason>, Vec<String>) {
@@ -17269,8 +16621,8 @@ fn f112_the_impls_and_the_assertions_keep_the_spelling() {
     assert_eq!(s(&impls[0].self_ty), "()");
 }
 
-/// F112: `Referrer::complete_args()` writes the argument of `r#T` for `T`, and `substitute_args()`
-/// asks once for `r#T` and `T`.
+/// F112: `complete_args()` writes the argument of `r#T` for `T`, and `substitute_args()` asks once
+/// for `r#T` and `T`.
 #[test]
 fn f112_the_arguments_of_a_site_replace_a_raw_name_and_its_plain_one() {
     let item: ItemTrait = parse_quote! {
@@ -17307,23 +16659,13 @@ fn f112_the_arguments_of_a_site_replace_a_raw_name_and_its_plain_one() {
 
 /// F113 (fixed): the path of a `use` in a block in a type was not read.
 ///
-/// Trigger, E0432 in the Referrer's crate: `struct S<T>([rel::Rel<T>; { use rel::N; 3 }])`. The
-/// entry was `rel::Rel<T>` alone, and the copy wrote the length as it is, with `use rel::N;`, which
-/// does not resolve there. No error. The same in a const argument, in the default of a parameter,
-/// and in the value or body of an item there (F101). `{ use rel::N; N }` leaked the whole array
-/// only because `N` was taken for a relative path.
-///
-/// Cause: the walk of a block in a type reads the paths of its expressions, types and items, but
-/// `syn` gives a `use` tree no `Path`, so the walk saw none in it.
-///
-/// Fix: the walk reads the root of each path of a `use` as it reads a path of an expression there,
-/// asked as a path of unknown kind as the walk of a value asks it (`rel` of `rel::N`): a name that
-/// a block around declares is local, but not through the names of that `use` itself (`use
-/// rel::{self}`); an absolute or allowed root is written as it is; else the type is leaked whole,
-/// and outside a type (a const argument of a bound) it is the error `NotAType`. The names that
-/// a `use` brings are local, like the items of the block: they resolve through the root, which is
-/// read. A glob brings no name. A `use` that `syn` leaves unparsed (`use {::abs::M, rel::N};`) is
-/// taken for a relative path.
+/// Trigger: `struct S<T>([rel::Rel<T>; { use rel::N; 3 }])`: the entry was `rel::Rel<T>` alone, and
+/// the copy wrote `use rel::N;`, which does not resolve there (E0432), with no error. Same in a
+/// const argument, a parameter's default, and the value or body of an item there (F101).
+/// Fix: the walk reads the root of each path of a `use` as an expression path of unknown kind
+/// (`rel` of `rel::N`): a name that a block around declares is local, but not through the `use`'s
+/// own names; an absolute or allowed root is written as it is; else the type is leaked whole
+/// (outside a type: `NotAType`). The names a `use` brings are local; a glob brings none.
 #[test]
 fn f113_the_root_of_a_use_in_a_block_in_a_type_is_read() {
     // An error: its reason, its syntax and its assumptions.
@@ -17612,17 +16954,11 @@ fn f113_the_root_of_a_use_in_a_block_in_a_type_is_read() {
 
 /// F114 (fixed): in a value, the root of a `use` that the same `use` brings was taken for a local.
 ///
-/// Trigger, E0432 in the Referrer's crate: `const C: usize = { use rel::{self}; rel::N };` with
-/// `check_values`, and `use rel::rel;`; the same in a body with `check_bodies`. No error: the copy
-/// wrote the import as it is.
-///
-/// Cause: the walk of a value declares the names of the items of a block, those of a `use` too,
-/// before it reads the block, so the root `rel` was a name of the block. F113 fixed the same in the
-/// walk of a block in a type.
-///
-/// Fix: both walks read the roots of a `use` with the names that it brings hidden from the scope
-/// that declares them, by one rule: rustc resolves `rel` of `use rel::rel;` outside the `use`. A
-/// name that a block around declares is still local.
+/// Trigger: `const C: usize = { use rel::{self}; rel::N };` with `check_values`, and `use
+/// rel::rel;` (also a body with `check_bodies`): no error, and the copy wrote the import as is
+/// (E0432).
+/// Fix: both walks (F113's too) read a `use`'s roots with the names that it brings hidden, as rustc
+/// resolves `rel` of `use rel::rel;` outside the `use`.
 #[test]
 fn f114_the_root_of_a_use_in_a_value_is_no_name_that_the_use_brings() {
     // An error: its reason, its syntax and its assumptions.
@@ -17703,18 +17039,11 @@ fn f114_the_root_of_a_use_in_a_value_is_no_name_that_the_use_brings() {
 
 /// F115 (fixed): a relative macro in a const argument of a bound was written as it is.
 ///
-/// Trigger, "cannot find macro `m`" in the Referrer's crate: `struct S<T: ::p::Tr<{ m!() }>>(T)`,
-/// the same in a where clause, a supertrait and the trait of an impl. No error, where a relative
-/// path there (`{ rel::N }`) is the error `NotAType`.
-///
-/// Cause: a const argument of a bound is outside a type, so nothing in it is leaked whole; the walk
-/// reported a relative path of an expression there, but a macro only in a type.
-///
-/// Fix: a relative macro in a const argument outside a type is the error `NotAType`, with the
-/// texts of a relative macro in a value (`use absolute path: 'm!'`). An absolute or allowed one is
-/// written as it is, and `macro_rules!` declares one. Elsewhere outside a type (`#[doc =
-/// include_str!(..)]`) nothing changes. A macro that a block of the argument declares is taken
-/// for a relative one.
+/// Trigger: `struct S<T: ::p::Tr<{ m!() }>>(T)` (also a where clause, a supertrait, an impl's
+/// trait): "cannot find macro `m`" in the Referrer's crate, with no error, where a relative path
+/// there (`{ rel::N }`) is `NotAType`.
+/// Fix: a relative macro there is `NotAType`. An absolute or allowed one is written as is; a macro
+/// declared in the argument's own block counts as relative.
 #[test]
 fn f115_a_relative_macro_in_a_const_argument_of_a_bound_is_an_error() {
     // An error: its reason, its syntax, its assumptions, its headline, its notes and its help.
@@ -17827,20 +17156,11 @@ fn f115_a_relative_macro_in_a_const_argument_of_a_bound_is_an_error() {
 /// F116 (fixed): the path of a built-in attribute in a block in a type was read as a relative path.
 ///
 /// Trigger: `struct S<T>([Rel<T>; { #[allow(dead_code)] const C: usize = 1; 3 }])` leaked the whole
-/// array, where `Rel<T>` alone is the entry; beside a closure, which keeps the array from being
-/// leaked whole, it was the error `NotAType` at `allow`. Conservative, but a built-in attribute
-/// means the same in every crate.
-///
-/// Cause: the walk of an expression in a type read the path of an attribute as any path, of
-/// unknown kind: `allow` is relative.
-///
-/// Fix: in an expression of a type, the path of a built-in attribute (`allow`, `cfg`, `doc`,
-/// `repr`, .., a tool's `rustfmt::skip` or `clippy::..`) is not read. A `derive` has the paths it
-/// names read in its place, and a `cfg_attr` its attributes that are not built in. Any other
-/// attribute (`#[my_attr]`, `#[derive(MyDerive)]`, one whose arguments do not parse) is read as
-/// before, so the type is leaked whole: the Referrer's crate would not have it. An attribute
-/// outside an expression of a type is read as before. (F120: the derives of the prelude are read
-/// like `MyDerive`: `prelude()` allows seven of the nine.)
+/// array, where `Rel<T>` alone is the entry; beside a closure it was `NotAType` at `allow`.
+/// Fix: in an expression of a type, a built-in attribute's path (`allow`, `cfg`, `doc`, `repr`,
+/// `rustfmt::skip`, `clippy::..`) is not read; a `derive`'s paths and a `cfg_attr`'s non-built-in
+/// attributes are. Any other attribute (`#[my_attr]`, `#[derive(MyDerive)]`) is read as before, so
+/// the type is leaked whole.
 #[test]
 fn f116_a_builtin_attribute_in_a_block_in_a_type_is_not_read() {
     let found = |check_values: bool, block: &str| {
@@ -17990,29 +17310,15 @@ fn f116_a_builtin_attribute_in_a_block_in_a_type_is_not_read() {
 
 /// F120 (fixed): attributes in a block that a copy writes as it is were read in part only.
 ///
-/// Trigger: (1) `struct S<T>([Rel<T>; { let _c = || 1; #[derive(Debug)] struct Z; 3 }])`. F116 did
-/// not read the derives of the prelude. The copy writes the block as it is, so the derives it
-/// names must resolve in the Referrer's crate, and a rule allows only the names it knows: `Debug`
-/// and `Hash` are in the prelude only as derives, so `Rules::prelude()` cannot allow them (their
-/// traits are not in the prelude, and `T: Debug` is relative). (2) `const C: usize = {
-/// #[derive(MyDerive)] struct Z; 3 };` and `fn m(&self) -> usize { #[my_attr] fn f() {} 3 }`, read
-/// with `check_values` and `check_bodies`: the walk of a value skipped every attribute, so the
-/// copy named `MyDerive` and `my_attr` in a crate that might lack them. (3) `T: Tr<{ #[my_attr]
-/// fn f() {} 3 }>`: a const argument of a bound is copied as it is, and its attributes were read
-/// by no walk.
-///
-/// Fix: (1) every path a `derive` names is read like any other relative path, asked of the rule:
-/// the derives of the prelude are no exception. `Rules::prelude()` allows `Clone`, `Copy`,
-/// `Default`, `Eq`, `Ord`, `PartialEq` and `PartialOrd`, which are also traits of the prelude;
-/// `Debug` and `Hash` take a custom rule or the path of the trait (`::core::fmt::Debug`,
-/// `::core::hash::Hash`), which the help of the error gives. (2) The walk of a value reads the
-/// attributes as the walk of a type does: the paths of a built-in attribute are skipped, those a
-/// `derive` or a `cfg_attr` names are read, any other attribute is read by its path; each is
-/// checked as any relative path of the value. The attributes of the item whose value is read (the
-/// const, the method) are not part of it. An enum discriminant and the default of a const parameter
-/// are read with or without the flags, and so are their attributes. (3) In a const argument of a
-/// bound the attributes are read as in a type, but nothing is leaked whole there: a relative path
-/// is the error of a relative path, as a relative macro is there (F115).
+/// Trigger: (1) `struct S<T>([Rel<T>; { let _c = || 1; #[derive(Debug)] struct Z; 3 }])`: F116
+/// skipped the prelude's derives. (2) `const C: usize = { #[derive(MyDerive)] struct Z; 3 };` and
+/// `fn m(&self) -> usize { #[my_attr] fn f() {} 3 }` with `check_values`/`check_bodies`: the walk
+/// of a value skipped attributes. (3) `T: Tr<{ #[my_attr] fn f() {} 3 }>`: no walk read a bound's
+/// const argument's attributes.
+/// Fix: (1) every path a `derive` names is asked of the rule: `Rules::prelude()` allows `Clone`,
+/// `Copy`, `Default`, `Eq`, `Ord`, `PartialEq`, `PartialOrd`; `Debug` and `Hash` need a custom rule
+/// or the trait's path. (2) The walk of a value reads attributes as the walk of a type does. (3)
+/// Read in a bound's const argument too, where a relative path is an error (F115).
 #[test]
 fn f120_a_derive_of_the_prelude_is_read_like_any_other_name() {
     // The absolute path of each derive of the prelude. A derive takes the path of its trait.
@@ -18196,7 +17502,7 @@ fn f120_a_derive_of_the_prelude_is_read_like_any_other_name() {
     );
 }
 
-/// F120 (fixed), the attributes in a value and in a body (the second part of the finding).
+/// F120: the attributes in a value and in a body (part 2).
 #[test]
 fn f120_the_attributes_in_a_value_and_in_a_body_are_read() {
     // The errors of `item`: the reason, the path and the help of each.
@@ -18512,11 +17818,10 @@ fn f120_the_attributes_in_a_value_and_in_a_body_are_read() {
     );
 }
 
-/// F120 (fixed), the attributes in a const argument of a bound (the third part of the finding): the
-/// walk of the expression read no attribute at the top of an item, where nothing is leaked whole,
-/// so `T: Tr<{ #[derive(MyDerive)] struct Z; 3 }>` was accepted and its copy named `MyDerive`. A
-/// relative path of an attribute there is the error of a relative path, as a relative macro is
-/// (F115), and the rest is as in a type.
+/// F120: the attributes in a const argument of a bound (part 3): the walk read no attribute at the
+/// top of an item there, so `T: Tr<{ #[derive(MyDerive)] struct Z; 3 }>` was accepted and its copy
+/// named `MyDerive`. A relative path of an attribute there is an error, as a relative macro is
+/// (F115).
 #[test]
 fn f120_the_attributes_in_a_const_argument_of_a_bound_are_read() {
     // The errors of `item`: the reason, the path, the help, and the assumptions.
@@ -18653,26 +17958,14 @@ fn f120_the_attributes_in_a_const_argument_of_a_bound_are_read() {
 
 // ── F117 ─────────────────────────────────────────────────────────────────────
 
-/// F117 (fixed): the parameter that an impl declares for `Self` hid the module that the path of the
-/// Repeater starts with.
+/// F117 (fixed): the parameter that an impl declares for `Self` hid the module that the Repeater's
+/// path starts with.
 ///
-/// Trigger: a Repeater at `__S::Repeater` (a module `__S` in scope of the impls), with
-/// `ImplSelf::Param(__S)` or `Bucket { param: __S }`: the impl was `impl<T, __S: ?Sized>
-/// __S::Repeater<(T,), KEY> for __S`, and rustc reads `__S::Repeater` through the parameter
-/// (E0405, "cannot find trait `Repeater` in `__S`"). Fixture 9278.
-///
-/// `ImplSelf` was removed in format 17, and the path is that of the module: the trait is
-/// `__S::Repeater::Repeater{N}` (the tables write it as the module, as they wrote the trait), and
-/// the parameter, which only an entry that needs `Self` has (an impl for `()` declares none), is
-/// `__S` or the first free name.
-///
-/// Cause: F76 renamed the parameter when the entry, its generics or the bound used the name, but
-/// did not look at the path of the Repeater.
-///
-/// Fix: the first segment of the path counts as used (unless a leading `::` makes it a crate); the
-/// parameter is then `__S0`, the first free name. A later segment is no clash. If a generic of the
-/// item itself has the name of that segment, no parameter helps: the item's own generic hides the
-/// module.
+/// Trigger: a Repeater at `__S::Repeater`: `impl<T, __S: ?Sized> __S::Repeater<(T,), KEY> for __S`
+/// reads `__S::Repeater` through the parameter (E0405, fixture 9278).
+/// Fix: the path's first segment counts as used (unless a leading `::` makes it a crate); the
+/// parameter is then `__S0`. If a generic of the item itself has the segment's name, no parameter
+/// helps.
 #[test]
 fn f117_the_parameter_for_self_does_not_hide_the_module_of_the_repeater_path() {
     // The impls, with the trait of the module written as the module (`MODULE::Repeater{N}` is
@@ -18798,27 +18091,18 @@ fn f117_the_parameter_for_self_does_not_hide_the_module_of_the_repeater_path() {
 // ── F119 ─────────────────────────────────────────────────────────────────────
 
 /// F119 (fixed): the context of an entry left out the where predicates that a scope inside (a
-/// method, a generic associated type) writes on a generic of the scope around it.
+/// method, a GAT) writes on a generic of the scope around it.
 ///
-/// Trigger: `impl<T> S<T> { pub fn m(&self, a: Cl<T>) where T: Clone {} }` (also in a trait), with
-/// `struct Cl<T: Clone>`. The context of `Cl<T>` was `<T>`, so the Repeater's impl `impl<T>
-/// Repeater<(T,), KEY> for X { type Type = Cl<T>; }` was E0277 in the Leaker's crate, which the
-/// Leaker did not report. Fixture 9279.
-///
-/// Cause: a context took the predicates of the scope that declares the generic only.
-///
-/// Fix: the scopes inside it add those that bound the generic or an associated type of it (`T:
-/// Clone`, `T: 'a`, `T::Item: Clone`, `T: Into<U>` with `U` taken in), by the rules of the scope
-/// that declares it: a predicate on a generic is a bound of that generic only (`T: Into<U>` is not
-/// in the context of `Cl<U>`, also where the method declares `U`), and F26 reads every bound of the
-/// generic in scope. A predicate of a scope inside on another type (`Rel<T>: Default`) is not
-/// taken: it is a condition of the method, which the copy keeps, and the copy could not prove it
-/// for an entry (the limitation of F71). `Self` and `Self::A` take nothing from the scopes inside:
-/// the copy resolves them by the item.
-///
-/// Cost: a bound of a method that names an entry using the generic (`T: Iterator<Item = Rel<T>>`)
-/// is the cycle of F2 (rustc: E0275), as in the bounds of the item; the same type in two methods
-/// with other predicates is two entries.
+/// Trigger: `impl<T> S<T> { pub fn m(&self, a: Cl<T>) where T: Clone {} }` (also in a trait),
+/// `struct Cl<T: Clone>`: the context of `Cl<T>` was `<T>`, so the entry's impl was E0277 in the
+/// Leaker's crate, unreported (fixture 9279).
+/// Fix: the scopes inside add the predicates that bound the generic or an associated type of it
+/// (`T: Clone`, `T: 'a`, `T::Item: Clone`, `T: Into<U>`); a predicate on a generic belongs to that
+/// generic only, and F26 reads every bound in scope. A predicate on another type (`Rel<T>:
+/// Default`) is a condition of the method and is not taken (F71's limitation). `Self` and `Self::A`
+/// take nothing from inside.
+/// Cost: a method bound that names an entry using the generic (`T: Iterator<Item = Rel<T>>`) is
+/// F2's cycle; the same type in two methods with other predicates is two entries.
 #[test]
 fn f119_the_context_of_an_entry_has_the_predicates_of_the_scopes_inside() {
     let entries_of = |item: &Item| -> Vec<(String, String)> {
@@ -19074,8 +18358,7 @@ fn f119_the_context_of_an_entry_has_the_predicates_of_the_scopes_inside() {
 // ── F121 ─────────────────────────────────────────────────────────────────────
 
 /// What the Leaker finds in an item: the errors (reason, cause without spaces, message), the
-/// entries without spaces, and what `repeater_impls()` gives (the number of impls: `ok N`; it was
-/// also `NeedsSelf` for `ImplSelf::Marker`, which format 17 removed).
+/// entries without spaces, and the number of impls from `repeater_impls()` (`ok N`).
 type F121Found = (Vec<(Reason, String, String)>, Vec<String>, String);
 
 /// What the Leaker finds in `item` with `Rules::new().crate_paths().external_crates().prelude()`,
@@ -19109,31 +18392,15 @@ fn f121_report(result: Referrer) -> F121Found {
 /// could not prove the predicate.
 ///
 /// Trigger: `pub struct S<T: From<u8>>(pub T) where inner::G<Self>: Copy;` with `G<X>: Copy` only
-/// for `X: Send`, and the primitive names allowed (announce issue 19, fixture 9281). `inner::G<Self>`
-/// is an entry, and the impl of the Repeater for it carries the predicate (crate A proves it from
-/// the impl's own where clause). The copy has the predicate only as `<S<T> as Repeater<..>>::Type:
-/// Copy`: rustc normalizes the path with that impl, which needs `inner::G<S<T>>: Copy`, and the
-/// environment has no other form of it (E0277: "`T` cannot be sent between threads safely"). It
-/// compiles only if the predicate holds for every `T`. The same for `where inner::G<T>: Into<Self>`
-/// and `where Self: Into<inner::G<T>>`, for a const generic, for an enum, a union and an impl,
-/// and for the where clause of a method of an impl. The result depended on another bound of `T`:
-/// if one named a leaked type (`T: From<Local>`) the predicate was an `BoundCycle` error,
-/// else the entry made `ImplSelf::Marker` fail for the whole item (`NeedsSelf`; both were removed
-/// in format 17, and the test checks the impls that remain).
-///
-/// Cause: `env_cycle()` looks at the bounds of the generics in the context of the entry, and
-/// skips a where predicate that does not bound a generic (an impl may prove it), and
-/// `trait_cycle()` knows only the predicates of a trait.
-///
+/// for `X: Send` (fixture 9281): the entry's impl carries the predicate, but the copy has it only
+/// as `<S<T> as Repeater<..>>::Type: Copy`, which needs `inner::G<S<T>>: Copy` (E0277). Same for
+/// `where inner::G<T>: Into<Self>`, a const generic, an enum, union, impl, and a method's where
+/// clause.
 /// Fix: `self_predicate()`: a type in a bound or where predicate whose context is for the item's
 /// own `Self`, with a type or const generic, and whose where clause has a predicate that names
-/// `Self` and holds the type, is no entry: the predicate is copied as written, with an
-/// `BoundCycle` error. Whatever the rule and the `ImplSelf`. The Leaker cannot tell a predicate
-/// that holds for every `T` from one that constrains it, so it is an error too. Left as they were:
-/// an item with no generics (crate A proves the predicate itself), with only lifetimes (the
-/// regions do not matter to rustc there), a predicate that does not name `Self`, a type that is
-/// not in a predicate, the `Self` of a nested item (the copy's own), and a trait
-/// (`BoundCycle`).
+/// `Self` and holds the type, is no entry: the predicate is copied as written, with a `BoundCycle`
+/// error. Not covered: no generics or only lifetimes, a predicate without `Self`, a type outside a
+/// predicate, a nested item's `Self`, a trait.
 #[test]
 fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_item_with_generics() {
     let new = |ty: &str| {
@@ -19416,10 +18683,8 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
     }
 }
 
-/// F121: the error says what the copy cannot do, and the help what to write. The predicate is
-/// written as it is when the error is allowed (a macro that writes `inner` in its own crate), and a
-/// field that holds the same type is still an entry: the copy has the predicate as written, which
-/// the impl of the entry proves.
+/// F121: the error says what the copy cannot do, and the help what to write. Allowed, the predicate
+/// is written as it is, and a field that holds the same type is still an entry.
 #[test]
 fn f121_the_error_tells_why_and_the_predicate_is_written_as_it_is() {
     let item: ItemStruct = parse_quote!(
@@ -19499,8 +18764,8 @@ fn f121_the_error_tells_why_and_the_predicate_is_written_as_it_is() {
     );
 }
 
-/// F121: the scopes of `enter_type()` and `enter_impl()` give the error as the whole item does, and
-/// the `Self` of a nested struct, which is the copy's own, is left as it was.
+/// F121: `enter_type()` and `enter_impl()` give the error as the whole item does; a nested struct's
+/// `Self` is left as it was.
 #[test]
 fn f121_the_scopes_give_the_error_and_a_nested_struct_is_left_as_it_was() {
     let rules = || {
@@ -19593,32 +18858,19 @@ fn f122_leak<A: Allow>(rule: A, item: &ItemTrait) -> F122Leak {
     (errors, common::type_texts(&referrer), s(&copy))
 }
 
-/// F122 (fixed): a type leaked whole for its bare identifier, which keeps a lifetime of the method
-/// alone, gave an `UnconstrainedLifetime` error that named the identifier, and the identifier was
-/// leaked alone.
+/// F122 (fixed): a type leaked whole for its bare identifier, which alone keeps a method lifetime,
+/// gave an `UnconstrainedLifetime` error that named the identifier, and the identifier was leaked
+/// alone.
 ///
-/// Trigger: `fn f<'x>(&self, a: ::p::Wrap<'x, Local>) -> &'x u8` in a trait, with
-/// `Rules::new().primitive().external_crates()` (or without `external_crates()`): the error "`Local`
-/// leaves the lifetime `'x` of the method unconstrained in the copy (E0195)", paths `[Local]`, and
-/// `Local` an entry. `Local` holds no `'x`, and the help ("write `Local` with an absolute path")
-/// fixed nothing. With the error allowed, the copy was `::p::Wrap<'x, <projection>>`: right for a
-/// type, but a const `Local` was a type in the Repeater's impl (E0573) and in the copy (E0747).
+/// Trigger: `fn f<'x>(&self, a: ::p::Wrap<'x, Local>) -> &'x u8` in a trait,
+/// `Rules::new().primitive().external_crates()`: the error named `Local` (paths `[Local]`) and
+/// `Local` was an entry; a const `Local` was a type in the impl (E0573) and the copy (E0747).
 /// Fixture 9285.
-///
-/// Cause: not the one cut (the holder is no required entry for `Local`): `Local` is a bare
-/// identifier, which may be a const, so the holder takes its cause and is leaked whole
-/// (`bare_identifiers()`). The holder alone keeps `'x`, so the check of the method lifetimes after
-/// the signature (F63) reported it, with the cause that it had taken from `Local`, and copied only
-/// its head, which left `Local` leaked alone. A method lifetime is a hard cause: under it a bare
-/// identifier is never leaked alone (`tests/leaker/bare_const.rs`), and a conflict found while the
-/// type is analyzed, such as a trait object that takes the lifetime, is copied whole (F95).
-///
-/// Fix: such a type is copied whole, with the relative paths in it among the paths of its error,
-/// and the types in it are not reported again (the F63 rounds end there). Without a cause of its
-/// own, the error is the identifier's (`UnknownKind`, as for the trait object); with one
-/// (`Wrap<'x, Local>`), the error is its own (`UnconstrainedLifetime`), and the identifier is among
-/// its paths. A rule given to the Leaker that allows `Local` gives the same copy as `assume()` of
-/// the error.
+/// Cause: `Local` may be a const, so the holder takes its cause and is leaked whole; the F63 check
+/// then reported it with `Local`'s cause and copied only its head.
+/// Fix: such a type is copied whole, with the relative paths in it among its error's paths. The
+/// error is `UnknownKind` for the identifier if the holder has no cause of its own, else its own
+/// (`UnconstrainedLifetime`) with the identifier among its paths.
 #[test]
 fn f122_a_type_leaked_whole_for_a_bare_identifier_that_keeps_a_method_lifetime_is_written_whole() {
     use Reason::{UnconstrainedLifetime, UnknownKind};
@@ -19901,18 +19153,17 @@ fn listed_paths<A: Allow + Clone>(rule: A, item: &Item) -> Vec<String> {
     listed
 }
 
-/// Checks what the names that the errors of `item` list promise, under `rule` (F123, F124): the
-/// copy writes no relative path that they leave out, and allowing exactly them gives the copy that
-/// the Leaker gives with a rule that allows them; allowing all but one leaves the error of that one
-/// (`bare`: the first listed name, whose absence the Leaker finds too, with the same copy).
+/// Checks what the paths that `item`'s errors list promise, under `rule` (F123, F124): the copy
+/// writes no relative path that they leave out; allowing exactly them gives the copy that the
+/// Leaker gives with that rule; allowing all but one leaves that one's error (`bare`: the first
+/// listed name).
 fn assert_paths_promise<A: Allow + Clone>(rule: A, item: &Item, what: &str) {
     assert_paths_promise_with(rule, item, what, true)
 }
 
-/// Like `assert_paths_promise()`; without `same`, the rule in the Leaker may write more as written
-/// than `assume()` of the Referrer does (a type that the rule allows is no entry anywhere, one that
-/// `assume()` drops the error of is still an entry where it is not cut: F127's position), so only
-/// the checks that do not compare them are made.
+/// Like `assert_paths_promise()`; without `same`, the Leaker's rule may write more as written than
+/// `assume()` does (a type the rule allows is no entry anywhere; one whose error `assume()` drops
+/// is still an entry where it is not cut: F127), so the checks that compare them are skipped.
 fn assert_paths_promise_with<A: Allow + Clone>(rule: A, item: &Item, what: &str, same: bool) {
     assert_eq!(
         common::strict_path_problems(rule.clone(), item),
@@ -19954,30 +19205,16 @@ fn assert_paths_promise_with<A: Allow + Clone>(rule: A, item: &Item, what: &str,
     }
 }
 
-/// F124 (fixed): the error of a type that is leaked whole for its bare identifier, and copied as
-/// written instead, listed the identifier only. The relative paths of the other types in it were
-/// written as written too, and no error covered them.
+/// F124 (fixed): the error of a type leaked whole for its bare identifier and copied as written
+/// listed the identifier only, though the relative paths of the other types in it were written as
+/// written too.
 ///
 /// Trigger: `fn f<'b>(&self, x: ::p::Wrap<&'b dyn ::p::Tr, Rel, Other<u8>>) -> &'b ()` in a trait,
-/// with `Rules::new().primitive().prelude()`. `Rel` may be a const, and a hard cause (the trait
-/// object, which takes `'b`, and the holder alone keeps it) keeps the holder from being leaked
-/// whole: it is copied whole, and the error is `UnknownKind` for `Rel`, with the paths `[Rel]`. The
-/// copy wrote `Other<u8>` as written, so `assume()` of `Rel` made `finish()` `Ok`, and the copy had an
-/// `Other` that the user's rule had not promised to resolve. The rule given to the Leaker, which was
-/// asked `Other`, made it an entry: another copy.
-///
-/// Cause: `decide()` kept only the errors among the types in such a type (`error_effects()`, which
-/// also dropped the errors in the types leaked whole in it), and the error had the paths of its
-/// bare identifiers (`bare_conflict()`). A conflict that is copied whole for another cause adds the
-/// paths of the entries in it ([`as_written()`]); this one did not.
-///
-/// Fix: `decide()` copies the type as written with `as_written()`, as `conflict_inside()` does. The
-/// paths are the bare identifiers, then the relative paths of the other entries in it, in order.
-///
-/// The same gap was in two other places that copy a type whole in a predicate and drop what is in
-/// it: the arguments of `Self::G<..>`, and a reference that the cycle of the bounds keeps from being
-/// an entry (`T: Fn(&'a Rel<T>)`). Their errors list the paths of the entries and of the errors that
-/// they dropped.
+/// `Rules::new().primitive().prelude()`: the error was `UnknownKind` for `Rel` (paths `[Rel]`), so
+/// `assume()` of `Rel` made `finish()` `Ok` with an `Other` that nobody promised to resolve.
+/// Fix: `decide()` copies the type with `as_written()`, as `conflict_inside()` does: the paths are
+/// the bare identifiers, then the other relative paths in it. The same gap is fixed in the
+/// arguments of `Self::G<..>` and in a reference that a bound cycle keeps from being an entry.
 #[test]
 fn f124_the_error_of_a_type_copied_whole_for_a_bare_identifier_lists_every_relative_path_in_it() {
     use Reason::UnknownKind;
@@ -20193,22 +19430,15 @@ fn f124_the_error_of_a_type_copied_whole_for_a_bare_identifier_lists_every_relat
 /// F123 (fixed): an impl whose self type holds a bare identifier, and that a bound of its generics
 /// keeps from having entries in it, was copied as written with the identifier leaked alone.
 ///
-/// Trigger: `impl<T: AsRef<Option<Self>>> ::p::Two<T, Leaf> { pub fn g(&self) {} }`, with
-/// `Rules::new().primitive().prelude()`. The self type is no entry: its context names `Self`
-/// through the bound, and the copy would write it through the Repeater, whose impl is for `Self`
-/// (`BoundCycle`, "in the self type of the impl"). The error listed `[Leaf]`, but `Leaf` was an
-/// entry in the self type: crate A wrote `type Type = Leaf;` for it, which is E0573 if `Leaf` is a
-/// const (fixture 9286, `Two<T, LEN>`), whatever the rule allows. Also a type beside `Leaf`
-/// (`Two<T, Leaf, Other<u8>>`) was an entry that the error listed. With a relative head
-/// (`Two<T, Leaf>`) the paths were `[Two]` only, and `Leaf` was an entry (fixture 9220).
-///
-/// Cause: `cut_conflicts()` copies the type that the bound cuts as written, and its part was not
-/// whole, so what is in it stays leaked. A bare identifier is never leaked alone under a hard cause
-/// (F95, F122): its holder is whole.
-///
-/// Fix: the part is whole if the type holds a bare identifier (`PendingType::holds_bare_ident()`),
-/// and the paths of its error are all the relative paths in it. A method that uses `Leaf` as a type
-/// (`_y: Leaf`) proves that it is one: then it is leaked alone, with no error.
+/// Trigger: `impl<T: AsRef<Option<Self>>> ::p::Two<T, Leaf> { pub fn g(&self) {} }`,
+/// `Rules::new().primitive().prelude()`: the self type is no entry (`BoundCycle`) and the error
+/// listed `[Leaf]`, but `Leaf` was an entry: E0573 if it is a const (fixture 9286). A type beside
+/// it was an entry the error listed; with a relative head the paths were `[Two]` only (fixture
+/// 9220).
+/// Fix: `cut_conflicts()` makes the part whole if the type holds a bare identifier
+/// (`PendingType::holds_bare_ident()`), and the error's paths are all the relative paths in it. A
+/// method that uses `Leaf` as a type (`_y: Leaf`) proves it is one: it is then leaked alone, with
+/// no error.
 #[test]
 fn f123_the_self_type_of_an_impl_that_a_bound_cuts_is_written_whole_for_a_bare_identifier() {
     use Reason::BoundCycle;
@@ -20373,21 +19603,14 @@ fn f123_the_self_type_of_an_impl_that_a_bound_cuts_is_written_whole_for_a_bare_i
 
 // ── F126 ─────────────────────────────────────────────────────────────────────
 
-/// F126 (fixed): a bare identifier among the generic arguments of a path in a value that the
-/// Leaker reads (`::p::f::<LEN>()`) was leaked alone, as a type: E0573 in the Repeater's impl if
-/// it is a const.
+/// F126 (fixed): a bare identifier among the generic arguments of a path in a value that the Leaker
+/// reads (`::p::f::<LEN>()`) was leaked alone, as a type: E0573 in the impl if it is a const.
 ///
-/// Trigger: `const C: usize = ::p::f::<LEN>();` in a trait, with `check_values` and `::p` allowed:
-/// no error, and the entry `LEN`. Fixture 9294.
-///
-/// Cause: the walk of a value leaks each type in a type position on its own
-/// (`ValueWalk::type_position()`), and did not tell a bare identifier, which may be a const, from a
-/// type.
-///
-/// Fix: the rule of bare names. The walk marks the bare identifiers among the arguments of a path,
-/// and one that the rule does not vouch to be a type (`Assumption::IsType`) is not leaked: the copy
-/// writes it as written, and its error assumes that it resolves. The other arguments are leaked as
-/// before. With `Rules::bare_types()` it is leaked alone, as before.
+/// Trigger: `const C: usize = ::p::f::<LEN>();` in a trait, `check_values` and `::p` allowed: no
+/// error, and the entry `LEN` (fixture 9294).
+/// Fix: the walk marks the bare identifiers among a path's arguments, and one that the rule does
+/// not vouch to be a type (`Assumption::IsType`) is not leaked: it is written as written, and its
+/// error assumes that it resolves. With `Rules::bare_types()` it is leaked alone.
 #[test]
 fn f126_a_bare_identifier_among_the_arguments_of_a_path_in_a_value_is_written_as_written() {
     type Found = (Vec<(Reason, String, Vec<String>)>, Vec<String>, String);
@@ -20471,49 +19694,28 @@ fn f126_a_bare_identifier_among_the_arguments_of_a_path_in_a_value_is_written_as
 // ── F127 ─────────────────────────────────────────────────────────────────────
 
 /// F127 (fixed): a bare `Self` in a bound or where predicate of an impl gave an error with no
-/// assumption, which no rule drops, where a type in the self type is the one at fault.
+/// assumption, which no rule drops, where a type in the self type is at fault.
 ///
-/// Trigger (`Rules::new().primitive().prelude()`, `.external_crates()` for `::p`):
-/// - `impl<T> S<T> where T: AsRef<Self> {}`: the errors were `S<T>` (`Resolves(S)`) and `Self` (none).
-/// - `impl<T: Into<R0>> S1<T> { fn m<Y: AsRef<Self>>(y: Y) {} }`: one error, `Self`, with no
-///   assumption; also with `Self` in a where predicate of a method or of the impl, in a trait impl,
-///   and when the type at fault is a part of the self type (`::p::W<Rel<U>, T>`).
-///
-/// Cause A: the self type is cut by a bound of the impl that names `Self` (`cut_self_cycles()`):
-/// its error is written. `entry_contexts()`, which finds the entries that `Self` stands for, still
-/// chose the cut type, so the bare `Self` repeated that error, without assumptions.
-///
+/// Trigger (`Rules::new().primitive().prelude()`): `impl<T> S<T> where T: AsRef<Self> {}` gave the
+/// errors `S<T>` (`Resolves(S)`) and `Self` (none); `impl<T: Into<R0>> S1<T> { fn m<Y:
+/// AsRef<Self>>(y: Y) {} }` gave `Self` alone (also with `Self` in a where predicate, in a trait
+/// impl, or with the type at fault inside the self type: `::p::W<Rel<U>, T>`).
+/// Cause A: a bound that names `Self` cuts the self type and writes its error, but
+/// `entry_contexts()` still chose the cut type, so the bare `Self` repeated it.
 /// Cause B: the context of a required type in the self type has a bound that names a leaked type
-/// (`T: Into<R0>`), and `Self` is in a bound or where predicate. The copy writes the self type
-/// through the Repeater, so rustc normalizes `Self` there, and the impl for it needs the bound
-/// where the environment has `R0` as a path too (E0277, rustc stable and 1.56). The self type is
-/// not cut by a bound of the impl, so only the `Self` error told it, and its type, a path through
-/// the Repeater, is what no promise fixes. The candidates that are not required (`::p::W<..>`
-/// around `Rel<U>`) were left to their parts already.
-///
-/// Fix: A: a required type that the cut takes is not chosen, and the types in it are, unless it is
-/// whole. B: with `Self` in a predicate, a required type in the self type whose context has an
-/// unstable bound is an error copied as written, as the cut makes one (`block_unstable_self_types()`
-/// with `cut_conflicts()`): one error for it, whole for a bare identifier (F123), else the types in
-/// it as well (the inner required type with the bound has its own error). Its assumption is its
-/// path. `Self` has no error of its own. `R0` stays an entry.
-///
-/// Hole (fixed): the cut self type has a part, which the Visitor found by its tokens and context
-/// only, so with `_x: S1<T>` in a method, an entry of the same context, it replaced the self type
-/// too: `Self` was a path through the Repeater again, and `assume()` of `S1` accepted a copy that failed
-/// (E0277; E0391 for A). The part of a type that `cut_conflicts()` cuts from the self type has a
-/// position (`self_type`, written `self_type` in the serialized form), recorded whether it is whole
-/// or not: the Visitor applies it only while it visits the self type of an impl
-/// (`visit_item_impl_mut()`), so the self type is written as it is and `_x` is an entry. The rows
-/// of the table with a method argument pin it, and the F123 whole self type, which was written as
-/// it is for `_y: Two<T, Leaf>` too. Fixtures 9291 and 9292.
-///
-/// Limits: `View::enter_impl()` with a walk of the impl, or only its methods, does not walk the self
-/// type: it cannot be cut, and the error is still the one of `Self` without assumptions (F58). A
-/// self type visited alone, with `visit_type_mut()`, does not see the position, so it is replaced
-/// if an entry has its tokens and context (pinned below). The position matches the self type of
-/// any impl with that header in the Referrer: another impl with the same header, in the same
-/// Leaker, has its self type written as it is too (pinned below), which is more cautious.
+/// (`T: Into<R0>`); the copy writes the self type through the Repeater, so rustc normalizes `Self`
+/// there and needs that bound as `R0` is written (E0277).
+/// Fix: A: a required type that the cut takes is not chosen; the types in it are, unless it is
+/// whole. B: with `Self` in a predicate, such a type is an error copied as written, as the cut
+/// makes one (`block_unstable_self_types()`): its assumption is its path, `Self` has none, `R0`
+/// stays an entry.
+/// Hole (fixed): the Visitor found the cut part by tokens and context, so with `_x: S1<T>` in a
+/// method it replaced the self type too, and `assume()` accepted a failing copy (E0277, E0391). The
+/// part now has a position (`self_type`, also serialized) that the Visitor applies only while it
+/// visits an impl's self type (fixtures 9291, 9292).
+/// Limits: `View::enter_impl()` with a walk of the impl does not walk the self type (F58); a self
+/// type visited alone with `visit_type_mut()` does not see the position; the position matches any
+/// impl with that header in the Referrer.
 #[test]
 fn f127_a_bare_self_in_a_predicate_has_no_error_of_its_own() {
     // The source, the paths of each error, the entries, and the copy with `P<ix>` for an entry.
@@ -20922,11 +20124,9 @@ fn f127_a_part_cut_from_the_self_type_is_serialized_and_read_back() {
     );
 }
 
-/// F127's hole, for the default of a parameter of a trait that names `Self` (`DefaultNeedsItself`):
-/// no hole. The error is about a type that is copied as written only in the default of an
-/// outermost trait, and the Visitor looks that default up without `Self`, so it never finds the
-/// entry that the same type has in a method; a nested trait has no such error (its default is an
-/// entry for the trait's `Self`, written by `with_nested_self()`).
+/// F127's hole, for the default of a trait parameter that names `Self` (`DefaultNeedsItself`):
+/// none. The error is for a type copied as written only in the default of an outermost trait, which
+/// the Visitor looks up without `Self`, so it never finds the entry that the type has in a method.
 #[test]
 fn f127_a_default_that_names_self_is_not_replaced_by_the_entry_of_the_same_type() {
     let item: Item = parse_quote!(
@@ -20965,7 +20165,7 @@ fn f127_a_default_that_names_self_is_not_replaced_by_the_entry_of_the_same_type(
 }
 
 /// F127's position in an impl nested in a scope (`enter_generics` and `visit_item`), copied in a
-/// method body and in a `mod`: the nested impl has its own `Self`, and its self type is written as it
+/// method body and in a `mod`: the nested impl has its own `Self`; its self type is written as it
 /// is while the same type in a method is an entry.
 #[test]
 fn f127_the_position_holds_for_an_impl_nested_in_a_scope() {
@@ -20989,21 +20189,16 @@ fn f127_the_position_holds_for_an_impl_nested_in_a_scope() {
     }
 }
 
-/// F132 (fixed): rustc counts the lifetimes of each input of a signature apart, so the host that the
-/// copy writes for `Self` breaks the elision of `Fn(Self, &'a u8) -> &u8` although it only names
-/// `'a`, the lifetime that the inputs keep: two inputs have a lifetime (E0106, rustc stable and
-/// 1.56).
+/// F132 (fixed): rustc counts the lifetimes of each input apart, so the host that the copy writes
+/// for `Self` breaks the elision of `Fn(Self, &'a u8) -> &u8` although it only names `'a`, which
+/// the inputs keep (E0106).
 ///
 /// Trigger: `pub struct S<'a, T>(pub T, pub &'a u8) where T: Fn(Self, &'a u8) -> &u8;` with the
-/// host `S<'a, T>` (also a field `fn(Self, &'a u8) -> &u8`). With `pub Rel<Self>`, the entry was
-/// `SelfRequirement::Public`, so crate A's own impl wrote `S<'a, T>` for `Self` there (E0106).
-///
-/// Cause: `Elision::added_by_self()` left out the kept lifetime in every input, and the visitor
-/// counted the named lifetimes of all the inputs at once.
-///
-/// Fix: the kept lifetime is left out only in the input that names it, and the visitor names the
-/// output with it where it is in two inputs (`-> &'a u8`). The entry of `Rel<Self>` keeps
-/// `SelfRequirement::Type` (`self_breaks_elision()`).
+/// host `S<'a, T>` (also a field `fn(Self, &'a u8) -> &u8`). With `pub Rel<Self>` the entry was
+/// `SelfRequirement::Public`, and crate A's impl wrote `S<'a, T>` for `Self` (E0106).
+/// Fix: `Elision::added_by_self()` leaves the kept lifetime out only in the input that names it,
+/// and the visitor names the output with it where it is in two inputs (`-> &'a u8`). `Rel<Self>`
+/// keeps `SelfRequirement::Type`.
 #[test]
 fn f132_the_host_for_self_counts_the_lifetimes_of_each_input_apart() {
     let rule = Rules::new().primitive().prelude();
@@ -21101,10 +20296,9 @@ fn copied_with_host(item: &ItemStruct, host: Type) -> (String, Vec<String>, usiz
 /// F133 (fixed): an output whose elided lifetime a path hides (`-> Ref<u8>`) was no elided output.
 ///
 /// Trigger: `pub struct S<'a, T>(pub T, pub &'a u8, pub Rel<Self>) where T: Fn(Iter<u8>, Self) ->
-/// Ref<u8>;`. The entry of `Rel<Self>` was `SelfRequirement::Public`, so the impl of crate A wrote
-/// `S<'a, T>` for `Self` in the predicate (E0106 in crate A, no error). Without the entry, the copy
-/// with a host was E0106 in crate B, with no error either.
-///
+/// Ref<u8>;`: `Rel<Self>` was `SelfRequirement::Public`, so crate A's impl wrote `S<'a, T>` for
+/// `Self` (E0106, no error). Without the entry, the copy with a host was E0106 in crate B, also
+/// with no error.
 /// Fix: a path in the output that may hide a lifetime counts as an elided output for the copy of
 /// `Self` (`Elision::output_hidden`): the entry keeps `Self`, and `Self` in such a signature is
 /// F128's error. The copy names the lifetime in the output where the path is a std type with one
@@ -21170,12 +20364,11 @@ fn f133_an_output_whose_elided_lifetime_a_path_hides_is_named_for_the_host() {
 }
 
 /// F134 (fixed): the copy named an elided lifetime with `for<'e>` on a bound in a where predicate
-/// that has `for<'x>` (E0316, rustc stable and 1.56).
+/// that has `for<'x>` (E0316).
 ///
 /// Trigger: `where for<'x> T: Fn(&Self) -> &u8 + AsRef<&'x u8>` with a host that has a lifetime
-/// (F23's naming), or a path that hides the lifetime (Fix 1 gave up there), or a `Substitute` that
-/// writes an argument with a lifetime (F69).
-///
+/// (F23's naming), a path that hides the lifetime (Fix 1 gave up), or a `Substitute` that writes an
+/// argument with a lifetime (F69).
 /// Fix: the predicate declares what the copy binds on its bounds (`merge_binders()`); the same name
 /// from two bounds is one lifetime there.
 #[test]
@@ -21218,8 +20411,8 @@ fn f134_a_bound_in_a_for_predicate_has_no_binder_of_its_own() {
 }
 
 /// The struct `item` analyzed under `rule`, its copy written with the host `::p::S<'a, T>` after
-/// `assume` (if any) applied to the Referrer, the texts of its where predicates, the errors' syntax
-/// and assumptions, what `finish()` reports, and the entries' `Self`.
+/// `assume` (if any): the where predicates' texts, the errors' syntax and assumptions, what
+/// `finish()` reports, and the entries' `Self`.
 fn copied_under<R: Allow>(
     rule: R,
     item: &ItemStruct,
@@ -21259,14 +20452,13 @@ fn copied_under<R: Allow>(
     (predicates, errors, reported, selves)
 }
 
-/// F133, the remedy (owner, 2026-11-24: "extend Assumption"): a path in the output of a signature
-/// whose elision the host for `Self` breaks, and whose type the Leaker does not know to have no
-/// lifetime parameter, is an `Assumption::NoLifetimes` of the error of `Self`. The copy writes it as
-/// written, and `finish()` reports the error where the visitor wrote the host, unless a rule
-/// vouches for it, to the Leaker or in `assume()`. A path that the Leaker's rule vouches for is no
-/// candidate in the inputs either (Fix 1 names the one that is left), and the Referrer keeps it
-/// (`no_lifetimes [..]`). A path that the copy leaks needs no promise. `Option<&u8>` is no longer
-/// taken to hide no lifetime because its arguments show one: the prelude rule vouches for it.
+/// F133, the remedy: a path in the output of a signature whose elision the host for `Self` breaks,
+/// and whose type the Leaker does not know to have no lifetime parameter, is an
+/// `Assumption::NoLifetimes` of the error of `Self`. The copy writes it as written, and `finish()`
+/// reports the error where the visitor wrote the host, unless a rule vouches for it, to the Leaker
+/// or in `assume()`. A path the Leaker's rule vouches for is no candidate in the inputs either (Fix
+/// 1 names the one left), and the Referrer keeps it (`no_lifetimes [..]`). A path that the copy
+/// leaks needs no promise. The prelude rule vouches for `Option<&u8>`.
 #[test]
 fn f133_a_path_in_the_output_that_a_rule_vouches_for_hides_no_lifetime() {
     let std = || {

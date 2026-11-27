@@ -2,14 +2,13 @@
 //! [`AnalyzeVisitor::env_cycle()`](crate::analyze::AnalyzeVisitor::env_cycle)).
 //!
 //! rustc normalizes a path through the Repeater (or `Self::A`) in a predicate of an item while it
-//! builds the item's environment: the impl it selects needs its bounds there, but the environment
-//! has them only as the copy writes them, not normalized yet. A bound is *unstable* if it names a
-//! leaked type, `Self` that the copy writes as a leaked self type, `Self::A`, or an associated type
-//! that rustc normalizes (`<u8 as Tr>::A`, or `T::Item` that a predicate in scope or a bound of a
-//! trait outside the standard library may define). The bounds that the context leaves out are not
-//! looked at; one that it keeps whole may hide a projection (`hidden_projection()`). A where
-//! predicate that is no bound of a generic is proved by an impl: only an optional type in it, or a
-//! `T::Item` that a predicate in scope equates (E0275), makes it unstable.
+//! builds the item's environment: the impl it selects needs its bounds there, but the environment has
+//! them only as the copy writes them, not normalized yet. A bound is *unstable* if it names a leaked
+//! type, a `Self` that the copy writes as a leaked self type, `Self::A`, or an associated type that
+//! rustc normalizes (see [`Why`]). The bounds that the context leaves out are not looked at; one that
+//! it keeps whole may hide a projection (`hidden_projection()`). A where predicate that is no bound
+//! of a generic is proved by an impl: only an optional type in it, or a `T::Item` that a predicate in
+//! scope equates (E0275), makes it unstable.
 
 use crate::util::{
     bounded_ident, ident_name, is_bare_self, is_named, is_std_crate_path, names_in, predicates_of,

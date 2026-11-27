@@ -7,37 +7,32 @@ use crate::error::Allow;
 
 use syn::*;
 
-/// The handle that a scope of the [`Leaker`](crate::Leaker) gives to its closure: give it the
-/// syntax to analyze.
+/// The handle that a scope of the [`Leaker`](crate::Leaker) gives to its closure.
 ///
-/// The `visit_*` methods analyze one kind of syntax each, and [`View::check()`] tests a type
-/// without recording anything. The `enter_*` methods open a nested scope: its generics are local,
-/// and the generics around stay in scope. `Self` is what the scope declares (`enter_generics()`
-/// keeps the `Self` around). A nested scope returns its context and the result of the closure,
-/// but no errors: the outermost call records them.
+/// The `visit_*` methods analyze syntax, [`View::check()`] tests a type without recording, and
+/// the `enter_*` methods open a nested scope. A nested scope returns its context and the result
+/// of the closure, but no errors: the outermost call records them. `Self` is what the scope
+/// declares (`enter_generics()` keeps the `Self` around).
 ///
-/// `A` is the [`Allow`] rule of the Leaker. A helper takes a `View` as
-/// `fn f<A: Allow>(view: &mut View<'_, '_, A>)`.
+/// `A` is the [`Allow`] rule of the Leaker: a helper takes `&mut View<'_, '_, A>` with `A: Allow`.
 ///
-/// `View` implements [`Visit`](syn::visit::Visit) too. In the scope of
-/// [`Leaker::enter_type()`](crate::Leaker::enter_type), `syn::visit::visit_item_struct(view,
-/// &item)` does what [`Leaker::intern_struct()`](crate::Leaker::intern_struct) does, but a field
-/// proves no bare name in the generics ([Bare identifiers and
-/// consts](crate::Leaker#bare-identifiers-and-consts)). The walk declares nothing, so walk only the
-/// item that the scope is for. For an impl, use
-/// [`Leaker::intern_impl()`](crate::Leaker::intern_impl): `visit_item_impl` in `enter_impl()` is
-/// the same, but does not report the entries in the self type when a bound of the impl names
-/// `Self`. Also:
+/// `View` implements [`Visit`](syn::visit::Visit) too, so a walk with it reaches the analysis.
+/// The walk declares nothing: walk only the item that the scope is for. In
+/// [`Leaker::enter_type()`](crate::Leaker::enter_type), `visit_item_struct` is
+/// [`Leaker::intern_struct()`](crate::Leaker::intern_struct), but a field proves no bare name
+/// ([Bare identifiers and consts](crate::Leaker#bare-identifiers-and-consts)). For an impl use
+/// [`Leaker::intern_impl()`](crate::Leaker::intern_impl): `visit_item_impl` in `enter_impl()` does
+/// not report the entries of the self type when a bound of the impl names `Self`. Also:
 ///
-/// - `visit_signature` analyzes the signature in its own scope for its generics. It reports a
-///   method lifetime that the copy leaves unconstrained (E0195, not in an inherent impl; see
-///   [Method lifetimes](crate::Leaker#method-lifetimes)), and an elided output lifetime that the
-///   copy cannot resolve (E0106; see [Elided lifetimes](crate::Leaker#elided-lifetimes)).
+/// - `visit_signature` analyzes the signature in a scope of its own generics. It reports a method
+///   lifetime that the copy leaves unconstrained (E0195; [Method
+///   lifetimes](crate::Leaker#method-lifetimes)) and an elided output lifetime that the copy
+///   cannot resolve (E0106; [Elided lifetimes](crate::Leaker#elided-lifetimes)).
 /// - `visit_path` outside a type analyzes only the arguments of the path. To check the path too,
 ///   use [`View::visit_type_param_bound()`].
 ///
 /// For a function that is the analyzed item, do not visit its signature: its generics would be
-/// local to it. Enter a scope that declares its generics, and visit its types and where clause:
+/// local to it. Enter a scope for its generics and visit its types and where clause:
 ///
 /// ```
 /// # use type_leak::*;
@@ -57,14 +52,12 @@ pub struct View<'v, 'a, A = ()> {
 impl<'v, 'a, A: Allow> View<'v, 'a, A> {
     /// Tells whether `ty` must be leaked, and whether it can be ([`CheckResult`]).
     ///
-    /// It finds what [`View::visit_type()`] would find in `ty` here, but leaves no entry, context
-    /// or error in the Leaker.
+    /// It finds what [`View::visit_type()`] finds, but records nothing.
     pub fn check(&mut self, ty: &Type) -> CheckResult {
         self.visitor.check(ty).public()
     }
 
-    /// Opens a scope that declares more generics:
-    /// [`Leaker::enter_generics()`](crate::Leaker::enter_generics).
+    /// Opens a scope: [`Leaker::enter_generics()`](crate::Leaker::enter_generics).
     pub fn enter_generics<R>(
         &mut self,
         generics: &Generics,
@@ -73,8 +66,7 @@ impl<'v, 'a, A: Allow> View<'v, 'a, A> {
         self.visitor.enter(ScopeSpec::of_generics(generics), f)
     }
 
-    /// Opens a scope for the parts of a struct, an enum or a union:
-    /// [`Leaker::enter_type()`](crate::Leaker::enter_type).
+    /// Opens a scope: [`Leaker::enter_type()`](crate::Leaker::enter_type).
     pub fn enter_type<R>(
         &mut self,
         ident: &Ident,
@@ -84,7 +76,7 @@ impl<'v, 'a, A: Allow> View<'v, 'a, A> {
         self.visitor.enter(ScopeSpec::of_type(ident, generics), f)
     }
 
-    /// Opens a scope for the parts of an impl: [`Leaker::enter_impl()`](crate::Leaker::enter_impl).
+    /// Opens a scope: [`Leaker::enter_impl()`](crate::Leaker::enter_impl).
     pub fn enter_impl<R>(
         &mut self,
         generics: &Generics,
@@ -96,8 +88,7 @@ impl<'v, 'a, A: Allow> View<'v, 'a, A> {
             .enter(ScopeSpec::of_impl(generics, self_ty, trait_), f)
     }
 
-    /// Opens a scope for the parts of a trait:
-    /// [`Leaker::enter_trait()`](crate::Leaker::enter_trait).
+    /// Opens a scope: [`Leaker::enter_trait()`](crate::Leaker::enter_trait).
     pub fn enter_trait<R>(
         &mut self,
         ident: &Ident,
@@ -108,9 +99,6 @@ impl<'v, 'a, A: Allow> View<'v, 'a, A> {
             .enter(ScopeSpec::of_trait(ident, generics, Vec::new()), f)
     }
 }
-
-// The `visit_*` methods of the [`View`]: its own, and the [`Visit`] implementation, which forwards
-// the methods the analysis overrides.
 
 /// Forwards the `visit_*` methods `$method` of the nodes `$ty` to the analysis.
 macro_rules! forward {
@@ -126,25 +114,24 @@ macro_rules! forward {
 impl<A: Allow> View<'_, '_, A> {
     /// Analyzes a nested item (a struct, a trait, an impl, a function, ..).
     ///
-    /// Its generics are local, and the generics around stay in scope. To make the generics of an
-    /// item the root, use an `intern_*` method instead. A struct, enum, union, trait or impl
-    /// declares its own `Self`, and [`Referrer::visitor()`](crate::Referrer::visitor) finds its
-    /// entries; other items keep the `Self` around. The copy must nest the same scopes.
+    /// Its generics are local, and the generics around stay in scope; to make them the root, use
+    /// an `intern_*` method. A struct, enum, union, trait or impl declares its own `Self`, and
+    /// [`Referrer::visitor()`](crate::Referrer::visitor) finds its entries; other items keep the
+    /// `Self` around. The copy must nest the same scopes.
     ///
     /// In a nested struct, enum or union, `Self` is the copy's own type:
     ///
-    /// - A type that names `Self` is leaked if its path is relative (`Wrap<Self>`), and kept as
-    ///   written if it is absolute (`::path::Wrap<Self>`).
+    /// - A type that names `Self` is leaked if its path is relative (`Wrap<Self>`), and kept if
+    ///   it is absolute (`::path::Wrap<Self>`).
     /// - A type that uses a generic whose bound names `Self` (`Rel<T>` in
     ///   `struct S<T: AsRef<Self>>(Rel<T>);`) is an entry for any type that the bound holds for
-    ///   ([`SelfRequirement::Any`](crate::SelfRequirement::Any)), also if it names `Self` too
-    ///   (`Rel2<Self, T>`; see the [limitations](crate::Leaker#limitations)).
+    ///   ([`SelfRequirement::Any`](crate::SelfRequirement::Any)), also when it names `Self` too
+    ///   (see the [limitations](crate::Leaker#limitations)).
     ///
-    /// If the nested item uses a generic of the scope whose bound names the outer `Self`, the type
-    /// is no entry: it is copied as written with no error, as Rust refuses such nesting (a nested
-    /// item cannot use a generic of the item around, E0401).
+    /// A type that uses a generic of the scope whose bound names the outer `Self` is no entry. It
+    /// is copied as written, with no error: Rust refuses the nesting (E0401).
     ///
-    /// A `mod` is an error ([`Reason::Unreadable`](crate::Reason::Unreadable)), and nothing in it
+    /// A `mod` is an error ([`Reason::Unreadable`](crate::Reason::Unreadable)) and nothing in it
     /// is visited: analyze each item of the module with its own call.
     pub fn visit_item(&mut self, item: &Item) {
         syn::visit::Visit::visit_item(&mut *self.visitor, item)
@@ -155,8 +142,8 @@ impl<A: Allow> View<'_, '_, A> {
         syn::visit::Visit::visit_type(&mut *self.visitor, ty)
     }
 
-    /// Analyzes the arguments of a path (`<Rel>` in `Wrap<Rel>`), not the path itself. Use it for a
-    /// path that your macro resolves itself.
+    /// Analyzes the arguments of a path (`<Rel>` in `Wrap<Rel>`), not the path. Use it for a path
+    /// that your macro resolves itself.
     pub fn visit_path_arguments(&mut self, arguments: &PathArguments) {
         syn::visit::Visit::visit_path_arguments(&mut *self.visitor, arguments)
     }
@@ -168,16 +155,15 @@ impl<A: Allow> View<'_, '_, A> {
 
     /// Analyzes a bound, such as a bound of a generic parameter of the scope.
     ///
-    /// A relative trait path is an error. A path that starts with `Self` where `Self` has no
-    /// meaning is none: rustc reports it.
+    /// A relative trait path is an error. A path that starts with a `Self` without meaning is
+    /// none: rustc reports it.
     pub fn visit_type_param_bound(&mut self, bound: &TypeParamBound) {
         syn::visit::Visit::visit_type_param_bound(&mut *self.visitor, bound)
     }
 }
 
-// Forwards only the methods the analysis overrides, so walking the view walks the analysis. The
-// default walk of the other methods reaches the forwarded ones through the view. A test in
-// tests/leaker/scopes.rs keeps this list in sync with the overrides of the analysis.
+// Forwards only the methods that the analysis overrides. A test in tests/leaker/scopes.rs keeps
+// the list in sync.
 impl<'ast, A: Allow> syn::visit::Visit<'ast> for View<'_, '_, A> {
     forward! {
         visit_angle_bracketed_generic_arguments: AngleBracketedGenericArguments,

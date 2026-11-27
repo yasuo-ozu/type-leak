@@ -18,38 +18,28 @@
 //!                                                 the types of the signatures replaced
 //! ```
 //!
-//! What a macro of this kind has to decide, and where this example decides it:
+//! What a macro of this kind decides, and where this example decides it:
 //!
-//! - The Repeater is a module of crate A (`repo::__repeater`, here at its root), which
-//!   `define_repeater!` writes with `repeater_definition()`: 17 traits and the macro
-//!   `__repeater_proj!`. It cannot be in the proc-macro crate (which exports only macros), and it
-//!   cannot be in a third crate: crate A implements the traits for any `Self`
-//!   (`impl<S: ?Sized> __repeater::Repeater9<..> for S`), which the orphan rule allows only for a
-//!   local trait. The macros write the Repeater impls with `ToTokens` of `RepeaterImpl` (which
-//!   writes the `KEY` itself) and the projection with `Projection::of()`, a call of that macro,
-//!   not by hand. Crate B needs only the path of the module.
-//! - Crate B cannot be given the Referrer by crate A directly, because crate A does not know the
-//!   input of B's macro. So crate A defines a `macro_rules!` which B calls; it adds what only A
-//!   knows (`$crate::__repeater`, the id, the Referrer, the top-level `ContextId`, the trait) to the
-//!   input and calls the proc macro of crate B's side. `repo` re-exports this crate, so that B
-//!   needs `repo` alone.
-//! - The id of a trait (the high half of the `KEY` of the Repeater, `Projection::key()`) is a
-//!   hash of the name of the crate and of the trait. A proc macro does not know the path of the
-//!   item, and it needs only a number that no other exported trait of the crate has. It is written
-//!   into both the impls and the macro of A, so both sides agree.
-//! - The Repeater impls are written for all the entries (`Referrer::repeater_impls()`): crate
-//!   B's macro replaces every one. A type of another crate (`::foo::X`) is an entry too; to have
-//!   the copy write it as it is, give the Leaker `Rules::external_crates()` (the crate must be the
-//!   same crate on both sides).
+//! - The Repeater is a module of crate A (`repo::__repeater`), written by `define_repeater!`
+//!   with `repeater_definition()`. It cannot be in this proc-macro crate, or in a third crate:
+//!   crate A implements the traits for any `Self`, which only a local trait allows. Crate B needs
+//!   only the path of the module.
+//! - Crate A cannot give the Referrer to crate B: it does not know the input of B's macro. So it
+//!   defines a `macro_rules!` that B calls. The macro adds what only A knows (the module path, the
+//!   id, the Referrer, the top-level `ContextId`, the trait) and calls the proc macro of B's side.
+//!   `repo` re-exports this crate, so B needs `repo` alone.
+//! - The id of a trait is a hash of the crate name and the trait name: a number that no other
+//!   exported trait of the crate has. The impls and the macro of A both carry it.
+//! - The impls are for all the entries (`Referrer::repeater_impls()`), as B's macro replaces every
+//!   one. A type of another crate (`::foo::X`) is an entry too: `Rules::external_crates()` makes
+//!   the copy write it as it is (the crate must be the same on both sides).
 //! - Crate A vouches that a primitive type (`usize`) is the same in crate B
-//!   (`Referrer::assume()` with `Rules::primitive()`): such a type is no entry, and the copy writes
-//!   it as written. Crate A emits `Referrer::assertions()` too, which fails if a primitive name is
-//!   shadowed there. Give a rule to `Leaker::with_rule()` instead if you can: it finds more.
-//! - The errors. Crate A reads the default bodies too (`check_bodies`) and refuses none: they go
-//!   on, inside the Referrer. Crate B cuts the bodies (the impl it writes calls the wrapped type)
-//!   and ends with `Referrer::finish()`, which reports only the errors that its copy writes: those
-//!   in the signatures. The cost: the author of a trait sees its errors only when a crate forwards
-//!   it (`cargo check -p app --features bad`).
+//!   (`Referrer::assume()` with `Rules::primitive()`), so it is no entry. It emits
+//!   `Referrer::assertions()` too. `Leaker::with_rule()` takes the same rule and finds more.
+//! - Errors: crate A reads the default bodies (`check_bodies`) and refuses none. Crate B cuts the
+//!   bodies and ends with `Referrer::finish()`, which reports only the errors that its copy
+//!   writes, those in the signatures. So the author of a trait sees its errors only when a crate
+//!   forwards it (`cargo check -p app --features bad`).
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -67,8 +57,7 @@ use type_leak::{repeater_definition, ContextId, Leaker, Projection, Referrer, Ru
 // ---------------------------------------------------------------------------------------------
 // Crate A: `define_repeater!` and `#[export_trait]`
 
-/// Writes the Repeater module of crate A: `define_repeater!(__repeater);`. This example puts it at
-/// the root of the crate, `crate::__repeater` (see `repeater_definition()`).
+/// Writes the Repeater module at the root of crate A: `define_repeater!(__repeater);`.
 #[proc_macro]
 pub fn define_repeater(input: TokenStream) -> TokenStream {
     let module = parse_macro_input!(input as Ident);
@@ -77,31 +66,29 @@ pub fn define_repeater(input: TokenStream) -> TokenStream {
         .into()
 }
 
-/// Analyzes the trait, and writes it back with the Repeater impls for its leaked types and the
-/// macro `__tl_<Trait>!` that crate B calls (see the documentation of the crate).
+/// Writes the trait back, with the Repeater impls for its leaked types and the macro
+/// `__tl_<Trait>!` that crate B calls.
 #[proc_macro_attribute]
 pub fn export_trait(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let item_trait = parse_macro_input!(item as ItemTrait);
 
-    // 1. Analyze the trait. The `ContextId` names the scope of its generics and `Self`: crate B
-    //    needs it to rewrite a copy. A type that names `Self` is leaked whole. The default bodies
-    //    are read too.
+    // 1. Analyze the trait and its default bodies. Crate B needs the `ContextId` to rewrite a copy.
     let mut leaker = Leaker::new();
     leaker.check_bodies = true;
     let top_level = leaker.intern_trait(&item_trait);
-    // The copy writes a primitive type as written: it is the same type in crate B. So it is no
-    // entry, and `assertions()` checks that crate A does not shadow its name.
+    // A primitive type is the same in crate B: no entry. `assertions()` checks that crate A does not
+    // shadow its name.
     let referrer = leaker.into_referrer().assume(Rules::new().primitive());
     // The other errors go on, inside the Referrer: crate B reports those that its copy writes.
 
-    // 2. One Repeater impl for each entry, written next to the trait, where the relative paths of
-    //    the entries mean what they mean in the trait. `ToTokens` of each writes its `KEY`.
+    // 2. One Repeater impl for each entry, next to the trait: its relative paths mean what they
+    //    mean there.
     let id = id_of(&item_trait);
     let projection = Projection::new(parse_quote!(crate::__repeater), id);
     let impls = referrer.repeater_impls(&projection);
     let assertions = referrer.assertions();
 
-    // 3. The macro that crate B calls. `$crate` is crate A, whatever the name B gives it.
+    // 3. The macro that crate B calls. `$crate` is crate A, whatever name B gives it.
     let macro_name = format_ident!("__tl_{}", item_trait.ident);
     quote! {
         #item_trait
@@ -134,8 +121,8 @@ fn id_of(item: &ItemTrait) -> u64 {
 
 /// Implements the trait for a wrapper `struct W(Inner);` by calling `Inner`.
 ///
-/// With `#[forward(repo::Repo)]` the impl is generic over the generics of the trait
-/// (`impl<K> Repo<K> for W`). With `#[forward(repo::Repo<u8>)]` it is for these arguments.
+/// `#[forward(repo::Repo)]` gives `impl<K> Repo<K> for W`; `#[forward(repo::Repo<u8>)]` gives the
+/// impl for `u8`.
 #[proc_macro_attribute]
 pub fn forward(attr: TokenStream, item: TokenStream) -> TokenStream {
     let trait_path = parse_macro_input!(attr as Path);
@@ -151,9 +138,10 @@ pub fn forward(attr: TokenStream, item: TokenStream) -> TokenStream {
     quote!(#macro_path! { #trait_path ; #item }).into()
 }
 
-/// The input that `repo::__tl_<Trait>!` gives, then the arguments of `#[forward(..)]` and the item.
+/// The input of `__forward_finish!`: what `repo::__tl_<Trait>!` gives, then the `#[forward(..)]`
+/// arguments and the item.
 struct Finish {
-    /// The Repeater module as crate B names it: its path and the id of the Leaker.
+    /// The Repeater module as crate B names it, with the Leaker's id.
     projection: Projection,
     referrer: Referrer,
     top_level: ContextId,
@@ -169,7 +157,7 @@ impl Parse for Finish {
         let id = input.parse::<syn::LitInt>()?.base10_parse()?;
         input.parse::<Token![,]>()?;
         let projection = Projection::new(repeater, id);
-        // `Referrer` and `ContextId` read what `ToTokens` wrote.
+        // They read what `ToTokens` wrote.
         let referrer = input.parse()?;
         input.parse::<Token![,]>()?;
         let top_level = input.parse()?;
@@ -221,10 +209,8 @@ fn forward_impl(finish: Finish) -> syn::Result<TokenStream2> {
     };
     let generics = &item_trait.generics;
 
-    // Where the copy is: `impl<K> Repo<K> for W` declares the generics of the trait itself (nothing
-    // is substituted). `impl Repo<u8> for W` gives them arguments, which the `Substitute` of
-    // `complete_args()` writes into the signatures of the copy (`t: K`, `&'a self`, and the paths
-    // through the Repeater).
+    // `impl<K> Repo<K> for W` declares the trait's generics: nothing to substitute. `impl Repo<u8>
+    // for W` gives arguments: the `Substitute` of `complete_args()` writes them into the signatures.
     let explicit: Option<Vec<GenericArgument>> =
         match &trait_path.segments.last().unwrap().arguments {
             PathArguments::AngleBracketed(args) => Some(args.args.iter().cloned().collect()),
@@ -232,9 +218,7 @@ fn forward_impl(finish: Finish) -> syn::Result<TokenStream2> {
         };
     let (impl_generics, trait_path, mut substitute) = match &explicit {
         Some(args) => {
-            // 2. Arguments the copy omits take the defaults of the trait, with the leaked types in
-            //    them written through the Repeater. The `Substitute` answers each parameter of the
-            //    trait with its argument.
+            // 2. Omitted arguments take the trait's defaults, written through the Repeater.
             let substitute = referrer.complete_args(top_level, args, &projection)?;
             (quote!(), trait_path, Some(substitute))
         }
@@ -251,12 +235,11 @@ fn forward_impl(finish: Finish) -> syn::Result<TokenStream2> {
     };
 
     let mut items: Vec<ImplItem> = vec![];
-    // A method without `&self` or `&mut self` is an error, but the loop goes on: after a visit, the
-    // Referrer must reach `finish()` below, or dropping it panics.
+    // A method without `&self` is an error, but the loop goes on: the Referrer must reach
+    // `finish()` below, or dropping it panics.
     let mut errors: Vec<syn::Error> = vec![];
-    // The impl has the signatures of the trait and a body of its own for each method. The default
-    // bodies of the trait are cut: they are not copied, so they are not visited, and an error about
-    // one is not reported.
+    // Each method has the trait's signature and a body of its own. Default bodies are cut: not
+    // visited, so an error in one is not reported.
     for item in &item_trait.items {
         match item {
             TraitItem::Type(ty) => {
@@ -265,16 +248,12 @@ fn forward_impl(finish: Finish) -> syn::Result<TokenStream2> {
             }
             TraitItem::Fn(method) => {
                 let mut sig = method.sig.clone();
-                // 1. Replace each leaked type with its path through the Repeater, by the names of
-                //    the generics of the entry. The paths come out as the impls of crate A have
-                //    them, because both use the same `Projection`. The visitor needs the whole
-                //    signature, and the `ContextId` of the trait.
+                // 1. Replace each leaked type with its path through the Repeater.
                 referrer
                     .visitor(top_level, &projection)
                     .visit_signature_mut(&mut sig);
-                // 3. Write the arguments of the impl into the signature: its types, and the lifetimes
-                //    outside them (`&'a self`, `T: 'a`). The names that the method declares itself
-                //    stay (`substitute` knows the trait's parameters only).
+                // 3. Write the impl's arguments into the signature, also the lifetimes outside
+                //    types (`&'a self`). The method's own generics stay.
                 if let Some(substitute) = &mut substitute {
                     substitute.visit_signature_mut(&mut sig);
                 }
@@ -301,8 +280,7 @@ fn forward_impl(finish: Finish) -> syn::Result<TokenStream2> {
             _ => {}
         }
     }
-    // 4. Report the errors that the copy writes: those that the visitor met in the signatures. An
-    //    error in a default body is not among them. All the errors become one `syn::Error`.
+    // 4. Report the errors that the copy writes. All become one `syn::Error`.
     errors.extend(referrer.finish().err().map(syn::Error::from));
     let mut errors = errors.into_iter();
     if let Some(mut error) = errors.next() {

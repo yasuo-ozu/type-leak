@@ -14,7 +14,6 @@ use template_quote::ToTokens;
 #[derive(Clone)]
 pub(crate) struct TypeKey {
     ty: Type,
-    /// The tokens as a string, without `r#` ([`tokens_text()`]), made once.
     text: String,
 }
 
@@ -113,7 +112,6 @@ type CompositionGraph =
 pub(crate) struct TypeGraph {
     /// An edge goes from a type to each internable type it is composed of.
     graph: CompositionGraph,
-    /// The types of the graph.
     nodes: HashSet<NodeKey>,
     /// The types that appear as roots, not as components of another type.
     roots: HashSet<NodeKey>,
@@ -213,7 +211,6 @@ impl TypeGraph {
         )
     }
 
-    /// Returns the types, in no particular order.
     fn keys(&self) -> impl Iterator<Item = &NodeKey> {
         self.nodes.iter()
     }
@@ -405,7 +402,6 @@ impl Network {
     }
 }
 
-/// Marks every node reachable from a marked one.
 fn spread(marked: &mut [bool], edges: &[Vec<usize>]) {
     let mut stack: Vec<usize> = (0..marked.len()).filter(|&i| marked[i]).collect();
     while let Some(i) = stack.pop() {
@@ -444,10 +440,8 @@ fn sink_side(
 /// The residual network of a flow: arc `2 * k` is edge `k`, with its spare capacity, and arc
 /// `2 * k + 1` its reverse, with the flow that it can cancel.
 struct Residual {
-    /// The node each arc goes to.
     head: Vec<usize>,
     spare: Vec<usize>,
-    /// The arcs out of each node.
     out: Vec<Vec<usize>>,
 }
 

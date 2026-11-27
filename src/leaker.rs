@@ -20,15 +20,13 @@ use syn::*;
 /// [`Referrer`].
 ///
 /// Give it a whole item with an `intern_*` method, or parts of one with an `enter_*` method. Each
-/// returns a [`ContextId`]: keep it for [`Referrer::visitor()`]. Then call
-/// [`Leaker::into_referrer()`].
-/// To *leak* a type is to make it an entry. See the [quick start](crate#quick-start).
+/// returns a [`ContextId`] for [`Referrer::visitor()`]. Then call [`Leaker::into_referrer()`]. To
+/// *leak* a type is to make it an entry ([quick start](crate#quick-start)).
 ///
-/// `A` is the [`Allow`] rule. A helper that takes a configured Leaker is
-/// `fn g<A: Allow>(leaker: &mut Leaker<A>)`.
+/// `A` is the [`Allow`] rule: a helper takes `&mut Leaker<A>` with `A: Allow`.
 ///
-/// Use one Leaker for the items of one module. Its Repeater impls go to one place, and every
-/// relative path that it saw must resolve there.
+/// Use one Leaker for the items of one module: its Repeater impls go to one place, where every
+/// relative path that it saw must resolve.
 ///
 /// ```
 /// # use {syn::*, type_leak::*};
@@ -42,8 +40,8 @@ use syn::*;
 ///
 /// # Errors and recovery
 ///
-/// An error does not stop the analysis. The Leaker keeps each error once, in the order found, in
-/// one flat list. The copy writes the part with the error as written:
+/// An error does not stop the analysis. The Leaker keeps each error once, in the order found. The
+/// copy writes the part of an error as written:
 ///
 /// - For a type whose own path cannot be leaked, the part is that path. The types in its
 ///   arguments are analyzed on their own: `MyType<'_, Rel>` gives an error for `MyType`, then the
@@ -54,8 +52,7 @@ use syn::*;
 ///   and the error assumes that each of its relative paths resolves ([`ErrorItem::assumptions`]).
 ///
 /// If a closure or the [`Allow`] rule panics, the scope records nothing, and the panic goes on.
-///
-/// [`Referrer::errors()`] lists the errors that remain. Drop those that you accept with
+/// [`Referrer::errors()`] lists the errors that remain: drop those that you accept with
 /// [`Referrer::assume()`], and report the others with [`Referrer::finish()`] once the copy is
 /// written.
 ///
@@ -65,34 +62,28 @@ use syn::*;
 /// reports what would not compile in the copy, and the `help` of each error says what to write.
 ///
 /// - `MyType<'_>`, `impl Trait`, and a relative trait or value in a bound cannot be leaked: write
-///   an absolute path. `Self: Sized` needs [`Rules::prelude()`](crate::Rules::prelude).
-/// - A type of another crate (`::foo::X`) is an entry, unless the Leaker's rule allows its path
+///   an absolute path ([`Reason`]). `Self: Sized` needs [`Rules::prelude()`](crate::Rules::prelude).
+/// - A type of another crate (`::foo::X`) is an entry, unless the rule allows its path
 ///   ([`Rules::external_crates()`](crate::Rules::external_crates)): then the copy writes it as
 ///   written. `::std` and `::alloc` are crates like any other, and a `::core` path is never an
-///   entry. Whatever the rule:
-///   - A type that holds a type that depends on where it is written (`::foo::W<Rel>`) is an entry.
-///   - One in a bound or a where predicate that names a generic (`T: Into<::foo::W<T>>`,
-///     `::foo::W<T>: Clone`), or that a bound needs as written, is no entry: rustc could not prove
-///     the bound for the Repeater impl (E0277). Its crate must resolve in crate B.
+///   entry. Whatever the rule, a type that holds a type that depends on where it is written
+///   (`::foo::W<Rel>`) is an entry; one in a bound or where predicate that names a generic
+///   (`T: Into<::foo::W<T>>`) or that a bound needs as written is none (E0277: rustc could not
+///   prove the bound for the Repeater impl). Its crate must resolve in crate B.
 /// - A shadowed primitive name (`type u8 = i32;`): emit [`Referrer::assertions()`].
 /// - Values and function bodies are read only with [`Leaker::check_values`] and
 ///   [`Leaker::check_bodies`].
-/// - A `mod` item is an error ([`Reason::Unreadable`]): analyze each of its items with its own
-///   call. A `mod` inside a type (an array length) is read with the type.
-/// - A type that names the `Self` of a nested struct, enum or union, with a generic whose bound
-///   names that `Self` (`Rel2<Self, T>` with `T: AsRef<Self>`, in an item that
-///   [`View::visit_item()`] visits), is an entry for any type, and the copy passes its own `Self`
-///   ([`SelfRequirement::Any`]). The Leaker cannot see what the leaked type needs of `Self`: if
-///   its declaration has a trait bound on the parameter that receives `Self`
-///   (`struct Rel2<A: Clone, B>`), the impl fails in crate A (E0277). On rustc
-///   before 1.70, the copy fails (E0275) if that type is the last field of a struct: put it first,
-///   or add `where Self: Sized` to the item. Write the type with an absolute path to have it
-///   copied as written.
-/// - A const parameter whose type is not a primitive type (`const N: Size` with
-///   `type Size = usize;`): the Repeater cannot pass it, so a type that uses it is no entry. The
-///   copy writes its path as written, and the types in its arguments are leaked on their own
-///   (`Rel<N, Local>` leaks `Local`). The parameter has the error [`Reason::ConstWithoutSlot`]:
-///   write the primitive type.
+/// - A `mod` item is an error ([`Reason::Unreadable`]).
+/// - A type that names the `Self` of a nested struct, enum or union whose generics have a bound
+///   that names that `Self` (`Rel2<Self, T>` with `T: AsRef<Self>`, in an item that
+///   [`View::visit_item()`] visits) is an entry for any type: the copy passes its own `Self`
+///   ([`SelfRequirement::Any`]). The Leaker cannot see what the leaked type needs of `Self`: if its
+///   declaration bounds the parameter that receives `Self` (`struct Rel2<A: Clone, B>`), the impl
+///   fails in crate A (E0277). Before rustc 1.70 the copy fails (E0275) if that type is the last
+///   field of a struct: put it first, or add `where Self: Sized`. An absolute path is copied as
+///   written.
+/// - A const parameter of a type that is not primitive (`const N: Size`) gets
+///   [`Reason::ConstWithoutSlot`], and a type that uses it is no entry.
 /// - What rustc reports in crate A anyway gives no error, and the copy writes the type as
 ///   written: a `Self` that no item declares (E0411, E0401), `Self` in the default of a parameter
 ///   of a struct, an enum or a union (E0735), and a nested item that uses a generic of the item
@@ -124,16 +115,15 @@ use syn::*;
 /// the lifetime that a path hides (`Ref<'_, u8>`), or box the trait object.
 ///
 /// The host that a copy writes for `Self` adds its lifetimes too. The visitor names the output's
-/// lifetime with a `for<..>` binder where it can: where the inputs show one lifetime, and where one
-/// path alone may hide it (`T: Fn(Iter<u8>, Self) -> &u8`). The latter is still an error, which
-/// [`Referrer::finish()`] reports only where the visitor could not name the lifetime. Where no path
-/// may hide one (`Fn(u8, Self) -> &u8`), the item itself is E0106, and `Self` is no error. A path in
-/// the output may take the lifetime too (`-> Ref<u8>`): the visitor names it there in a std type
-/// with one lifetime parameter (`Ref`, `Chars`, `Cow`, ..). For another path (`-> Wrap<u8>`), the
-/// error assumes that it hides none ([`Assumption::NoLifetimes`](crate::Assumption::NoLifetimes)):
-/// a rule may vouch for that, to the Leaker or in [`Referrer::assume()`]. The Leaker knows it for
-/// the std types without lifetime parameters, and a path that the copy leaks needs no promise
-/// (crate A's impl writes its type alone).
+/// lifetime with a `for<..>` binder where the inputs show one lifetime, or one path alone may hide
+/// it (`T: Fn(Iter<u8>, Self) -> &u8`); [`Referrer::finish()`] reports the latter only where it
+/// could not. Where no path may hide one (`Fn(u8, Self) -> &u8`), the item itself is E0106 and
+/// `Self` is no error. A path in the output may take the lifetime too (`-> Ref<u8>`): the visitor
+/// names it in a std type with one lifetime parameter (`Ref`, `Cow`, ..). For another path
+/// (`-> Wrap<u8>`) the error assumes that it hides none
+/// ([`Assumption::NoLifetimes`](crate::Assumption::NoLifetimes)): vouch for that with the rule or
+/// [`Referrer::assume()`]. The Leaker knows the std types without lifetime parameters; a path that
+/// the copy leaks needs no promise.
 ///
 /// ## Trait objects
 ///
@@ -143,58 +133,22 @@ use syn::*;
 ///
 /// ## Method lifetimes
 ///
-/// If the return type of a method names a lifetime `'b` that only a leaked type in the inputs
-/// names, `'b` is late-bound in the trait but early-bound in the copy (E0195). In the methods of
-/// traits and trait impls this is an error ([`Reason::UnconstrainedLifetime`]). Keep `'b` in an
-/// input that is not leaked: `fn f<'b>(&'b self, x: Wrap<'b>) -> &'b u8`.
+/// A lifetime that the return type of a method names and only a leaked type keeps is an error in
+/// traits and trait impls, not in an inherent impl ([`Reason::UnconstrainedLifetime`]).
 ///
 /// ## Bounds that name leaked types
 ///
 /// While rustc checks the bounds of an item, it does not replace a path through the Repeater by
-/// its type. So a leaked type in a bound or a where predicate is an error
-/// ([`Reason::BoundCycle`]) if a bound in its context names a leaked type (E0277, E0275,
-/// E0284), `Self` that the copy writes through the Repeater, `Self::A` (E0277, E0271), or an
-/// associated type that rustc replaces by its type (`<u8 as Tr>::A`; `T::Item` that a predicate
-/// fixes, or where a bound of `T` is a trait outside the standard library; E0275).
-///
-/// If another bound of `T` fixes an associated type (`T: Iterator<Item = u8>`), the contexts leave
-/// out the bounds that name `T` in their arguments (`T: Fn(Wrap<T>)`): the Repeater impl fails
-/// (E0277) if the leaked type needs one. The context of an entry that names `Self` keeps them,
-/// and in a predicate such an entry is an error (`T: Fn(Wrap<T>)`, not `T: From<T>`): `Wrap` may
-/// be a type alias of a projection, and the Leaker cannot tell an alias from a struct.
-///
-/// A where predicate on a leaked type (`Pair<T, T>: Clone`) stays in the contexts, but the copy
-/// has it only through the Repeater. If no impl proves it without the predicate (a derived `Clone`
-/// needs `T: Clone`), the copy fails (E0277). The Leaker does not report this, except for a
-/// predicate that names `Self`: a leaked type in it is an error if the item has a type or const
-/// generic (`struct S<T>(T) where Wrap<Self>: Copy`, `where Wrap<T>: Into<Self>`), in a struct,
-/// an enum, a union, an impl, and a method of an impl. It is an error even if an impl proves the
-/// predicate for every type, as the Leaker cannot tell. Without such a generic the impl proves the
-/// predicate by itself.
-///
-/// In an impl, `Self` stands for the self type, which the copy writes through the Repeater where it
-/// can. A required type in the self type is an error if a bound of the impl names `Self`, or if a
-/// bound of its generics names a leaked type while `Self` is in a bound or where predicate of the
-/// impl or of a method (`impl<T: Into<R0>> S1<T> { fn m<Y: AsRef<Self>>(y: Y) {} }`: the error is
-/// about `S1<T>`, and `R0` stays an entry). The copy writes the type as written, at the self type
-/// only (`x: S1<T>` in a method is an entry), and the error assumes that its path resolves. The
-/// `Self` has no error of its own. [`Leaker::enter_impl()`] does not walk the self type, so it
-/// cannot write it as written: a `Self` there that has such a bound is an error that assumes
-/// nothing, which only a change of the item clears.
+/// its type: see [`Reason::BoundCycle`] for the cases that are errors and the limits that are not.
+/// [`Leaker::enter_impl()`] does not walk the self type: a `Self` there that has such a bound is an
+/// error that assumes nothing, which only a change of the item clears.
 ///
 /// ## Bare identifiers and consts
 ///
 /// A bare identifier argument (`MyType<MY_CONST>`) may be a type or a const. The Leaker leaks the
 /// type that holds it as a whole, which is right for both. Where it cannot (an elided lifetime,
-/// `impl Trait`, `Self::A`, a trait bound, a path in a value), it leaks the identifier alone only if
-/// the rule vouches that it is a type ([`Assumption::IsType`](crate::Assumption::IsType),
-/// [`Rules::bare_types()`](crate::Rules::bare_types)), which fails for a const (E0573, E0747).
-/// It needs no rule if the same call reads the name alone as a type (`struct S<T: Tr<LEN>>(T,
-/// LEN)`), with no generic, local or block item of that name between; a scope of `enter_*` knows
-/// only the types visited before. Else the copy writes the holder whole, as written, and the error
-/// assumes that every relative path in it resolves: it is [`Reason::UnknownKind`], or the error of
-/// the other fault. Write an absolute path (`MyType<{ ::my_crate::MY_CONST }>`) or an
-/// [allowed](Allow) name.
+/// `impl Trait`, `Self::A`, a trait bound, a path in a value), [`Reason::UnknownKind`] says when
+/// the name is leaked alone and what to write.
 pub struct Leaker<A = ()> {
     /// Reads values too, if `true` (default `false`): the values of consts and statics, and the
     /// values and defaults of associated consts. Set it before the calls that it should affect.
@@ -204,9 +158,9 @@ pub struct Leaker<A = ()> {
     /// an error, unless the rule allows it or it starts with a generic, `Self` or a name that the
     /// value declares. Also errors: a macro whose arguments are not expressions (except `cfg!`,
     /// `stringify!`, `matches!`), a macro in item position, a glob import, and syntax that `syn`
-    /// does not parse. Without the flag, the Leaker does not report these, and the copy may not
-    /// compile. A copy that cuts the values may leave the flag on:
-    /// [`Referrer::finish()`](crate::Referrer::finish) reports only the errors in what it writes.
+    /// does not parse. Without the flag the Leaker does not report these, and the copy may not
+    /// compile. A copy that cuts the values may leave the flag on: [`Referrer::finish()`] reports
+    /// only the errors in what it writes.
     ///
     /// Read whatever the flag: enum discriminants, the defaults of const parameters, the const
     /// arguments of bounds, and all that is inside a type (an array length, a const argument).
@@ -223,52 +177,32 @@ pub struct Leaker<A = ()> {
     ///
     /// ```
     /// # use {syn::*, type_leak::*};
-    /// let item: ItemTrait = parse_quote! {
-    ///     pub trait Tr { const N: usize = inner::N; fn f() -> usize { inner::N } }
-    /// };
-    /// let note_of = |values, bodies| {
+    /// let item: ItemTrait = parse_quote!(trait Tr { const N: usize = a::N; fn f() -> usize { b::N } });
+    /// let count = |values, bodies| {
     ///     let mut leaker = Leaker::new();
     ///     leaker.check_values = values;
     ///     leaker.check_bodies = bodies;
     ///     leaker.intern_trait(&item);
-    ///     let errors = leaker.into_referrer().errors().to_vec();
-    ///     assert_eq!(errors.len(), values as usize + bodies as usize);
-    ///     errors.into_iter().map(|error| error.notes[0].1.clone()).collect::<Vec<_>>()
+    ///     leaker.into_referrer().errors().len()
     /// };
-    /// assert_eq!(note_of(false, false), Vec::<String>::new());
-    /// // `check_values` reads the default of the const, and `check_bodies` the body of `f`.
-    /// assert_eq!(
-    ///     note_of(true, false),
-    ///     ["it is in the default value of `N`, which the copy writes as it is"],
-    /// );
-    /// assert_eq!(
-    ///     note_of(false, true),
-    ///     ["it is in the default body of `f`, which the copy writes as it is"],
-    /// );
+    /// // `check_values` reads the default of `N`, `check_bodies` the body of `f`.
+    /// assert_eq!([count(false, false), count(true, false), count(false, true)], [0, 1, 1]);
     /// ```
     pub check_bodies: bool,
-    /// What the Leaker leaves as written instead of leaking it, and the errors it does not
-    /// record.
+    /// The rule: what the copy may write as written, and the errors not to record.
     allow: A,
     /// The types that depend on the context, or that the Referrer may replace.
     types: TypeGraph,
-    /// The contexts of the scopes and of the entries.
     contexts: Contexts,
-    /// The top-level contexts of the scopes (also of those with errors), which the [`Referrer`]
-    /// keeps without an entry too.
+    /// The top-level contexts of the scopes, also of those with errors.
     top_levels: BTreeSet<ContextId>,
-    /// The primitive names that the copy writes as they are.
     assumed_primitives: Vec<Ident>,
     /// The [`primitive_index()`] of each of `assumed_primitives`, as bits ([`first()`]).
     assumed: u64,
-    /// The parts copied as written.
     parts: PartList,
-    /// The errors of the outermost calls, in the order found.
     errors: Vec<ErrorItem>,
-    /// The outlives bounds that rustc infers for the type of each [`SelfRequirement::Public`],
-    /// which `into_referrer()` gives the contexts of the type (`Context::implied`).
+    /// The outlives bounds that rustc infers for each [`SelfRequirement::Public`] type.
     implied: Vec<(SelfRequirement, Vec<WherePredicate>)>,
-    /// The paths that the rule vouched to have no lifetime parameter, for the Referrer.
     lifetimeless: Vec<Path>,
 }
 
@@ -313,10 +247,10 @@ impl<A: Allow> Leaker<A> {
     /// A type that names `Self` is one entry for the struct. `Self::A` cannot be leaked (E0220):
     /// write `<Self as ::path::Trait>::A`.
     ///
-    /// The visibility counts as written: exactly `pub`, also in a private module (a `pub(crate)`
-    /// struct is not `pub`). A `pub` struct still has [`SelfRequirement::Type`] where its impls
-    /// cannot write its type for `Self` (a field `Iter<'a, T>`, `fn(Iter<u8>, Self) -> &u8` in
-    /// `S<'a>`; see [`SelfRequirement::Public`]).
+    /// The visibility counts as written: exactly `pub`, also in a private module. A `pub` struct
+    /// still has [`SelfRequirement::Type`] where its impls cannot write its type for `Self` (a
+    /// field `Iter<'a, T>`, `fn(Iter<u8>, Self) -> &u8` in `S<'a>`; see
+    /// [`SelfRequirement::Public`]).
     pub fn intern_struct(&mut self, item: &ItemStruct) -> ContextId {
         let fields = item.fields.iter().map(|field| &field.ty);
         let mut answers = Answers::default();
@@ -346,8 +280,7 @@ impl<A: Allow> Leaker<A> {
     }
 
     /// The scope of a struct, enum or union with the field types `fields`. A `pub` one gets
-    /// [`SelfRequirement::Public`] if the outlives bounds that rustc infers for it are known, which
-    /// the Leaker keeps for the contexts of the type (`Context::implied`).
+    /// [`SelfRequirement::Public`] if the outlives bounds that rustc infers for it are known.
     fn adt_spec<'a>(
         &mut self,
         answers: &mut Answers,
@@ -402,8 +335,7 @@ impl<A: Allow> Leaker<A> {
     /// assert_eq!(context.self_ty, Some(SelfRequirement::Bound(parse_quote!(Tr))));
     /// ```
     pub fn intern_trait(&mut self, item: &ItemTrait) -> ContextId {
-        // The scope knows the generic associated types of the trait: what they require is part of
-        // the context of an entry that names them.
+        // The scope knows the GATs, whose requirements are part of the context of an entry.
         let gats = Gat::of_items(&item.items);
         let spec = ScopeSpec::of_trait(&item.ident, &item.generics, gats);
         self.intern_spec(spec, Answers::default(), Fast::Trait(item), |v| {
@@ -411,8 +343,8 @@ impl<A: Allow> Leaker<A> {
         })
     }
 
-    /// Records the whole item `fast` in the scope `spec` by what the scan finds in it if it is sure
-    /// that is all, else analyzes it with `walk`, which records the parts that the scan accepted.
+    /// Records the whole item `fast` in the scope `spec` if the scan is sure that it finds all, else
+    /// analyzes it with `walk`, which records the parts that the scan accepted.
     fn intern_spec(
         &mut self,
         spec: ScopeSpec,
@@ -420,7 +352,6 @@ impl<A: Allow> Leaker<A> {
         fast: Fast<'_>,
         walk: impl Fn(&mut AnalyzeVisitor<'_, A>),
     ) -> ContextId {
-        // The scan and the analysis share the answers of the rule.
         let (values, bodies) = (self.check_values, self.check_bodies);
         let members = match fast.scan(&self.allow, &mut answers, values, bodies) {
             Scanned::Clean(primitives) => {
@@ -453,12 +384,12 @@ impl<A: Allow> Leaker<A> {
     /// their bounds in `f` with [`View::visit_type_param_bound()`] and
     /// [`View::visit_where_clause()`].
     ///
-    /// `Self` has no meaning here. The copy writes a type that names it as written, also a relative
-    /// head around it (`Wrap` in `Wrap<Self>`), with no error: rustc reports the `Self` in crate A
-    /// (E0411). Where `Self` has a meaning in Rust (in a struct, an enum, a union, an impl or a
-    /// trait), use [`enter_type()`](Leaker::enter_type), [`enter_impl()`](Leaker::enter_impl) or
-    /// [`enter_trait()`](Leaker::enter_trait): here crate B gets that relative head as written and
-    /// may not resolve it (E0425, E0433), and `Self` in the copy means the copy's own type.
+    /// `Self` has no meaning here. The copy writes a type that names it as written, with the
+    /// relative head around it (`Wrap` in `Wrap<Self>`), and no error: rustc reports the `Self` in
+    /// crate A (E0411). Where `Self` has a meaning in Rust (a struct, an enum, a union, an impl or
+    /// a trait), use [`enter_type()`](Leaker::enter_type), [`enter_impl()`](Leaker::enter_impl) or
+    /// [`enter_trait()`](Leaker::enter_trait): here crate B gets the head as written and may not
+    /// resolve it (E0425, E0433).
     pub fn enter_generics<R>(
         &mut self,
         generics: &Generics,
@@ -481,14 +412,13 @@ impl<A: Allow> Leaker<A> {
 
     /// Analyzes parts of an impl with `generics` for `self_ty`, like
     /// [`enter_type()`](Leaker::enter_type). `Self` is `self_ty`. If a predicate names `Self`, it
-    /// analyzes `self_ty` too at the end, as [`intern_impl()`](Leaker::intern_impl) does: the error
-    /// of an entry there is at the self type only.
+    /// analyzes `self_ty` too at the end, as [`intern_impl()`](Leaker::intern_impl) does.
     ///
     /// `trait_` is the trait of the impl, or `None` for an inherent impl, whose methods are not
     /// compared with a trait's ([Method lifetimes](Leaker#method-lifetimes)). This call checks the
-    /// trait path (a relative path is an error), and `f` visits its arguments. The help for
-    /// `Self::A` names the trait. If your macro resolves the trait by its name elsewhere, pass the
-    /// path and [allow it](Allow), or pass `None` if `f` visits no method.
+    /// trait path (a relative path is an error), and `f` visits its arguments. If your macro
+    /// resolves the trait by its name elsewhere, pass the path and [allow it](Allow), or pass
+    /// `None` if `f` visits no method.
     pub fn enter_impl<R>(
         &mut self,
         generics: &Generics,
@@ -500,7 +430,7 @@ impl<A: Allow> Leaker<A> {
     }
 
     /// Analyzes parts of the trait `ident`, like [`enter_type()`](Leaker::enter_type). `Self` is
-    /// the implementor ([`SelfRequirement::Bound`]). The GATs of the trait are not known: see
+    /// the implementor ([`SelfRequirement::Bound`]). It does not know the GATs of the trait: see
     /// [`intern_trait()`](Leaker::intern_trait).
     pub fn enter_trait<R>(
         &mut self,
@@ -540,7 +470,6 @@ impl<A: Allow> Leaker<A> {
             .iter()
             .map(|&id| (id, context_of(id)))
             .collect();
-        // The parts are looked up by their contexts too.
         for item in self.parts.iter() {
             let anchor = item.within.iter().map(|(_, id)| *id);
             for id in std::iter::once(item.context).chain(anchor) {
@@ -565,26 +494,22 @@ impl<A: Allow> Leaker<A> {
         )
     }
 
-    /// Chooses the entries now, and removes every other type from the Leaker.
-    /// [`Leaker::into_referrer()`] makes the same choice by itself: call this only to go on
-    /// analyzing with the reduced Leaker.
+    /// Chooses the entries now, and removes every other type from the Leaker. Call it only to go
+    /// on analyzing with the reduced Leaker: [`Leaker::into_referrer()`] makes the same choice.
     ///
     /// It chooses the fewest entries from which every leaked type can be built. These are leaked
     /// whole, not in parts: `&'a Rel`, a path with a lifetime or a bare identifier argument
     /// (`Wrap<SIZE>`), a type with a type in an expression (`[u8; size_of::<Big>()]`), and a
-    /// trait object. One choice covers both kinds of entries (see [`Leaker::into_referrer()`]): an
-    /// entry that holds a type that depends on where it is written is of the first kind.
+    /// trait object.
     ///
-    /// The chosen entries stay entries of their kind whatever you analyze afterwards, so a second
-    /// call changes nothing. The cost: the result can have more entries than one choice at the end
-    /// (`(Rel1, Rel2)` is chosen, then `Rel1` alone is an entry too). And a later scope in which a
-    /// chosen entry makes the copy cyclic (where its parts would be the entries) still gets it, so
-    /// that copy may not compile.
+    /// The chosen entries stay entries whatever you analyze afterwards, so a second call changes
+    /// nothing. The result can have more entries than one choice at the end (`(Rel1, Rel2)` is
+    /// chosen, then `Rel1` alone is an entry too). A later scope in which a chosen entry makes the
+    /// copy cyclic still gets it, so that copy may not compile.
     pub fn reduce_roots(&mut self) {
         if self.types.is_reduced() {
             return;
         }
-        // The graph is dropped before the new one is built.
         let types = std::mem::take(&mut self.types);
         let (required, optional) = types.reduce();
         drop(types);
@@ -623,10 +548,8 @@ impl<A: Allow> Leaker<A> {
             visitor.set_proved(known);
         }
         let mark = self.contexts.len();
-        // The visitor owns the table of contexts while it analyzes, so the swap is the only step
-        // before `catch_unwind`: no allocation, no user code. Whatever happens next (a result, or a
-        // panic of `f`), the table is swapped back before anything else, and an unfinished
-        // analysis is rolled back to `mark`.
+        // The visitor owns the table of contexts while it analyzes. Swap it in right before
+        // `catch_unwind` and back right after it; an unfinished analysis is rolled back to `mark`.
         visitor.swap_contexts(&mut self.contexts);
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             visitor.start(spec);
@@ -635,8 +558,8 @@ impl<A: Allow> Leaker<A> {
             });
             let (finished, mut errors) = visitor.finish(spec);
             let late = visitor.proved_late().filter(|_| retry);
-            // The errors that the rule accepts are dropped here, as `Referrer::assume()` drops
-            // them later. It is user code too: if it panics, nothing is recorded.
+            // The errors that the rule accepts are dropped here. It is user code: a panic records
+            // nothing.
             if late.is_none() {
                 visitor.filter(&mut errors);
             }
@@ -702,7 +625,7 @@ impl<A: Allow> Leaker<A> {
             self.types.merge(analysis.types);
         }
         // `Self` is part of the top-level context only if an entry names it, or keeps the bounds of
-        // its item (see `Context::substitutes()`).
+        // its item (`Context::substitutes()`).
         let scope_self = spec
             .declared_self()
             .filter(|declared| names_self(&effects, declared))

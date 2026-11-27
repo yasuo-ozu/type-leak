@@ -25,7 +25,7 @@ use template_quote::{quote, ToTokens};
 #[derive(Clone, Debug)]
 pub(crate) struct Scope {
     params: Vec<GenericParam>,
-    /// The name of each of `params`, as [`generic_param_name()`] gives it: made once, for lookups.
+    /// The names of `params` ([`generic_param_name()`]), made once for lookups.
     names: Vec<String>,
     /// The parameters in the order they were declared, if `params` are in another (those of a
     /// context are by kind and name).
@@ -60,7 +60,6 @@ impl Scope {
         }
     }
 
-    /// The generics and what `Self` means in the scope of `context`.
     pub(crate) fn of_context(context: &Context) -> Self {
         let mut scope =
             Self::new(&context.generics, context.self_ty.clone()).with_gats(context.gats.clone());
@@ -83,7 +82,6 @@ impl Scope {
         }
     }
 
-    /// Sets the generic associated types of the trait of the scope (see [`Gat`]).
     pub(crate) fn with_gats(mut self, gats: Vec<Gat>) -> Self {
         self.gats = gats;
         self
@@ -98,7 +96,6 @@ impl Scope {
         self.gats.iter().find(|gat| ident_name(&gat.ident) == name)
     }
 
-    /// The generic associated types of the trait of the scope (see [`Gat`]).
     pub(crate) fn gats(&self) -> &[Gat] {
         &self.gats
     }
@@ -144,7 +141,6 @@ impl Scope {
         self.params.iter()
     }
 
-    /// The parameters in the order they were declared.
     fn declared_params(&self) -> &[GenericParam] {
         self.declared_params.as_deref().unwrap_or(&self.params)
     }
@@ -153,7 +149,6 @@ impl Scope {
         self.predicates.iter()
     }
 
-    /// The generics of the scope, as declared.
     pub(crate) fn generics(&self) -> Generics {
         Generics {
             params: self.params.iter().cloned().collect(),
@@ -170,18 +165,15 @@ impl Scope {
         self.names.iter().any(|known| known == name)
     }
 
-    /// Returns `true` if the scope declares a parameter.
     pub(crate) fn declares_any(&self) -> bool {
         !self.names.is_empty()
     }
 
-    /// Returns `true` if a type parameter of the scope is named `name` (without `r#`).
     pub(crate) fn declares_type(&self, name: &str) -> bool {
         (self.params.iter().zip(&self.names))
             .any(|(param, known)| matches!(param, GenericParam::Type(_)) && known == name)
     }
 
-    /// The position of the parameter named `name`, if the scope declares it.
     fn position(&self, name: &str) -> Option<usize> {
         self.names.iter().position(|known| known == name)
     }
@@ -215,9 +207,9 @@ fn without_self_bounds(predicate: &WherePredicate) -> Option<WherePredicate> {
 /// What `Self` means for an entry ([`Context::self_ty`]).
 ///
 /// The Repeater impl of an entry that needs `Self` must be for the type that `Self` means, and the
-/// copy writes that type as the host of the call ([`Projection::of()`](crate::Projection::of)).
-/// The impl of a `pub` struct, enum or union names its type itself
-/// ([`Public`](SelfRequirement::Public)), so the copy needs no host for it.
+/// copy writes that type as the host of the call ([`Projection::of()`](crate::Projection::of)). The
+/// impl of a `pub` struct, enum or union names its type itself ([`Public`](SelfRequirement::Public)),
+/// so the copy needs no host.
 ///
 /// ```
 /// # use type_leak::*;
@@ -232,10 +224,8 @@ fn without_self_bounds(predicate: &WherePredicate) -> Option<WherePredicate> {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum SelfRequirement {
-    /// `Self` is any type that implements the trait (`Self: Tr`).
-    ///
-    /// The impl is for a parameter `__S` with the trait as its bound. `__S` takes the place of
-    /// `Self`.
+    /// `Self` is any type that implements the trait (`Self: Tr`). The impl is for a parameter `__S` with
+    /// the trait as its bound, which takes the place of `Self`.
     ///
     /// ```ignore
     /// // In crate a: the entry `Rel<Self::A>` of a trait.
@@ -265,27 +255,23 @@ pub enum SelfRequirement {
     /// pub struct S { a: ::a::__repeater_proj!(3 0 5 4 (::a::S) KEY ()) }
     /// ```
     ///
-    /// The impl is for this type. In crate B, `Self` is the copy's own type, so the copy must
-    /// write the type with its module path: give it to
-    /// [`Visitor::with_self()`](crate::Visitor::with_self). For a nested item, give it to
-    /// [`Visitor::with_nested_self()`](crate::Visitor::with_nested_self); without it, the entry
-    /// stays as written. A proc macro cannot find the module path itself: it must come from the
-    /// macro's input. If the self type of an impl is a relative path, rewrite it like any other
-    /// type ([`Referrer::visitor()`](crate::Referrer::visitor)).
+    /// The impl is for this type. In crate B, `Self` is the copy's own type, so the copy must write the
+    /// type with its module path: give it to [`Visitor::with_self()`](crate::Visitor::with_self) (for a
+    /// nested item, to [`Visitor::with_nested_self()`](crate::Visitor::with_nested_self); without it the
+    /// entry stays as written). A proc macro cannot find the module path itself: it must come from the
+    /// macro's input. If the self type of an impl is a relative path, rewrite it like any other type
+    /// ([`Referrer::visitor()`](crate::Referrer::visitor)). A `pub` struct, enum or union has
+    /// [`Public`](SelfRequirement::Public) instead, which needs no host.
     ///
-    /// A `pub` struct, enum or union has [`Public`](SelfRequirement::Public) instead, which needs
-    /// no host.
-    ///
-    /// In a nested struct, enum or union, an absolute type that names `Self` (`::p::Wrap<Self>`)
-    /// is no entry: the copy keeps it as written, with its own `Self`.
+    /// In a nested struct, enum or union, an absolute type that names `Self` (`::p::Wrap<Self>`) is no
+    /// entry: the copy keeps it as written, with its own `Self`.
     Type(Type),
-    /// `Self` is a `pub` struct, enum or union, which an `intern_*` method of the
+    /// `Self` is a `pub` struct, enum or union that an `intern_*` method of the
     /// [`Leaker`](crate::Leaker) analyzed: the item's type, written as for
-    /// [`Type`](SelfRequirement::Type).
-    ///
-    /// The impl writes the type in place of `Self`, also in its bounds, and is for `()`. So the
-    /// copy writes the entry with the host `()`, as an entry that does not need `Self`: it needs
-    /// no path of the type, and no [`Visitor::with_self()`](crate::Visitor::with_self) for it.
+    /// [`Type`](SelfRequirement::Type). The impl writes the type in place of `Self`, also in its bounds,
+    /// and is for `()`: the copy writes the entry with the host `()`, as one that does not need `Self`,
+    /// so it needs no path of the type and no
+    /// [`Visitor::with_self()`](crate::Visitor::with_self) for it.
     ///
     /// ```ignore
     /// // In crate a: the entry `Rel<Self>` of a `pub` struct.
@@ -296,22 +282,23 @@ pub enum SelfRequirement {
     /// pub struct S<T> { a: ::a::__repeater_proj!(3 0 5 4 () KEY (T,)), t: T }
     /// ```
     ///
-    /// The type is `pub`, so the impl is no less visible than the item (a type that is not `pub`
-    /// would fail with E0446). `Self: 'a` is written as `&'a (..)` of the lifetime and type
-    /// arguments of the type, and the outlives bounds that rustc infers for the type from its
-    /// fields (`T: 'a` for a field `&'a T`) are written too, as `&'a T`.
+    /// The type is `pub`, so the impl is no less visible than the item (E0446 otherwise). `Self: 'a` is
+    /// written as `&'a (..)` of the lifetime and type arguments of the type, and the outlives bounds that
+    /// rustc infers for the type from its fields (`T: 'a` for a field `&'a T`) are written too, as
+    /// `&'a T`.
     ///
-    /// The item has [`Type`](SelfRequirement::Type) instead where the impl cannot write its type
-    /// for `Self`:
-    /// - The fields have a path with a lifetime argument (`Iter<'a, T>`), a type macro or an
-    ///   associated type: the outlives bounds that rustc infers are not known.
-    /// - A function pointer or `Fn(..)` has `Self` in its inputs and an elided lifetime in its
-    ///   output, and the type has a lifetime (`fn(Iter<u8>, Self) -> &u8` in `S<'a>`): `Self`
-    ///   hides the lifetimes of its type from elision, which `S<'a>` would break (E0106).
+    /// The item has [`Type`](SelfRequirement::Type) instead where the impl cannot write its type for
+    /// `Self`:
+    ///
+    /// - A field has a path with a lifetime argument (`Iter<'a, T>`), a type macro or an associated
+    ///   type: the inferred outlives bounds are not known.
+    /// - A function pointer or `Fn(..)` has `Self` in its inputs and an elided lifetime in its output,
+    ///   and the type has a lifetime (`fn(Iter<u8>, Self) -> &u8` in `S<'a>`): `S<'a>` would break the
+    ///   elision (E0106).
     /// - A parameter has the name of the item.
     ///
-    /// A bound of the item that names `Self` (`T: AsRef<Self>`) still needs the host in the
-    /// copy's own bounds, which `with_self()` writes.
+    /// A bound of the item that names `Self` (`T: AsRef<Self>`) still needs the host in the copy's own
+    /// bounds, which `with_self()` writes.
     Public(Type),
     /// `Self` is any type that the bounds hold for: the entry does not name `Self`, but a bound of
     /// its generics does (`Rel<T>` with `T: AsRef<Self>`).
@@ -328,17 +315,17 @@ pub enum SelfRequirement {
     /// ```
     ///
     /// Only the entries of a struct, enum or union nested in the analyzed code have it
-    /// ([`View::visit_item()`](crate::View::visit_item)). The visitor writes them with the copy's
-    /// own `Self`. In the impl, `__S` takes the place of `Self` and has no bound of its own. It is
-    /// `?Sized` unless a bound or the type may need `Sized`.
+    /// ([`View::visit_item()`](crate::View::visit_item)): the visitor writes them with the copy's own
+    /// `Self`. In the impl, `__S` takes the place of `Self`, and is `?Sized` unless a bound or the type
+    /// may need `Sized`.
     ///
-    /// The entry may name `Self` too (`Rel2<Self, T>`). Then the impl fails in crate A (E0277) if
-    /// the declaration of the leaked type has a trait bound on the parameter that receives `Self`
-    /// (`struct Rel2<A: Clone, B>`).
+    /// The entry may name `Self` too (`Rel2<Self, T>`). Then the impl fails in crate A (E0277) if the
+    /// declaration of the leaked type has a trait bound on the parameter that receives `Self` (`struct
+    /// Rel2<A: Clone, B>`).
     ///
-    /// Before Rust 1.70, rustc fails with E0275 if the last field of a struct is a path through
-    /// an impl that needs `Sized` (on 1.56, also for an enum). Put that field first, add
-    /// `where Self: Sized` to the item, or use a bound that does not need `Sized`.
+    /// Before Rust 1.70, rustc fails with E0275 if the last field of a struct is a path through an impl
+    /// that needs `Sized` (on 1.56, also for an enum). Put that field first, add `where Self: Sized` to
+    /// the item, or use a bound that does not need `Sized`.
     Any,
 }
 
@@ -351,13 +338,10 @@ impl SelfRequirement {
         Self::Type(path_type(&path_with_params(ident, generics)))
     }
 
-    /// The requirement of the struct, enum or union `ident` with `generics` that an `intern_*`
-    /// method analyzes: [`SelfRequirement::Public`] if it is `pub` and its impls can write its type
-    /// for `Self`, with the outlives bounds that rustc infers for it, else
-    /// [`SelfRequirement::Type`]. They can if `fields` (its field types) let the bounds be known
-    /// ([`inferred_outlives()`]), the type adds no lifetime to the inputs of a signature whose
-    /// output has an elided lifetime ([`self_breaks_elision()`], with the paths `known` to hide
-    /// none), and no parameter has the name of the item.
+    /// The requirement of the struct, enum or union `ident` that an `intern_*` method analyzes:
+    /// [`SelfRequirement::Public`] with the inferred outlives bounds where it can be one (see there),
+    /// else [`SelfRequirement::Type`]. `known` are the paths known to hide no lifetime
+    /// ([`self_breaks_elision()`]).
     pub(crate) fn of_analyzed_item<'a>(
         vis: &Visibility,
         ident: &Ident,
@@ -436,14 +420,12 @@ impl std::hash::Hash for SelfRequirement {
 /// of the Repeater must require. Only the top-level context of a trait has them.
 #[derive(Clone, Debug)]
 pub(crate) struct Gat {
-    /// The name of the type (`G`).
     ident: Ident,
     /// The parameters, without bounds, and a where clause of the outlives relations.
     generics: Generics,
 }
 
 impl Gat {
-    /// The associated types of `items` that have outlives relations.
     pub(crate) fn of_items(items: &[TraitItem]) -> Vec<Self> {
         items
             .iter()
@@ -726,10 +708,8 @@ fn path_with_params(ident: &Ident, generics: &Generics) -> Path {
 }
 
 /// What an entry needs from the place where it is written: the generics that it uses, and what
-/// `Self` means.
-///
-/// The Repeater impl of the entry has the same generics and `Self`. Entries with equal needs
-/// share one context. [`Referrer::iter()`](crate::Referrer::iter) gives the context of each
+/// `Self` means. The Repeater impl of the entry has the same generics and `Self`. Entries with equal
+/// needs share one context; [`Referrer::iter()`](crate::Referrer::iter) gives the context of each
 /// entry.
 ///
 /// You cannot build a `Context`: read its fields. More fields may come. A Referrer read back from
@@ -750,16 +730,15 @@ fn path_with_params(ident: &Ident, generics: &Generics) -> Path {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct Context {
-    /// The generics that the entries use, in a canonical form.
+    /// The generics that the entries use, in a canonical form:
     ///
-    /// - They are the generics that the entry names, the ones that their bounds name, and, if the
-    ///   entry needs `Self`, the ones that the description of `Self` names. They keep their names
-    ///   from the item.
-    /// - Lifetimes come first, then types, then consts, each sorted by name. Bounds are sorted.
-    /// - A where predicate on one generic (`T: Default`) becomes a bound of it. Other predicates
-    ///   stay in the where clause (`Vec<T>: Clone`). Defaults are dropped.
-    /// - A bound of `T` that names `T` (`T: Fn(Alias<T>)`) is left out if another bound of `T`
-    ///   fixes an associated type (`T: Iterator<Item = u8>`).
+    /// - the generics that the entry names, the ones that their bounds name, and, if the entry needs
+    ///   `Self`, the ones that the description of `Self` names, with their names from the item;
+    /// - lifetimes first, then types, then consts, each sorted by name, and the bounds sorted;
+    /// - a where predicate on one generic (`T: Default`) becomes a bound of it, other predicates stay in
+    ///   the where clause (`Vec<T>: Clone`), and defaults are dropped;
+    /// - a bound of `T` that names `T` (`T: Fn(Alias<T>)`) is left out if another bound of `T` fixes an
+    ///   associated type (`T: Iterator<Item = u8>`).
     ///
     /// ```ignore
     /// // In crate a: the entries `Rel<T>` and `&'a Rel2<'a, U, N>`.
@@ -773,37 +752,15 @@ pub struct Context {
     /// <'a, U: 'a, const N: usize>
     /// ```
     pub generics: Generics,
-    /// What `Self` means for the entries ([`SelfRequirement`]), or `None` if they do not need
-    /// `Self`.
-    ///
-    /// ```ignore
-    /// // In crate a: the entries `Rel<Self>`, `Rel1<Self>`, `Rel2<Self>` and `Rel3<T>`.
-    /// struct S { a: Rel<Self> }
-    /// pub struct P { a: Rel1<Self> }
-    /// pub trait Tr { fn f(&self) -> Rel2<Self>; }
-    /// struct N<T: AsRef<Self>>(Rel3<T>); // nested in the analyzed code
-    ///
-    /// // `self_ty` of the contexts of `Rel<Self>`, `Rel1<Self>`, `Rel2<Self>` and `Rel3<T>`:
-    /// Some(SelfRequirement::Type(S))
-    /// Some(SelfRequirement::Public(P))
-    /// Some(SelfRequirement::Bound(Tr))
-    /// Some(SelfRequirement::Any)
-    /// // `self_ty` of the context of an entry that does not need `Self`:
-    /// None
-    /// ```
+    /// What `Self` means for the entries ([`SelfRequirement`]), or `None` if they do not need `Self`.
     pub self_ty: Option<SelfRequirement>,
-    /// The lifetimes `'a` for which the entries need `Self: 'a`, sorted. Empty if `self_ty` is
-    /// `None`.
-    ///
+    /// The lifetimes `'a` for which the entries need `Self: 'a`, sorted; empty if `self_ty` is `None`.
     /// `Self` is not a generic, so these bounds are not in `generics`.
     ///
     /// ```ignore
-    /// // In crate a: `&'a Self` in the entry needs `Self: 'a`.
+    /// // In crate a: `&'a Self` in the entry needs `Self: 'a`, as does `where Self: 'a` on the trait.
     /// pub trait Tr { fn f<'a>(&'a self) -> Rel<&'a Self>; }
-    /// // The trait writes `Self: 'a`.
-    /// pub trait Tr2<'a> where Self: 'a { fn f(&self) -> Rel<'a, Self>; }
-    ///
-    /// // `self_outlives` of the contexts of `Rel<&'a Self>` and `Rel<'a, Self>`:
+    /// // `self_outlives` of the context of `Rel<&'a Self>`:
     /// ['a]
     /// ```
     pub self_outlives: Vec<Lifetime>,
@@ -814,16 +771,14 @@ pub struct Context {
     /// context of a scope. Part of the identity: equal `generics` declared otherwise are two
     /// contexts.
     pub(crate) declared: Option<Generics>,
-    /// The `Self` whose item's bounds this context keeps, as the type writes out its self type
-    /// (`S<T>` for the entry `Wrap<S<T>>` of `struct S<T: Fn(T::Item) + Iterator<Item = u8>>`), so
-    /// that the scope that declares it records it in its `self_ty`. Not part of the identity, not
-    /// kept in tokens.
+    /// The `Self` whose item's bounds this context keeps, as the type writes out its self type (`S<T>`
+    /// for the entry `Wrap<S<T>>` of `struct S<T: Fn(T::Item) + Iterator<Item = u8>>`), so that the scope
+    /// that declares it records it in its `self_ty`. Not part of the identity, not kept in tokens.
     substituted: Option<SelfRequirement>,
-    /// The outlives bounds that rustc infers for the type of a [`SelfRequirement::Public`] from
-    /// its fields (`T: 'a` for a field `&'a T`), sorted: the impl of an entry no longer has the
-    /// type in its header to imply them, so the arguments of the Repeater carry them. Empty for
-    /// another `self_ty`. Set by the Leaker for each context of the type: they come from the item,
-    /// so not part of the identity (the Visitor finds an entry without them), but kept in tokens.
+    /// The outlives bounds that rustc infers for the type of a [`SelfRequirement::Public`] from its
+    /// fields (`T: 'a` for a field `&'a T`), sorted: the impl of an entry does not have the type in its
+    /// header to imply them, so the arguments of the Repeater carry them. Empty for another `self_ty`.
+    /// Set by the Leaker from the item: not part of the identity, but kept in tokens.
     pub(crate) implied: Vec<WherePredicate>,
 }
 
@@ -876,9 +831,9 @@ impl Context {
         self.substituted.as_ref() == Some(declared)
     }
 
-    /// The generic associated types of the trait that this top-level context is the scope of. They
-    /// are part of its identity, and the Referrer's scope has them (see [`Gat`]). A context where
-    /// `Self` has no meaning has none.
+    /// The generic associated types of the trait that this top-level context is the scope of: part of
+    /// its identity, and the Referrer's scope has them (see [`Gat`]). A context where `Self` has no
+    /// meaning has none.
     pub(crate) fn with_gats(mut self, mut gats: Vec<Gat>) -> Self {
         gats.sort_by_key(|gat| ident_name(&gat.ident));
         self.gats = if self.self_ty.is_some() {
@@ -918,11 +873,11 @@ impl Context {
         rendered
     }
 
-    /// Returns the context of `ty` in `scopes` (outermost first), where `Self` is `self_req`, or
-    /// `None` if a bound that it needs names the `Self` of another scope: only Rust that rustc
-    /// refuses does, a nested item that uses a generic of the item around (E0401) or a default of
-    /// a parameter of a method (`invalid_type_param_default`). With `nested_type`, `self_req` is a
-    /// nested struct, enum or union, and `ty` may be for any type.
+    /// Returns the context of `ty` in `scopes` (outermost first), where `Self` is `self_req`, or `None`
+    /// if a bound that it needs names the `Self` of another scope: only Rust that rustc refuses does
+    /// (a nested item that uses a generic of the item around, E0401, or a default of a method's
+    /// parameter, `invalid_type_param_default`). With `nested_type`, `self_req` is a nested struct, enum
+    /// or union, and `ty` may be for any type.
     pub(crate) fn of(
         ty: &Type,
         scopes: &[Scope],
@@ -953,8 +908,8 @@ impl Context {
             enclosing,
             Whole::Nothing,
         )?;
-        // The self type of an impl, a struct, an enum or a union, written out (`impl<T: Fn(T::Item)>
-        // S<T> { .. }` with the entry `S<T>`), is declared with the bounds of the item.
+        // The self type of an impl, struct, enum or union, written out (`impl<T: Fn(T::Item)> S<T> { ..
+        // }` with the entry `S<T>`), is declared with the bounds of the item.
         let names_self_type = self_req
             .and_then(SelfRequirement::item_type)
             .map_or(false, |self_ty| type_contains(ty, self_ty));
@@ -975,9 +930,8 @@ impl Context {
         };
         let mut whole =
             Self::compute_with(ty, scopes, self_req, nested_type, any, enclosing, keep)?;
-        // The Referrer knows the self type of the scope only if the top-level context records it:
-        // it does if the context depends on it (`substituted`, see `names_self()`), which it does
-        // when keeping the bounds makes a difference.
+        // The Referrer knows the self type of the scope only if the top-level context records it
+        // (`substituted`, see `names_self()`), which it does when keeping the bounds makes a difference.
         if names_self_type && whole != context {
             whole.substituted = self_req.cloned();
         }
@@ -1108,7 +1062,6 @@ impl Context {
         Self::new(Generics::default(), None)
     }
 
-    /// No generics and no `Self`.
     pub(crate) fn is_empty(&self) -> bool {
         self.generics.params.is_empty()
             && self.generics.where_clause.is_none()
@@ -1168,9 +1121,7 @@ impl std::hash::Hash for Context {
 /// as declared there, and what `Self` means there. Keep it for
 /// [`Referrer::visitor()`](crate::Referrer::visitor) and
 /// [`Referrer::complete_args()`](crate::Referrer::complete_args). A top-level context is never the
-/// context of an entry.
-///
-/// `ToTokens` writes it as an integer (`3`). `Parse` reads `3` or `3usize`.
+/// context of an entry. `ToTokens` writes it as an integer (`3`), and `Parse` reads `3` or `3usize`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ContextId(usize);
 
@@ -1335,13 +1286,10 @@ fn bounds_generic(scopes: &[Scope], at: usize, predicate: &WherePredicate) -> bo
 /// The generics and where predicates that `Context::compute_with()` gathers from the scopes.
 struct Gather<'a> {
     scopes: &'a [Scope],
-    /// What `Self` means where the type is written.
     self_req: Option<&'a SelfRequirement>,
     /// The names still to take, each with the scope where it is written (see [`push_names()`]).
     work: Vec<(usize, String)>,
-    /// The generics taken, by scope and position.
     params: BTreeMap<(usize, usize), GenericParam>,
-    /// The where predicates taken, by scope and position.
     predicates: BTreeMap<(usize, usize), WherePredicate>,
     left_out: LeftOut,
 }
@@ -1411,9 +1359,9 @@ impl<'a> Gather<'a> {
             // The predicates are written for the `Self` of their own scope.
             let foreign = self.foreign(at).is_some();
             for (k, predicate) in scopes[at].predicates.iter().enumerate() {
-                // A scope inside adds its bounds of the generics around it (`T: Clone`, `T::Item:
-                // Clone`), which the type may need. Its predicates on other types (`Rel<T>:
-                // Default`) are conditions of its own item, which the copy keeps.
+                // A scope inside adds its bounds of the generics around it (`T: Clone`, `T::Item: Clone`), which
+                // the type may need. Its predicates on other types (`Rel<T>: Default`) are conditions of its own
+                // item, which the copy keeps.
                 if self.predicates.contains_key(&(at, k))
                     || (at > ix && !bounds_generic(scopes, at, predicate))
                 {
@@ -1425,11 +1373,10 @@ impl<'a> Gather<'a> {
                     None => continue,
                 };
                 let names = names_in(predicate);
-                // A predicate on a generic is a bound of it, as `canonicalize()` makes it: it is
-                // in the context of what uses that generic, not of what its arguments name. So
-                // `T: Iterator<Item = Rel<'a>>` is no more in the context of `Rel<'a>` than the
-                // inline bound is, which the Referrer sees. Any other predicate belongs to each
-                // generic it names.
+                // A predicate on a generic is a bound of it, as `canonicalize()` makes it: it is in the context
+                // of what uses that generic, not of what its arguments name (`T: Iterator<Item = Rel<'a>>` is no
+                // more in the context of `Rel<'a>` than the inline bound is, which the Referrer sees). Any other
+                // predicate belongs to each generic it names.
                 let bounded = bounded_generic(predicate)
                     .and_then(|bounded| declared_at(scopes, at, &bounded));
                 let belongs = match bounded {
@@ -1463,7 +1410,6 @@ struct LeftOut {
 /// The generics of a context that keep every bound.
 enum Whole {
     Nothing,
-    /// The generics with these names.
     Named(HashSet<String>),
     Everything,
 }
@@ -1618,7 +1564,6 @@ fn push_names(
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Enclosing(Vec<Link>);
 
-/// A step around the type, outermost first.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Link {
     /// The types inside outlive this reference lifetime, written with `depth` scopes in scope.
@@ -1789,9 +1734,8 @@ impl<'a, 'ast> Visit<'ast> for Mentions<'a> {
     fn visit_type_path(&mut self, i: &'ast TypePath) {
         if is_generic_projection(i, self.scopes, self.self_bound) {
             match Binding::find(self.env, i) {
-                // The bounds equate it: rustc normalizes the path, in the environment of the impl
-                // and in the signature, so what outlives is the type it equals. A binding is not
-                // cyclic, but the depth is limited all the same.
+                // The bounds equate it: rustc normalizes the path, so what outlives is the type it equals. A
+                // binding is not cyclic, but the depth is limited all the same.
                 Some(value) if self.depth < 16 => {
                     let mut equal =
                         Mentions::new(self.scopes, self.self_bound, self.env, self.binders.clone());
@@ -1852,7 +1796,6 @@ impl<'a, 'ast> Visit<'ast> for Mentions<'a> {
     fn visit_macro(&mut self, _: &'ast Macro) {}
 }
 
-/// Finds the outlives bounds that a type implies (see [`implied_outlives()`]).
 struct Finder<'a> {
     scopes: &'a [Scope],
     self_bound: bool,
@@ -2062,7 +2005,6 @@ struct Binding {
 }
 
 impl Binding {
-    /// The bindings of the bounds of `params` and of `predicates`.
     fn of(params: &[GenericParam], predicates: &[WherePredicate]) -> Vec<Self> {
         let mut found = Vec::new();
         for (bounded, bound) in trait_bounds(params.iter(), predicates.iter()) {
@@ -2183,13 +2125,10 @@ fn add_implied_outlives(
 }
 
 /// The outlives bounds that rustc infers (RFC 2093) for the struct, enum or union with `generics`
-/// whose `Self` is `self_req` from the types of its fields `fields`, as the where predicates `T:
-/// 'a` and `'b: 'a`, sorted, without those that `generics` write. Each reference `&'a X` in a field
-/// makes what `X` mentions outlive `'a`, as [`implied_outlives()`] finds it (`Self` is each
-/// parameter). `None` if more may be inferred than the Leaker sees: a field has a path with a
-/// lifetime argument that is a parameter (`Iter<'a, T>`, whose predicates may relate them), an
-/// associated type or a type macro. Without a lifetime parameter, or with no other lifetime or
-/// type parameter, nothing is inferred (`'static` is not, on stable Rust).
+/// whose `Self` is `self_req` from the types of its fields `fields`, as the sorted where predicates
+/// `T: 'a` and `'b: 'a`, without those that `generics` write. Each reference `&'a X` in a field makes
+/// what `X` mentions outlive `'a`, as [`implied_outlives()`] finds it (`Self` is each parameter).
+/// `None` if more may be inferred than the Leaker sees ([`hides_outlives()`]).
 pub(crate) fn inferred_outlives<'a>(
     generics: &Generics,
     self_req: &SelfRequirement,
@@ -2332,10 +2271,10 @@ fn written_outlives(generics: &Generics) -> Vec<(String, Lifetime)> {
     written
 }
 
-/// Returns `true` if `ty`, a field type of an item with the lifetime parameters `lifetimes` and
-/// the parameters `params`, may make rustc infer outlives bounds that the Leaker does not see (see
-/// [`inferred_outlives()`]): it has a path with an argument in `lifetimes`, an associated type of
-/// a parameter or of `Self` (`T::A`, `<X as Tr>::A`), or a type macro.
+/// Returns `true` if `ty`, a field type of an item with the lifetime parameters `lifetimes` and the
+/// parameters `params`, may make rustc infer outlives bounds that the Leaker does not see (see
+/// [`inferred_outlives()`]): a path with an argument in `lifetimes`, an associated type of a
+/// parameter or of `Self` (`T::A`, `<X as Tr>::A`), or a type macro.
 fn hides_outlives(ty: &Type, lifetimes: &[Lifetime], params: &[GenericParam]) -> bool {
     struct Hidden<'a> {
         lifetimes: &'a [Lifetime],

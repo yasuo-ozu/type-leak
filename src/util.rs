@@ -1,6 +1,5 @@
-//! Helpers for paths and types and the names and `Self` in them, the text of messages (`tidy()`,
-//! `or_list()`), the prelude and primitive names (`KNOWN_NAMES`, `PRIMITIVES`), `ReplaceSelf` and
-//! `Sorted`.
+//! Helpers for paths, types, names and `Self` in them, message texts (`tidy()`, `or_list()`), the
+//! prelude and primitive names (`KNOWN_NAMES`, `PRIMITIVES`), `ReplaceSelf` and `Sorted`.
 
 use crate::error::Syntax;
 use proc_macro2::{Span, TokenStream};
@@ -13,9 +12,8 @@ use syn::visit::Visit;
 use syn::*;
 use template_quote::{quote, ToTokens};
 
-/// A `HashMap` or a `HashSet` whose `Debug` lists the entries sorted by their text, so a value
-/// prints the same in every run (each map has its own random seed). It derefs to the collection:
-/// lookups and updates are as without it. The derives of the type that has it stay derives.
+/// A `HashMap` or `HashSet` whose `Debug` lists the entries sorted by their text, so a value prints
+/// the same in every run (each map has its own random seed). It derefs to the collection.
 #[derive(Clone, Default)]
 pub(crate) struct Sorted<T>(pub(crate) T);
 
@@ -75,7 +73,6 @@ pub(crate) fn bound_cause(bound: &TraitBound) -> Syntax {
     Syntax::Unreadable(quote!(#bound))
 }
 
-/// `path` without the arguments of its segments: `Vec`, not `Vec<Rel<'_>>`.
 pub(crate) fn without_arguments(path: &Path) -> Path {
     let mut path = path.clone();
     for seg in path.segments.iter_mut() {
@@ -220,7 +217,6 @@ pub(crate) const KNOWN_NAMES: &[(&str, &str, Known)] = &[
     ("align_of_val", "::core::mem::align_of_val", Known::Newer),
 ];
 
-/// The kind of `name` (without `r#`), if it is in [`PRIMITIVES`] or [`KNOWN_NAMES`].
 fn known_kind(name: &str) -> Option<Known> {
     if primitive_index(name).is_some() {
         return Some(Known::Primitive);
@@ -418,7 +414,6 @@ impl fmt::Write for IdentText {
     }
 }
 
-/// `name` without `r#`.
 pub(crate) fn unraw_name(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
 }
@@ -463,12 +458,10 @@ pub(crate) fn lifetime_name(lifetime: &Lifetime) -> String {
     text
 }
 
-/// Returns `true` if `a` and `b` are one lifetime, each written raw or not.
 pub(crate) fn same_lifetime(a: &Lifetime, b: &Lifetime) -> bool {
     same_name(&a.ident, &b.ident)
 }
 
-/// Returns `true` if `lifetimes` has `lifetime`, written raw or not.
 pub(crate) fn has_lifetime(lifetimes: &[Lifetime], lifetime: &Lifetime) -> bool {
     if lifetimes.is_empty() {
         return false;
@@ -490,7 +483,6 @@ pub(crate) fn tokens_text(tokens: impl ToTokens) -> String {
     }
 }
 
-/// `tokens` with each raw identifier written without `r#`.
 fn unraw_tokens(tokens: TokenStream) -> TokenStream {
     use proc_macro2::{Group, TokenTree};
     tokens
@@ -579,17 +571,14 @@ pub(crate) fn token_names(tokens: TokenStream, names: &mut HashSet<String>) {
     }
 }
 
-/// Returns `true` if `param` is a type parameter named `name` (without `r#`).
 pub(crate) fn is_type_param_named(param: &GenericParam, name: &str) -> bool {
     matches!(param, GenericParam::Type(param) if ident_name(&param.ident) == name)
 }
 
-/// Returns `true` if `param` is the lifetime parameter `lifetime` (without `r#`).
 pub(crate) fn is_lifetime_param(param: &GenericParam, lifetime: &Lifetime) -> bool {
     matches!(param, GenericParam::Lifetime(param) if same_lifetime(&param.lifetime, lifetime))
 }
 
-/// The names of the identifiers and lifetimes in `tokens`, as [`token_names()`] collects them.
 pub(crate) fn names_in(tokens: impl ToTokens) -> HashSet<String> {
     let mut names = HashSet::new();
     token_names(tokens.into_token_stream(), &mut names);
@@ -618,18 +607,15 @@ pub(crate) fn binder_lifetimes(
         })
 }
 
-/// Returns `true` if the binder `lifetimes` declares `wanted`.
 pub(crate) fn binder_declares(lifetimes: Option<&BoundLifetimes>, wanted: &Lifetime) -> bool {
     binder_lifetimes(lifetimes).any(|lifetime| same_lifetime(&lifetime, wanted))
 }
 
-/// The where predicates of `generics`.
 pub(crate) fn predicates_of(generics: &Generics) -> impl Iterator<Item = &WherePredicate> {
     (generics.where_clause.iter())
         .flat_map(|clause| clause.predicates.pairs().map(Pair::into_value))
 }
 
-/// Pushes `item` to `items` unless it is there already.
 pub(crate) fn push_once<T: PartialEq>(items: &mut Vec<T>, item: T) {
     if !items.contains(&item) {
         items.push(item);
@@ -654,7 +640,6 @@ pub(crate) fn unwrap_type_group(ty: &Type) -> &Type {
     }
 }
 
-/// Wraps `ty` in parentheses.
 fn parenthesize(ty: &mut Type) {
     let inner = std::mem::replace(ty, Type::Verbatim(TokenStream::new()));
     *ty = Type::Paren(TypeParen {
@@ -930,7 +915,6 @@ fn join_angles(text: &str) -> String {
     joined
 }
 
-/// Returns `true` if `text` ends with the binder of lifetimes `for < 'a >`.
 fn ends_with_binder(text: &str) -> bool {
     let mut depth = 0usize;
     for (at, c) in text.char_indices().rev() {
@@ -1096,7 +1080,6 @@ impl<'ast> Visit<'ast> for SelfFinder {
     }
 }
 
-/// The [`SelfFinder`] after `visit`.
 fn find_self(visit: impl FnOnce(&mut SelfFinder)) -> SelfFinder {
     let mut finder = SelfFinder::default();
     visit(&mut finder);
@@ -1123,7 +1106,6 @@ pub(crate) fn bound_mentions_self(bound: &TypeParamBound) -> bool {
         .is_empty()
 }
 
-/// The first mention of `Self` in a generic parameter.
 pub(crate) fn self_in_param(param: &GenericParam) -> Option<Syntax> {
     find_self(|f| f.visit_generic_param(param))
         .found
@@ -1131,7 +1113,6 @@ pub(crate) fn self_in_param(param: &GenericParam) -> Option<Syntax> {
         .next()
 }
 
-/// The first mention of `Self` in a where predicate.
 pub(crate) fn self_in_predicate(predicate: &WherePredicate) -> Option<Syntax> {
     find_self(|f| f.visit_where_predicate(predicate))
         .found
@@ -1158,7 +1139,6 @@ pub(crate) fn first_associated_self_in_generics(generics: &Generics) -> Option<S
         .next()
 }
 
-/// Returns `param` without its default.
 pub(crate) fn without_default(mut param: GenericParam) -> GenericParam {
     match &mut param {
         GenericParam::Type(param) => {

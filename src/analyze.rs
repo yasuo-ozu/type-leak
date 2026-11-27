@@ -49,29 +49,26 @@ use template_quote::quote;
 /// What the visit of a type found in it: the type around takes it in (`AnalyzeVisitor::absorb()`),
 /// and `AnalyzeVisitor::decide()` decides the type by it.
 struct Frame {
-    /// The length of `AnalyzeVisitor::musts` when the frame started: the causes of the type are
-    /// those from there on.
+    /// The length of `musts` when the frame started: the causes of the type are those from there
+    /// on.
     must_start: usize,
-    /// The same for `AnalyzeVisitor::impossibles`.
     impossible_start: usize,
-    /// The depth of the shallowest type in it that has a cause, `usize::MAX` if none: that type
-    /// owns the causes.
+    /// The depth of the shallowest type in it with a cause, which owns the causes; `usize::MAX` if
+    /// none.
     min_depth: usize,
-    /// The outermost scope below the root that a generic named in it is declared in, `usize::MAX`
-    /// if none (see `AnalyzeVisitor::mention_scope()`).
+    /// The outermost scope below the root that declares a generic named in it, `usize::MAX` if none
+    /// ([`AnalyzeVisitor::mention_scope()`]).
     local_scope: usize,
     /// It names a generic of the root scope, the Leaker's own generics.
     mentions_root: bool,
-    /// It names `Self`.
     mentions_self: bool,
-    /// The depth of the shallowest type in it whose own path names an external crate, `usize::MAX`
-    /// if none: the Referrer may replace that type (an optional entry).
+    /// The depth of the shallowest type in it whose own path names an external crate (the Referrer
+    /// may replace it as an optional entry), `usize::MAX` if none.
     optional_depth: usize,
-    /// A type not leaked alone because of a binder lifetime: its holder's depth and the advice
-    /// (see [`Binder`]).
+    /// A type not leaked alone because of a binder lifetime: its holder's depth and the advice.
     binder: Option<(usize, Advice)>,
-    /// A type not leaked alone because of an elided output lifetime: its holder's depth and the
-    /// advice (see [`Elision`]).
+    /// A type not leaked alone because of an elided output lifetime: its holder's depth, and the
+    /// advice.
     elision: Option<(usize, Advice)>,
     /// The method lifetime that a trait object in it would take by default, and the copy would
     /// leave unconstrained (E0195).
@@ -79,14 +76,12 @@ struct Frame {
     /// The first `Self::A` in the type, where `Self` is a type: the Repeater's impl cannot write
     /// it, so a type that names it is not leaked whole.
     assoc_self: Option<Syntax>,
-    /// The depths of the types, enclosing the type, that are the owner of a type in it that is not
-    /// leaked alone (see [`AnalyzeVisitor::decide_as_owner()`]): its meaning depends on its owner,
-    /// so the owner copied as written keeps it whole.
+    /// The depths of the enclosing types that own a type in it that is not leaked alone
+    /// ([`AnalyzeVisitor::decide_as_owner()`]): the owner copied as written keeps it whole.
     adopted: Vec<usize>,
     /// The type has no cause of its own, and owns the causes in it for its bare identifiers
     /// ([`AnalyzeVisitor::bare_identifiers()`]).
     bare_owner: bool,
-    /// What the types in it add to the graph, in order.
     effects: Vec<Effect>,
 }
 
@@ -113,39 +108,30 @@ impl Frame {
 
 /// A cause that depends on the context (`AnalyzeVisitor::musts`).
 struct Must {
-    /// The depth of the type that has it.
     depth: usize,
-    /// The path or type that depends on the context.
     cause: Syntax,
-    /// An entry that is leaked alone has it, so it is no conflict of the type around: see
-    /// [`AnalyzeVisitor::conflict_causes()`].
+    /// An entry that is leaked alone has it: no conflict of the type around (`conflict_causes()`).
     covered: bool,
     /// The relative path it is, as the cause of its kind without its arguments, if it is one (not
     /// a lifetime, not `Self`): an entry of [`Checked::paths`].
     path: Option<Syntax>,
     /// What to write instead, if the error of the cause is to say more than the absolute path.
     help: Option<String>,
-    /// See [`Checked::hosted`].
     hosted: Option<(String, String, Vec<Path>)>,
 }
 
 /// The causes that stop a type from being leaked whole, in order of appearance, each with its
-/// [`Obstacle`]: soft (an elided lifetime, a trait object that takes it, `impl Trait`, a type that
-/// `syn` does not parse, a `Self` that has no meaning) or hard. A const parameter without a slot in
-/// the context of the type is no cause here, and soft too ([`AnalyzeVisitor::own_context()`]).
+/// [`Obstacle`]. A const parameter without a slot is one too, soft
+/// ([`AnalyzeVisitor::own_context()`]).
 #[derive(Default)]
 struct Impossibles {
-    /// The causes, in order of pushing.
     causes: Vec<Impossible>,
-    /// The depth of the type being visited now.
     at: usize,
 }
 
-/// A cause in [`Impossibles`].
 struct Impossible {
     cause: Syntax,
-    /// What it is. Its reason is `None` only for the `Self` of a place where it has no meaning
-    /// (see [`AnalyzeVisitor::check_self_has_meaning()`]).
+    /// What it is. Its reason is `None` only for the `Self` of a place where it has no meaning.
     obstacle: Obstacle,
     /// The type depth (`Position::type_depth`) when it was pushed.
     depth: usize,
@@ -166,8 +152,7 @@ impl Impossibles {
         self.push_with(cause, Obstacle::soft(reason));
     }
 
-    /// Pushes a mention of `Self` that has no meaning: a soft cause that gives no error, as any
-    /// other fault that rustc tells.
+    /// Pushes a mention of `Self` that has no meaning: soft, and no error, as rustc reports it.
     fn push_unmeant(&mut self, cause: Syntax) {
         self.push_with(cause, Obstacle::rustc());
     }
@@ -197,14 +182,12 @@ impl Impossibles {
             .any(|impossible| impossible.depth == depth)
     }
 
-    /// The causes from `start` on, with their obstacles.
     fn since(&self, start: usize) -> impl Iterator<Item = (Syntax, Obstacle)> + '_ {
         self.causes[start..]
             .iter()
             .map(|impossible| (impossible.cause.clone(), impossible.obstacle))
     }
 
-    /// Returns `true` if one of the causes from `start` on is a `Self` without meaning.
     fn any_unmeant_since(&self, start: usize) -> bool {
         self.causes[start..]
             .iter()
@@ -215,19 +198,14 @@ impl Impossibles {
 /// Why a type cannot be leaked and what to write instead: the `note` and the `help` of a conflict.
 #[derive(Clone)]
 struct Advice {
-    /// Why the type cannot be leaked.
     note: String,
-    /// What to write instead.
     help: String,
-    /// What keeps the type from being leaked that the advice tells: a binder lifetime or an elided
-    /// one ([`Checked::advice_obstacle`]).
+    /// What the advice tells that keeps the type from being leaked ([`Checked::advice_obstacle`]).
     obstacle: Reason,
-    /// See [`Checked::lifetimeless`].
     lifetimeless: Vec<Path>,
 }
 
 impl Advice {
-    /// Puts them in `conflict`.
     fn give(self, conflict: &mut Checked) {
         conflict.note = Some(self.note);
         conflict.help = Some(self.help);
@@ -236,21 +214,17 @@ impl Advice {
     }
 }
 
-/// A `for<..>` binder whose output mentions lifetimes that no input keeps as written (an anchor). A
+/// A `for<..>` binder whose output names lifetimes that no input keeps as written (an anchor). A
 /// type using them cannot be leaked alone: its copy holds them only in an associated type path
-/// (E0581, E0582). See [Binder lifetimes](crate::Leaker#binder-lifetimes).
+/// (E0581, E0582).
 struct Binder {
     /// The depth of the type holding the binder, leaked whole instead (0 in a bound).
     owner: usize,
-    /// The lifetimes that the output of the binder names and no input keeps as written.
     output: Vec<Lifetime>,
 }
 
-/// The output and the inputs of a bound of a binder.
 struct BinderGroup<'a> {
-    /// The lifetimes of the binder that the output names.
     output: Vec<Lifetime>,
-    /// The types and lifetimes that the inputs hold.
     inputs: Vec<BinderInput<'a>>,
 }
 
@@ -261,7 +235,6 @@ enum BinderInput<'a> {
 
 /// A scope that the Leaker or a [`View`] enters: the generics that it declares.
 pub(crate) struct ScopeSpec {
-    /// The generics that the scope declares.
     generics: Generics,
     /// What `Self` is inside, if the scope declares it. `None` keeps the `Self` around.
     declares: Option<Box<DeclaredSelf>>,
@@ -272,17 +245,13 @@ pub(crate) struct ScopeSpec {
 
 /// The `Self` that a scope declares, and what comes with it.
 struct DeclaredSelf {
-    /// What `Self` means in the scope.
     requirement: SelfRequirement,
     /// `Self` is a type that the copy writes (the self type of an impl), not the item itself.
     written: bool,
-    /// The generic associated types of the trait, if the scope is that of a trait whose items the
-    /// Leaker sees (see [`Gat`]).
     gats: Vec<Gat>,
 }
 
 impl ScopeSpec {
-    /// A scope that declares no `Self`: the `Self` around stays.
     pub(crate) fn of_generics(generics: &Generics) -> Self {
         Self {
             generics: generics.clone(),
@@ -291,7 +260,6 @@ impl ScopeSpec {
         }
     }
 
-    /// The scope of the struct, enum or union `ident`.
     pub(crate) fn of_type(ident: &Ident, generics: &Generics) -> Self {
         Self::of_analyzed_type(generics, SelfRequirement::of_item(ident, generics))
     }
@@ -318,7 +286,6 @@ impl ScopeSpec {
         Self::declaring(generics, declares, trait_)
     }
 
-    /// The scope of the trait `ident`, with the `gats` of its items if the Leaker sees them.
     pub(crate) fn of_trait(ident: &Ident, generics: &Generics, gats: Vec<Gat>) -> Self {
         let declares = DeclaredSelf {
             requirement: SelfRequirement::of_trait(ident, generics),
@@ -336,24 +303,20 @@ impl ScopeSpec {
         }
     }
 
-    /// The generics that the scope declares.
     pub(crate) fn generics(&self) -> &Generics {
         &self.generics
     }
 
-    /// The generic associated types of the trait that the scope declares, if it sees them.
     pub(crate) fn declared_gats(&self) -> Vec<Gat> {
         self.declares
             .as_ref()
             .map_or_else(Vec::new, |declared| declared.gats.clone())
     }
 
-    /// What `Self` is in the scope, if it declares it.
     pub(crate) fn declared_self(&self) -> Option<&SelfRequirement> {
         self.declares.as_ref().map(|declared| &declared.requirement)
     }
 
-    /// The top-level context of the scope, with `scope_self` for `Self` and its `gats`.
     pub(crate) fn top_level(&self, scope_self: Option<SelfRequirement>, gats: Vec<Gat>) -> Context {
         Context::new(self.generics.clone(), scope_self)
             .with_gats(gats)
@@ -363,11 +326,9 @@ impl ScopeSpec {
 
 /// What a visitor is set to when it is made, and keeps.
 struct Mode {
-    /// The values of an item are read too (see
-    /// [`Leaker::check_values`](crate::Leaker::check_values)).
     check_values: bool,
-    /// The bodies of functions are read too (see
-    /// [`Leaker::check_bodies`](crate::Leaker::check_bodies)).
+    /// The bodies of functions are read too
+    /// ([`Leaker::check_bodies`](crate::Leaker::check_bodies)).
     check_bodies: bool,
     /// Whether [`AnalyzeVisitor::env_cycle()`] is checked. It is not by the probe that it runs.
     check_env: bool,
@@ -377,23 +338,19 @@ struct Mode {
 /// [`Records::truncate()`].
 #[derive(Default)]
 struct Records {
-    /// The Leaker's table while it analyzes (see [`AnalyzeVisitor::swap_contexts()`]), an empty one
-    /// in a throwaway visitor.
+    /// The Leaker's table while it analyzes ([`AnalyzeVisitor::swap_contexts()`]), an empty one in
+    /// a throwaway visitor.
     contexts: Contexts,
-    /// The top-level contexts of the scopes left, in order.
     top_levels: Vec<ContextId>,
     /// The types, with the contexts they are in, that were found to be no optional entries.
     not_optional: Vec<(Context, String)>,
-    /// The cycles that `Self` makes (see [`AnalyzeVisitor::env_cycle()`]). Kept apart from the
-    /// effects.
+    /// The cycles that `Self` makes ([`AnalyzeVisitor::env_cycle()`]), apart from the effects.
     env_errors: Vec<Checked>,
-    /// The errors of the const parameters whose type has no slot, which kept a type from being an
-    /// entry ([`AnalyzeVisitor::without_slot()`]), each with its parameter as in `slot_seen`. Kept
-    /// apart from the effects.
+    /// The errors of the const parameters without a slot that kept a type from being an entry
+    /// ([`AnalyzeVisitor::without_slot()`]), each with its parameter as in `slot_seen`.
     slot_errors: Vec<(SlotParam, Checked)>,
     /// The const parameters that have their error in `slot_errors`. Forgotten when their scope is
-    /// left ([`AnalyzeVisitor::forget_left_slots()`]): a parameter of the same name in another
-    /// method is another parameter.
+    /// left: a parameter of the same name in another method is another parameter.
     slot_seen: Vec<SlotParam>,
     /// The bare names that the analysis read alone as a relative type, so they are types
     /// ([`AnalyzeVisitor::is_type()`]), without `r#`.
@@ -405,23 +362,15 @@ struct Records {
 /// A const parameter, as the index of the scope that declares it and its name.
 type SlotParam = (usize, String);
 
-/// The lengths of the [`Records`].
+/// The lengths of the fields of [`Records`] of the same names.
 struct RecordsMark {
-    /// The length of `Records::contexts`.
     contexts: usize,
-    /// The length of `Records::top_levels`.
     top_levels: usize,
-    /// The length of `Records::not_optional`.
     not_optional: usize,
-    /// The length of `Records::env_errors`.
     env_errors: usize,
-    /// The length of `Records::slot_errors`.
     slot_errors: usize,
-    /// The length of `Records::slot_seen`.
     slot_seen: usize,
-    /// The length of `Records::proved`.
     proved: usize,
-    /// The length of `Records::denied`.
     denied: usize,
 }
 
@@ -439,12 +388,10 @@ impl Records {
         }
     }
 
-    /// The cycles recorded since `mark`.
     fn env_errors_since(&self, mark: &RecordsMark) -> &[Checked] {
         &self.env_errors[mark.env_errors..]
     }
 
-    /// Removes what was recorded since `mark`.
     fn truncate(&mut self, mark: &RecordsMark) {
         self.contexts.truncate(mark.contexts);
         self.top_levels.truncate(mark.top_levels);
@@ -467,18 +414,16 @@ struct SelfScope {
     /// `ty` is the self type of an impl, which the copy writes (see [`DeclaredSelf`]).
     written: bool,
     /// `ty` is the `Self` of a struct, an enum or a union nested in the analyzed syntax
-    /// (`View::visit_item()`, not a scope's own item): the copy's own type, not the Leaker's.
-    /// - A type with a bound that names it is an entry for any type ([`SelfRequirement::Any`]),
-    ///   and the copy passes its own type, also if the type names `Self` too (a risk, see
-    ///   `nested_self_risk()`).
-    /// - An absolute type that names it is no optional entry: it is copied as written.
-    /// - The copy cannot write it in a parameter default (E0735, `Position::in_nested_default`).
+    /// (`View::visit_item()`, not a scope's own item): the copy's own type, not the Leaker's. A
+    /// type with a bound that names it is an entry for any type ([`SelfRequirement::Any`]); an
+    /// absolute type that names it is no optional entry; a parameter default cannot name it
+    /// (E0735, `Position::in_nested_default`).
     nested: bool,
-    /// The trait that the impl declaring `Self` implements, if it is an impl of a trait: what a
-    /// `Self::A` is written through (see [`AssocSelf`]).
+    /// The trait that the impl declaring `Self` implements, if any: what a `Self::A` is written
+    /// through ([`AssocSelf`]).
     trait_: Option<ImplTrait>,
-    /// The number of scopes when the scope that declares `Self` is the innermost: 0 if there is no
-    /// `Self`. The predicates of the item that declares `Self` are visited then, not those of its
+    /// The number of scopes when the scope that declares `Self` is the innermost, 0 if there is no
+    /// `Self`: the predicates of the item that declares `Self` are visited then, not those of its
     /// methods.
     depth: usize,
 }
@@ -491,12 +436,10 @@ enum DefaultSelf {
     Undeclared,
     /// The `Self` of a struct, an enum, a union or an impl, which a default cannot name (E0735).
     Type,
-    /// The implementor of a trait.
     Trait,
 }
 
 impl DefaultSelf {
-    /// What `Self` is for the defaults of a scope whose `Self` is `declared`.
     fn of(declared: Option<&SelfRequirement>) -> Self {
         match declared {
             None => DefaultSelf::Undeclared,
@@ -532,13 +475,11 @@ struct Position {
     /// While a binder is probed: the addresses of the types found to be leaked whole.
     binder_probe: Option<HashSet<usize>>,
     /// The type is the default of a parameter, which cannot mention `Self`. It holds what `Self`
-    /// is in the declaring scope. `SelfScope::ty` is `None` meanwhile (but in the default of a
-    /// nested struct, enum or union, `in_nested_default`), and an item inside the type leaves the
-    /// default.
+    /// is in the declaring scope (`SelfScope::ty` is `None` meanwhile, but in `in_nested_default`).
+    /// An item inside the type leaves the default.
     in_default: Option<DefaultSelf>,
-    /// The type is the default of a parameter of a nested item (`SelfScope::nested`). An entry here
-    /// has no `Self` and no bound that names it ([`AnalyzeVisitor::context_of()`]). `in_default`
-    /// is set too, so rustc reports a `Self` here (E0735).
+    /// The type is the default of a parameter of a nested item (`SelfScope::nested`): an entry
+    /// here has no `Self` and no bound that names it ([`AnalyzeVisitor::context_of()`]).
     in_nested_default: bool,
     /// The depth of the type owning the expression (array length, const argument) being visited.
     /// Types in it are not leaked alone: the copy would put an associated type path in a constant.
@@ -564,7 +505,6 @@ struct Position {
     /// An argument of a function or method is being visited: an `impl Trait` in it is a generic of
     /// the function, and its bounds are predicates of the item (see `env_depth`).
     in_fn_arg: bool,
-    /// What the type or path around the next type tells it.
     hints: ArgHints,
     /// The trait of the `Fn(..) -> R` whose arguments are visited next: the example of its elision
     /// names it ([`Elision::with_example()`]).
@@ -572,76 +512,55 @@ struct Position {
 }
 
 /// What a scope marks to leave it ([`AnalyzeVisitor::leave_scope()`]) and to roll it back
-/// ([`AnalyzeVisitor::roll_back()`]).
+/// ([`AnalyzeVisitor::roll_back()`]): the lengths and values of the visitor's fields of the same
+/// names.
 struct ScopeMark {
-    /// The number of effects of the frame.
     effects: usize,
-    /// The lengths of the records.
     records: RecordsMark,
-    /// The number of generics in scope.
     scopes: usize,
-    /// `AnalyzeVisitor::item_depth`.
     item_depth: usize,
-    /// The number of `AnalyzeVisitor::alone_defaults`.
     alone_defaults: usize,
-    /// What `Self` meant.
     self_scope: SelfScope,
-    /// `AnalyzeVisitor::self_type_walk`.
     self_type_walk: Option<Option<Syntax>>,
 }
 
 /// The defaults of the type parameters that a scope analyzes alone, without `Self` and with the
-/// parameters before them (`finish()`, `end_scope()`, `analyze_defaults_alone()`). The walk of
-/// the item must not analyze them again: that would record the entry twice.
+/// parameters before them. The walk of the item must not analyze them again: that would record
+/// the entry twice.
 struct AloneDefaults {
     /// `scopes.len()` and `item_depth` while the walk is directly in the scope: not in a method
     /// or in a nested item, whose generics are other parameters.
     scopes: usize,
     item_depth: usize,
-    /// The parameters of the scope's generics that have a default.
     idents: Vec<Ident>,
-    /// The scope, if it declares `Self` (the scope of an item): the item that is nested in it with
-    /// the same generics and `Self` is the item itself, visited again (see
-    /// `AnalyzeVisitor::visit_item_trait()`).
+    /// The scope, if it declares `Self`: the item nested in it with the same generics and `Self` is
+    /// the item itself, visited again (`AnalyzeVisitor::visit_item_trait()`).
     declared: Option<Rc<ScopeSpec>>,
 }
 
-/// What [`AnalyzeVisitor::check()`] and the probe of a binder put back as they found it: the frame
-/// of the scope, which the visit replaces, and the causes. `walk` is the state that only a visit in
-/// progress changes, which a panic would leave half-way.
+/// What [`AnalyzeVisitor::check()`] and the probe of a binder put back as they found it. `walk` is
+/// the state that only a visit in progress changes, which a panic would leave half-way.
 struct Checkpoint {
-    /// The marks of the scope.
     mark: ScopeMark,
-    /// The frame of the scope, which the visit replaces.
     frame: Frame,
-    /// The number of causes that depend on the context.
     musts: usize,
-    /// The number of causes that stop a type from being leaked whole.
     impossibles: usize,
-    /// The state of the walk.
     walk: Walk,
 }
 
-/// The state of the walk of a type, which is back to what it was when the walk ends: the position
-/// and the lengths of the stacks.
+/// The state of the walk of a type, back to what it was when the walk ends: the position and the
+/// lengths of the stacks of the visitor of the same names.
 struct Walk {
-    /// Where the walk is.
     position: Position,
-    /// The number of `AnalyzeVisitor::binders`.
     binders: usize,
-    /// The number of `AnalyzeVisitor::elisions`.
     elisions: usize,
-    /// The number of `AnalyzeVisitor::bound_elided`.
     bound_elided: usize,
-    /// The number of `AnalyzeVisitor::signatures`.
     signatures: usize,
 }
 
 /// What the outermost scope hands over to the Leaker when it ends.
 pub(crate) struct Finished {
-    /// What the scope added to the graph, in order.
     pub(crate) effects: Vec<Effect>,
-    /// The top-level contexts of the scopes left, in order.
     pub(crate) top_levels: Vec<ContextId>,
     /// The types, with their contexts, that cannot be optional entries (see
     /// [`AnalyzeVisitor::env_cycle()`]).
@@ -654,80 +573,65 @@ pub(crate) struct AnalyzeVisitor<'a, A> {
     rule: &'a mut A,
     /// The answers of the rule in this call of the Leaker. A throwaway visitor borrows them again.
     answers: &'a mut Answers,
-    /// What the visitor is set to when it is made.
     mode: Mode,
-    /// What it records for the Leaker, apart from the effects.
     records: Records,
     /// The generics in scope, innermost last. The first are the Leaker's.
     scopes: Vec<Scope>,
-    /// The `for<..>` binders being visited, innermost last.
     binders: Vec<Binder>,
     /// The signatures whose inputs are being visited, innermost last ([`Elision`]). `None` for one
-    /// that needs nothing; it hides the ones around it, as a function pointer or `Fn(..)` has its
-    /// own lifetimes.
+    /// that needs nothing; it hides the ones around it (a function pointer or `Fn(..)` has its own
+    /// lifetimes).
     elisions: Vec<Option<Elision>>,
     /// The function pointers and `Fn(..)` being visited, innermost last: the positions in
     /// `impossibles` of the elided lifetimes each binds (see [`AnalyzeVisitor::push_elided()`]).
     bound_elided: Vec<Vec<usize>>,
-    /// For each scope entered, innermost last, the defaults that it analyzes alone (see
-    /// [`AloneDefaults`]).
+    /// For each scope entered, innermost last, the defaults that it analyzes alone.
     alone_defaults: Vec<AloneDefaults>,
-    /// What `Self` means here.
     self_scope: SelfScope,
     /// Set during [`AnalyzeVisitor::walk_item_impl()`]: the first bare `Self` found in a predicate
-    /// of the impl, if there is one, so the walk calls
-    /// [`AnalyzeVisitor::block_unstable_self_types()`].
+    /// of the impl, if any, so the walk calls [`AnalyzeVisitor::block_unstable_self_types()`].
     self_type_walk: Option<Option<Syntax>>,
-    /// The causes that depend on the context.
     musts: Vec<Must>,
-    /// The causes that stop the type being visited from being leaked whole.
     impossibles: Impossibles,
     /// What the type being visited has found so far.
     frame: Frame,
     /// The number of items the walk is in: 0 outside any, so the outermost item is not nested.
     item_depth: usize,
-    /// The signatures being visited, innermost last. Only those that rustc compares with a trait's
-    /// have one (see [`AnalyzeVisitor::with_signature()`]).
+    /// The signatures being visited, innermost last: only those that rustc compares with a trait's.
     signatures: Vec<SignatureWalk>,
-    /// Where the walk is in the type, signature or value being visited.
     position: Position,
-    /// What the scan knows of the item that the Leaker interns, to record its nodes that are
-    /// certainly clean without analyzing them (see [`AnalyzeVisitor::walk_members()`]).
+    /// What the scan knows of the item that the Leaker interns
+    /// ([`AnalyzeVisitor::walk_members()`]).
     members: Option<Members>,
 }
 
 /// A method signature being visited (see `AnalyzeVisitor::signatures`).
 struct SignatureWalk {
-    /// The index in `scopes` of its generics.
     at: usize,
     /// The number of effects of the frame when the walk started: the signature's types come after.
     effects: usize,
-    /// Its lifetimes.
     declared: Vec<Lifetime>,
-    /// Its lifetimes that the copy would leave unconstrained (E0195), if a trait object inherits
+    /// Its lifetimes that the copy would leave unconstrained (E0195) if a trait object inherits
     /// them.
     risky: Vec<Lifetime>,
-    /// The types leaked whole that name a lifetime of it, by address.
     leaked: HashMap<usize, LeakedType>,
 }
 
 /// A type leaked whole that names a lifetime of a signature ([`SignatureWalk::leaked`]).
 struct LeakedType {
-    /// The lifetimes of the signature that it names.
     named: Vec<Lifetime>,
     /// The conflict to report if the copy has nothing but such types to constrain a lifetime.
     conflict: Checked,
-    /// Its bare identifiers that the rule does not vouch to be types, if it has some: they may be
-    /// consts, so it is copied whole then.
+    /// Its bare identifiers that may be consts (the rule does not vouch for them): it is copied
+    /// whole.
     bare: Option<BareHolder>,
-    /// It is leaked whole only for bare identifiers that are types: copied by its own path, it
-    /// writes no relative path, so it is corrected without an error.
+    /// Leaked whole only for bare identifiers that are types: copied as written, it has no error.
     silent: bool,
 }
 
 impl LeakedType {
-    /// Returns `true` if, as the culprit for `lifetime`, it is copied whole: it holds a bare
-    /// identifier and names the lifetime.
+    /// Returns `true` if, as the culprit for `lifetime`, it is copied whole (it holds a bare
+    /// identifier and names it).
     fn whole_for(&self, lifetime: &Lifetime) -> bool {
         self.bare.is_some() && has_lifetime(&self.named, lifetime)
     }
@@ -735,9 +639,7 @@ impl LeakedType {
 
 /// The bare identifiers of a [`LeakedType`], which may be consts.
 struct BareHolder {
-    /// The type that holds them.
     ty: Type,
-    /// The identifiers.
     idents: Vec<Type>,
     /// The type has no cause of its own: its error is theirs ([`bare_conflict()`]).
     owner: bool,
@@ -745,15 +647,14 @@ struct BareHolder {
     paths: Vec<Syntax>,
 }
 
-/// What a trait object without a lifetime bound takes its lifetime from. See
-/// [Trait objects](crate::Leaker#trait-objects).
+/// What a trait object without a lifetime bound takes its lifetime from.
 #[derive(Clone, Copy)]
 enum Inherits {
     /// A reference `&'a dyn Trait` (its depth). The default is `'a` unless the trait has a bound of
-    /// its own, which the Leaker cannot see for a relative trait, so the object goes with the
+    /// its own, which the Leaker cannot see for a relative trait: the object goes with the
     /// reference.
     Reference(usize),
-    /// A path with lifetime arguments (`Ref<'a, dyn Trait>`): the depth of the path. Like
+    /// A path with lifetime arguments (`Ref<'a, dyn Trait>`): the depth of the path, like
     /// `Reference`.
     Path(usize),
 }
@@ -776,9 +677,6 @@ enum Handoff {
 
 // `A: 'a` is not implied for the associated functions on rustc 1.56.
 impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
-    /// `check_values` and `check_bodies`: the values and the bodies of the items are read too (see
-    /// [`Leaker::check_values`](crate::Leaker::check_values) and
-    /// [`Leaker::check_bodies`](crate::Leaker::check_bodies)).
     pub(crate) fn new(
         rule: &'a mut A,
         answers: &'a mut Answers,
@@ -812,25 +710,23 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         }
     }
 
-    /// Sets what the scan knows of the item that the Leaker interns ([`Members`]).
     pub(crate) fn set_members(&mut self, members: Option<Members>) {
         self.members = members;
     }
 
-    /// Exchanges the table of contexts with `other`, which cannot fail. The outermost scope of the
-    /// Leaker swaps its table in before the analysis and out after it, whatever the outcome.
+    /// Exchanges the table of contexts with `other`, which cannot fail: the Leaker swaps it in and
+    /// out around the analysis.
     pub(crate) fn swap_contexts(&mut self, other: &mut Contexts) {
         std::mem::swap(&mut self.records.contexts, other);
     }
 
-    /// Drops the `errors` that the rule accepts ([`Answers::filter()`]), asked through the answers
-    /// of the call.
+    /// Drops the `errors` that the rule accepts ([`Answers::filter()`]).
     pub(crate) fn filter(&mut self, errors: &mut Vec<ErrorItem>) {
         self.answers.filter(&*self.rule, errors);
     }
 
-    /// Runs `f` on a throwaway visitor with the generics `generics`, which asks the rule `rule`,
-    /// with the `answers` and the `proved` names known.
+    /// Runs `f` on a throwaway visitor with the generics `generics` and the same rule, answers and
+    /// proved names.
     fn throwaway<'b, R>(
         rule: &'b mut A,
         answers: &'b mut Answers,
@@ -843,9 +739,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         f(&mut visitor)
     }
 
-    /// Analyzes the default `ty` of a type parameter, with the parameters before it as the root
-    /// generics, in a visitor of its own. Returns the effects and the errors of the const
-    /// parameters without a slot.
+    /// Analyzes the default `ty` of a type parameter in a visitor of its own, with the parameters
+    /// before it as the root generics. Returns the effects and the errors of the const parameters
+    /// without a slot.
     fn analyze_default(
         &mut self,
         ty: &Type,
@@ -866,8 +762,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             check_bodies,
         );
         visitor.records.proved = proved;
-        // Inside the scope, as the visitor that the Leaker makes is after `enter_scope()`: an item
-        // in the default is nested, so its generics and its `Self` are its own.
+        // Inside the scope, as after `enter_scope()`: an item in the default is nested.
         visitor.item_depth = 1;
         visitor.position.in_default = Some(declared);
         visitor.visit_type(ty);
@@ -898,8 +793,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Like [`AnalyzeVisitor::causes()`] for a type at `depth` that cannot be leaked whole: only
-    /// the causes that the type owns. A type inside has an error of its own, and a path leaked
-    /// alone is no cause (`u8` in `<Self as Tr<u8>>::X`).
+    /// the causes it owns (a type inside has its own error; a path leaked alone is none: `u8` in
+    /// `<Self as Tr<u8>>::X`).
     fn conflict_causes(&self, must_start: usize, impossible_start: usize, depth: usize) -> Checked {
         let mut result = self.causes(must_start, impossible_start, depth);
         let mut must: Vec<&Must> = self.musts[must_start..]
@@ -921,8 +816,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         result
     }
 
-    /// The relative paths of the causes from `must_start` on that the type at `depth` owns: the
-    /// heads that the copy writes as they are ([`Checked::paths`]).
+    /// The relative paths of the causes from `must_start` on that the type at `depth` owns
+    /// ([`Checked::paths`]).
     fn own_paths(&self, must_start: usize, depth: usize) -> Vec<Syntax> {
         paths_of(
             self.musts[must_start..]
@@ -931,9 +826,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         )
     }
 
-    /// Visits `ty` and returns what it found at its own depth: the causes, whether it is an
-    /// optional entry, and its own conflict if any. What the visit records stays (the caller rolls
-    /// it back or throws the visitor away).
+    /// Visits `ty` and returns what it found at its own depth. What the visit records stays.
     fn found(&mut self, ty: &Type) -> Checked {
         let (must_start, impossible_start) = (self.musts.len(), self.impossibles.len());
         let effects_start = self.frame.effects.len();
@@ -941,9 +834,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.visit_type(ty);
         let mut result = self.causes(must_start, impossible_start, depth);
         match &self.frame.effects[effects_start..] {
-            // The type is decided at its own depth, so the first effect of a type with a cause of
-            // its own is its own (what is inside it follows): the conflict is what a scope reports
-            // (with the note).
+            // The first effect of a type with a cause of its own is its own conflict (what is
+            // inside it follows): a scope reports it, with the note.
             [Effect::Error(conflict), ..] if result.is_own => result = (**conflict).clone(),
             [Effect::Type(pending)] if pending.optional && pending.ty == *ty => {
                 result.optional = true
@@ -958,8 +850,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         std::mem::replace(&mut self.frame, frame)
     }
 
-    /// Cuts `impossibles` to `len`, with the positions that the function pointers and `Fn(..)`
-    /// being visited recorded in it.
     fn truncate_impossibles(&mut self, len: usize) {
         self.impossibles.truncate(len);
         for positions in &mut self.bound_elided {
@@ -967,9 +857,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         }
     }
 
-    /// Records an elided lifetime (`cause`, the type or lifetime written) as a soft cause: the
-    /// Repeater's impl cannot name it. The function pointer or `Fn(..)` that binds it drops it
-    /// ([`AnalyzeVisitor::with_bound_elided()`]).
+    /// Records an elided lifetime as a soft cause: the Repeater's impl cannot name it. The function
+    /// pointer or `Fn(..)` that binds it drops it ([`AnalyzeVisitor::with_bound_elided()`]).
     fn push_elided(&mut self, cause: Syntax) {
         if let Some(positions) = self.bound_elided.last_mut() {
             positions.push(self.impossibles.len());
@@ -978,8 +867,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Runs `f`, which visits a function pointer or `Fn(..)`: the elided lifetimes in it are its
-    /// own. They stop the types inside from being leaked whole, but not the type that holds it, so
-    /// their causes are dropped when `f` ends.
+    /// own. They stop the types inside from being leaked whole, but not the type that holds it.
     fn with_bound_elided(&mut self, f: impl FnOnce(&mut Self)) {
         self.bound_elided.push(Vec::new());
         f(self);
@@ -994,8 +882,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         }
     }
 
-    /// Records a cause that depends on the context, at the depth of the type being visited. `path`
-    /// is the relative path it is, if it is one (an entry of [`Checked::paths`]).
+    /// Records a cause that depends on the context at the depth of the type being visited; `path`
+    /// is its relative path, if it is one.
     fn push_must(&mut self, must: Syntax, path: Option<Syntax>) {
         self.musts.push(Must {
             depth: self.position.type_depth,
@@ -1008,18 +896,14 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.frame.min_depth = self.frame.min_depth.min(self.position.type_depth);
     }
 
-    /// Returns `true` in a bound or where predicate of the item (`Position::env_depth`).
     fn in_predicate(&self) -> bool {
         self.position.env_depth > 0
     }
 
-    /// Returns `true` in a predicate of the item where [`AnalyzeVisitor::env_cycle()`] is checked.
     fn checks_env(&self) -> bool {
         self.in_predicate() && self.mode.check_env
     }
 
-    /// Returns `true` if `path` is a relative path in the sense of the Leaker: it means something
-    /// else wherever it is written, so it is leaked, or rejected where it cannot be.
     fn is_relative_path(&mut self, cause: &Syntax) -> bool {
         cause.path().map_or(false, |path| {
             path.leading_colon.is_none()
@@ -1041,9 +925,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.scopes.iter().rposition(|scope| scope.declares(name))
     }
 
-    /// Returns the context of `ty`, or `None` if it cannot be written (see [`Context::of()`]).
-    /// `any`: the entry is for any type although `ty` names the `Self` of a nested struct, enum or
-    /// union (see [`Context::of_as()`]).
+    /// Returns the context of `ty`, or `None` if it cannot be written ([`Context::of()`]). `any`:
+    /// the entry is for any type although `ty` names the `Self` of a nested item
+    /// ([`Context::of_as()`]).
     fn context_of(&self, ty: &Type, inner: &Frame, any: bool) -> Option<Context> {
         let context = if inner.mentions_root
             || inner.mentions_self
@@ -1067,7 +951,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                     .collect();
                 Context::of(ty, &scopes, None, false, &self.position.enclosing)?
             } else {
-                // A bound that names a nested `Self` makes the entry one for any type.
                 Context::of_as(
                     ty,
                     &self.scopes,
@@ -1083,8 +966,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         Some(context)
     }
 
-    /// Returns `true` if `ty`, with `context`, names the `Self` of a nested item
-    /// (`SelfScope::nested`).
     fn names_nested_self(&self, ty: &Type, context: &Context) -> bool {
         self.self_scope.nested
             && match &context.self_ty {
@@ -1095,8 +976,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Returns `true` if a bound of `context` that the environment proves names a nested item's
-    /// `Self` (`SelfScope::nested`), unless `context` is already for any type. The entry is then
-    /// for any type (`own_context()`).
+    /// `Self` and `context` is not for any type yet: the entry is then for any type.
     fn self_in_bounds(&self, context: &Context) -> bool {
         self.self_scope.nested
             && !matches!(context.self_ty, Some(SelfRequirement::Any))
@@ -1120,8 +1000,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Returns the signature whose elision the copy of a type with `context` would break, with the
-    /// lifetimes it adds. It is the innermost one that has the type in its inputs (see
-    /// [`Elision`]).
+    /// lifetimes it adds: the innermost one that has the type in its inputs ([`Elision`]).
     fn elision_broken(&self, context: &Context) -> Option<(Elision, Vec<Lifetime>)> {
         let elision = self.elisions.last()?.as_ref()?;
         // Only the copy of `Self` counts a path in the output that may hide a lifetime.
@@ -1133,9 +1012,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Like `elision_broken()` for `ty` if it is `Self` or `Self::A`, which `Visitor::with_self()`
-    /// writes as the Leaker's type (`::p::S<'a>`). Not for the `Self` of an impl or a receiver,
-    /// which the copy keeps, nor where the Visitor names the lifetime that the inputs and the output
-    /// show (`Elision::binder`), nor where the original has none to give (`Elision::lifetimeless`).
+    /// writes as the Leaker's type. Not for the `Self` of an impl or a receiver, nor where the
+    /// Visitor names the lifetime (`Elision::binder`) or the original has none
+    /// (`Elision::lifetimeless`).
     fn self_elision_broken(&self, ty: &Type) -> Option<(Elision, Vec<Lifetime>)> {
         if self.position.in_receiver || self.self_scope.written || !is_self_path(ty) {
             return None;
@@ -1151,22 +1030,19 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         (!added.is_empty()).then(|| (elision.clone(), added))
     }
 
-    /// Finishes the outermost scope and returns what it found, with the errors if any. Defaults of
-    /// type parameters are analyzed alone, with the parameters before them, and may not leak
-    /// `Self`. On an error the result is kept: the part is copied as written.
+    /// Finishes the outermost scope and returns what it found, with the errors. Defaults of type
+    /// parameters are analyzed alone, with the parameters before them, and may not leak `Self`.
     pub(crate) fn finish(&mut self, spec: &ScopeSpec) -> (Finished, Vec<ErrorItem>) {
         self.walk_self_type(spec);
         let generics = &spec.generics;
         let declared = DefaultSelf::of(spec.declared_self());
         let mut effects = std::mem::take(&mut self.frame.effects);
-        // Defaults that the scan accepted give only their primitive names.
         let clean = self.members.as_mut().and_then(Members::take_defaults);
         let analyzed = clean.is_none();
         effects.extend(clean.into_iter().flatten().map(Effect::Primitive));
         for (index, _, default) in defaulted(generics).filter(|_| analyzed) {
             let root = without_defaults(generics, index);
             let (found, slot_errors) = self.analyze_default(default, &root, declared);
-            // The conflicts of the default come after those found so far.
             effects.extend(found);
             // The root scope of the default has the parameters of the item: each has its error
             // once.
@@ -1201,13 +1077,10 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         (finished, errors)
     }
 
-    /// Starts the outermost scope.
     pub(crate) fn start(&mut self, spec: &Rc<ScopeSpec>) {
         self.enter_scope(spec, true);
     }
 
-    /// Marks what a scope or a check records, to roll it back with
-    /// [`AnalyzeVisitor::roll_back()`].
     fn mark(&self) -> ScopeMark {
         ScopeMark {
             effects: self.frame.effects.len(),
@@ -1249,8 +1122,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         if declares.is_some() {
             self.self_scope.depth = self.scopes.len();
         }
-        // Checked like the root of a trait bound, before what the closure visits. The scan of a
-        // header that it accepted asked the same.
+        // Checked like the root of a trait bound, before what the closure visits (a scanned header
+        // asked the same).
         let header_clean = root && self.members.as_ref().map_or(false, Members::has_header);
         if let Some(path) = trait_path.as_deref().filter(|_| !header_clean) {
             self.check_bound_path(path, Syntax::Trait(path.clone()));
@@ -1268,8 +1141,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         mark
     }
 
-    /// Leaves a scope: what it declared (the generics, `Self`) is gone, and what it recorded
-    /// stays. [`AnalyzeVisitor::roll_back()`] removes that.
+    /// Leaves a scope: what it declared (the generics, `Self`) is gone, and what it recorded stays.
     fn leave_scope(&mut self, mark: &ScopeMark) {
         self.scopes.truncate(mark.scopes);
         self.forget_left_slots();
@@ -1279,8 +1151,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.self_type_walk = mark.self_type_walk.clone();
     }
 
-    /// Removes what a scope or a check recorded since `mark`: a check, and a scope whose closure
-    /// panicked.
+    /// Removes what a scope or a check recorded since `mark` (also a scope whose closure panicked).
     fn roll_back(&mut self, mark: &ScopeMark) {
         self.frame.effects.truncate(mark.effects);
         self.records.truncate(&mark.records);
@@ -1305,7 +1176,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         }
     }
 
-    /// Ends a check, also after a panic: everything the visit recorded is gone.
     fn restore(&mut self, checkpoint: Checkpoint) {
         let Checkpoint {
             mark,
@@ -1327,8 +1197,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.signatures.truncate(walk.signatures);
     }
 
-    /// Leaves a nested scope and returns its top-level context. The scope keeps what it recorded,
-    /// and the outermost one reports the errors, in the order found.
+    /// Leaves a nested scope and returns its top-level context. The outermost scope reports the
+    /// errors.
     fn end_scope(&mut self, mark: ScopeMark, spec: &ScopeSpec) -> ContextId {
         self.walk_self_type(spec);
         let generics = &spec.generics;
@@ -1336,8 +1206,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             self.analyze_default_inline(default, &without_defaults(generics, index));
         }
         // A scope that declares nothing keeps the `Self` around, so take it before leaving. It is
-        // part of the top-level context only if an entry or a part copied as written names it, or
-        // keeps the bounds of its item (`Context::substitutes()`): nothing else depends on it.
+        // in the top-level context only if an entry or a part names it or keeps the bounds of its
+        // item (`Context::substitutes()`).
         let scope_self = self.self_scope.ty.clone().filter(|declared| {
             names_self(&self.frame.effects[mark.effects..], declared)
                 || self
@@ -1346,7 +1216,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                     .iter()
                     .any(|error| part_names_self(error, declared))
         });
-        // The generic associated types of that `Self`, which an entry that names them depends on.
         let scope_gats = scope_self.as_ref().map_or_else(Vec::new, |declared| {
             self.scopes
                 .iter()
@@ -1361,9 +1230,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         top_level
     }
 
-    /// Analyzes alone each default of `generics`, the item's, that does not name `Self` (a trait's
-    /// `Rhs = Self` is for the implementors). Returns the parameters whose default the walk of the
-    /// item must not analyze again.
+    /// Analyzes alone each default of `generics` that does not name `Self` (a trait's `Rhs = Self`
+    /// is for the implementors). Returns the parameters whose default the walk must not analyze
+    /// again.
     fn analyze_defaults_alone(&mut self, generics: &Generics) -> Vec<Ident> {
         let mut alone = Vec::new();
         for (index, ident, default) in defaulted(generics) {
@@ -1376,7 +1245,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     fn analyze_default_inline(&mut self, ty: &Type, before: &Generics) {
-        // The root scope is always there.
         let at = self.scopes.len() - 1;
         let scope = std::mem::replace(&mut self.scopes[at], Scope::new(before, None));
         let self_ty = self.self_scope.ty.take();
@@ -1387,12 +1255,10 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.scopes[at] = scope;
     }
 
-    /// Records `cause`, a mention of `Self` in a type, as a cause that keeps the types that hold it
-    /// from being leaked whole if `Self` has no meaning here, also in the default of a parameter
-    /// of a scope that declares nothing, or if it is in the default of a parameter of a struct, an
-    /// enum, a union or an impl (E0735). A type that holds it is no entry, and the copy writes it
-    /// as written with no error unless something else keeps it from being leaked whole: rustc
-    /// reports the `Self`.
+    /// Records `cause`, a mention of `Self`, as a soft cause if `Self` has no meaning here: also in
+    /// the default of a parameter of a scope that declares nothing, or of a struct, an enum, a
+    /// union or an impl (E0735). A type that holds it is no entry and is copied as written, with no
+    /// error unless something else keeps it from being leaked whole: rustc reports the `Self`.
     fn check_self_has_meaning(&mut self, cause: Syntax) {
         let unwritable = self.position.in_default == Some(DefaultSelf::Type);
         if self.position.type_depth > 0 && (unwritable || !self.self_has_meaning()) {
@@ -1400,8 +1266,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         }
     }
 
-    /// Returns `true` if `Self` means something here: a scope declares it, also in the default of a
-    /// parameter of a scope that does (which cannot name it, but is not an error for that).
+    /// Returns `true` if a scope declares `Self`, also in the default of a parameter of a scope
+    /// that does.
     fn self_has_meaning(&self) -> bool {
         self.position.in_default.map_or_else(
             || self.self_scope.ty.is_some(),
@@ -1411,9 +1277,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Returns the first mention of a `Self` without meaning in the bounds of the generics of
     /// `context`: the impl of the Repeater would read it as its implementor, so a type with this
-    /// context is not leaked. In the default of a parameter of a nested struct, enum or union (not
-    /// in an item in it), the context has no `Self` (see [`AnalyzeVisitor::context_of()`]): one
-    /// there is another item's.
+    /// context is not leaked. In the default of a parameter of a nested item the context has no
+    /// `Self` ([`AnalyzeVisitor::context_of()`]), so one there is another item's.
     fn unmeant_self_in(&self, context: &Context) -> Option<Syntax> {
         let nested_default = self.position.in_nested_default && self.position.in_default.is_some();
         if self.self_has_meaning() && !nested_default {
@@ -1423,8 +1288,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Like `decide()` for a type that cannot be leaked alone (a trait object inheriting a path
-    /// lifetime, a type in an array length): its causes become those of `owner`, the enclosing type
-    /// leaked whole.
+    /// lifetime, a type in an array length): its causes become those of `owner`, the enclosing
+    /// type leaked whole.
     fn decide_as_owner(&mut self, owner: usize, mut inner: Frame) {
         if inner.min_depth != usize::MAX {
             self.own_causes(inner.must_start, owner);
@@ -1483,9 +1348,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Returns the context of `ty` at `depth` if it can be leaked whole for its own path, else the
-    /// conflict (its path should be absolute). A context with a const parameter whose type has no
-    /// slot is a conflict too ([`Reason::ConstWithoutSlot`]): the copy writes the path as
-    /// written, and the types in its arguments are leaked on their own.
+    /// conflict (its path should be absolute). A const parameter in the context whose type has no
+    /// slot is a conflict too ([`Reason::ConstWithoutSlot`]).
     #[allow(clippy::result_large_err)]
     fn own_context(
         &self,
@@ -1529,9 +1393,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         if let Some(unmeant) = self.unmeant_self_in(&context) {
             return Err(self.rustc_conflict(inner, depth, unmeant));
         }
-        // A bound names a nested `Self`: the entry is for any type (`SelfScope::nested`). In a
-        // default the context has none (`unmeant_self_in()`). With `any`, `of_as()` names fewer
-        // generics than the `of()` that gave `context`, so it cannot fail.
+        // A bound names a nested `Self`: the entry is for any type (`SelfScope::nested`). With
+        // `any`, `of_as()` names fewer generics than the `of()` that gave `context`: it cannot
+        // fail.
         let context = if self.self_in_bounds(&context) {
             (self.context_of(ty, inner, true)).expect("of_as() fails where of() succeeded")
         } else {
@@ -1543,16 +1407,16 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         }
     }
 
-    /// The conflict of the type at `depth` whose context names `cause`, a `Self` that rustc reports
-    /// in crate A: no error.
+    /// The conflict of the type at `depth` whose context names `cause`, a `Self` that rustc
+    /// reports: no error.
     fn rustc_conflict(&self, inner: &Frame, depth: usize, cause: Syntax) -> Checked {
         let mut conflict = self.conflict_causes(inner.must_start, inner.impossible_start, depth);
         conflict.push_impossible(cause, Obstacle::rustc());
         conflict
     }
 
-    /// The conflict of `ty` at `depth`, which an impossible cause in it keeps from being leaked
-    /// whole, with the advice of the binder or the elision that `ty` holds.
+    /// The conflict of `ty` at `depth`, which an impossible cause keeps from being leaked whole,
+    /// with the advice of the binder or the elision that `ty` holds.
     fn impossible_conflict(&self, ty: &Type, depth: usize, inner: &Frame) -> Checked {
         let mut conflict = self.conflict_causes(inner.must_start, inner.impossible_start, depth);
         let advice = inner
@@ -1580,9 +1444,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         conflict
     }
 
-    /// Returns the first `Self::A` in the bounds of the generics of `context`, if `Self` is a
-    /// type: the Repeater's impl for it would write the bound as it is, and has no trait to take
-    /// `A` from. (The impl for the implementor of a trait can write it: `__S::A`.)
+    /// Returns the first `Self::A` in the bounds of the generics of `context`, if `Self` is a type:
+    /// the Repeater's impl for it has no trait to take `A` from (that for a trait's implementor
+    /// can: `__S::A`).
     fn associated_self_in_bounds(&self, context: &Context) -> Option<AssocSelf> {
         match &context.self_ty {
             Some(SelfRequirement::Type(_) | SelfRequirement::Public(_) | SelfRequirement::Any) => {
@@ -1593,15 +1457,15 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         }
     }
 
-    /// Returns `true` if a bare identifier argument in `ty` may be a const, and `ty` can be leaked
+    /// Returns `true` if a bare identifier argument in `ty` may be a const and `ty` can be leaked
     /// whole.
     fn is_ambiguous_owner(&self, ty: &Type, depth: usize, inner: &Frame) -> bool {
         holds_bare_ident(ty, inner, false) && self.own_context(ty, depth, inner).is_ok()
     }
 
     /// Decides the type `ty` at `depth`, whose parts were visited into `inner`: an entry leaked
-    /// whole, copied as written with its parts leaked, or a conflict. The phases run in order; one
-    /// that finds the owner of the type hands the frame over.
+    /// whole, copied as written with its parts leaked, or a conflict. A phase that finds the owner
+    /// of the type hands the frame over.
     #[allow(clippy::result_large_err)]
     fn decide(&mut self, ty: &Type, depth: usize, ambiguous: bool, mut inner: Frame) {
         let self_conflict = match self.self_elision(ty, depth, &mut inner) {
@@ -1613,8 +1477,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             Some(conflict) => Some(Err(conflict)),
             None => (inner.min_depth == depth).then(|| self.own_context(ty, depth, &inner)),
         };
-        // A holder that only rustc's faults keep from being leaked is no error, with its bare
-        // identifiers too: crate A does not compile anyway.
+        // A holder that only rustc's faults keep from being leaked is no error, bare identifiers
+        // too.
         if let (Some(idents), Some(Err(conflict))) = (&bare, &own) {
             if !conflict.left_to_rustc() {
                 own = Some(Err(bare_conflict(conflict.clone(), Some(ty), idents)));
@@ -1633,8 +1497,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         let has_impossible = self.impossibles.len() > inner.impossible_start;
         let has_must = inner.min_depth != usize::MAX;
         let mentions_local = inner.local_scope < self.scopes.len();
-        // A conflict that holds a bare identifier that may be a const is copied whole, as
-        // `bare_identifiers()` makes one without a cause of its own.
+        // A conflict that holds a bare identifier that may be a const is copied whole
+        // (`bare_identifiers()`).
         let holds_bare = holds_bare_ident(ty, &inner, true);
         let effects = std::mem::take(&mut inner.effects);
 
@@ -1647,15 +1511,14 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 self.pending_for_entry(ty, depth, ambiguous, context, &inner, effects)
             }
             Some(Err(mut conflict)) => {
-                // The const parameters that keep it from being an entry have their error.
                 let without_slot = std::mem::take(&mut conflict.without_slot);
                 self.without_slot(ty, &without_slot);
                 // The type is copied as written: the Referrer leaves it so. One whose context
                 // cannot be written (E0401) has no part: the Referrer finds no entry for it either.
                 let context = self.context_of(ty, &inner, false);
-                // Whole for a bare identifier (it may be a const: not leaked alone, and the errors
-                // of the parts stay), and in a predicate (a leaked type there is a projection that
-                // rustc cannot normalize while it checks the bounds, `env_cycle()`).
+                // Whole for a bare identifier (not leaked alone; the errors of the parts stay) and
+                // in a predicate (a leaked type there is a projection that rustc cannot normalize
+                // while it checks the bounds, `env_cycle()`).
                 let whole = bare
                     || holds_bare
                     || inner.adopted.contains(&depth)
@@ -1669,8 +1532,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                     part.mark = mark;
                 }
                 if bare {
-                    // The copy writes what is in it as written: the relative paths of the entries
-                    // that it holds are paths of the error too.
+                    // The copy writes what is in it as written: its entries' relative paths are
+                    // paths of the error.
                     let inside = as_written(effects, &mut conflict.paths);
                     self.frame.effects.extend(inside);
                     return self.push_error(conflict);
@@ -1679,7 +1542,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             }
             None if has_impossible => {
                 if has_must || has_optional_candidate(&effects) {
-                    // Not leaked whole (elided lifetime, `impl Trait`), but its parts can be.
                     self.push_parts(ty, depth, &inner, effects);
                 } else {
                     // Cannot and need not be leaked: copied, so primitive names are assumed.
@@ -1710,8 +1572,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Like [`AnalyzeVisitor::binder_and_elision()`] for a `Self` or `Self::A` that breaks the
-    /// elision (`self_elision_broken()`): `Self` is no entry, so the type holding the signature is
-    /// leaked whole instead (`Err`), or it is a conflict (in a bound or a method).
+    /// elision: `Self` is no entry, so the type holding the signature is leaked whole (`Err`), or
+    /// it is a conflict.
     fn self_elision(
         &mut self,
         ty: &Type,
@@ -1749,8 +1611,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         Ok(Some(conflict))
     }
 
-    /// The conflict of the type at `depth` that owns the causes of `inner`, with `first`, the
-    /// soft obstacle `reason`, as its first impossible cause and `advice` given.
+    /// The conflict of the type at `depth` that owns the causes of `inner`, with `first` (a soft
+    /// obstacle `reason`) and `advice`.
     fn owned_conflict(
         &self,
         inner: &Frame,
@@ -1766,8 +1628,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// A bare identifier argument may be a const, so the type holding it is leaked whole if it can
-    /// be; else the identifiers that the rule vouches to be types are leaked alone. Returns the
-    /// others if the type is a conflict for them; the type owns its causes then.
+    /// be, else the identifiers that the rule vouches to be types are leaked alone. Returns the
+    /// others if the type is a conflict for them: the type owns its causes then.
     fn bare_identifiers(
         &mut self,
         ty: &Type,
@@ -1793,9 +1655,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         bare
     }
 
-    /// A type leaked whole (`own`) that uses an output's binder lifetime ([`Binder`]) or breaks an
-    /// elision ([`Elision`]): its holder is leaked instead (`Err`), or it is a conflict. Returns
-    /// the mark of the part that a method's signature makes the type.
+    /// A type leaked whole (`own`) that uses an output's binder lifetime or breaks an elision: its
+    /// holder is leaked instead (`Err`), or it is a conflict. Returns the mark of the part that a
+    /// method's signature makes it.
     fn binder_and_elision(
         &mut self,
         ty: &Type,
@@ -1825,8 +1687,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             Some(Ok(context)) => self.elision_broken(context),
             _ => None,
         };
-        // The signature of a method is what makes the type a part: the Referrer leaves it only in
-        // a signature that relies on elision as well.
+        // A method's signature makes the type a part: the Referrer leaves it only in a signature
+        // that relies on elision as well.
         let mut mark = None;
         if let Some((elision, added)) = broken {
             if elision.owner > 0 {
@@ -1846,9 +1708,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         Ok(mark)
     }
 
-    /// The context of `ty` as an optional entry, if it has no own decision (`no_own`) nor cause
-    /// and can be leaked whole. If it uses a binder or elided lifetime, its holder is the optional
-    /// entry instead (`Err`; only its parts are leaked here).
+    /// The context of `ty` as an optional entry, if it has no own decision (`no_own`) nor cause and
+    /// can be leaked whole. If it uses a binder or elided lifetime, its holder is the entry instead
+    /// (`Err`).
     fn optional_context(
         &mut self,
         ty: &Type,
@@ -1875,19 +1737,17 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             inner.optional_depth = owner;
             return Err(Handoff::Through);
         }
-        // An optional entry that would make a cycle in the copy (see `env_cycle()`) is not one: the
-        // Referrer cannot replace it, so it is copied as written. That holds for the type in this
-        // context everywhere, as the Referrer finds an entry by its type and context.
+        // An optional entry that would make a cycle in the copy (`env_cycle()`) is none: the
+        // Referrer cannot replace it, for the type in this context everywhere.
         let optional = optional.filter(|_| owners.iter().all(Option::is_none));
         Ok(match optional {
             Some(context) if self.env_blocked(ty, &context, true) => {
                 self.records.not_optional.push((context, tokens_text(ty)));
                 None
             }
-            // An absolute type that names a nested `Self` is copied as written
-            // (`SelfScope::nested`). The types in it are still leaked as usual.
+            // An absolute type that names a nested `Self` is copied as written; the types in it are
+            // leaked as usual.
             Some(context) if self.names_nested_self(ty, &context) => None,
-            // The Repeater cannot pass the const parameter: copied as written.
             Some(context) if context.consts_without_slot().next().is_some() => {
                 let names: Vec<Ident> = context
                     .consts_without_slot()
@@ -1901,8 +1761,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Checks `ty`, a `Self` or `Self::A` in a predicate, which the copy resolves through what it
-    /// writes for `Self`. Returns whether it recorded the error that leaves `ty` without an entry,
-    /// kept apart from `effects`, which the type around may drop.
+    /// writes for `Self`. Returns whether it recorded the error that leaves `ty` without an entry.
     fn self_in_predicate(
         &mut self,
         ty: &Type,
@@ -1922,16 +1781,15 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             Some(context) => context,
             None => return false,
         };
-        // The first `Self` that a predicate names is the one that an error of the cut tells; with
-        // it, the scope of `enter_impl()` walks its self type ([`AnalyzeVisitor::walk_self_type()`]).
+        // The first `Self` that a predicate names is the one that the error of the cut tells; the
+        // scope of `enter_impl()` then walks its self type.
         if let Some(mention) = self.self_type_walk.as_mut().filter(|_| !projection) {
             mention.get_or_insert_with(|| Syntax::Type(ty.clone()));
         }
         if projection {
-            // `Self::A` needs the bounds of its context.
             if let Some(conflict) = self.self_env_cycle(ty, &context) {
-                // The type is left without an entry, and copied as written, with the arguments of
-                // `Self::G<Rel>`: the errors in them are dropped.
+                // The type is copied as written, with the arguments of `Self::G<Rel>`: the errors
+                // in them are dropped.
                 let mut conflict = self.with_part(conflict, ty, context, true, effects);
                 conflict.paths = self.own_paths(inner.must_start, depth);
                 written_paths(effects, true, &mut conflict.paths);
@@ -1945,8 +1803,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             return false;
         }
         // `Self` of an impl needs the bounds of the entries in the self type, if it names a leaked
-        // type. The walk of the impl leaves one with unstable bounds to its parts, or makes it an
-        // error at the self type (`block_unstable_self_types()`).
+        // type: the walk leaves one with unstable bounds to its parts, or makes it an error at the
+        // self type.
         if self.self_type_names_leaked(&context, false) {
             for context in self.self_type_entries(&context, true) {
                 self.not_optional_in_bounds(&context);
@@ -1971,9 +1829,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             .env_cycle(ty, &context)
             .or_else(|| self.nested_self_cycle(ty, &context, inner));
         if let Some(conflict) = cycle {
-            // The predicate must not hold a projection through the Repeater, also not in a
-            // part of the type that conflicts (E0277: rustc does not normalize it while it
-            // checks the bounds): nothing in it is leaked.
+            // The predicate must not hold a projection through the Repeater, also not in a part of
+            // the type that conflicts (E0277): nothing in it is leaked.
             let mut conflict = self.with_part(conflict, ty, context, true, &effects);
             conflict.paths = self.own_paths(inner.must_start, depth);
             return self.conflict_inside(conflict, true, effects);
@@ -1988,7 +1845,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             bare_owner: inner.bare_owner,
             primitives: primitive_names(&effects),
             inside: effects,
-            // A type in it is not leaked alone: its meaning depends on this one.
             adopted: inner.adopted.contains(&depth),
             ..PendingType::new(ty, context, Vec::new())
         };
@@ -1996,8 +1852,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// `ty` is not leaked for its own path and has no conflict, but its parts have causes or
-    /// optional entries: pushes it as a candidate for an entry (`optional`: an optional entry
-    /// already), or only its parts if its generics cannot be written.
+    /// optional entries: pushes it as a candidate for an entry, or only its parts if its generics
+    /// cannot be written.
     fn pending_for_parts(
         &mut self,
         ty: &Type,
@@ -2007,12 +1863,11 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         inner: &Frame,
         effects: Vec<Effect>,
     ) {
-        // A type with no cause and no optional candidate in it is never an entry, whatever its
-        // context: only its parts are kept, as for one whose context cannot be written.
+        // A type with no cause and no optional candidate is never an entry: only its parts are
+        // kept.
         if !has_must && !optional && !has_optional_candidate(&effects) {
             return self.frame.effects.extend(effects);
         }
-        // Not leaked itself if its generics cannot be written (`Self`).
         let context = match self.context_of(ty, inner, false) {
             Some(context)
                 if !self.self_in_bounds(&context)
@@ -2023,8 +1878,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             }
             _ => return self.frame.effects.extend(effects),
         };
-        // It may replace its parts as the entry, if the graph finds it cheaper: not if it
-        // adds lifetimes where elision needs none.
+        // It may replace its parts as the entry if the graph finds it cheaper, not if it adds
+        // lifetimes where elision needs none.
         let required_candidate = has_must && self.elision_broken(&context).is_none();
         // A type that is an entry only if its parts need it makes a cycle too, but its
         // parts can be the entries instead, unless it is leaked whole in any case.
@@ -2036,13 +1891,12 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             if let Some(conflict) = self.env_cycle(ty, &context) {
                 let mut conflict = self.with_part(conflict, ty, context, true, &effects);
                 conflict.paths = self.own_paths(inner.must_start, depth);
-                // The reference is copied whole: what is in it is written as written, and its
-                // errors are dropped, so its paths are the paths of the entries and the errors.
+                // The reference is copied whole: its errors are dropped, so its paths are those of
+                // the entries and the errors.
                 written_paths(&effects, true, &mut conflict.paths);
                 return self.push_error(conflict);
             }
             if !without_slot.is_empty() {
-                // Copied whole, as its parts cannot stand for it.
                 let mut conflict = Checked::blocked(vec![Syntax::Type(ty.clone())], Vec::new());
                 without_slot_causes(&mut conflict, &without_slot);
                 let without_slot = std::mem::take(&mut conflict.without_slot);
@@ -2054,8 +1908,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         }
         let without_slot = !without_slot.is_empty();
         let optional_candidate = optional || has_optional_candidate(&effects);
-        // A type that names a nested `Self` is no entry for its parts either: `Self` in it is the
-        // copy's own (`SelfScope::nested`).
         let nested_self = self.names_nested_self(ty, &context);
         let no_required_entry =
             has_must && (nested_self || without_slot || self.env_blocked(ty, &context, false));
@@ -2080,7 +1932,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.push_pending(pending, inner, depth)
     }
 
-    /// Pushes `pending`, the effect of the type at `depth`.
     fn push_pending(&mut self, mut pending: PendingType, inner: &Frame, depth: usize) {
         pending.in_predicate = self.in_predicate();
         // An entry leaked alone covers its paths: the type around is not in conflict for them.
@@ -2093,9 +1944,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.frame.effects.push(Effect::Type(Box::new(pending)));
     }
 
-    /// Pushes `effects`, those of the parts of `ty` at `depth`, which an own cause (an elided
-    /// lifetime, `impl Trait`) stops from being leaked whole. The parts among them are copied as
-    /// written inside `ty` only: it is their anchor, unless its context cannot be written.
+    /// Pushes `effects`, those of the parts of `ty` at `depth`, which an own cause stops from being
+    /// leaked whole. The parts among them are copied as written inside `ty` only (their anchor),
+    /// unless its context cannot be written.
     fn push_parts(&mut self, ty: &Type, depth: usize, inner: &Frame, mut effects: Vec<Effect>) {
         if self.impossibles.own_since(inner.impossible_start, depth) && has_error(&effects) {
             if let Some(context) = self.context_of(ty, inner, false) {
@@ -2105,9 +1956,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.frame.effects.extend(effects);
     }
 
-    /// Gives `conflict`, about `ty` in `context`, the part that the Referrer leaves as written (see
-    /// [`Part`]). `whole`: nothing in `ty` is leaked, so the copy writes the primitive names of
-    /// `effects`, those of its components.
+    /// Gives `conflict`, about `ty` in `context`, the part that the Referrer leaves as written
+    /// ([`Part`]). `whole`: nothing in `ty` is leaked, so the copy writes the primitive names of
+    /// its components.
     fn with_part(
         &self,
         mut conflict: Checked,
@@ -2133,8 +1984,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Records `conflict`, about a type copied as written, then what was found inside it
-    /// (`effects`): the types in it are leaked as usual, but in a `whole` part only their
-    /// conflicts stay.
+    /// (`effects`): the types in it are leaked as usual, but in a `whole` part only their conflicts
+    /// stay.
     fn conflict_inside(&mut self, mut conflict: Checked, whole: bool, effects: Vec<Effect>) {
         let effects = if whole {
             as_written(effects, &mut conflict.paths)
@@ -2147,7 +1998,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Returns the part for a bound whose trait path conflicts (`Rel<R0>` in `T: Rel<R0>`), which
     /// the copy writes as it is with the types in it. `path` stands for it as a type to compute the
-    /// context (none if it cannot be written, E0401). `primitives`: the primitive names in it.
+    /// context (none if it cannot be written, E0401).
     fn bound_part(&self, cause: Syntax, path: &Path, primitives: Vec<Ident>) -> Option<Part> {
         let ty = path_type(path);
         let context = Context::of(
@@ -2168,8 +2019,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Returns the conflict if `ty`, leaked whole in `context`, would make a cycle in the copy: it
     /// is in a predicate of the item and a bound of its generics is unstable (see
-    /// [`crate::unstable`]), it names `Self` in a predicate of the trait that declares it, or it
-    /// is in a where predicate that names the `Self` of an item with generics
+    /// [`crate::unstable`]), it names `Self` in a predicate of the trait that declares it, or it is
+    /// in a where predicate that names the `Self` of an item with generics
     /// ([`AnalyzeVisitor::self_predicate()`]).
     fn env_cycle(&mut self, ty: &Type, context: &Context) -> Option<Checked> {
         match self.env_unstable_bound(context, false) {
@@ -2218,17 +2069,16 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Returns `true` if `ty`, an entry for any type in `context`, names a nested item's `Self`
-    /// (`Rel2<Self, T>` with `T: AsRef<Self>`, see `SelfScope::nested`): what `ty` needs of `Self`
-    /// is not known (see [Limitations](crate::Leaker#limitations)).
+    /// (`Rel2<Self, T>` with `T: AsRef<Self>`): what `ty` needs of `Self` is not known.
     fn nested_self_risk(&self, ty: &Type, context: &Context) -> bool {
         self.self_scope.nested
             && matches!(context.self_ty, Some(SelfRequirement::Any))
             && type_mentions_self(ty)
     }
 
-    /// Like `env_cycle()` for an entry for which `nested_self_risk()` holds, judged with the
-    /// generics that `Self` names: `context` leaves out the generics `ty` does not use, whose
-    /// bounds may name a leaked type that another entry's impl needs (E0277).
+    /// Like `env_cycle()` for an entry with `nested_self_risk()`, judged with the generics that
+    /// `Self` names: `context` leaves out those `ty` does not use, whose bounds may name a leaked
+    /// type that another entry's impl needs (E0277).
     fn nested_self_cycle(
         &mut self,
         ty: &Type,
@@ -2242,8 +2092,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.env_cycle(ty, &plain)
     }
 
-    /// Like `env_cycle()` for `Self::A`, which needs the bounds of its context, and of the impl if
-    /// it is in one.
+    /// Like `env_cycle()` for `Self::A`, which needs the bounds of its context and of the impl, if
+    /// any.
     fn self_env_cycle(&mut self, ty: &Type, context: &Context) -> Option<Checked> {
         let (unstable, owner) = match self.env_unstable_bound(context, false) {
             Some(unstable) => (unstable, "its generics"),
@@ -2274,8 +2124,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         Some(unstable_error(ty, &unstable, why))
     }
 
-    /// Returns the generics of the impl that declares `Self`, for a `Self::A` in one of its
-    /// predicates, as a context.
+    /// Returns the generics of the impl that declares `Self` as a context, for a `Self::A` in one
+    /// of its predicates.
     fn impl_context(&self) -> Option<Context> {
         if !self.self_scope.written || self.self_scope.depth == 0 {
             return None;
@@ -2284,8 +2134,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         Some(Context::new(scope.generics(), self.self_scope.ty.clone()))
     }
 
-    /// Returns `Self: Trait` if a type in `context` names `Self` of a trait, and the predicates of
-    /// that trait are being visited (not those of its methods): see `env_cycle()`.
+    /// Returns `Self: Trait` if a type in `context` names the `Self` of a trait whose predicates
+    /// are being visited.
     fn trait_cycle(&self, context: &Context) -> Option<TokenStream> {
         if !self.checks_env() || self.scopes.len() != self.self_scope.depth {
             return None;
@@ -2298,14 +2148,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Returns the where predicate that holds `ty` and names `Self`, if `ty` is in a predicate of
     /// the item (or of a method) and its context is for the item's own `Self` and has a type or
-    /// const generic: the Repeater's impl of `ty` carries the predicate, and the copy can state it
-    /// only as a path through the Repeater, which rustc cannot use to prove it for the generics
-    /// (E0277). Without generics the impl proves the predicate by itself, and so it does with only
-    /// lifetimes. Whether the predicate holds for all generics is not known: a redundant one is
-    /// an error too. A predicate that does not name `Self` is not one (`Rel<T>: Clone` in the
-    /// context of a `T: AsRef<Self>`: the limit of F71). A bound of a generic that names a leaked
-    /// type is [`Instability::Leaked`] already, and the `Self` of a nested item is the copy's own
-    /// (`SelfScope::nested`).
+    /// const generic: the copy can state it only through the Repeater, which rustc cannot use to
+    /// prove it (E0277). A redundant predicate is an error too: the Leaker cannot tell.
     fn self_predicate(&self, ty: &Type, context: &Context) -> Option<WherePredicate> {
         let generic = |param: &GenericParam| !matches!(param, GenericParam::Lifetime(_));
         if !self.checks_env()
@@ -2325,16 +2169,12 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             .cloned()
     }
 
-    /// Returns `true` if `ty`, a type in `context` that is an entry, would make a cycle
-    /// (`env_cycle()`).
     fn env_blocked(&mut self, ty: &Type, context: &Context, optional: bool) -> bool {
         self.env_unstable_bound(context, optional).is_some()
             || self.trait_cycle(context).is_some()
             || self.self_predicate(ty, context).is_some()
     }
 
-    /// Runs `visit` on a probe visitor that has the generics and the `Self` of `context`, and
-    /// checks nothing itself.
     fn in_context<R>(
         &mut self,
         context: &Context,
@@ -2353,9 +2193,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         )
     }
 
-    /// Returns `true` if the self type of `context`, which is the self type of an impl, names a
-    /// type that is leaked, so the copy writes it as a path through the Repeater. With `optional`,
-    /// a type that the Referrer may replace counts too.
+    /// Returns `true` if the self type of `context` (that of an impl) names a type that is leaked,
+    /// so the copy writes it as a path through the Repeater; with `optional`, a type that the
+    /// Referrer may replace counts too.
     fn self_type_names_leaked(&mut self, context: &Context, optional: bool) -> bool {
         match self.env_self_type(context) {
             Some(ty) => {
@@ -2382,7 +2222,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// The self type of `context`, if it is that of an impl and the predicates of the item are
-    /// checked (see `checks_env()`).
+    /// checked.
     fn env_self_type<'c>(&self, context: &'c Context) -> Option<&'c Type> {
         match &context.self_ty {
             Some(SelfRequirement::Type(ty) | SelfRequirement::Public(ty)) if self.checks_env() => {
@@ -2393,8 +2233,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Returns the contexts of the entries in the self type of an impl (`context`), which rustc
-    /// normalizes `Self` with; with `optional`, of the optional ones too. A type with unstable
-    /// bounds is left to its parts (`block_unstable_self_types()`).
+    /// normalizes `Self` with; with `optional`, also of the optional ones. A type with unstable
+    /// bounds is left to its parts.
     fn self_type_entries(&mut self, context: &Context, optional: bool) -> Vec<Context> {
         let ty = match self.env_self_type(context) {
             Some(ty) => ty,
@@ -2421,12 +2261,11 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         found
     }
 
-    /// Returns the first bound of the generics of `context` that names a type that is leaked, if
-    /// the type being visited is in a predicate of the item. With `optional`, an optional type (one
-    /// of another crate, which the Referrer replaces) counts too, and in every where predicate.
+    /// Returns the first bound of the generics of `context` that names a leaked type, if the type
+    /// being visited is in a predicate of the item. With `optional`, an optional type counts too,
+    /// and in every where predicate.
     fn env_leaked_bound(&mut self, context: &Context, optional: bool) -> Option<TokenStream> {
         let generics = &context.generics;
-        // Without bounds, nothing is named.
         if !self.checks_env() || !has_bounds(generics) {
             return None;
         }
@@ -2463,9 +2302,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             .next()
     }
 
-    /// Like `env_unstable_bound()`, and with `all` every unstable bound of the generics, not the
-    /// first: the one that names a leaked type, then each that names `Self` or a projection (a
-    /// bound that names both is two). What one of them blames does not hide another.
+    /// Like `env_unstable_bound()`, and with `all` every unstable bound, not the first: the one
+    /// that names a leaked type, then each that names `Self` or a projection. What one blames does
+    /// not hide another.
     fn env_unstable_bounds(
         &mut self,
         context: &Context,
@@ -2548,9 +2387,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         found
     }
 
-    /// Makes the optional types that the unstable bounds of `context` name no optional entries,
-    /// for a type leaked in a predicate: replacing them would make a cycle. With a bound that names
-    /// `Self`, so are those of the self type of an impl. Every unstable bound counts.
+    /// Makes the optional types that the unstable bounds of `context` name no optional entries for
+    /// a type leaked in a predicate: replacing them would make a cycle. With a bound that names
+    /// `Self`, so are those of the self type of an impl.
     fn not_optional_in_bounds(&mut self, context: &Context) {
         let unstable = self.env_unstable_bounds(context, true, true);
         if unstable.is_empty() {
@@ -2572,8 +2411,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.records.not_optional.extend(keys);
     }
 
-    /// Like `not_optional_in_bounds()` for the optional entries of the self type of an impl (in
-    /// `context`), which `Self` is in a bound or where predicate.
+    /// Like `not_optional_in_bounds()` for the optional entries of the self type of an impl.
     fn not_optional_in_self_type(&mut self, context: &Context) {
         let ty = match self.env_self_type(context) {
             Some(ty) => ty,
@@ -2592,7 +2430,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Records the conflict of a relative path `cause`, which cannot be leaked as a whole because
     /// of `impossible`, the obstacle `reason`. `paths`: the relative paths that the copy writes as
-    /// they are ([`Checked::paths`]).
+    /// they are.
     fn push_relative_path(
         &mut self,
         cause: Syntax,
@@ -2635,15 +2473,14 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         }
     }
 
-    /// Records the conflict as an effect.
     fn push_error(&mut self, conflict: Checked) {
         self.frame.effects.push(Effect::Error(Box::new(conflict)));
     }
 
-    /// Handles the bare identifiers that may be consts, and that the rule does not vouch to be
-    /// types, among the effects from `start` on, the arguments of a path: of a trait (`trait_`,
-    /// with the cause of its part), which is then copied whole, or of a value, whose identifiers
-    /// are then not leaked. The error lists the relative paths that the copy writes as written.
+    /// Handles the bare identifiers that may be consts and that the rule does not vouch to be
+    /// types, among the effects from `start` on: the arguments of a path of a trait (`trait_`),
+    /// which is then copied whole, or of a value, whose identifiers are then not leaked. The error
+    /// lists the relative paths that the copy writes as written.
     fn bare_arguments(&mut self, start: usize, trait_: Option<(Syntax, &Path)>) {
         let idents = ambiguous_types(&self.frame.effects[start..], true);
         if idents.is_empty() {
@@ -2682,8 +2519,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Walks the parts of an impl as `syn::visit::visit_item_impl()` does, with the self type
-    /// apart: the copy writes it as a type, and `Self` stands for it in the rest of the impl, so
-    /// no entry in it can depend on `Self` (see [`AnalyzeVisitor::cut_self_cycles()`]).
+    /// apart: the copy writes it as a type and `Self` stands for it in the rest, so no entry in it
+    /// can depend on `Self` ([`AnalyzeVisitor::cut_self_cycles()`]).
     pub(crate) fn walk_item_impl(&mut self, i: &ItemImpl) {
         // The error of a relative trait path is the last effect: the scope pushed it.
         let head = (i.trait_.as_ref()).and_then(|(_, path, _)| {
@@ -2711,7 +2548,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 let cause = Syntax::Trait(path.clone());
                 let start = self.frame.effects.len();
                 self.visit_path_of(path, &cause, &cause);
-                // Like a relative bound, a relative path copied whole has one error.
                 let unproved = !ambiguous_types(&self.frame.effects[start..], true).is_empty();
                 match head.filter(|_| unproved) {
                     Some(head) => self.bound_as_written(head, start, cause, path),
@@ -2732,10 +2568,10 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.self_type_walk = outer;
     }
 
-    /// At the end of the scope of an impl entered with `enter_impl()`, whose predicates name a bare
+    /// At the end of the scope of an impl entered with `enter_impl()` whose predicates name a bare
     /// `Self`: walks and cuts its self type as [`AnalyzeVisitor::walk_item_impl()`] does. An entry
-    /// in it whose bounds are unstable is an error at the self type only, with its paths, and one
-    /// whose context names `Self` is none.
+    /// in it with unstable bounds is an error at the self type only, with its paths; one whose
+    /// context names `Self` is none.
     fn walk_self_type(&mut self, spec: &ScopeSpec) {
         if let (Some(Some(mention)), Some(SelfRequirement::Type(self_ty))) =
             (self.self_type_walk.take(), spec.declared_self())
@@ -2747,11 +2583,10 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         }
     }
 
-    /// Called after the walk of an impl whose predicates name a bare `Self` (`mention` is the first
-    /// one), with `start..end` the effects of its self type. rustc normalizes `Self` there, so a
-    /// type there whose bounds are unstable would be a cycle (see `self_env_cycle()`). A required
-    /// one is an error, copied as written ([`cut_conflicts()`]); one that the graph may choose is
-    /// not an entry, and its parts are the entries instead.
+    /// Called after the walk of an impl whose predicates name a bare `Self` (`mention` is the
+    /// first), with `start..end` the effects of its self type. rustc normalizes `Self` there, so a
+    /// type there with unstable bounds would be a cycle: a required one is an error, copied as
+    /// written ([`cut_conflicts()`]); another is no entry, its parts are.
     fn block_unstable_self_types(&mut self, start: usize, end: usize, mention: Syntax) {
         let self_ty = (self.self_scope.ty.as_ref()).and_then(|ty| ty.item_type().cloned());
         let mut not_optional = Vec::new();
@@ -2814,7 +2649,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         false
     }
 
-    /// The trait `path` of an impl, for the messages that name it.
     fn impl_trait(&mut self, path: &Path) -> ImplTrait {
         ImplTrait {
             path: path.clone(),
@@ -2822,8 +2656,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         }
     }
 
-    /// Returns `true` if `path` is absolute, starts with `$crate`, or is allowed. A type with an
-    /// absolute path may still be an optional entry (see `is_optional_path()`).
+    /// Returns `true` if `path` is absolute, starts with `$crate`, or is allowed (it may still be
+    /// an optional entry).
     fn is_free_path(&mut self, path: &Path) -> bool {
         path.leading_colon.is_some()
             || matches!(
@@ -2844,7 +2678,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             && !self.call_rule(path)
     }
 
-    /// Asks the rule about `path`, without its generic arguments.
     fn call_rule(&mut self, path: &Path) -> bool {
         self.answers.allow_path(&*self.rule, path, None)
     }
@@ -2855,7 +2688,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         bare_ident(ty).map_or(false, |path| self.is_type_name(path))
     }
 
-    /// [`AnalyzeVisitor::is_type()`] of the bare name `path`.
     fn is_type_name(&mut self, path: &Path) -> bool {
         let name = ident_name(&path.segments[0].ident);
         if self.records.proved.contains(&name) {
@@ -2879,7 +2711,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         late.then(|| records.proved.clone())
     }
 
-    /// Sets the bare names that are known to be types before the analysis starts.
     pub(crate) fn set_proved(&mut self, proved: Vec<String>) {
         self.records.proved = proved;
     }
@@ -2910,8 +2741,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             })
     }
 
-    /// Whether the default of the parameter `ident`, which the walk is visiting, was analyzed
-    /// alone by the scope that it is directly in (see [`AloneDefaults`]).
+    /// Whether the default of the parameter `ident` was analyzed alone by the scope that the walk
+    /// is directly in.
     fn is_alone_default(&self, ident: &Ident) -> bool {
         self.alone_defaults.last().map_or(false, |alone| {
             alone.scopes == self.scopes.len() && alone.item_depth == self.item_depth && {
@@ -2921,9 +2752,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         })
     }
 
-    /// The parameters with a default, if the scope that the walk is directly in was entered for
-    /// the item that declares `Self` as `self_ty` with `generics`: the walk is about to visit that
-    /// item again, as a nested item.
+    /// The parameters with a default, if the scope that the walk is directly in was entered for the
+    /// item that declares `Self` as `self_ty` with `generics`: the walk visits that item again, as
+    /// a nested item.
     fn own_alone_defaults(
         &self,
         self_ty: &SelfRequirement,
@@ -2957,7 +2788,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Runs `f` with the generics of an item: the Leaker's if outermost, local otherwise. `gats`:
-    /// those of a trait (see [`Gat`]).
+    /// those of a trait.
     fn with_item_generics(
         &mut self,
         generics: &Generics,
@@ -3075,8 +2906,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.elisions.pop();
     }
 
-    /// Runs `f`, which visits the arguments of `sig`, knowing what their elision must keep (see
-    /// [`Elision`]).
+    /// Runs `f`, which visits the arguments of `sig`, knowing what their elision must keep
+    /// ([`Elision`]).
     fn with_arguments_of(&mut self, sig: &Signature, f: impl FnOnce(&mut Self)) {
         let outer = std::mem::replace(&mut self.position.signature, Elision::of_signature(sig));
         f(self);
@@ -3089,11 +2920,11 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             .any(|walk| walk.at == scope && has_lifetime(&walk.risky, lifetime))
     }
 
-    /// Notes that `ty` is leaked whole, if it names a lifetime of the signature being visited:
-    /// `check_leaked_lifetimes()` needs it. `inner` and `depth` are those of its decision.
+    /// Notes that `ty` is leaked whole if it names a lifetime of the signature being visited
+    /// (`check_leaked_lifetimes()` needs it).
     fn record_leaked(&mut self, ty: &Type, depth: usize, inner: &Frame) {
-        // The probe of a binder walks its types again for real, which must leave nothing keyed by
-        // their address.
+        // The probe of a binder walks its types again for real: nothing may stay keyed by their
+        // address.
         if self.position.binder_probe.is_some() {
             return;
         }
@@ -3136,9 +2967,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Reports the lifetimes of the signature just visited that only types leaked whole hold in the
-    /// inputs (E0195, see [Method lifetimes](crate::Leaker#method-lifetimes)). A culprit is copied
-    /// by its own path, so the next ones inside it are reported too ([`unconstraining_types()`]),
-    /// unless it holds a bare identifier that may be a const: then it is copied whole.
+    /// inputs (E0195). A culprit is copied by its own path, so the next ones inside it are reported
+    /// too ([`unconstraining_types()`]), unless it holds a bare identifier that may be a const:
+    /// then it is copied whole.
     fn check_leaked_lifetimes(&mut self, sig: &Signature) {
         let (leaked, start, risky) = match self.signatures.last_mut() {
             Some(walk) if !walk.leaked.is_empty() || !walk.risky.is_empty() => (
@@ -3149,13 +2980,12 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             _ => return,
         };
         let facts = SignatureFacts::of(sig);
-        // The optional types that only keep a lifetime constrained, by address.
         let mut kept_optional: HashSet<usize> = HashSet::new();
         let conflicts =
             self.unconstrained_conflicts(sig, &facts, &leaked, &risky, &mut kept_optional);
         self.correct_leaked(start, &facts, &leaked, &conflicts);
-        // After the types copied as written are corrected: the optional types in them are among
-        // the effects now.
+        // After the types copied as written are corrected: the optional types in them are effects
+        // now.
         if !kept_optional.is_empty() {
             let from = start.min(self.frame.effects.len());
             let mut found = Vec::new();
@@ -3206,8 +3036,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                     let cause = Syntax::Lifetime(lifetime.clone());
                     conflict
                         .insert_impossible(cause, Obstacle::hard(Reason::UnconstrainedLifetime));
-                    // A type leaked whole only for its bare identifiers has the error of the
-                    // identifiers: the advice names the first.
+                    // A type leaked whole only for its bare identifiers has their error: the advice
+                    // names the first.
                     let owner = bare.as_ref().filter(|bare| bare.owner);
                     let keeper = match owner {
                         Some(bare) => {
@@ -3220,7 +3050,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                     if let Some(bare) = owner {
                         conflict = bare_conflict(conflict, Some(&bare.ty), &bare.idents);
                     }
-                    // They may be consts: the type is copied whole, with the paths in it.
                     for path in bare.iter().flat_map(|bare| &bare.paths) {
                         push_once(&mut conflict.paths, path.clone());
                     }
@@ -3249,8 +3078,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         if corrected.is_empty() {
             return;
         }
-        // Only the types of this signature are looked at: an address can be one of a type that is
-        // gone.
+        // Only the types of this signature: an address can be one of a type that is gone.
         let found = self
             .frame
             .effects
@@ -3270,8 +3098,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Returns the optional types that alone keep `lifetime` constrained in the copy, with those
     /// inside them on the way to it (`Vec<Box<dyn Fn() + 'x>>`: both): a Referrer that replaces
-    /// them leaves it in a projection only (E0195). The `culprits` keep what is in them, a whole one
-    /// all that is in it.
+    /// them leaves it in a projection only (E0195). The `culprits` keep what is in them.
     fn optional_anchors(
         &mut self,
         sig: &Signature,
@@ -3316,7 +3143,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Returns the lifetimes of `sig` that the copy would leave unconstrained (E0195): the return
-    /// type and some input mention them, no bound does, and no input keeps them (the receiver or a
+    /// type and some input mention them, no bound does, and no input keeps them (the receiver, or a
     /// reference with it).
     fn unconstrained_lifetimes(&mut self, sig: &Signature) -> Vec<Lifetime> {
         if sig.generics.lifetimes().next().is_none() {
@@ -3397,9 +3224,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         }
     }
 
-    /// Returns the lifetimes of `uses` that no input anchors (see [`Binder`]). The binder is probed
-    /// first, in an isolated state, to log the types leaked whole. Binders inside a probe are not
-    /// probed again: `binder_uses()` finds no anchors there.
+    /// Returns the lifetimes of `uses` that no input anchors ([`Binder`]). The binder is probed
+    /// first, in an isolated state, to log the types leaked whole; binders inside a probe are not
+    /// probed again.
     fn unanchored(
         &mut self,
         lifetimes: &BoundLifetimes,
@@ -3428,7 +3255,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         unanchored
     }
 
-    /// Runs `f` with the binder `lifetimes` in scope without effect, returning the types leaked
+    /// Runs `f` with the binder `lifetimes` in scope without effect, and returns the types leaked
     /// whole in it.
     fn probe_binder(
         &mut self,
@@ -3439,7 +3266,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.position.binder_probe = Some(HashSet::new());
         self.with_scope(Scope::binder(lifetimes), |v| f(v));
         let leaked = self.position.binder_probe.take().unwrap_or_default();
-        // The records too, which the walk makes again.
         self.restore(checkpoint);
         leaked
     }
@@ -3466,7 +3292,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         uses
     }
 
-    /// Returns `true` if `ty` is an external trait object without a lifetime bound, so the Referrer
+    /// Returns `true` if `ty` is an external trait object without a lifetime bound: the Referrer
     /// may replace what holds it.
     fn is_external_object(&mut self, ty: &Type) -> bool {
         trait_object_of(ty).map_or(false, |object| {
@@ -3524,7 +3350,6 @@ fn needs_environment(predicate: &WherePredicate, context: &Context) -> bool {
     }
 }
 
-/// Returns `true` if `generics` have a where clause or a type parameter with bounds.
 fn has_bounds(generics: &Generics) -> bool {
     generics.where_clause.is_some()
         || generics.params.iter().any(|param| match param {
@@ -3533,8 +3358,8 @@ fn has_bounds(generics: &Generics) -> bool {
         })
 }
 
-/// Returns `true` if `Self` is in a bound of a generic of `context`, or in a where predicate that
-/// the environment must prove (see [`needs_environment()`]).
+/// Returns `true` if `Self` is in a bound of a generic of `context`, or in a where predicate
+/// that the environment must prove.
 fn self_in_environment_bounds(context: &Context) -> bool {
     let generics = &context.generics;
     // The default is no bound.
@@ -3548,7 +3373,6 @@ fn self_in_environment_bounds(context: &Context) -> bool {
             .any(where_predicate_mentions_self)
 }
 
-/// The type parameters of `generics` that have a default: index, name and default.
 fn defaulted(generics: &Generics) -> impl Iterator<Item = (usize, &Ident, &Type)> {
     generics
         .params
@@ -3584,17 +3408,15 @@ impl<A: Allow> Anchoring for AnalyzeVisitor<'_, A> {
     }
 }
 
-/// What a [`View`] asks of the analysis it wraps, the visit of a path, and the helpers of the
-/// `Visit` impl below. The view forwards the `visit_*` methods the analysis overrides to it.
+/// What a [`View`] asks of the analysis it wraps, the visit of a path, and the helpers of `Visit`.
 impl<A: Allow> AnalyzeVisitor<'_, A> {
     /// Checks `ty` where the visitor is, as [`View::check()`] does. Nothing stays recorded, also
-    /// if the visit panics, which goes on ([`Checkpoint`]).
+    /// after a panic.
     pub(crate) fn check(&mut self, ty: &Type) -> Checked {
         let checkpoint = self.checkpoint();
         let start = self.impossibles.len();
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             let mut result = self.found(ty);
-            // `Self` without meaning is told as a cause that cannot be leaked, with a note.
             if self.impossibles.any_unmeant_since(start) {
                 result.optional = false;
                 result.note.get_or_insert_with(|| SELF_NOTE.to_string());
@@ -3637,8 +3459,7 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
     }
 
     /// Visits the path `i`. `asked` is the cause that the rule is asked about; `written` is the
-    /// syntax that a mention of `Self` that has no meaning, or a relative path that is leaked, is
-    /// reported at.
+    /// syntax at which a `Self` without meaning, or a relative path that is leaked, is reported.
     fn visit_path_of(&mut self, i: &Path, asked: &Syntax, written: &Syntax) {
         if self.is_local(i, asked) {
             return syn::visit::visit_path(self, i);
@@ -3675,8 +3496,7 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
     }
 
     /// Reads a path that an attribute in an expression names ([`attribute_paths()`]): a path in a
-    /// type, or an error if it is relative in a const argument of a bound, where nothing is leaked
-    /// whole.
+    /// type, or an error if it is relative in a const argument of a bound, where nothing is leaked.
     fn read_attribute_path(&mut self, read: AttributePath) {
         let asked = Syntax::Unknown(read.path.clone());
         if self.position.type_depth == 0 {
@@ -3721,14 +3541,12 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
         self.position.locals.scopes.pop();
     }
 
-    /// Declares the bindings of `pat` in the innermost scope of `Position::locals`.
     fn bind_pattern(&mut self, pat: &Pat) {
         for ident in bindings_of(pat) {
             self.position.locals.bind(&ident);
         }
     }
 
-    /// Visits `attrs` and `label`, as the walk of an expression does.
     fn walk_head(&mut self, attrs: &[Attribute], label: Option<&Label>) {
         visit_attributes(self, attrs);
         if let Some(label) = label {
@@ -3800,7 +3618,7 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
     }
 
     /// Reads each root of the `use` `i` as a path of the expression around is read, without the
-    /// names that `i` brings ([`ValueScopes::hide_own_names()`]).
+    /// names `i` brings.
     fn read_use(&mut self, i: &ItemUse) {
         let hidden = self.position.locals.hide_own_names(i);
         for root in use_tree_roots(&i.tree) {
@@ -3810,7 +3628,6 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
             };
             let asked = Syntax::Unknown(path.clone());
             let written = Syntax::expr_path(&path);
-            // Outside a type (a const argument of a bound) nothing is leaked whole.
             if self.position.type_depth == 0
                 && !self.is_local(&path, &asked)
                 && self.is_relative_path(&asked)
@@ -3830,7 +3647,6 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
             .filter(|cause| self.is_relative_path(cause))
             .map(Syntax::bare);
         self.push_must(Syntax::Type(i.clone()), path);
-        // The generics (and `Self`) are matched by name.
         let names = names_in(i);
         for name in &names {
             if let Some(scope) = self.scope_of(name) {
@@ -3844,8 +3660,8 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
         }
     }
 
-    /// Sets the hints that the lifetime of the reference `i` (`reference`) gives the types in it,
-    /// and records an elided one as a cause.
+    /// Sets the hints that the lifetime of the reference `i` gives the types in it, and records an
+    /// elided one as a cause.
     fn reference_hints(&mut self, i: &Type, reference: &TypeReference) {
         match &reference.lifetime {
             Some(lifetime) if lifetime.ident == "_" => self.position.hints.elided_ref = true,
@@ -3873,8 +3689,8 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
         }
     }
 
-    /// Decides the type `i` just visited, whose parts were visited into `inner`, with the hints
-    /// `ambiguous` and `inherits` that it was visited with.
+    /// Decides the type `i` just visited, whose parts were visited into `inner`, with the hints it
+    /// was visited with.
     fn decide_type(
         &mut self,
         i: &Type,
@@ -3913,10 +3729,9 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
     }
 
     /// Visits each of `items` by `visit`, or records it by its primitive names if `node` makes a
-    /// node of it and the scan is sure that its analysis finds nothing else
-    /// ([`Members::clean_run()`]). Only directly in the scope of the item that the Leaker interns
-    /// ([`AnalyzeVisitor::member_scope()`]): the visit of a member leaves the walk there, so this is
-    /// checked once.
+    /// node of it and the scan is sure that its analysis finds nothing else. Only directly in the
+    /// scope of the item that the Leaker interns ([`AnalyzeVisitor::member_scope()`]): a visit of a
+    /// member leaves it, so it is checked once.
     fn walk_members<'n, T: 'n>(
         &mut self,
         mut items: impl Iterator<Item = &'n T>,
@@ -3948,12 +3763,9 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
         }
     }
 
-    /// Returns `true` directly in the scope of the item that the Leaker interns: not in a type, a
-    /// method, a nested item, a predicate or a default. There a member that the scan accepts
-    /// depends only on itself, the generics of the item and `Self` (no `Self` requirement of its
-    /// own, elision, binder, cycle check or candidate for an entry), and its analysis records only
-    /// its primitive names, as effects: no cause, impossible cause, entry, error, part, context or
-    /// `Self` without meaning.
+    /// Returns `true` directly in the scope of the item that the Leaker interns (not in a type, a
+    /// method, a nested item, a predicate or a default): a member that the scan accepts depends
+    /// only on itself, the generics and `Self`, and records only its primitive names.
     fn member_scope(&self) -> bool {
         self.item_depth == 1
             && self.scopes.len() == 1
@@ -3966,8 +3778,8 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
 
     /// Records the header of the item that the Leaker interns (what its walk visits before the
     /// members) by its primitive names if the scan accepted it, and returns `true`; else returns
-    /// `false`, and the walk analyzes it. Only the walk of that item gets it, not that of an impl
-    /// nested in it.
+    /// `false` and the walk analyzes it. Only the walk of that item gets it, not an impl nested in
+    /// it.
     fn clean_header(&mut self) -> bool {
         if !self.member_scope() {
             return false;
@@ -3982,7 +3794,6 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
         }
     }
 
-    /// Visits each of `fields`, or records it as [`AnalyzeVisitor::walk_members()`] does.
     fn walk_fields<'f>(&mut self, fields: impl Iterator<Item = &'f Field>) {
         self.walk_members(
             fields,
@@ -3991,11 +3802,9 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
         );
     }
 
-    // The walks of the items that the Leaker interns call the methods of the visitor in the order
-    // of syn's `visit_item_*()`, record the header that the scan accepted (`clean_header()`), and
-    // give the visitor the members through `walk_members()`.
+    // The walks of the items that the Leaker interns: the order of syn's `visit_item_*()`, with the
+    // header recorded by `clean_header()` and the members given to `walk_members()`.
 
-    /// The header of a struct, an enum or a union, as `clean_header()` reads it.
     fn walk_adt_header(
         &mut self,
         attrs: &[Attribute],
@@ -4055,7 +3864,6 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
         });
     }
 
-    /// Visits a struct, an enum or a union `ident` with `generics` by `f`: its `Self` is its type.
     fn with_adt(&mut self, ident: &Ident, generics: &Generics, f: impl FnOnce(&mut Self)) {
         let self_ty = SelfRequirement::of_item(ident, generics);
         self.with_item(generics, Some(self_ty), false, Vec::new(), f);
@@ -4090,7 +3898,6 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
         })
     }
 
-    /// A label is declared in the scope of `Position::locals` around its block or loop.
     fn visit_label(&mut self, i: &Label) {
         self.position.locals.declare(lifetime_name(&i.name));
         syn::visit::visit_label(self, i)
@@ -4133,9 +3940,8 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
         })
     }
 
-    /// The signature of a method: its generics are local, and it is checked for E0195 unless the
-    /// method is that of an inherent impl. A function item declares its own generics instead
-    /// (`visit_item_fn()`).
+    /// The signature of a method: its generics are local, and it is checked for E0195 unless it is
+    /// that of an inherent impl. A function item declares its own generics (`visit_item_fn()`).
     fn visit_signature(&mut self, i: &Signature) {
         self.method_signature(i, |_| ())
     }
@@ -4147,7 +3953,6 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
     }
 
     fn visit_foreign_item_fn(&mut self, i: &ForeignItemFn) {
-        // Not a method: its signature declares nothing here.
         self.visit_head(&i.attrs, &i.vis);
         self.with_arguments_of(&i.sig, |visitor| {
             syn::visit::visit_signature(visitor, &i.sig)
@@ -4240,13 +4045,13 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
     fn visit_item_trait(&mut self, i: &ItemTrait) {
         let self_ty = SelfRequirement::of_trait(&i.ident, &i.generics);
         let gats = Gat::of_items(&i.items);
-        // The scope around may be the one entered for this trait (`Leaker::enter_trait()`, then
-        // `View::visit_item()`): it has analyzed the defaults alone already.
+        // The scope around may be the one entered for this trait: it has analyzed the defaults
+        // already.
         let alone = self.own_alone_defaults(&self_ty, &i.generics);
         self.with_item(&i.generics, Some(self_ty), false, gats, |visitor| {
-            // Else the defaults that do not name `Self` are analyzed alone here: a copy of the
-            // trait looks up those entries (`complete_args()`). An entry for the implementors
-            // would not do: `Self: Tr<T, U>` names the parameter that it is the default of.
+            // Else the defaults that do not name `Self` are analyzed alone here, as a copy of the
+            // trait looks up those entries (`complete_args()`). An entry for the implementors would
+            // not do: `Self: Tr<T, U>` names the parameter that it is the default of.
             let idents = alone.unwrap_or_else(|| visitor.analyze_defaults_alone(&i.generics));
             visitor.alone_defaults.push(AloneDefaults {
                 scopes: visitor.scopes.len(),
@@ -4370,9 +4175,8 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
                 self.frame.unconstrained = unconstrained;
                 syn::visit::visit_type(self, i)
             }
-            // `_` (`let v: Vec<_>`) is inferred where it is written, and no impl of the Repeater
-            // can write it: a type that holds it is not leaked whole, and if it must be, it is a
-            // conflict.
+            // `_` is inferred where it is written, which no impl of the Repeater can write: a type
+            // that holds it is not leaked whole, and if it must be, it is a conflict.
             Type::Infer(_) => {
                 self.impossibles
                     .push(Syntax::Type(i.clone()), Reason::Inferred);
@@ -4384,9 +4188,8 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
                     _ => Reason::Unreadable,
                 };
                 self.impossibles.push_soft(Syntax::Type(i.clone()), reason);
-                // `x: impl Tr<Wrap<T>>` is `x: X` with `X: Tr<Wrap<T>>`: the bounds of the
-                // `impl Trait` of an argument are predicates of the item, as those of a generic
-                // are. Not those of a return type, which rustc proves where the body is.
+                // The bounds of the `impl Trait` of an argument (`x: impl Tr<Wrap<T>>`) are
+                // predicates of the item, as those of a generic are; not those of a return type.
                 let in_env =
                     usize::from(self.position.in_fn_arg && matches!(i, Type::ImplTrait(_)));
                 self.position.env_depth += in_env;
@@ -4503,7 +4306,6 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
     }
 
     fn visit_type_param_bound(&mut self, i: &TypeParamBound) {
-        // A bound that is not in a type is a predicate of the item (`env_depth`).
         let in_env = usize::from(self.position.type_depth == 0);
         self.position.env_depth += in_env;
         syn::visit::visit_type_param_bound(self, i);
@@ -4533,14 +4335,13 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
     }
 
     fn visit_trait_bound(&mut self, i: &TraitBound) {
-        // A bare `?Sized` is the language's: rustc accepts `?` on no other trait, so a local trait
-        // named `Sized` cannot change it. It is copied as written.
+        // A bare `?Sized` is the language's (no local trait can change it): copied as written.
         if is_relaxed_sized(i) {
             return;
         }
         // A trait bound with a relative path is written as it is, with an error (for `Rel`, not
-        // `? Rel`). The types in its arguments are written whole too (leaked in a predicate, they
-        // would make a cycle, `env_cycle()`): their relative paths are paths of the error.
+        // `? Rel`). The types in its arguments are written whole too: leaked, they would make a
+        // cycle (`env_cycle()`).
         let start = self.frame.effects.len();
         let relative =
             self.position.type_depth == 0 && self.check_bound_path(&i.path, bound_cause(i));
@@ -4579,8 +4380,8 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
             }
             Type::Path(TypePath { qself: None, path }) if self.is_free_path(path) => {}
             ty => {
-                // The Visitor does not rewrite the type of a const parameter: no part. Its path
-                // is written as it is.
+                // The Visitor does not rewrite the type of a const parameter: no part, its path is
+                // as written.
                 let paths = match ty {
                     Type::Path(TypePath { qself: None, path }) => {
                         vec![Syntax::type_path(&without_arguments(path))]
@@ -4625,7 +4426,6 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
     }
 
     fn visit_path(&mut self, i: &Path) {
-        // A mention of `Self` in it is read as one in a type.
         self.visit_path_of(i, &Syntax::Unknown(i.clone()), &Syntax::type_path(i))
     }
 
@@ -4690,7 +4490,6 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
     }
 
     fn visit_qself(&mut self, i: &QSelf) {
-        // `<T>::Ty` cannot be leaked, unless `T` is a generic parameter (or `Self`).
         if self.position.type_depth > 0 && i.as_token.is_none() && !self.resolves_through_bounds(i)
         {
             (self.impossibles).push(Syntax::Type((*i.ty).clone()), Reason::UnknownTrait);
@@ -4723,7 +4522,6 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
         if self.position.type_depth > 0 && outer.is_none() {
             self.position.expr_owner = Some(self.position.type_depth);
         }
-        // The attributes in the outermost expression of a type or a const argument are read here.
         let reads_attributes = !self.position.attributes
             && (self.position.type_depth > 0 || self.position.in_const_arg);
         self.position.attributes |= reads_attributes;
@@ -4765,7 +4563,6 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
                 inherited = true;
             }
         }
-        // The path is leaked whole, which needs a type (not a trait bound).
         let elided = elided || (inherited && self.position.type_depth == 0);
         for arg in &i.args {
             if let GenericArgument::Type(ty) = arg {
@@ -4802,7 +4599,6 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
                 || is_self
                 || asked.path().map_or(false, |path| self.is_free_path(path)))
             {
-                // The path is written as it is, and its arguments are analyzed as usual.
                 let paths = vec![asked.bare()];
                 let cause = Syntax::of_expr_path(i);
                 self.push_relative_path(cause.clone(), cause, Reason::NotAType, paths);
@@ -4818,8 +4614,7 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
 }
 
 /// The causes of the path of a qualified type or expression (`Tr<u8>::X` in `<T as Tr<u8>>::X`):
-/// the one the rule is asked about (the trait, or the path of unknown kind for `<T>::X`), and the
-/// one, held by no node, at which a mention of `Self` is reported.
+/// the one the rule is asked about, and the one, held by no node, at which a `Self` is reported.
 fn qualified_causes(path: &Path, qself: &QSelf) -> (Syntax, Syntax) {
     let asked = if qself.as_token.is_some() && qself.position > 0 {
         Syntax::Trait(trait_head(path, qself.position))
@@ -4829,8 +4624,8 @@ fn qualified_causes(path: &Path, qself: &QSelf) -> (Syntax, Syntax) {
     (asked, Syntax::Unreadable(quote!(#path)))
 }
 
-/// The causes of the path of the expression `i` as [`qualified_causes()`] has them: a value, or the
-/// trait of a qualified path (`<u8 as Tr>::f`).
+/// The causes of the path of the expression `i`, as [`qualified_causes()`]: a value, or the trait
+/// of a qualified path.
 fn expr_causes(i: &ExprPath) -> (Syntax, Syntax) {
     match &i.qself {
         None => (Syntax::expr_path(&i.path), Syntax::expr_path(&i.path)),
@@ -4838,15 +4633,12 @@ fn expr_causes(i: &ExprPath) -> (Syntax, Syntax) {
     }
 }
 
-/// The primitive name that `path` starts with (`u8` in `u8::MAX`).
 fn primitive_head(path: &Path) -> Option<&Ident> {
     path.segments.first().map(|seg| &seg.ident).filter(|ident| {
         path.leading_colon.is_none() && primitive_index(&ident_name(ident)).is_some()
     })
 }
 
-/// The distinct paths of the types among `types` that are paths (bare identifiers), without
-/// arguments.
 fn paths_of_types(types: &[Type]) -> Vec<Syntax> {
     let mut paths: Vec<Syntax> = Vec::new();
     for ty in types {
@@ -4857,7 +4649,6 @@ fn paths_of_types(types: &[Type]) -> Vec<Syntax> {
     paths
 }
 
-/// The distinct relative paths of `musts`, in order.
 fn paths_of<'a>(musts: impl Iterator<Item = &'a Must>) -> Vec<Syntax> {
     let mut paths: Vec<Syntax> = Vec::new();
     for path in musts.filter_map(|must| must.path.as_ref()) {
@@ -4866,11 +4657,8 @@ fn paths_of<'a>(musts: impl Iterator<Item = &'a Must>) -> Vec<Syntax> {
     paths
 }
 
-/// Looks for a path that `pred` accepts.
 struct AnyPath<F> {
-    /// Which paths count.
     pred: F,
-    /// A path counted.
     found: bool,
 }
 
@@ -4881,23 +4669,19 @@ impl<'ast, F: FnMut(&Path) -> bool> Visit<'ast> for AnyPath<F> {
     }
 }
 
-/// The trait that an impl implements, as written.
 #[derive(Clone)]
 struct ImplTrait {
-    /// The path as written.
     path: Path,
-    /// The path does not depend on the context (see [`AnalyzeVisitor::is_free_path()`]), so the
-    /// copy can name the trait with it.
+    /// The path does not depend on the context ([`AnalyzeVisitor::is_free_path()`]): the copy can
+    /// name the trait with it.
     absolute: bool,
 }
 
 /// A `Self::A` that the Repeater's impl for the type `Self` cannot write (see
 /// [`AnalyzeVisitor::associated_self_in_bounds()`]).
 struct AssocSelf {
-    /// The path, `Self::A` or longer.
     cause: Syntax,
-    /// The trait of the impl that `Self` is the self type of, if it is an impl of a trait (not a
-    /// struct, an enum, a union or an inherent impl).
+    /// The trait of the impl that `Self` is the self type of, if it is an impl of a trait.
     trait_: Option<ImplTrait>,
 }
 
@@ -4924,7 +4708,6 @@ impl AssocSelf {
     /// Puts the headline, the note and the help in `conflict`, the conflict of `ty`. `in_bounds`:
     /// the path is in a bound of the generics of `ty`, not in `ty`.
     fn give(self, conflict: &mut Checked, ty: &Type, in_bounds: bool) {
-        // The paths as a user writes them: without the spaces of a token stream.
         let cause = tidy(&self.cause.shown());
         let path = self.cause.path().expect("`Self::A` is a path");
         let item = path.segments[1].ident.to_string();
@@ -4998,7 +4781,6 @@ fn unconstraining_types(
     if anchors.is_empty() {
         return culprits;
     }
-    // Where on each way the next look starts.
     let mut from = vec![0; anchors.len()];
     loop {
         let mut next = Vec::with_capacity(anchors.len());
@@ -5010,7 +4792,6 @@ fn unconstraining_types(
         }
         for ((anchor, from), at) in anchors.iter().zip(from.iter_mut()).zip(next) {
             push_once(&mut culprits, anchor[at]);
-            // A whole culprit copies the rest of the way as written.
             *from = match leaked(anchor[at]) {
                 Some(true) => anchor.len(),
                 _ => at + 1,
@@ -5040,14 +4821,13 @@ fn cut_conflicts(
         if let Some(mut error) = conflict(&pending) {
             let whole_reference = is_whole_reference(&pending.ty);
             if pending.is_must() {
-                // The type is copied as written instead, whole if it holds a bare identifier that
-                // may be a const (not leaked alone).
+                // Copied as written instead, whole if it holds a bare identifier that may be a
+                // const.
                 let mut part = pending.part(pending.holds_unproved());
-                // Cut only at the self type: the same type elsewhere may be an entry.
                 part.self_type = true;
                 let whole = part.whole;
-                // Leaked whole only for bare identifiers that are types, by its own path it writes
-                // no relative path: no error.
+                // Leaked whole only for bare identifiers that are types: no relative path, no
+                // error.
                 if !whole && pending.bare_owner {
                     error = Checked::corrected();
                 }
@@ -5065,7 +4845,6 @@ fn cut_conflicts(
             pending.no_required_entry |= pending.required_candidate;
             pending.no_optional_entry |= pending.optional_candidate;
             if pending.optional_candidate && whole_reference {
-                // The optional entries under a reference cannot stand for it either.
                 not_optional.extend(optional_keys(&pending.components));
             }
             if pending.optional {
@@ -5083,9 +4862,8 @@ fn cut_conflicts(
 
 /// Adds to `found` the contexts of the types in `effects` that may be entries of the copy
 /// ([`AnalyzeVisitor::self_type_entries()`]): not one that `declared` cuts or `blocked` refuses,
-/// and not the parts of a required entry. The walk of the impl cuts its self type: a required type
-/// that is cut or refused is an error, copied as written ([`cut_conflicts()`]), and the types in
-/// it are entries, unless it is whole.
+/// and not the parts of a required entry. A required type that is cut or refused is an error,
+/// copied as written ([`cut_conflicts()`]), and the types in it are entries, unless it is whole.
 fn entry_contexts(
     effects: &[Effect],
     declared: Option<&Generics>,
@@ -5184,7 +4962,6 @@ fn self_type_conflict(pending: &PendingType, declared: &Generics) -> Option<Chec
     })
 }
 
-/// The `BoundCycle` error of `ty`, with `cause` if any.
 fn bound_cycle(
     ty: &Type,
     cause: Option<Syntax>,
@@ -5204,7 +4981,6 @@ fn bound_cycle(
     }
 }
 
-/// Says what `Self` is for `ty`, in the self type `self_ty` of an impl.
 fn self_type_is(self_ty: Option<&Type>, ty: &Type) -> String {
     let shown = tidy(&quote!(#ty));
     match self_ty {
@@ -5266,11 +5042,8 @@ fn self_bound_error(
 /// of a type says it ([`unconstrained_advice()`]).
 #[derive(Clone, Copy, PartialEq)]
 enum Keeper {
-    /// The type names it.
     Type,
-    /// The type that holds the bare identifier of the error names it.
     Holder,
-    /// The type is a trait object that defaults to it.
     Object,
 }
 
@@ -5348,7 +5121,6 @@ fn binder_advice(lifetime: &Lifetime, ty: &Type, owned: bool) -> Advice {
     }
 }
 
-/// Where the elided lifetime of the output comes from, as the notes say it.
 fn elision_source(elision: &Elision) -> &'static str {
     if elision.hidden {
         "the only lifetime of the inputs, which a path hides (the syntax does not show it)"
@@ -5472,8 +5244,7 @@ fn self_elision_advice(added: &[Lifetime], elision: &Elision, owned: bool) -> Ad
 
 /// Returns the conflict of `ty`, which cannot be leaked whole (`conflict`) and holds the bare
 /// identifiers `idents`, which may be consts; `None` for the path of a trait or a value. The advice
-/// says what a const needs. See [Bare identifiers and
-/// consts](crate::Leaker#bare-identifiers-and-consts).
+/// says what a const needs.
 fn bare_conflict(mut conflict: Checked, ty: Option<&Type>, idents: &[Type]) -> Checked {
     let names: Vec<Syntax> = idents.iter().cloned().map(Syntax::Type).collect();
     let name = names
@@ -5517,7 +5288,6 @@ fn bare_conflict(mut conflict: Checked, ty: Option<&Type>, idents: &[Type]) -> C
     };
     conflict.headline = Some(format!("`{}` may be a const, and {}", name, holder));
     conflict.reason = Some(Reason::UnknownKind);
-    // The first bare identifier is the cause, as it is the first of `must`.
     conflict.paths = paths_of_types(idents);
     conflict.must = names;
     conflict.cause = None;
@@ -5525,8 +5295,8 @@ fn bare_conflict(mut conflict: Checked, ty: Option<&Type>, idents: &[Type]) -> C
     conflict
 }
 
-/// Adds to `conflict` the const parameters `params`, whose type has no slot, as the causes that keep
-/// its type from being an entry: each gets its error too ([`AnalyzeVisitor::without_slot()`]).
+/// Adds to `conflict` the const parameters `params`, whose type has no slot, as the causes that
+/// keep its type from being an entry: each gets its error too ([`AnalyzeVisitor::without_slot()`]).
 fn without_slot_causes(conflict: &mut Checked, params: &[&ConstParam]) {
     for param in params {
         let obstacle = Obstacle::soft(Reason::ConstWithoutSlot);
@@ -5535,9 +5305,9 @@ fn without_slot_causes(conflict: &mut Checked, params: &[&ConstParam]) {
     }
 }
 
-/// The error of `param`, a const parameter whose type has no slot, which keeps `ty` (the first
-/// such type found) from being an entry ([`Reason::ConstWithoutSlot`]). Its path is the type
-/// of the parameter, and it has no part: what the copy writes as written has its own error.
+/// The error of `param`, a const parameter whose type has no slot, which keeps `ty` (the first such
+/// type found) from being an entry ([`Reason::ConstWithoutSlot`]). Its path is the type of the
+/// parameter. It has no part: what the copy writes as written has its own error.
 fn without_slot_error(param: &ConstParam, ty: &Type) -> Checked {
     let name = &param.ident;
     let param_ty = &param.ty;
@@ -5696,13 +5466,10 @@ fn bound_group<'a>(
     BinderGroup { output, inputs }
 }
 
-/// The lifetimes of a binder that an output names.
 struct OutputLifetimes {
-    /// The lifetimes that the binder declares.
     declared: Vec<Lifetime>,
     /// The lifetimes that a binder inside declares again, where the walk is.
     shadowed: Vec<Lifetime>,
-    /// The declared lifetimes that the output names, in order.
     found: Vec<Lifetime>,
 }
 
@@ -5790,7 +5557,6 @@ impl<'ast> Visit<'ast> for OutputLifetimes {
     }
 }
 
-/// Returns `true` if `bound` is a bare `?Sized`: the language's relaxed bound.
 pub(crate) fn is_relaxed_sized(bound: &TraitBound) -> bool {
     matches!(bound.modifier, TraitBoundModifier::Maybe(_))
         && bound.lifetimes.is_none()
@@ -5827,18 +5593,15 @@ fn bare_ident(ty: &Type) -> Option<&Path> {
     }
 }
 
-// The check of the values and bodies of an item (`Leaker::check_values`: const and static values and
-// default consts; `Leaker::check_bodies`: function bodies); enum discriminants and const parameter
-// defaults always. The copy writes a value as it is, so a path in it that depends on where it is
-// written is an error of a relative path. The walk follows the scopes of a body (`scopes`,
-// `barrier`): bindings, block items, `use`s and generics are local. `Self` is known too: it is the
-// scope's, or the `Self` of an item that a block declares (`self_items`). A type in a type position
-// (cast, `let`, closure, turbofish, qualified self type) is leaked as any type of the item, unless
-// it names what the value declares or is in a macro or a block item (`reads`). What the walk cannot
-// read (macro arguments that are no expressions, `macro_rules!`, a glob `use`, unparsed syntax) is
-// rejected. None of this is done in a type (an array length): there the value of a nested item is
-// part of the type, which the visitor reads like the rest of the length, whatever the two say. The
-// visitor knows the names that the blocks there declare (`Position::locals`).
+// The check of values and bodies (`Leaker::check_values`, `Leaker::check_bodies`; enum
+// discriminants and const parameter defaults always). The copy writes a value as it is, so a
+// relative path in it is an error. The walk follows the scopes of a body: bindings, block items,
+// `use`s and generics are local, and `Self` is the scope's or that of a block item. A type in a
+// type position (cast, `let`, closure, turbofish, qualified self type) is leaked as any type of
+// the item, unless it names what the value declares or is in a macro or a block item. What the
+// walk cannot read (macro arguments that are no expressions, `macro_rules!`, a glob `use`,
+// unparsed syntax) is rejected. In a type (an array length) the visitor reads the value of a
+// nested item with the type, knowing the names that the blocks there declare (`Position::locals`).
 
 impl<'r, A: Allow> AnalyzeVisitor<'r, A> {
     /// Checks the value `expr` of the const or static `name`, if values are read. `default`: it is
@@ -5867,7 +5630,6 @@ impl<'r, A: Allow> AnalyzeVisitor<'r, A> {
     /// default body of a method of a trait. The generics of `sig` are in scope.
     fn check_body(&mut self, sig: &Signature, block: &Block, default: bool) {
         if self.position.type_depth > 0 {
-            // The parameters and the receiver are bindings of the body.
             let params = sig.inputs.iter().filter_map(|input| match input {
                 FnArg::Typed(arg) => Some(&*arg.pat),
                 FnArg::Receiver(_) => None,
@@ -5914,16 +5676,13 @@ impl<'r, A: Allow> AnalyzeVisitor<'r, A> {
     }
 }
 
-/// The names that a scope of a value declares.
 #[derive(Clone, Default)]
 struct ValueScope {
-    /// The bindings of patterns: a `let`, a parameter, a match arm, a `for`.
     bindings: HashSet<String>,
     /// The items, the `use` declarations and the generics of items: named wherever they are seen.
     items: HashSet<String>,
 }
 
-/// The scopes of a value, innermost last, and the names they declare.
 #[derive(Clone, Default)]
 struct ValueScopes {
     scopes: Vec<ValueScope>,
@@ -5933,14 +5692,12 @@ struct ValueScopes {
 }
 
 impl ValueScopes {
-    /// Binds `ident` in the innermost scope, if any.
     fn bind(&mut self, ident: &Ident) {
         if let Some(scope) = self.scopes.last_mut() {
             scope.bindings.insert(ident_name(ident));
         }
     }
 
-    /// Declares the item, generic or lifetime `name` in the innermost scope, if any.
     fn declare(&mut self, name: String) {
         if let Some(scope) = self.scopes.last_mut() {
             scope.items.insert(name);
@@ -5961,24 +5718,20 @@ impl ValueScopes {
             .collect()
     }
 
-    /// Declares again the names that `hide_own_names()` hid.
     fn restore(&mut self, hidden: Vec<String>) {
         for name in hidden {
             self.declare(name);
         }
     }
 
-    /// Returns `true` if no scope declares a name.
     fn is_empty(&self) -> bool {
         (self.scopes.iter()).all(|scope| scope.items.is_empty() && scope.bindings.is_empty())
     }
 
-    /// Returns `true` if a scope declares `name` as an item.
     fn declares_item(&self, name: &str) -> bool {
         self.scopes.iter().any(|scope| scope.items.contains(name))
     }
 
-    /// Returns `true` if a scope declares `name` (an item, a generic, a lifetime or a binding).
     fn declares(&self, name: &str) -> bool {
         self.declares_item(name)
             || self.scopes[self.barrier..]
@@ -5989,7 +5742,6 @@ impl ValueScopes {
     /// Returns `true` if the path starts with a declared name: an item (a path of any length), or a
     /// binding (a single name) unless `items_only`.
     fn is_local(&self, path: &Path, items_only: bool) -> bool {
-        // The name is made only if a scope has a name to compare it with.
         let first = match path
             .segments
             .first()
@@ -6012,13 +5764,11 @@ struct ValueWalk<'a, 'r, A> {
     visitor: &'a mut AnalyzeVisitor<'r, A>,
     /// Where the walk is, as the notes say it: "the default value of `N`".
     what: String,
-    /// Never empty. The first is the scope of the value itself.
     names: ValueScopes,
     /// Greater than 0 where the walk reads a type itself instead of leaking it: in an item that a
     /// block declares, in the arguments of a macro (the visitor does not rewrite tokens), and in
     /// a type that names something the value declares.
     reads: usize,
-    /// While such a type is read: the name it has that the value declares.
     declared_name: Option<String>,
     /// Greater than 0 inside a struct, an enum, a union, a trait or an impl that a block declares,
     /// where `Self` is the item's own.
@@ -6040,7 +5790,6 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
         }
     }
 
-    /// Runs `f` in a new scope.
     fn scoped(&mut self, f: impl FnOnce(&mut Self)) {
         self.names.scopes.push(ValueScope::default());
         f(self);
@@ -6060,7 +5809,6 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
             Some(path) => path,
             None => return false,
         };
-        // The receiver.
         if path.leading_colon.is_none() && path.get_ident().map_or(false, |ident| ident == "self") {
             return true;
         }
@@ -6087,8 +5835,6 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
         self.reject_as(cause, entry, help)
     }
 
-    /// Like `reject()`. `entry`: the path of `cause`, for
-    /// [`Checked::paths`].
     fn reject_as(&mut self, cause: Syntax, entry: Option<Syntax>, help: Option<String>) {
         let headline = match &cause {
             Syntax::Macro(path) => Some(macro_headline(path)),
@@ -6101,7 +5847,6 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
                 name
             ));
         }
-        // The path is relative: it names no generic, no `Self` and no name of the value.
         let paths: Vec<Syntax> = entry.into_iter().collect();
         self.visitor.push_error(Checked {
             note: Some(note),
@@ -6112,7 +5857,6 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
         });
     }
 
-    /// Rejects the syntax `tokens`, which the walk cannot read: `why` is what it is.
     fn cannot_read(&mut self, tokens: TokenStream, why: &str) {
         let shown = tidy(&tokens);
         let note = format!(
@@ -6173,7 +5917,6 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
         }
     }
 
-    /// Checks a path that is a name alone, as a `use` root, a macro argument or a pattern.
     fn check_name(&mut self, ident: &Ident) {
         let cause = Syntax::expr_path(&Path::from(ident.clone()));
         if !self.is_known(&cause) {
@@ -6181,7 +5924,6 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
         }
     }
 
-    /// Checks the path `<ty as Trait>::A` or `<ty>::A`: the trait and the arguments, and the type.
     fn qualified<'ast>(&mut self, qself: Option<&'ast QSelf>, path: &'ast Path) {
         let qself = match qself {
             Some(qself) => qself,
@@ -6204,13 +5946,11 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
         }
     }
 
-    /// Checks the root of a `use` tree, which names a crate, a module or an item of the value.
     fn use_roots(&mut self, tree: &UseTree, absolute: bool) {
         for ident in use_tree_roots(tree) {
             let path = Path::from(ident.clone());
             let root = Syntax::Unknown(path.clone());
             if !absolute && !self.is_local(&path) && !self.visitor.is_free_path(&path) {
-                // What the root names (a crate, a module, a type, a trait) is not known.
                 self.reject_as(Syntax::expr_path(&path), Some(root), None);
             }
         }
@@ -6239,11 +5979,9 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
 
 /// What the arguments of a macro call hold, as [`read_macro_tokens()`] reads them.
 pub(crate) trait MacroArguments {
-    /// An argument, or the value of `name = value`, as an expression.
     fn expr(&mut self, expr: &Expr);
     /// The arguments of `matches!(expr, pat if guard)`: the bindings of `pat` are those of `guard`.
     fn matches(&mut self, expr: &Expr, pat: &Pat, guard: Option<&Expr>);
-    /// A name that a format string captures from the scope (`x` of `"{x}"`).
     fn captured(&mut self, name: &Ident);
     /// The call `path ! (tokens)`, whose arguments are not expressions.
     fn unreadable(&mut self, call: TokenStream);
@@ -6337,7 +6075,6 @@ impl<'ast, A: Allow> Visit<'ast> for ValueWalk<'_, '_, A> {
     /// Any path that no other method takes is told as a value, as its error is.
     fn visit_path(&mut self, i: &'ast Path) {
         if !self.is_known(&Syntax::expr_path(i)) {
-            // Copied as written: the types in its arguments are analyzed as usual.
             self.reject(Syntax::expr_path(i), None);
         }
         syn::visit::visit_path(self, i)
@@ -6432,7 +6169,6 @@ impl<'ast, A: Allow> Visit<'ast> for ValueWalk<'_, '_, A> {
         }
     }
 
-    /// A name in a pattern is a binding ([`is_binding()`]) or a path.
     fn visit_pat_ident(&mut self, i: &'ast PatIdent) {
         visit_attributes(self, &i.attrs);
         if is_binding(i) {
@@ -6458,7 +6194,6 @@ impl<'ast, A: Allow> Visit<'ast> for ValueWalk<'_, '_, A> {
 
     fn visit_block(&mut self, i: &'ast Block) {
         self.scoped(|walk| {
-            // An item is visible in the whole block.
             for stmt in &i.stmts {
                 if let Stmt::Item(item) = stmt {
                     walk.declare_item(item);
@@ -6483,14 +6218,12 @@ impl<'ast, A: Allow> Visit<'ast> for ValueWalk<'_, '_, A> {
     }
 
     fn visit_item(&mut self, i: &'ast Item) {
-        // The roots of a `use` are read without the names it brings.
         let hidden = match i {
             Item::Use(item) => self.names.hide_own_names(item),
             _ => Vec::new(),
         };
         // The item sees the items around it, and the generics of its own, not the bindings.
         let outer = std::mem::replace(&mut self.names.barrier, self.names.scopes.len());
-        // The types of an item that a block declares are read, not leaked.
         self.reads += 1;
         let has_self = matches!(
             i,
@@ -6613,7 +6346,6 @@ struct Scan<'w> {
     /// The first name that the value declares (an item, a generic or a lifetime of an item in a
     /// block, a `use`).
     declared: Option<String>,
-    /// The type holds syntax that `syn` leaves unparsed (`Verbatim`), or an item.
     unreadable: bool,
 }
 
@@ -6704,7 +6436,6 @@ fn declare_items<'i>(locals: &mut ValueScopes, items: impl IntoIterator<Item = &
     }
 }
 
-/// The bindings of the pattern `pat` (see [`is_binding()`]), not those of a value in it.
 fn bindings_of(pat: &Pat) -> Vec<Ident> {
     struct Bindings(Vec<Ident>);
     impl<'ast> Visit<'ast> for Bindings {
@@ -6723,7 +6454,6 @@ fn bindings_of(pat: &Pat) -> Vec<Ident> {
     bindings.0
 }
 
-/// The first names of the paths of the `use` tree `tree`, in order: `a` and `b` of `{a::X, b::*}`.
 pub(crate) fn use_tree_roots(tree: &UseTree) -> Vec<&Ident> {
     match tree {
         UseTree::Path(p) => vec![&p.ident],
@@ -6763,7 +6493,6 @@ const BUILTIN_ATTRIBUTES: &[&str] = &[
     "default",
 ];
 
-/// The tools whose attributes rustc knows (`rustfmt::skip`, `clippy::..`).
 const BUILTIN_TOOLS: &[&str] = &["rustfmt", "clippy"];
 
 /// The derives of the prelude of every edition, with the absolute path to write for each: the
@@ -6780,10 +6509,8 @@ const PRELUDE_DERIVES: &[(&str, &str)] = &[
     ("PartialOrd", "::core::cmp::PartialOrd"),
 ];
 
-/// A path that an attribute makes the analysis read, as a relative path of unknown kind.
 pub(crate) struct AttributePath {
     pub(crate) path: Path,
-    /// What to write instead of the path, where it is a derive of the prelude.
     help: Option<String>,
 }
 
@@ -6844,7 +6571,6 @@ fn builtin_attribute(meta: &Meta) -> Option<Vec<AttributePath>> {
     }
 }
 
-/// The help for the derive `path`, if it is one of the prelude: its absolute path.
 fn derive_help(path: &Path) -> Option<String> {
     let ident = ident_name(path.get_ident()?);
     (PRELUDE_DERIVES.iter())
@@ -6852,14 +6578,12 @@ fn derive_help(path: &Path) -> Option<String> {
         .map(|(name, absolute)| format!("use `{}` instead of `{}`", absolute, name))
 }
 
-/// The attributes of `cfg_attr(predicate, attributes..)`.
 fn cfg_attr_attributes(input: ParseStream) -> Result<Punctuated<Meta, Token![,]>> {
     input.parse::<Meta>()?;
     input.parse::<Token![,]>()?;
     Punctuated::parse_terminated(input)
 }
 
-/// The arguments of a macro call as expressions: `a, b` or `a; n` (`vec![0; n]`).
 fn macro_exprs(tokens: &TokenStream) -> Option<Vec<Expr>> {
     if let Ok(args) = Punctuated::<Expr, Token![,]>::parse_terminated.parse2(tokens.clone()) {
         return Some(args.into_iter().collect());
@@ -6888,7 +6612,6 @@ fn is_std_macro(path: &Path, names: &[&str], allowed: bool) -> bool {
         }
 }
 
-/// The arguments of `matches!(expr, pattern if guard)`.
 fn parse_matches(input: ParseStream) -> Result<(Expr, Pat, Option<Expr>)> {
     let expr: Expr = input.parse()?;
     input.parse::<Token![,]>()?;
@@ -6903,7 +6626,6 @@ fn parse_matches(input: ParseStream) -> Result<(Expr, Pat, Option<Expr>)> {
     Ok((expr, pat, guard))
 }
 
-/// The name of an argument of the form `name = value`.
 fn argument_name(arg: &Expr) -> Option<String> {
     match arg {
         Expr::Assign(assign) => match &*assign.left {
@@ -6916,7 +6638,6 @@ fn argument_name(arg: &Expr) -> Option<String> {
     }
 }
 
-/// Where the format string of a macro is among its arguments.
 #[derive(Clone, Copy)]
 enum FormatString {
     /// The macro is one of the standard library, and has none (`vec!`, `dbg!`).
@@ -6924,7 +6645,6 @@ enum FormatString {
     /// The macro is one of the standard library: the argument at this position (`println!("..")`
     /// is the first, `write!(f, "..")` the second).
     At(usize),
-    /// Any macro: every string literal among the arguments may be one.
     Any,
 }
 

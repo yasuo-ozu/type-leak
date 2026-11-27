@@ -1,5 +1,5 @@
 //! Crate B of the two-macro example: it implements `repo::Repo` for wrappers of a type that
-//! implements it. It names neither `Page<K>` nor `model::Record`, and has no `Page` in scope.
+//! implements it, and names neither `Page<K>` nor `model::Record`.
 
 use repo::forward;
 
@@ -36,16 +36,15 @@ impl<'a> repo::Store<'a, u8> for InMemory {
 #[forward(repo::Repo)]
 pub struct Cached(InMemory);
 
-/// The trait is given its arguments: `impl Repo<u8> for Logged`.
+/// With arguments: `impl Repo<u8> for Logged`.
 #[forward(repo::Repo<u8>)]
 pub struct Logged(InMemory);
 
-/// A trait with a lifetime parameter, given `'static`: `keep(&'a self) -> &'a K` names `'a`
-/// outside the types, which the macro writes too.
+/// A lifetime parameter, given `'static`: `keep(&'a self) -> &'a K` names `'a` outside the types.
 #[forward(repo::Store<'static, u8>)]
 pub struct Stored(InMemory);
 
-/// A trait whose signature cannot be copied: `--features bad` reports it.
+/// Its signature cannot be copied: `--features bad` reports it.
 #[cfg(feature = "bad")]
 #[forward(repo::Bad)]
 pub struct Badly(InMemory);
@@ -58,7 +57,7 @@ mod tests {
     #[test]
     fn the_wrapper_with_the_generics_of_the_trait_forwards() {
         let mut cached = Cached(InMemory(vec![1, 2, 2]));
-        // The types are the ones of `repo`, which this crate never named.
+        // The types are `repo`'s, which this crate never names.
         let page: Page<u8> = cached.get(2);
         assert_eq!(page, Page(vec![2, 2]));
         let record: Record = cached.schema();
@@ -67,7 +66,7 @@ mod tests {
         assert_eq!(failures, Page(vec!["no failure".to_string()]));
         let many: Page<char> = cached.many(vec!['a']);
         assert_eq!(many, Page(vec!['a']));
-        // The default body of `count` is not copied: the wrapper calls `count` of `InMemory`.
+        // The default body of `count` is cut: the wrapper calls `InMemory`'s.
         assert_eq!(cached.count(2), 2);
     }
 
@@ -86,9 +85,8 @@ mod tests {
 
     #[test]
     fn a_lifetime_parameter_of_the_trait_is_written_outside_the_types_too() {
-        // `fn keep(&'a self) -> &'a K` with `'a` as `'static`: the receiver and the output name `'a`,
-        // which the impl does not declare, so a copy that wrote only the types would not compile
-        // (E0261).
+        // The receiver and the output name `'a`, which the impl does not declare: a copy that wrote
+        // only the types would not compile (E0261).
         let stored: &'static Stored = Box::leak(Box::new(Stored(InMemory(vec![7, 8]))));
         let kept: &'static u8 = stored.keep();
         assert_eq!(*kept, 7);
