@@ -12,6 +12,7 @@ mod context;
 mod elided;
 mod encode;
 mod error;
+mod fastpath;
 mod graph;
 mod leaker;
 mod referrer;

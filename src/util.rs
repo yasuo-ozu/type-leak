@@ -237,15 +237,21 @@ pub(crate) const KNOWN_NAMES: &[(&str, &str, Known)] = &[
     ("f64", "::core::primitive::f64", Known::Primitive),
 ];
 
-/// Returns `true` if `path` is relative and starts with a name of [`KNOWN_NAMES`] of the kind
-/// `known`: the rule of the option that allows that kind.
-pub(crate) fn starts_with_known(path: &Path, known: Known) -> bool {
-    path.leading_colon.is_none()
-        && path.segments.first().map_or(false, |seg| {
-            KNOWN_NAMES
-                .iter()
-                .any(|(name, _, kind)| is_named(&seg.ident, name) && *kind == known)
-        })
+/// The kind of `name` (without `r#`) in [`KNOWN_NAMES`], if it is there.
+fn known_kind(name: &str) -> Option<Known> {
+    KNOWN_NAMES
+        .iter()
+        .find(|(known, _, _)| *known == name)
+        .map(|(_, _, kind)| *kind)
+}
+
+/// The kind in [`KNOWN_NAMES`] of the name that `path` starts with, if it is relative and the name
+/// is there: the option that allows that kind allows the path.
+pub(crate) fn known_head(path: &Path) -> Option<Known> {
+    match path.segments.first() {
+        Some(seg) if path.leading_colon.is_none() => known_kind(&ident_name(&seg.ident)),
+        _ => None,
+    }
 }
 
 /// The crates that `Rules::std_crates()` allows.
@@ -254,14 +260,12 @@ const STD_CRATES: &[&str] = &["std", "core", "alloc"];
 /// Returns `true` if `path` starts with `std`, `core` or `alloc`, relative or absolute.
 pub(crate) fn is_std_crate_path(path: &Path) -> bool {
     path.segments.first().map_or(false, |seg| {
-        STD_CRATES.iter().any(|name| is_named(&seg.ident, name))
+        STD_CRATES.contains(&ident_name(&seg.ident).as_str())
     })
 }
 
 pub(crate) fn is_primitive_name(ident: &Ident) -> bool {
-    KNOWN_NAMES
-        .iter()
-        .any(|(name, _, kind)| is_named(ident, name) && *kind == Known::Primitive)
+    known_kind(&ident_name(ident)) == Some(Known::Primitive)
 }
 
 /// Returns `true` if `ty` is `part` or has it as a component, compared by [`tokens_text()`].
@@ -361,7 +365,8 @@ pub(crate) fn mentions_idents(ty: &Type, idents: &[Ident]) -> bool {
         fn visit_path(&mut self, i: &'ast Path) {
             if i.leading_colon.is_none()
                 && i.segments.first().map_or(false, |seg| {
-                    self.idents.iter().any(|id| same_name(id, &seg.ident))
+                    let name = ident_name(&seg.ident);
+                    self.idents.iter().any(|id| is_named(id, &name))
                 })
             {
                 self.found = true;
@@ -392,24 +397,33 @@ pub(crate) fn mentions_idents(ty: &Type, idents: &[Ident]) -> bool {
     visitor.found
 }
 
-/// Returns the name of `ident` without `r#`, by which names are compared.
+/// Returns the name of `ident` without `r#`, by which names are compared: its text, made once.
 pub(crate) fn ident_name(ident: &Ident) -> String {
-    ident.unraw().to_string()
+    let mut text = ident.to_string();
+    if text.starts_with("r#") {
+        text.drain(..2);
+    }
+    text
 }
 
 /// Returns `true` if `ident` is `name`, written raw (`r#Sized`) or not.
 pub(crate) fn is_named(ident: &Ident, name: &str) -> bool {
-    ident.unraw() == name
+    ident_name(ident) == name
 }
 
 /// Returns `true` if `a` and `b` are one name, each written raw or not.
 pub(crate) fn same_name(a: &Ident, b: &Ident) -> bool {
-    a.unraw() == b.unraw()
+    ident_name(a) == ident_name(b)
 }
 
 /// Returns the name of `lifetime` with its `'` and without `r#` (`'r#a` is `'a`).
 pub(crate) fn lifetime_name(lifetime: &Lifetime) -> String {
-    format!("'{}", ident_name(&lifetime.ident))
+    // The text of a lifetime is its `'` and the text of its identifier.
+    let mut text = lifetime.to_string();
+    if text[1..].starts_with("r#") {
+        text.drain(1..3);
+    }
+    text
 }
 
 /// Returns `true` if `a` and `b` are one lifetime, each written raw or not.
@@ -419,7 +433,11 @@ pub(crate) fn same_lifetime(a: &Lifetime, b: &Lifetime) -> bool {
 
 /// Returns `true` if `lifetimes` has `lifetime`, written raw or not.
 pub(crate) fn has_lifetime(lifetimes: &[Lifetime], lifetime: &Lifetime) -> bool {
-    lifetimes.iter().any(|other| same_lifetime(other, lifetime))
+    if lifetimes.is_empty() {
+        return false;
+    }
+    let name = ident_name(&lifetime.ident);
+    lifetimes.iter().any(|other| is_named(&other.ident, &name))
 }
 
 /// The text of `tokens` with each identifier without `r#`: by which types, contexts and bounds are
@@ -583,7 +601,14 @@ pub(crate) fn binder_lifetimes(
 
 /// Returns `true` if the binder `lifetimes` declares `wanted`.
 pub(crate) fn binder_declares(lifetimes: Option<&BoundLifetimes>, wanted: &Lifetime) -> bool {
-    binder_lifetimes(lifetimes).any(|lifetime| same_lifetime(&lifetime, wanted))
+    let lifetimes = match lifetimes {
+        Some(lifetimes) if !lifetimes.lifetimes.is_empty() => lifetimes,
+        _ => return false,
+    };
+    let name = ident_name(&wanted.ident);
+    lifetimes.lifetimes.iter().any(|param| {
+        matches!(param, GenericParam::Lifetime(param) if is_named(&param.lifetime.ident, &name))
+    })
 }
 
 /// Pushes `item` to `items` unless it is there already.

@@ -750,7 +750,7 @@ impl Referrer {
     fn hidden_by(&self, names: &[Ident]) -> Vec<usize> {
         let mut hidden = Vec::new();
         for (key, entries) in self.by_tokens.iter() {
-            if !mentions_idents(&key.ty, names) {
+            if !mentions_idents(key.ty(), names) {
                 continue;
             }
             for &ix in entries {
@@ -766,7 +766,7 @@ impl Referrer {
                         .iter()
                         .any(|param| generic_param_name(param) == name)
                 });
-                if mentions_idents(&key.ty, &items.cloned().collect::<Vec<_>>()) {
+                if mentions_idents(key.ty(), &items.cloned().collect::<Vec<_>>()) {
                     hidden.push(ix);
                 }
             }

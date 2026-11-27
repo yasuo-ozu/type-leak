@@ -10,12 +10,14 @@ use crate::graph::{NodeKey, TypeGraph};
 use crate::leaker::Leaker;
 use crate::result::Place;
 use crate::util::{
-    binder_declares, has_lifetime, has_lifetime_bound, is_whole_reference, names_in, push_once,
-    same_lifetime, same_name, tokens_text, trait_object_of,
+    binder_declares, has_lifetime, has_lifetime_bound, ident_name, is_named, is_whole_reference,
+    names_in, same_lifetime, tokens_text, trait_object_of,
 };
 #[cfg(doc)]
 use crate::view::View;
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use syn::visit::Visit;
 use syn::{
@@ -210,7 +212,7 @@ impl Part {
 /// A part that the Referrer leaves as written, with its contexts interned ([`Part::recorded()`];
 /// the grammar is above `FORMAT_TAG_PREFIX` in referrer.rs). One that is not recorded is there for
 /// an error only, and the visitor skips it until `LeakerResult::ignore()` makes it whole.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct PartItem {
     /// A [`Cause::Type`].
     pub(crate) part: Cause,
@@ -229,10 +231,46 @@ pub(crate) struct PartItem {
     pub(crate) mark: Option<SignatureMark>,
 }
 
+/// The parts that the Referrer leaves as written, in order and distinct, with their positions by
+/// hash: finding one compares only those of its hash.
+#[derive(Default)]
+pub(crate) struct PartList {
+    items: Vec<PartItem>,
+    index: HashMap<u64, Vec<usize>>,
+}
+
+impl PartList {
+    fn hash_of(item: &PartItem) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        item.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    /// Pushes `item` unless it is there, and returns its position.
+    pub(crate) fn push_once(&mut self, item: PartItem) -> usize {
+        let items = &mut self.items;
+        let bucket = self.index.entry(Self::hash_of(&item)).or_default();
+        if let Some(at) = bucket.iter().copied().find(|&at| items[at] == item) {
+            return at;
+        }
+        bucket.push(items.len());
+        items.push(item);
+        items.len() - 1
+    }
+
+    pub(crate) fn iter(&self) -> std::slice::Iter<'_, PartItem> {
+        self.items.iter()
+    }
+
+    pub(crate) fn into_vec(self) -> Vec<PartItem> {
+        self.items
+    }
+}
+
 /// What a signature must have for a part to be copied as written in it: the fault that the
 /// signature gives the type ([`SignatureFacts`]; the grammar is above `FORMAT_TAG_PREFIX` in
 /// referrer.rs).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum SignatureMark {
     /// The method lifetimes of the type that the output names and no bound does: the copy would
     /// leave one unconstrained (E0195, [`unconstrained_in_copy()`]).
@@ -786,7 +824,7 @@ pub(crate) struct Analysis {
     /// The primitive names that the copy writes as they are.
     pub(crate) primitives: Vec<Ident>,
     /// The parts that the Referrer leaves as written, in order and distinct.
-    pub(crate) parts: Vec<PartItem>,
+    pub(crate) parts: PartList,
 }
 
 impl Analysis {
@@ -839,7 +877,7 @@ impl Analysis {
                     if let Some(part) = &error.part {
                         self.primitives.extend(part.primitives.iter().cloned());
                         if part.recorded() {
-                            push_once(&mut self.parts, part.item(contexts));
+                            self.parts.push_once(part.item(contexts));
                         }
                     }
                 }
@@ -1207,7 +1245,8 @@ pub(crate) fn primitive_names(effects: &[Effect]) -> Vec<Ident> {
 fn collect_primitive_names(effects: &[Effect], found: &mut Vec<Ident>) {
     let add = |found: &mut Vec<Ident>, names: &[Ident]| {
         for ident in names {
-            if !found.iter().any(|known| same_name(known, ident)) {
+            let name = ident_name(ident);
+            if !found.iter().any(|known| is_named(known, &name)) {
                 found.push(ident.clone());
             }
         }

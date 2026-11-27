@@ -2,36 +2,54 @@
 
 use crate::context::ContextId;
 use crate::util::{is_whole_reference, tokens_text};
-use safegraph::algo::max_flow::edmonds_karp_with_flows;
 use safegraph::collection::IndexKey;
 use safegraph::graph::Graph;
 use safegraph::raw_graph::linked_adj_edge::{EdgeRepr, LinkedAdjEdgeGraph, NodeRepr};
-use safegraph::BTreeGraph;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use syn::*;
 use template_quote::ToTokens;
 
 /// A type compared by its tokens: `syn::Type` has no `Ord`, which safegraph needs, and its `==`
 /// tells a type in an invisible group (`$t:ty` of a `macro_rules!`) from the same type without one.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct TypeKey {
-    pub(crate) ty: Type,
+    ty: Type,
+    /// The tokens as a string, without `r#` ([`tokens_text()`]), made once.
+    text: String,
 }
 
 impl TypeKey {
     pub(crate) fn new(ty: &Type) -> Self {
-        Self { ty: ty.clone() }
+        Self {
+            ty: ty.clone(),
+            text: tokens_text(ty),
+        }
+    }
+
+    pub(crate) fn ty(&self) -> &Type {
+        &self.ty
+    }
+
+    pub(crate) fn into_type(self) -> Type {
+        self.ty
     }
 
     /// The tokens as a string, without `r#` ([`tokens_text()`]): what the key compares, hashes and
     /// orders.
-    pub(crate) fn tokens(&self) -> String {
-        tokens_text(self)
+    pub(crate) fn tokens(&self) -> &str {
+        &self.text
     }
 
     /// The tokens as written, `r#` kept: the order of the entries. Two keys of a graph differ in it.
     fn written(&self) -> String {
         self.to_token_stream().to_string()
+    }
+}
+
+// The type only: the text is made from it.
+impl std::fmt::Debug for TypeKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TypeKey").field("ty", &self.ty).finish()
     }
 }
 
@@ -58,7 +76,7 @@ impl PartialOrd for TypeKey {
 
 impl Ord for TypeKey {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.tokens().cmp(&other.tokens())
+        self.tokens().cmp(other.tokens())
     }
 }
 
@@ -225,8 +243,8 @@ impl TypeGraph {
         self.kept.extend(other.kept);
     }
 
-    /// Min vertex cut from the roots to the red types, by max flow (Edmonds-Karp, node-split). Ties
-    /// go to the cut closest to the sink, so inner types win. Returns the required entries and the
+    /// Min vertex cut from the roots to the red types, by max flow (Dinic, node-split). Ties go to
+    /// the cut closest to the sink, so inner types win. Returns the required entries and the
     /// optional ones, each sorted ([`sorted_entries()`]).
     pub(crate) fn reduce(&self) -> (Vec<NodeKey>, Vec<NodeKey>) {
         let (keys, children, parents) = self.indexed();
@@ -262,7 +280,7 @@ impl TypeGraph {
             .collect();
         // A type that must be an entry cannot be forbidden to be one.
         let forbidden: Vec<bool> = (0..n)
-            .map(|i| !may_cut[i] && !red[i] && !is_whole_reference(&keys[i].ty.ty))
+            .map(|i| !may_cut[i] && !red[i] && !is_whole_reference(keys[i].ty.ty()))
             .collect();
         let mut has_red = red.clone();
         spread(&mut has_red, &parents);
@@ -279,7 +297,7 @@ impl TypeGraph {
         let mut to_sink = vec![false; n];
         for i in (0..n).filter(|&i| has_red[i] && !cut[i]) {
             to_sink[i] = red[i];
-            let whole = is_whole_reference(&keys[i].ty.ty);
+            let whole = is_whole_reference(keys[i].ty.ty());
             for &child in children[i].iter().filter(|&&child| has_red[child]) {
                 if whole {
                     // The parent is interned as a whole, like a required type.
@@ -354,8 +372,7 @@ struct Network {
 
 impl Network {
     /// The types that `reached` marks, grouped by the components of the network, each in
-    /// ascending order and keyed by its smallest index. Solving each alone keeps the quadratic
-    /// max flow small.
+    /// ascending order and keyed by its smallest index. Each is solved alone.
     fn components(&self, reached: &[bool]) -> BTreeMap<usize, Vec<usize>> {
         let n = reached.len();
         let mut component: Vec<usize> = (0..n).collect();
@@ -421,36 +438,127 @@ fn spread(marked: &mut [bool], edges: &[Vec<usize>]) {
 }
 
 /// Runs max flow from `source` to `sink` and returns the nodes that can still reach the sink.
+/// These are the same for every maximum flow: the sink side of the minimum cut closest to it.
 fn sink_side(
     nodes: usize,
     edges: &[(usize, usize, usize)],
     source: usize,
     sink: usize,
 ) -> Vec<bool> {
-    let mut network = BTreeGraph::<usize, usize>::default();
-    for node in 0..nodes {
-        network.insert_node(node).unwrap();
-    }
-    for (eix, &(from, to, _)) in edges.iter().enumerate() {
-        network.insert_edge(eix, [from, to]).unwrap();
-    }
-    let (_, flows) = edmonds_karp_with_flows(&network, source, sink, |eix| edges[*eix].2);
-
-    // Residual edges: forward with spare capacity, backward to cancel flow.
+    let mut network = Residual::new(nodes, edges);
+    network.max_flow(source, sink);
+    // Residual arcs: forward with spare capacity, backward to cancel flow.
     let mut into: Vec<Vec<usize>> = vec![Vec::new(); nodes];
-    for (eix, &(from, to, capacity)) in edges.iter().enumerate() {
-        let flow = flows.get(&eix).copied().unwrap_or(0);
-        if flow < capacity {
-            into[to].push(from);
-        }
-        if flow > 0 {
-            into[from].push(to);
+    for arc in 0..network.head.len() {
+        if network.spare[arc] > 0 {
+            into[network.head[arc]].push(network.tail(arc));
         }
     }
     let mut reaches_sink = vec![false; nodes];
     reaches_sink[sink] = true;
     spread(&mut reaches_sink, &into);
     reaches_sink
+}
+
+/// The residual network of a flow: arc `2 * k` is edge `k`, with its spare capacity, and arc
+/// `2 * k + 1` its reverse, with the flow that it can cancel.
+struct Residual {
+    /// The node each arc goes to.
+    head: Vec<usize>,
+    spare: Vec<usize>,
+    /// The arcs out of each node.
+    out: Vec<Vec<usize>>,
+}
+
+impl Residual {
+    fn new(nodes: usize, edges: &[(usize, usize, usize)]) -> Self {
+        let mut network = Residual {
+            head: Vec::with_capacity(2 * edges.len()),
+            spare: Vec::with_capacity(2 * edges.len()),
+            out: vec![Vec::new(); nodes],
+        };
+        for &(from, to, capacity) in edges {
+            network.out[from].push(network.head.len());
+            network.head.push(to);
+            network.spare.push(capacity);
+            network.out[to].push(network.head.len());
+            network.head.push(from);
+            network.spare.push(0);
+        }
+        network
+    }
+
+    fn tail(&self, arc: usize) -> usize {
+        self.head[arc ^ 1]
+    }
+
+    /// Pushes a maximum flow (Dinic's algorithm): in each phase, shortest augmenting paths until
+    /// none is left at that length.
+    fn max_flow(&mut self, source: usize, sink: usize) {
+        while let Some(level) = self.levels(source, sink) {
+            // The next arc to try out of each node: those before it lead nowhere in this phase.
+            let mut next = vec![0; self.out.len()];
+            while let Some(path) = self.path(source, sink, &level, &mut next) {
+                let pushed = path.iter().map(|&arc| self.spare[arc]).min().unwrap_or(0);
+                for &arc in &path {
+                    self.spare[arc] -= pushed;
+                    self.spare[arc ^ 1] += pushed;
+                }
+            }
+        }
+    }
+
+    /// The distance from `source` of each node, by arcs with spare capacity, if the sink is
+    /// reached.
+    fn levels(&self, source: usize, sink: usize) -> Option<Vec<usize>> {
+        let mut level = vec![usize::MAX; self.out.len()];
+        level[source] = 0;
+        let mut queue = VecDeque::from(vec![source]);
+        while let Some(node) = queue.pop_front() {
+            for &arc in &self.out[node] {
+                let to = self.head[arc];
+                if self.spare[arc] > 0 && level[to] == usize::MAX {
+                    level[to] = level[node] + 1;
+                    queue.push_back(to);
+                }
+            }
+        }
+        (level[sink] != usize::MAX).then(|| level)
+    }
+
+    /// The arcs of a path from `source` to `sink` with spare capacity, each one level further,
+    /// starting at the arc `next` gives at each node, which skips the arcs that lead nowhere.
+    fn path(
+        &self,
+        source: usize,
+        sink: usize,
+        level: &[usize],
+        next: &mut [usize],
+    ) -> Option<Vec<usize>> {
+        let mut path = Vec::new();
+        let mut node = source;
+        while node != sink {
+            let found = self.out[node][next[node]..]
+                .iter()
+                .position(|&arc| self.spare[arc] > 0 && level[self.head[arc]] == level[node] + 1);
+            match found {
+                Some(skipped) => {
+                    next[node] += skipped;
+                    let arc = self.out[node][next[node]];
+                    path.push(arc);
+                    node = self.head[arc];
+                }
+                None => {
+                    // A dead end: back to the node before it, past the arc that led here.
+                    next[node] = self.out[node].len();
+                    let arc = path.pop()?;
+                    node = self.tail(arc);
+                    next[node] += 1;
+                }
+            }
+        }
+        Some(path)
+    }
 }
 
 /// Union-find: returns the representative of the set of `i`.

@@ -372,6 +372,10 @@
 //!   `LeakerResult::ignore()` of every error, in turn, in place of `allow()`: the parts are whole,
 //!   and the entry of a `NestedSelfInBounds` risk is removed. The failures of the copies are the
 //!   same ones (`accept_families()`); the workspaces end in `-ignore`.
+//! - `TYPE_LEAK_PROP_FAST`: if set (and not `0`), the macros analyze each item twice, as they do and
+//!   with `Leaker::enable_fast_path = true` on a second, fresh Leaker, and panic with `FAST PATH
+//!   DIFFERS` (the item and both outputs) if anything that a caller can see differs: see "The fast
+//!   path". The workspaces end in `-fast`.
 //! - `TYPE_LEAK_PROP_FEATURES`: a comma-separated list of constructs that `type-leak` is known to
 //!   fail on (see `gen::Features`). The generator avoids them by default, so that the test passes
 //!   on the current library, and a new failure is a new finding. A name turns a feature on and
@@ -431,6 +435,31 @@
 //!   which reads no body: it is left out of the floors, and fails the run if the Leaker accepts it or
 //!   rejects it for another value.
 //!
+//! # The fast path (`TYPE_LEAK_PROP_FAST`)
+//!
+//! `Leaker::enable_fast_path` must change nothing that a caller can see. With
+//! `TYPE_LEAK_PROP_FAST=1` the Leaker's macros pass `fast = true` in the attribute of every item
+//! (`Args::fast`), and an item that is analyzed by its `intern_*` method (no `scope`, no `via`: the
+//! fast path does not apply to `enter_*`) is analyzed a second time with `enable_fast_path` on a
+//! fresh Leaker (`fast_check()`), with the same rule and flags. Everything that the macro can see is
+//! compared with the analysis without it: the `ContextId`, `assertions()` (the tokens and their
+//! spans), the `LeakerResult` as tokens, each error (its text, notes, help, place, paths and the
+//! spans of its diagnostic), the result after `allow()`, `finish()` (the Referrer with `==`, or
+//! the errors), `complete_args()` for the item's own generics, and `repeater_impls()` for a marker,
+//! a parameter, a bucket and the item's marker; then a second call on the same Leaker
+//! (the item given again): its context and the assertions and the result at the end. A difference,
+//! or a panic that only the fast path has, panics the macro with `FAST PATH DIFFERS: item <id>
+//! (<kind>), <part> differs` and the item and both outputs, which the harness reports as that class
+//! (`leaker_diag_class()`).
+//!
+//! The summary has a line for the run: the items that the fast path applies to, how many were
+//! compared (`TLCOUNT fast_compared`, one per item; a macro that compares fewer fails the run), and
+//! how many the fast path took, which is not observable yet: `Leaker` does not tell whether it took
+//! an item, so the hook `fast_accepted()` in `tests/crates/macro/prop.rs` returns `None` (it
+//! is called on the second Leaker before `result()`; when it returns `Some(it did)` the macro
+//! counts `TLCOUNT fast_accepted` and the summary prints the share). Without the variable, the
+//! output of the run is unchanged.
+//!
 //! The test is ignored by default: it is slow, as it builds the generated crates. Run it with
 //!
 //! ```text
@@ -446,7 +475,7 @@
 //!
 //! The sources of every case stay in `target/tmp/prop/<workspace>/`, and each is a workspace member
 //! that builds on its own (`cargo build` there, with `CARGO_TARGET_DIR` as the test has it). The
-//! workspace is `ws-<seed>-<cases>-i<items>`, then `-accept`, `-stages`, `-f<hash of
+//! workspace is `ws-<seed>-<cases>-i<items>`, then `-accept`, `-ignore`, `-stages`, `-fast`, `-f<hash of
 //! TYPE_LEAK_PROP_FEATURES>` and `-case<n>` as they apply (`workspace_name()`), so that two runs
 //! that differ in any of them do not delete each other's sources. Next to it, if a Leaker's crate
 //! does not compile:
@@ -518,6 +547,8 @@ struct Run {
     /// `TYPE_LEAK_PROP_IGNORE`: `accept` with `LeakerResult::ignore()` in place of `allow()`.
     ignore: bool,
     stages: bool,
+    /// `TYPE_LEAK_PROP_FAST`: the macros also analyze each item with `Leaker::enable_fast_path`.
+    fast: bool,
     /// `TYPE_LEAK_PROP_CASE`.
     only: Option<usize>,
 }
@@ -535,6 +566,9 @@ impl Run {
         }
         if self.stages {
             name += "-stages";
+        }
+        if self.fast {
+            name += "-fast";
         }
         let features = self.features.trim();
         if !features.is_empty() {
@@ -567,6 +601,9 @@ impl Run {
         }
         if self.ignore {
             command += " TYPE_LEAK_PROP_IGNORE=1";
+        }
+        if self.fast {
+            command += " TYPE_LEAK_PROP_FAST=1";
         }
         if let Some(case) = case.or(self.only) {
             write!(command, " TYPE_LEAK_PROP_CASE={}", case).unwrap();
@@ -764,6 +801,16 @@ fn write_workspace(ws: &Path, cases: &[(usize, &Case)], mode: Mode, stages: bool
                 "crate::__macro::prop_leak_accept(",
                 "crate::__macro::prop_leak_accept(ignore = true, ",
             );
+        }
+        if mode != Mode::Identity && fast_mode() {
+            // The macros also analyze each item with `Leaker::enable_fast_path` and compare
+            // (`prop.rs: Args::fast`).
+            for name in ["prop_leak", "prop_leak_accept", "prop_leak_result"] {
+                leaker = leaker.replace(
+                    &format!("crate::__macro::{}(", name),
+                    &format!("crate::__macro::{}(fast = true, ", name),
+                );
+            }
         }
         let leaker = if stages {
             leaker
@@ -1680,6 +1727,12 @@ fn accept_mode() -> bool {
 /// errors of an item with `LeakerResult::ignore()` of each.
 fn ignore_mode() -> bool {
     env_flag("TYPE_LEAK_PROP_IGNORE")
+}
+
+/// `TYPE_LEAK_PROP_FAST` is set (and is not `0`): the Leaker's macros also analyze each item
+/// with `Leaker::enable_fast_path` and compare everything they can see ([`fast_summary()`]).
+fn fast_mode() -> bool {
+    env_flag("TYPE_LEAK_PROP_FAST")
 }
 
 /// A short reason of a rejection, for the statistics: the family of its first error (the message of
@@ -3696,6 +3749,55 @@ fn use_summary(cases: &[(usize, &Case)], build: &Build) -> (String, Vec<String>)
     (text, problems)
 }
 
+/// What `TYPE_LEAK_PROP_FAST` did: the items that the Leaker's macros analyzed twice, without and with
+/// `Leaker::enable_fast_path`, and compared (`TLCOUNT fast_compared`, one line per item), and, once
+/// `Leaker` tells whether it took an item (`fast_accepted()` in `tests/crates/macro/prop.rs`), those
+/// it took (`TLCOUNT fast_accepted`). The macro panics at the first difference (`FAST PATH DIFFERS`),
+/// so a run that reaches the summary found none. The problems: an item that was not compared although
+/// it is analyzed by its `intern_*` method (no scope, no `via`, the only items that the fast path
+/// applies to), which a macro that does nothing would pass.
+fn fast_summary(cases: &[(usize, &Case)], build: &Build) -> (String, Vec<String>) {
+    let asked: usize = cases
+        .iter()
+        .map(|(_, case)| {
+            case.items
+                .iter()
+                .filter(|item| item.scope.is_empty() && !item.source.contains("via = \""))
+                .count()
+        })
+        .sum();
+    let lines = |what: &'static str| build.counts.iter().filter(move |c| c.what == what);
+    let compared = lines("fast_compared").count();
+    let accepted_known = lines("fast_accepted").count();
+    let accepted: usize = lines("fast_accepted").map(|c| c.n).sum();
+    let mut text = format!(
+        "  fast path (`TYPE_LEAK_PROP_FAST`): {} items analyzed by `intern_*`, {} compared with the analysis with `Leaker::enable_fast_path` (no difference); ",
+        asked, compared
+    );
+    if accepted_known == 0 {
+        writeln!(
+            text,
+            "the items it accepted: not observable yet (`fast_accepted()` of the macro returns `None`)"
+        )
+        .unwrap();
+    } else {
+        writeln!(
+            text,
+            "accepted by the fast path: {} of {} items",
+            accepted, accepted_known
+        )
+        .unwrap();
+    }
+    let mut problems = Vec::new();
+    if compared < asked {
+        problems.push(format!(
+            "{} items are analyzed by `intern_*` and only {} were compared with the fast path: the macro does not do it for the others",
+            asked, compared
+        ));
+    }
+    (text, problems)
+}
+
 fn summarize(
     stats: &Stats,
     floors: &Floors,
@@ -3952,26 +4054,38 @@ const LEAKER_MACRO: &str = "the Leaker's crate does not compile with the output 
 const ALLOW_LEFT: &str = "ALLOW LEFT ERRORS";
 const ACCEPT_FAILED: &str = "ACCEPT FAILED: an error remains when the cause of every error is allowed (the macro panicked, so the Leaker's crate does not build)";
 
+/// The message of the panic of the macro when the analysis with `Leaker::enable_fast_path` gives
+/// anything else than the one without it (`fast_check()` in `tests/crates/macro/prop.rs`,
+/// `TYPE_LEAK_PROP_FAST`).
+const FAST_DIFFERS_TAG: &str = "FAST PATH DIFFERS";
+const FAST_DIFFERS: &str = "FAST PATH DIFFERS: the analysis with the fast path gives another result than the one without it";
+
 /// The class of a diagnostic of a Leaker's crate that does not compile with the macros: `class`,
-/// unless the macro panicked because `allow()` of the cause of every error left an error.
+/// unless the macro panicked because `allow()` of the cause of every error left an error, or
+/// because the fast path differs.
 fn leaker_diag_class(class: &'static str, text: &str) -> &'static str {
     if text.contains(ALLOW_LEFT) {
         ACCEPT_FAILED
+    } else if text.contains(FAST_DIFFERS_TAG) {
+        FAST_DIFFERS
     } else {
         class
     }
 }
 
-/// The text of that diagnostic, led by the message of the panic if it is one of `ALLOW_LEFT`.
+/// The text of that diagnostic, led by the message of the panic if it is one of `ALLOW_LEFT` or of
+/// `FAST_DIFFERS_TAG`.
 fn leaker_diag_text(rendered: &str) -> String {
-    match rendered.lines().find(|line| line.contains(ALLOW_LEFT)) {
-        Some(line) => format!(
-            "{}\n\n{}",
-            line.trim().trim_start_matches("= help: message: "),
-            rendered
-        ),
-        None => rendered.to_string(),
+    for tag in [ALLOW_LEFT, FAST_DIFFERS_TAG] {
+        if let Some(line) = rendered.lines().find(|line| line.contains(tag)) {
+            return format!(
+                "{}\n\n{}",
+                line.trim().trim_start_matches("= help: message: "),
+                rendered
+            );
+        }
     }
+    rendered.to_string()
 }
 
 /// What a Leaker's crate that compiles without `type-leak` but not with the macros fails on.
@@ -4031,6 +4145,7 @@ fn random_items_leak_across_crates() {
         accept,
         ignore: ignore_mode(),
         stages: stages_on,
+        fast: fast_mode(),
         only,
     };
     let numbers = selected_cases(cases, only).unwrap_or_else(|error| panic!("{}", error));
@@ -4530,6 +4645,16 @@ fn random_items_leak_across_crates() {
     );
     eprintln!("{}", use_text);
     floor_problems.extend(use_problems);
+    if run.fast {
+        let ran: Vec<(usize, &Case)> = selected
+            .iter()
+            .copied()
+            .filter(|(i, _)| !skipped.contains(i))
+            .collect();
+        let (fast_text, fast_problems) = fast_summary(&ran, &build);
+        eprintln!("{}", fast_text);
+        floor_problems.extend(fast_problems);
+    }
 
     if !failures.is_empty() || !floor_problems.is_empty() {
         let mut message = format!(
@@ -4882,6 +5007,7 @@ mod checks {
             accept: false,
             ignore: false,
             stages: false,
+            fast: false,
             only: None,
         };
         let summary = summarize(
@@ -6125,6 +6251,7 @@ mod checks {
             accept: false,
             ignore: false,
             stages: false,
+            fast: false,
             only: None,
         };
         let without = summarize(
@@ -6418,6 +6545,7 @@ mod checks {
             accept: false,
             ignore: false,
             stages: false,
+            fast: false,
             only: None,
         };
         let summary = summarize(
@@ -7125,6 +7253,75 @@ mod checks {
         assert_eq!(leaker_diag_text("error: x"), "error: x");
     }
 
+    /// A macro that panics because the fast path gives another analysis is told from the rest.
+    #[test]
+    fn a_macro_that_panics_because_the_fast_path_differs_is_named() {
+        let panicked = format!(
+            "error: proc macro panicked\n = help: message: {}: item 5 (struct), the assertions differs\n  item: struct S;",
+            FAST_DIFFERS_TAG
+        );
+        for class in [LEAKER_MACRO, LEAKER_ACCEPT, LEAKER_STAGES] {
+            assert_eq!(leaker_diag_class(class, &panicked), FAST_DIFFERS);
+        }
+        assert!(FAST_DIFFERS.starts_with(FAST_DIFFERS_TAG));
+        let text = leaker_diag_text(&panicked);
+        assert!(text.starts_with("FAST PATH DIFFERS: item 5"), "{}", text);
+        // The other panic keeps its class.
+        let left = format!(
+            "error: proc macro panicked\n = help: message: {}: item 5",
+            ALLOW_LEFT
+        );
+        assert_eq!(leaker_diag_class(LEAKER_MACRO, &left), ACCEPT_FAILED);
+    }
+
+    /// The summary of `TYPE_LEAK_PROP_FAST` counts the items that the fast path applies to, and a
+    /// macro that compares fewer is a problem.
+    #[test]
+    fn the_fast_path_summary_fails_when_the_macro_compared_fewer_items_than_it_applies_to() {
+        let cases: Vec<Case> = (0..3)
+            .map(|i| generate_with(i, i as usize, 8, Features::parse(""), Flags::default()))
+            .collect();
+        let selected: Vec<(usize, &Case)> = cases.iter().enumerate().collect();
+        let asked: usize = cases
+            .iter()
+            .flat_map(|case| &case.items)
+            .filter(|item| item.scope.is_empty() && !item.source.contains("via = \""))
+            .count();
+        assert!(asked >= 10, "{}", asked);
+        let mut b = build(true, &[]);
+        let (text, problems) = fast_summary(&selected, &b);
+        assert!(
+            problems.len() == 1 && problems[0].contains("only 0"),
+            "{:?}",
+            problems
+        );
+        assert!(text.contains("not observable yet"), "{}", text);
+        for _ in 0..asked {
+            b.counts.push(Count {
+                what: "fast_compared".into(),
+                n: 1,
+            });
+        }
+        let (text, problems) = fast_summary(&selected, &b);
+        assert!(problems.is_empty(), "{:?}", problems);
+        assert!(text.contains(&format!("{} compared", asked)), "{}", text);
+        // Once the Leaker says which items the fast path took, the summary counts them.
+        b.counts.push(Count {
+            what: "fast_accepted".into(),
+            n: 1,
+        });
+        b.counts.push(Count {
+            what: "fast_accepted".into(),
+            n: 0,
+        });
+        let (text, _) = fast_summary(&selected, &b);
+        assert!(
+            text.contains("accepted by the fast path: 1 of 2 items"),
+            "{}",
+            text
+        );
+    }
+
     #[test]
     fn a_setting_is_off_when_it_is_empty_or_zero() {
         assert!(is_on("1") && is_on("yes") && is_on(" 2 "));
@@ -7140,6 +7337,7 @@ mod checks {
             accept: false,
             ignore: false,
             stages: false,
+            fast: false,
             only: None,
         }
     }
@@ -7168,6 +7366,7 @@ mod checks {
             name(&|r| r.features = "relative_std".into()),
             name(&|r| r.only = Some(3)),
             name(&|r| r.only = Some(4)),
+            name(&|r| r.fast = true),
         ];
         let mut all: BTreeSet<&str> = names.iter().map(String::as_str).collect();
         all.insert("ws-1-60-i8");
@@ -7175,6 +7374,8 @@ mod checks {
         assert_eq!(names[3], "ws-1-60-i8-accept");
         assert_eq!(names[5], "ws-1-60-i8-accept-stages");
         assert_eq!(names[8], "ws-1-60-i8-case3");
+        // A run with the fast path never shares a tree with an ordinary one.
+        assert_eq!(names[10], "ws-1-60-i8-fast");
         // The features, however they are spelled around the words.
         assert!(names[6].starts_with("ws-1-60-i8-f"), "{}", names[6]);
         assert_eq!(names[6], name(&|r| r.features = " values ".into()));
@@ -7192,7 +7393,11 @@ mod checks {
             command
         );
         assert!(command.ends_with("--test prop_cross_crate -- --ignored --nocapture"));
-        assert!(!command.contains("FEATURES") && !command.contains("ACCEPT"));
+        assert!(
+            !command.contains("FEATURES")
+                && !command.contains("ACCEPT")
+                && !command.contains("FAST")
+        );
         assert!(!command.contains("TYPE_LEAK_PROP_CASE="));
         let mut other = run();
         other.accept = true;
@@ -7201,6 +7406,9 @@ mod checks {
         assert!(command.contains("TYPE_LEAK_PROP_FEATURES=\"allow_stages,-strict_cycles\""));
         assert!(command.contains("TYPE_LEAK_PROP_ACCEPT=1"));
         assert!(command.contains("TYPE_LEAK_PROP_CASE=17"));
+        let mut fast = run();
+        fast.fast = true;
+        assert!(fast.command(None).contains("TYPE_LEAK_PROP_FAST=1 cargo"));
         // A run of one case repeats that case.
         let mut one = run();
         one.only = Some(5);

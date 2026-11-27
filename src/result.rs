@@ -13,9 +13,9 @@ use crate::referrer::Referrer;
 #[cfg(doc)]
 use crate::repeater::ImplSelf;
 use crate::repeater::{Projection, RepeaterImpl};
-use crate::util::{is_std_crate_path, self_head, starts_with_known, Known};
+use crate::util::{is_std_crate_path, known_head, self_head, Known};
 use proc_macro2::{Span, TokenStream};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use syn::parse::{Parse, ParseStream};
 use syn::*;
 use template_quote::{quote, ToTokens};
@@ -244,8 +244,13 @@ impl<A> Rules<A> {
     /// Returns `true` if a built-in path rule allows the bare `path`.
     fn allows_path(&self, path: &Path) -> bool {
         path.segments.iter().all(|seg| seg.arguments.is_none())
-            && ((self.primitive && starts_with_known(path, Known::Primitive))
-                || (self.prelude && starts_with_known(path, Known::Prelude))
+            // The name that the path starts with is looked up once, for both options.
+            && (((self.primitive || self.prelude)
+                && match known_head(path) {
+                    Some(Known::Primitive) => self.primitive,
+                    Some(Known::Prelude) => self.prelude,
+                    _ => false,
+                })
                 || (self.std_crates && is_std_crate_path(path))
                 || (self.external_crates && path.leading_colon.is_some())
                 || (self.crate_paths && is_crate_path(path)))
@@ -312,6 +317,113 @@ fn forget_dropped(errors: &mut [ErrorItem]) {
     let present: HashSet<usize> = errors.iter().filter_map(|error| error.link.id).collect();
     for error in errors {
         error.link.inner.retain(|id| present.contains(id));
+    }
+}
+
+/// The errors that [`LeakerResult::ignore()`] drops, one ignored error after the other, found by
+/// lookups; they are dropped from the list at the end.
+struct Ignoring {
+    /// `dropped[ix]`: `errors[ix]` goes.
+    dropped: Vec<bool>,
+    /// The errors by the part, the entry and the id that they have.
+    by_part: HashMap<usize, Vec<usize>>,
+    by_entry: HashMap<usize, Vec<usize>>,
+    by_id: HashMap<usize, Vec<usize>>,
+    /// How many errors that stay have each id.
+    present: HashMap<usize, usize>,
+    /// An error was ignored, so the ids of those dropped are forgotten.
+    ignored: bool,
+}
+
+impl Ignoring {
+    fn new(errors: &[ErrorItem]) -> Self {
+        let mut ignoring = Ignoring {
+            dropped: vec![false; errors.len()],
+            by_part: HashMap::new(),
+            by_entry: HashMap::new(),
+            by_id: HashMap::new(),
+            present: HashMap::new(),
+            ignored: false,
+        };
+        for (ix, error) in errors.iter().enumerate() {
+            let link = &error.link;
+            if let Some(part) = link.part {
+                ignoring.by_part.entry(part).or_default().push(ix);
+            }
+            if let Some(entry) = link.entry {
+                ignoring.by_entry.entry(entry).or_default().push(ix);
+            }
+            if let Some(id) = link.id {
+                ignoring.by_id.entry(id).or_default().push(ix);
+                *ignoring.present.entry(id).or_default() += 1;
+            }
+        }
+        ignoring
+    }
+
+    /// Forgets in `error` the errors held inside it that are dropped, as `forget_dropped()` does.
+    fn forget(&self, error: &mut ErrorItem) {
+        if self.ignored {
+            let present = &self.present;
+            error
+                .link
+                .inner
+                .retain(|id| present.get(id).map_or(false, |&count| count > 0));
+        }
+    }
+
+    /// Ignores `errors[at]`, which stays so far, and what goes with it.
+    fn ignore(&mut self, errors: &[ErrorItem], referrer: &mut Referrer, at: usize) {
+        let (part, entry) = (errors[at].link.part, errors[at].link.entry);
+        // The errors about the same part, or entry, go together.
+        let mut together = vec![at];
+        let empty = Vec::new();
+        together.extend(part.map_or(&empty, |part| &self.by_part[&part]));
+        together.extend(entry.map_or(&empty, |entry| &self.by_entry[&entry]));
+        together.sort_unstable();
+        together.dedup();
+        together.retain(|&ix| !self.dropped[ix]);
+        let mut inside = Vec::new();
+        for &ix in &together {
+            let link = &errors[ix].link;
+            if let Some(part) = link.part {
+                referrer.make_whole(part);
+            }
+            if let Some(entry) = link.entry {
+                referrer.remove(entry);
+            }
+            inside.extend(link.inner.iter().copied());
+        }
+        for ix in together {
+            self.drop(errors, ix);
+        }
+        // An error about an entry inside the part stays: the entry may be used elsewhere.
+        for id in inside {
+            for ix in self.by_id.get(&id).cloned().unwrap_or_default() {
+                if !self.dropped[ix] && errors[ix].link.entry.is_none() {
+                    self.drop(errors, ix);
+                }
+            }
+        }
+        self.ignored = true;
+    }
+
+    fn drop(&mut self, errors: &[ErrorItem], ix: usize) {
+        self.dropped[ix] = true;
+        if let Some(id) = errors[ix].link.id {
+            if let Some(count) = self.present.get_mut(&id) {
+                *count -= 1;
+            }
+        }
+    }
+
+    /// Drops the errors that go from `errors`, and forgets them in the others.
+    fn finish(self, errors: &mut Vec<ErrorItem>) {
+        if self.ignored {
+            let mut dropped = self.dropped.iter();
+            errors.retain(|_| dropped.next() != Some(&true));
+            forget_dropped(errors);
+        }
     }
 }
 
@@ -452,54 +564,27 @@ impl LeakerResult {
     /// assert_eq!(result.finish().unwrap().iter().count(), 1);
     /// ```
     pub fn ignore_if<F: FnMut(&ErrorItem) -> bool>(mut self, mut f: F) -> Self {
-        // `asked[ix]`: `errors[ix]` was asked about. The errors that remain keep their order.
-        let mut asked = vec![false; self.errors.len()];
-        while let Some(at) = asked.iter().position(|asked| !asked) {
-            asked[at] = true;
+        // The errors that remain keep their order, and `f` sees each as if those dropped before
+        // were gone.
+        let mut ignoring = Ignoring::new(&self.errors);
+        for at in 0..self.errors.len() {
+            if ignoring.dropped[at] {
+                continue;
+            }
+            ignoring.forget(&mut self.errors[at]);
             if f(&self.errors[at]) {
-                let mut gone = self.ignore_at(at).into_iter();
-                asked.retain(|_| !gone.next().unwrap_or(false));
+                ignoring.ignore(&self.errors, &mut self.referrer, at);
             }
         }
+        ignoring.finish(&mut self.errors);
         self
     }
 
-    /// Ignores `errors[at]` and what goes with it. Returns whether each error, as they were
-    /// before, was dropped.
-    fn ignore_at(&mut self, at: usize) -> Vec<bool> {
-        let (part, entry) = (self.errors[at].link.part, self.errors[at].link.entry);
-        // The errors about the same part, or entry, go together.
-        let same = |known: &ErrorItem| {
-            (part.is_some() && known.link.part == part)
-                || (entry.is_some() && known.link.entry == entry)
-        };
-        let mut inside = HashSet::new();
-        for (ix, known) in self.errors.iter().enumerate() {
-            if ix == at || same(known) {
-                if let Some(part) = known.link.part {
-                    self.referrer.make_whole(part);
-                }
-                if let Some(entry) = known.link.entry {
-                    self.referrer.remove(entry);
-                }
-                inside.extend(known.link.inner.iter().copied());
-            }
-        }
-        // An error about an entry inside the part stays: the entry may be used elsewhere.
-        let gone: Vec<bool> = self
-            .errors
-            .iter()
-            .enumerate()
-            .map(|(ix, known)| {
-                let revealed = known.link.entry.is_none()
-                    && known.link.id.map_or(false, |id| inside.contains(&id));
-                ix == at || same(known) || revealed
-            })
-            .collect();
-        let mut dropped = gone.iter();
-        self.errors.retain(|_| dropped.next() != Some(&true));
-        forget_dropped(&mut self.errors);
-        gone
+    /// Ignores `errors[at]` and what goes with it.
+    fn ignore_at(&mut self, at: usize) {
+        let mut ignoring = Ignoring::new(&self.errors);
+        ignoring.ignore(&self.errors, &mut self.referrer, at);
+        ignoring.finish(&mut self.errors);
     }
 
     /// Returns the errors that remain, in the order found.

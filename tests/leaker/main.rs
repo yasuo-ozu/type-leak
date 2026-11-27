@@ -9,6 +9,7 @@ mod check;
 mod check_values;
 mod context_id;
 mod external_crates;
+mod fast_path;
 mod leaker;
 mod outer_self;
 mod requirements;

@@ -150,6 +150,19 @@ impl Cause {
         }
     }
 
+    /// Returns `true` if [`bare()`](Cause::bare) gives this cause as it is: its path has no
+    /// generic arguments, and an expression path has no attributes.
+    pub(crate) fn is_bare(&self) -> bool {
+        match self {
+            Cause::Expr(Expr::Path(ExprPath {
+                attrs, qself: None, ..
+            })) if !attrs.is_empty() => false,
+            _ => self.path().map_or(true, |path| {
+                path.segments.iter().all(|seg| seg.arguments.is_none())
+            }),
+        }
+    }
+
     /// Reads the cause of the kind `kind` from all of `input`.
     pub(crate) fn parse(kind: &Ident, input: ParseStream) -> syn::Result<Self> {
         let cause = match kind.to_string().as_str() {
@@ -291,7 +304,17 @@ impl Cause {
 
 impl PartialEq for Cause {
     fn eq(&self, other: &Self) -> bool {
-        self.kind() == other.kind() && self.canonical() == other.canonical()
+        // Syntax equal by `==` has the same tokens, which are compared only if it is not.
+        let same_syntax = match (self, other) {
+            (Cause::Type(a), Cause::Type(b)) => a == b,
+            (Cause::Trait(a), Cause::Trait(b))
+            | (Cause::Macro(a), Cause::Macro(b))
+            | (Cause::Unknown(a), Cause::Unknown(b)) => a == b,
+            (Cause::Expr(a), Cause::Expr(b)) => a == b,
+            (Cause::Lifetime(a), Cause::Lifetime(b)) => a == b,
+            _ => false,
+        };
+        same_syntax || (self.kind() == other.kind() && self.canonical() == other.canonical())
     }
 }
 

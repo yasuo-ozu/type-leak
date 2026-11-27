@@ -3,6 +3,8 @@
 use crate::common;
 
 use common::{check_in, finish_as_strings, s, to_syn_error};
+use quote::format_ident;
+use std::time::Instant;
 use syn::*;
 use template_quote::quote;
 use type_leak::{ContextId, Leaker, Referrer, Rules};
@@ -2234,4 +2236,44 @@ fn test_reduce_roots_a_kept_entry_stays_when_a_later_scope_forbids_it() {
         }
     };
     assert_eq!(copy, expected);
+}
+
+/// A type that many entries hold (`Hub` in `(R<i>, Hub)`) joins them in one component of the cut,
+/// whose max flow took time quadratic in the number of fields (4 s at 2000 fields, 30 times
+/// `(R<i>, Q<i>)` at 1000). Both are timed here in one process, the best of three, so the bound
+/// does not depend on the machine. The cut keeps the tuples.
+#[test]
+fn test_reduce_roots_a_part_that_many_entries_hold_is_not_quadratic() {
+    let n = 600;
+    let item = |shared: bool| -> ItemStruct {
+        let fields = (0..n).map(|i| {
+            let (r, q) = (format_ident!("R{}", i), format_ident!("Q{}", i));
+            let second = if shared { quote!(Hub) } else { quote!(#q) };
+            quote!(pub #r: (#r, #second),)
+        });
+        parse_quote!(pub struct S { #(#fields)* })
+    };
+    let time = |item: &ItemStruct| {
+        (0..3)
+            .map(|_| {
+                let start = Instant::now();
+                let mut leaker = Leaker::new();
+                leaker.intern_struct(item);
+                let referrer = leaker.result().finish().unwrap();
+                (start.elapsed(), referrer)
+            })
+            .min_by_key(|(elapsed, _)| *elapsed)
+            .unwrap()
+    };
+    let (shared, referrer) = time(&item(true));
+    let entries = common::type_texts(&referrer);
+    assert_eq!(entries.len(), n);
+    assert!(entries.iter().all(|entry| entry.ends_with(", Hub)")));
+    let (alone, _) = time(&item(false));
+    assert!(
+        shared < alone * 5,
+        "{:?} with a shared part, {:?} without",
+        shared,
+        alone
+    );
 }

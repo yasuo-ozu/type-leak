@@ -25,6 +25,8 @@ use template_quote::{quote, ToTokens};
 #[derive(Clone, Debug)]
 pub(crate) struct Scope {
     params: Vec<GenericParam>,
+    /// The name of each of `params`, as [`generic_param_name()`] gives it: made once, for lookups.
+    names: Vec<String>,
     /// The parameters in the order they were declared, if `params` are in another (those of a
     /// context are by kind and name).
     declared_params: Option<Vec<GenericParam>>,
@@ -49,6 +51,7 @@ impl Scope {
                 .cloned()
                 .map(without_default)
                 .collect(),
+            names: generics.params.iter().map(generic_param_name).collect(),
             declared_params: None,
             predicates: generics
                 .where_clause
@@ -75,6 +78,7 @@ impl Scope {
     pub(crate) fn binder(lifetimes: &BoundLifetimes) -> Self {
         Self {
             params: lifetimes.lifetimes.iter().cloned().collect(),
+            names: lifetimes.lifetimes.iter().map(generic_param_name).collect(),
             declared_params: None,
             predicates: Vec::new(),
             is_binder: true,
@@ -173,9 +177,23 @@ impl Scope {
     }
 
     pub(crate) fn declares(&self, name: &str) -> bool {
-        self.params
-            .iter()
-            .any(|param| generic_param_name(param) == name)
+        self.names.iter().any(|known| known == name)
+    }
+
+    /// Returns `true` if the scope declares a parameter.
+    pub(crate) fn declares_any(&self) -> bool {
+        !self.names.is_empty()
+    }
+
+    /// Returns `true` if a type parameter of the scope is named `name` (without `r#`).
+    pub(crate) fn declares_type(&self, name: &str) -> bool {
+        (self.params.iter().zip(&self.names))
+            .any(|(param, known)| matches!(param, GenericParam::Type(_)) && known == name)
+    }
+
+    /// The position of the parameter named `name`, if the scope declares it.
+    fn position(&self, name: &str) -> Option<usize> {
+        self.names.iter().position(|known| known == name)
     }
 }
 
@@ -297,9 +315,16 @@ impl SelfRequirement {
     }
 }
 
+// Equal if `render()` is: kinds that differ render differently, and syntax equal by `==` has the
+// same text, which is compared only if it is not.
 impl PartialEq for SelfRequirement {
     fn eq(&self, other: &Self) -> bool {
-        self.render() == other.render()
+        match (self, other) {
+            (Self::Bound(a), Self::Bound(b)) => a == b || tokens_text(a) == tokens_text(b),
+            (Self::Type(a), Self::Type(b)) => a == b || tokens_text(a) == tokens_text(b),
+            (Self::Any, Self::Any) => true,
+            _ => false,
+        }
     }
 }
 
@@ -964,11 +989,8 @@ impl Context {
         if !ancestors.is_empty() {
             let self_bound = matches!(self_req, Some(SelfRequirement::Bound(_)));
             let mentions = Mentions::of(ty, scopes, self_bound);
-            let is_type_param = |name: &String| {
-                scopes
-                    .iter()
-                    .any(|scope| scope.params().any(|param| is_type_param_named(param, name)))
-            };
+            let is_type_param =
+                |name: &String| scopes.iter().any(|scope| scope.declares_type(name));
             let bounds_generic = (self_req.is_some()
                 && mentions.types.iter().any(|name| name == "Self"))
                 || mentions.types.iter().any(is_type_param)
@@ -1168,24 +1190,27 @@ impl Parse for ContextId {
 /// except by [`Contexts::truncate()`] for a failed scope.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Contexts {
-    ids: HashMap<Context, ContextId>,
+    /// The id of each context by its text, which `==` and `Hash` of a context compare: made once
+    /// for each lookup.
+    ids: HashMap<String, ContextId>,
     list: Vec<Context>,
 }
 
 impl Contexts {
     pub(crate) fn intern(&mut self, context: Context) -> ContextId {
-        if let Some(id) = self.ids.get(&context) {
+        let text = context.render();
+        if let Some(id) = self.ids.get(&text) {
             return *id;
         }
         let id = ContextId(self.list.len());
-        self.ids.insert(context.clone(), id);
+        self.ids.insert(text, id);
         self.list.push(context);
         id
     }
 
     /// The id of `context`, if it is interned.
     pub(crate) fn find(&self, context: &Context) -> Option<ContextId> {
-        self.ids.get(context).copied()
+        self.ids.get(&context.render()).copied()
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -1199,7 +1224,7 @@ impl Contexts {
     /// Removes the contexts numbered `len` or more (for a failed scope).
     pub(crate) fn truncate(&mut self, len: usize) {
         for context in self.list.drain(len..) {
-            self.ids.remove(&context);
+            self.ids.remove(&context.render());
         }
     }
 }
@@ -1593,13 +1618,9 @@ impl WrittenForSelf for WherePredicate {
 /// The scope and the position of the generic `name` that is in scope in `scopes[from]`: the
 /// innermost one that declares it.
 fn declared_at(scopes: &[Scope], from: usize, name: &str) -> Option<(usize, usize)> {
-    (0..=from).rev().find_map(|ix| {
-        scopes[ix]
-            .params
-            .iter()
-            .position(|param| generic_param_name(param) == name)
-            .map(|pos| (ix, pos))
-    })
+    (0..=from)
+        .rev()
+        .find_map(|ix| scopes[ix].position(name).map(|pos| (ix, pos)))
 }
 
 /// Puts the `names` written in `scopes[from]` on `work`, to be taken in the order they are
@@ -1775,9 +1796,7 @@ fn is_type_parameter(name: &str, scopes: &[Scope]) -> bool {
         .iter()
         .rev()
         .find(|scope| scope.declares(name))
-        .map_or(false, |scope| {
-            scope.params().any(|param| is_type_param_named(param, name))
-        })
+        .map_or(false, |scope| scope.declares_type(name))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

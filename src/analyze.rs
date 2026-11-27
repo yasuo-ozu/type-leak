@@ -27,7 +27,7 @@ use crate::util::{
     generic_param_mentions_self, generic_param_name, has_lifetime, has_lifetime_bound, ident_name,
     is_bare_self, is_lifetime_param, is_named, is_primitive_name, is_self_projection,
     is_std_crate_path, is_type_param_named, is_whole_reference, lifetime_name, names_in, or_list,
-    path_type, plain_self_head, push_once, same_lifetime, same_name, self_head, self_in_param,
+    path_type, plain_self_head, push_once, same_lifetime, self_head, self_in_param,
     self_in_predicate, selves_in_generics, tidy, tokens_text, trait_head, trait_object_of,
     type_mentions_self, unwrap_type_group, where_clause, where_predicate_mentions_self,
     without_arguments, without_default, without_defaults,
@@ -262,6 +262,48 @@ pub(crate) struct DeclaredSelf {
 }
 
 impl ScopeSpec {
+    /// The scope of the struct, enum or union `ident`.
+    pub(crate) fn of_type(ident: &Ident, generics: &Generics) -> Self {
+        let declares = DeclaredSelf {
+            requirement: SelfRequirement::of_item(ident, generics),
+            written: false,
+            inherent: false,
+            gats: Vec::new(),
+        };
+        Self::declaring(generics, declares, None)
+    }
+
+    /// The scope of an impl of the trait `trait_` (which must not depend on the context), or of an
+    /// inherent impl if it is `None`.
+    pub(crate) fn of_impl(generics: &Generics, self_ty: &Type, trait_: Option<&Path>) -> Self {
+        let declares = DeclaredSelf {
+            requirement: SelfRequirement::Type(self_ty.clone()),
+            written: true,
+            inherent: trait_.is_none(),
+            gats: Vec::new(),
+        };
+        Self::declaring(generics, declares, trait_)
+    }
+
+    /// The scope of the trait `ident`, with the `gats` of its items if the Leaker sees them.
+    pub(crate) fn of_trait(ident: &Ident, generics: &Generics, gats: Vec<Gat>) -> Self {
+        let declares = DeclaredSelf {
+            requirement: SelfRequirement::of_trait(ident, generics),
+            written: false,
+            inherent: false,
+            gats,
+        };
+        Self::declaring(generics, declares, None)
+    }
+
+    fn declaring(generics: &Generics, declares: DeclaredSelf, trait_path: Option<&Path>) -> Self {
+        Self {
+            generics: generics.clone(),
+            declares: Some(Box::new(declares)),
+            trait_path: trait_path.map(|path| Box::new(path.clone())),
+        }
+    }
+
     pub(crate) fn declared_generics(&self) -> Generics {
         self.generics.clone()
     }
@@ -316,34 +358,13 @@ pub(crate) trait Scopes {
         )
     }
 
-    fn enter_declaring<R>(
-        &mut self,
-        generics: &Generics,
-        declares: DeclaredSelf,
-        trait_path: Option<&Path>,
-        f: impl FnOnce(&mut View<'_, '_, Self::Rule>) -> R,
-    ) -> (ContextId, R) {
-        let spec = ScopeSpec {
-            generics: generics.clone(),
-            declares: Some(Box::new(declares)),
-            trait_path: trait_path.map(|path| Box::new(path.clone())),
-        };
-        self.enter_spec(spec, f)
-    }
-
     fn enter_type<R>(
         &mut self,
         ident: &Ident,
         generics: &Generics,
         f: impl FnOnce(&mut View<'_, '_, Self::Rule>) -> R,
     ) -> (ContextId, R) {
-        let declares = DeclaredSelf {
-            requirement: SelfRequirement::of_item(ident, generics),
-            written: false,
-            inherent: false,
-            gats: Vec::new(),
-        };
-        self.enter_declaring(generics, declares, None, f)
+        self.enter_spec(ScopeSpec::of_type(ident, generics), f)
     }
 
     /// An impl of the trait `trait_` (which must not depend on the context), or an inherent impl
@@ -355,13 +376,7 @@ pub(crate) trait Scopes {
         trait_: Option<&Path>,
         f: impl FnOnce(&mut View<'_, '_, Self::Rule>) -> R,
     ) -> (ContextId, R) {
-        let declares = DeclaredSelf {
-            requirement: SelfRequirement::Type(self_ty.clone()),
-            written: true,
-            inherent: trait_.is_none(),
-            gats: Vec::new(),
-        };
-        self.enter_declaring(generics, declares, trait_, f)
+        self.enter_spec(ScopeSpec::of_impl(generics, self_ty, trait_), f)
     }
 
     fn enter_trait<R>(
@@ -370,24 +385,7 @@ pub(crate) trait Scopes {
         generics: &Generics,
         f: impl FnOnce(&mut View<'_, '_, Self::Rule>) -> R,
     ) -> (ContextId, R) {
-        self.enter_trait_of(ident, generics, Vec::new(), f)
-    }
-
-    /// Like `enter_trait()` for a trait whose items the Leaker sees, with their `gats`.
-    fn enter_trait_of<R>(
-        &mut self,
-        ident: &Ident,
-        generics: &Generics,
-        gats: Vec<Gat>,
-        f: impl FnOnce(&mut View<'_, '_, Self::Rule>) -> R,
-    ) -> (ContextId, R) {
-        let declares = DeclaredSelf {
-            requirement: SelfRequirement::of_trait(ident, generics),
-            written: false,
-            inherent: false,
-            gats,
-        };
-        self.enter_declaring(generics, declares, None, f)
+        self.enter_spec(ScopeSpec::of_trait(ident, generics, Vec::new()), f)
     }
 }
 
@@ -988,11 +986,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     fn scope_of(&self, name: &str) -> Option<usize> {
-        self.scopes.iter().rposition(|scope| {
-            scope
-                .params()
-                .any(|param| generic_param_name(param) == name)
-        })
+        self.scopes.iter().rposition(|scope| scope.declares(name))
     }
 
     /// Returns the context of `ty`, or why it cannot be written (see [`Context::of()`]). `any`: the
@@ -1930,6 +1924,11 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         inner: &Frame,
         effects: Vec<Effect>,
     ) {
+        // A type with no cause and no optional candidate in it is never an entry, whatever its
+        // context: only its parts are kept, as for one whose context cannot be written.
+        if !has_must && !optional && !has_optional_candidate(&effects) {
+            return self.frame.effects.extend(effects);
+        }
         // Not leaked itself if its generics cannot be written (`Self`).
         let context = match self.context_of(ty, inner, false) {
             Ok(context)
@@ -2696,11 +2695,17 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// Asks the rule about the path of `cause`, without its generic arguments, at the place of the
     /// visitor.
     fn call_rule(&self, cause: &Cause) -> bool {
-        self.rule.allow(&cause.bare(), self.place())
+        // Most causes are their own bare form: those are asked as they are, without a copy.
+        if cause.is_bare() {
+            self.rule.allow(cause, self.place())
+        } else {
+            self.rule.allow(&cause.bare(), self.place())
+        }
     }
 
     fn is_generic(&self, ident: &Ident) -> bool {
-        self.scope_of(&ident_name(ident)).is_some()
+        // The name is made only if a scope has a name to compare it with.
+        self.scopes.iter().any(Scope::declares_any) && self.scope_of(&ident_name(ident)).is_some()
     }
 
     fn params(&self) -> impl Iterator<Item = &GenericParam> {
@@ -2733,9 +2738,10 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// alone by the scope that it is directly in (see [`AloneDefaults`]).
     fn is_alone_default(&self, ident: &Ident) -> bool {
         self.alone_defaults.last().map_or(false, |alone| {
-            alone.scopes == self.scopes.len()
-                && alone.item_depth == self.item_depth
-                && alone.idents.iter().any(|alone| same_name(alone, ident))
+            alone.scopes == self.scopes.len() && alone.item_depth == self.item_depth && {
+                let name = ident_name(ident);
+                alone.idents.iter().any(|alone| is_named(alone, &name))
+            }
         })
     }
 
@@ -5384,7 +5390,7 @@ impl<'ast> Visit<'ast> for OutputLifetimes {
 }
 
 /// Returns `true` if `bound` is a bare `?Sized`: the language's relaxed bound.
-fn is_relaxed_sized(bound: &TraitBound) -> bool {
+pub(crate) fn is_relaxed_sized(bound: &TraitBound) -> bool {
     matches!(bound.modifier, TraitBoundModifier::Maybe(_))
         && bound.lifetimes.is_none()
         && bound.path.leading_colon.is_none()
@@ -5563,6 +5569,11 @@ impl ValueScopes {
         }
     }
 
+    /// Returns `true` if no scope declares a name.
+    fn is_empty(&self) -> bool {
+        (self.scopes.iter()).all(|scope| scope.items.is_empty() && scope.bindings.is_empty())
+    }
+
     /// Returns `true` if a scope declares `name` as an item.
     fn declares_item(&self, name: &str) -> bool {
         self.scopes.iter().any(|scope| scope.items.contains(name))
@@ -5579,10 +5590,11 @@ impl ValueScopes {
     /// Returns `true` if the path starts with a declared name: an item (a path of any length), or a
     /// binding (a single name) unless `items_only`.
     fn is_local(&self, path: &Path, items_only: bool) -> bool {
+        // The name is made only if a scope has a name to compare it with.
         let first = match path
             .segments
             .first()
-            .filter(|_| path.leading_colon.is_none())
+            .filter(|_| path.leading_colon.is_none() && !self.is_empty())
         {
             Some(first) => first,
             None => return false,
@@ -6398,22 +6410,22 @@ fn attribute_paths(meta: &Meta) -> Vec<AttributePath> {
 /// attribute, or one whose arguments do not parse: its own path is read.
 fn builtin_attribute(meta: &Meta) -> Option<Vec<AttributePath>> {
     let path = meta.path();
-    let first = &path.segments.first()?.ident;
+    let first = ident_name(&path.segments.first()?.ident);
     if path.leading_colon.is_some() {
         return None;
     }
     if path.segments.len() > 1 {
-        let tool = BUILTIN_TOOLS.iter().any(|tool| is_named(first, tool));
+        let tool = BUILTIN_TOOLS.contains(&first.as_str());
         return Some(Vec::new()).filter(|_| tool);
     }
-    if BUILTIN_ATTRIBUTES.iter().any(|name| is_named(first, name)) {
+    if BUILTIN_ATTRIBUTES.contains(&first.as_str()) {
         return Some(Vec::new());
     }
     let list = match meta {
         Meta::List(list) => list,
         _ => return None,
     };
-    if is_named(first, "derive") {
+    if first == "derive" {
         let derives =
             (list.parse_args_with(Punctuated::<Path, Token![,]>::parse_terminated)).ok()?;
         Some(
@@ -6425,7 +6437,7 @@ fn builtin_attribute(meta: &Meta) -> Option<Vec<AttributePath>> {
                 })
                 .collect(),
         )
-    } else if is_named(first, "cfg_attr") {
+    } else if first == "cfg_attr" {
         let attributes = list.parse_args_with(cfg_attr_attributes).ok()?;
         Some(attributes.iter().flat_map(attribute_paths).collect())
     } else {
@@ -6435,9 +6447,9 @@ fn builtin_attribute(meta: &Meta) -> Option<Vec<AttributePath>> {
 
 /// The help for the derive `path`, if it is one of the prelude: its absolute path.
 fn derive_help(path: &Path) -> Option<String> {
-    let ident = path.get_ident()?;
+    let ident = ident_name(path.get_ident()?);
     (PRELUDE_DERIVES.iter())
-        .find(|(name, _)| is_named(ident, name))
+        .find(|(name, _)| *name == ident)
         .map(|(name, absolute)| format!("use `{}` instead of `{}`", absolute, name))
 }
 
@@ -6631,10 +6643,9 @@ fn macro_headline(path: &Path) -> String {
 fn macro_help(path: &Path) -> String {
     let name = tidy(&quote!(#path));
     if path.leading_colon.is_none() && path.segments.len() == 1 {
-        let ident = &path.segments[0].ident;
-        if let Some((known, crate_name, _)) = STD_MACROS
-            .iter()
-            .find(|(known, _, _)| is_named(ident, known))
+        let ident = ident_name(&path.segments[0].ident);
+        if let Some((known, crate_name, _)) =
+            STD_MACROS.iter().find(|(known, _, _)| *known == ident)
         {
             return format!("use `::{}::{}!` instead of `{}!`", crate_name, known, name);
         }
