@@ -37,7 +37,7 @@ test = false
 debug = 0
 
 [dependencies]
-safegraph = { version = "0.3.0", default-features = false }
+safegraph = { version = "0.3.2", default-features = false }
 proc-macro2 = "1.0"
 template-quote = "0.4"
 

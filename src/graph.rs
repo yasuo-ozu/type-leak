@@ -2,10 +2,12 @@
 
 use crate::context::ContextId;
 use crate::util::{is_whole_reference, tokens_text};
+use safegraph::algo::max_flow::min_vertex_cut;
 use safegraph::collection::IndexKey;
 use safegraph::graph::Graph;
 use safegraph::raw_graph::linked_adj_edge::{EdgeRepr, LinkedAdjEdgeGraph, NodeRepr};
-use std::collections::{HashMap, HashSet, VecDeque};
+use safegraph::VecGraph;
+use std::collections::{HashMap, HashSet};
 use syn::*;
 use template_quote::ToTokens;
 
@@ -240,9 +242,9 @@ impl TypeGraph {
         self.kept.extend(other.kept);
     }
 
-    /// Min vertex cut from the roots to the red types, by max flow (Dinic, node-split). Ties go to
-    /// the cut closest to the sink, so inner types win. Returns the required entries and the
-    /// optional ones, each sorted ([`sorted_entries()`]).
+    /// The minimum vertex cut from the roots to the red types closest to the sink (safegraph's
+    /// `min_vertex_cut`), so inner types win ties. Returns the required entries and the optional
+    /// ones, each sorted ([`sorted_entries()`]).
     pub(crate) fn reduce(&self) -> (Vec<NodeKey>, Vec<NodeKey>) {
         let (keys, children, parents) = self.indexed();
         let n = keys.len();
@@ -304,18 +306,26 @@ impl TypeGraph {
                 }
             }
         }
-        let mut reached: Vec<bool> = (0..n)
-            .map(|i| is_root[i] && has_red[i] && !red[i])
-            .collect();
-        spread(&mut reached, &next);
-        let network = Network {
-            next,
-            is_root,
-            to_sink,
-            forbidden,
-        };
-        let members: Vec<usize> = (0..n).filter(|&i| reached[i]).collect();
-        chosen.extend(network.cut(&members));
+        // The network: each type, with an edge to each component it may be cut at instead. A node
+        // holds the index of its type. With no sink, there is nothing to cut.
+        if to_sink.contains(&true) {
+            let mut network = VecGraph::<usize, ()>::default();
+            network.scope_mut(|mut network| {
+                let nodes: Vec<_> = (0..n).map(|i| network.insert_node(i).unwrap()).collect();
+                for i in 0..n {
+                    for &child in &next[i] {
+                        network.insert_edge((), [nodes[i], nodes[child]]).unwrap();
+                    }
+                }
+                let roots = (0..n).filter(|&i| is_root[i]).map(|i| nodes[i]);
+                let sinks = (0..n).filter(|&i| to_sink[i]).map(|i| nodes[i]);
+                // A type costs one entry, or cannot be cut. A sink is red or whole, so it can be cut.
+                let cost = |&i: &usize| (!forbidden[i]).then(|| 1usize);
+                let (_, cut) =
+                    min_vertex_cut(&*network, roots, sinks, cost).expect("a sink can be cut");
+                chosen.extend(cut.into_iter().map(|node| *network.node(node)));
+            });
+        }
 
         let entries = |kind: bool| {
             let found = chosen.iter().filter(|&&i| covers_required[i] == kind);
@@ -354,54 +364,6 @@ fn sorted_entries(mut entries: Vec<NodeKey>) -> Vec<NodeKey> {
     entries
 }
 
-/// The flow network of [`TypeGraph::reduce()`], by the indices of the types.
-struct Network {
-    /// The components that a type may be cut at instead of it.
-    next: Vec<Vec<usize>>,
-    /// The source has an edge to each root.
-    is_root: Vec<bool>,
-    /// Each red type, and each that must be cut whole, has an edge to the sink.
-    to_sink: Vec<bool>,
-    /// The types that cannot be cut, as they cannot be entries.
-    forbidden: Vec<bool>,
-}
-
-impl Network {
-    /// The types of `members` that the minimum cut closest to the sink goes through, in their order.
-    /// `members` holds every type that `next` leads to from one of them.
-    fn cut(&self, members: &[usize]) -> Vec<usize> {
-        // The nodes: `v_in` is `2 * v`, `v_out` is `2 * v + 1`, for the type `members[v]`.
-        let local: HashMap<usize, usize> =
-            members.iter().enumerate().map(|(v, &i)| (i, v)).collect();
-        let m = members.len();
-        let (source, sink) = (2 * m, 2 * m + 1);
-        // Larger than all node capacities together, so never the bottleneck.
-        let infinite = m + 1;
-        let mut edges = Vec::new();
-        for (v, &i) in members.iter().enumerate() {
-            let (v_in, v_out) = (2 * v, 2 * v + 1);
-            // The capacity of a type is what cutting it costs: one entry, or none if it cannot be
-            // one.
-            edges.push((v_in, v_out, if self.forbidden[i] { infinite } else { 1 }));
-            for child in &self.next[i] {
-                edges.push((v_out, 2 * local[child], infinite));
-            }
-            if self.is_root[i] {
-                edges.push((source, v_in, infinite));
-            }
-            if self.to_sink[i] {
-                edges.push((v_out, sink, infinite));
-            }
-        }
-        let reaches_sink = sink_side(2 * m + 2, &edges, source, sink);
-        // The cut closest to the sink: `v_in` cannot reach it, `v_out` can.
-        (0..m)
-            .filter(|&v| reaches_sink[2 * v + 1] && !reaches_sink[2 * v])
-            .map(|v| members[v])
-            .collect()
-    }
-}
-
 fn spread(marked: &mut [bool], edges: &[Vec<usize>]) {
     let mut stack: Vec<usize> = (0..marked.len()).filter(|&i| marked[i]).collect();
     while let Some(i) = stack.pop() {
@@ -411,127 +373,5 @@ fn spread(marked: &mut [bool], edges: &[Vec<usize>]) {
                 stack.push(j);
             }
         }
-    }
-}
-
-/// Runs max flow from `source` to `sink` and returns the nodes that can still reach the sink.
-/// These are the same for every maximum flow: the sink side of the minimum cut closest to it.
-fn sink_side(
-    nodes: usize,
-    edges: &[(usize, usize, usize)],
-    source: usize,
-    sink: usize,
-) -> Vec<bool> {
-    let mut network = Residual::new(nodes, edges);
-    network.max_flow(source, sink);
-    // Residual arcs: forward with spare capacity, backward to cancel flow.
-    let mut into: Vec<Vec<usize>> = vec![Vec::new(); nodes];
-    for arc in 0..network.head.len() {
-        if network.spare[arc] > 0 {
-            into[network.head[arc]].push(network.tail(arc));
-        }
-    }
-    let mut reaches_sink = vec![false; nodes];
-    reaches_sink[sink] = true;
-    spread(&mut reaches_sink, &into);
-    reaches_sink
-}
-
-/// The residual network of a flow: arc `2 * k` is edge `k`, with its spare capacity, and arc
-/// `2 * k + 1` its reverse, with the flow that it can cancel.
-struct Residual {
-    head: Vec<usize>,
-    spare: Vec<usize>,
-    out: Vec<Vec<usize>>,
-}
-
-impl Residual {
-    fn new(nodes: usize, edges: &[(usize, usize, usize)]) -> Self {
-        let mut network = Residual {
-            head: Vec::with_capacity(2 * edges.len()),
-            spare: Vec::with_capacity(2 * edges.len()),
-            out: vec![Vec::new(); nodes],
-        };
-        for &(from, to, capacity) in edges {
-            network.out[from].push(network.head.len());
-            network.head.push(to);
-            network.spare.push(capacity);
-            network.out[to].push(network.head.len());
-            network.head.push(from);
-            network.spare.push(0);
-        }
-        network
-    }
-
-    fn tail(&self, arc: usize) -> usize {
-        self.head[arc ^ 1]
-    }
-
-    /// Pushes a maximum flow (Dinic's algorithm): in each phase, shortest augmenting paths until
-    /// none is left at that length.
-    fn max_flow(&mut self, source: usize, sink: usize) {
-        while let Some(level) = self.levels(source, sink) {
-            // The next arc to try out of each node: those before it lead nowhere in this phase.
-            let mut next = vec![0; self.out.len()];
-            while let Some(path) = self.path(source, sink, &level, &mut next) {
-                let pushed = path.iter().map(|&arc| self.spare[arc]).min().unwrap_or(0);
-                for &arc in &path {
-                    self.spare[arc] -= pushed;
-                    self.spare[arc ^ 1] += pushed;
-                }
-            }
-        }
-    }
-
-    /// The distance from `source` of each node, by arcs with spare capacity, if the sink is
-    /// reached.
-    fn levels(&self, source: usize, sink: usize) -> Option<Vec<usize>> {
-        let mut level = vec![usize::MAX; self.out.len()];
-        level[source] = 0;
-        let mut queue = VecDeque::from(vec![source]);
-        while let Some(node) = queue.pop_front() {
-            for &arc in &self.out[node] {
-                let to = self.head[arc];
-                if self.spare[arc] > 0 && level[to] == usize::MAX {
-                    level[to] = level[node] + 1;
-                    queue.push_back(to);
-                }
-            }
-        }
-        (level[sink] != usize::MAX).then(|| level)
-    }
-
-    /// The arcs of a path from `source` to `sink` with spare capacity, each one level further,
-    /// starting at the arc `next` gives at each node, which skips the arcs that lead nowhere.
-    fn path(
-        &self,
-        source: usize,
-        sink: usize,
-        level: &[usize],
-        next: &mut [usize],
-    ) -> Option<Vec<usize>> {
-        let mut path = Vec::new();
-        let mut node = source;
-        while node != sink {
-            let found = self.out[node][next[node]..]
-                .iter()
-                .position(|&arc| self.spare[arc] > 0 && level[self.head[arc]] == level[node] + 1);
-            match found {
-                Some(skipped) => {
-                    next[node] += skipped;
-                    let arc = self.out[node][next[node]];
-                    path.push(arc);
-                    node = self.head[arc];
-                }
-                None => {
-                    // A dead end: back to the node before it, past the arc that led here.
-                    next[node] = self.out[node].len();
-                    let arc = path.pop()?;
-                    node = self.tail(arc);
-                    next[node] += 1;
-                }
-            }
-        }
-        Some(path)
     }
 }
