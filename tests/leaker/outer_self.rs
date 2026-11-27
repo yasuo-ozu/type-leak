@@ -1,9 +1,7 @@
 //! The bounds of a generic of an outer scope that mention `Self`, used where `Self` is something
-//! else. They are written for the `Self` of the scope that declares them, so the context of the
-//! type rewrites them for it (`T: Tr<Self>` of `struct S<T: Tr<Self>>` is `T: Tr<S<T>>`), or the
-//! type is copied as written with no error if `Self` has no name (the implementor of a trait;
-//! Rust refuses such nesting, E0401). The Referrer computes the same context from the scopes of
-//! the copy.
+//! else: in an item nested in the scope (Rust refuses such nesting, E0401), or in the default of
+//! a parameter of a nested scope. The impl of the Repeater cannot write them, so the type is no
+//! entry: it is copied as written, with no error. The Referrer finds no context there either.
 
 use crate::common;
 
@@ -12,7 +10,7 @@ use common::{messages, s, to_syn_error, Recovered};
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::quote;
-use type_leak::{Leaker, Projection, Referrer};
+use type_leak::{Leaker, Referrer, View};
 
 /// The entries as `type | generics | Self`.
 fn entries(referrer: &Referrer) -> Vec<String> {
@@ -49,21 +47,52 @@ fn predicate() -> Generics {
 // ── the Leaker ───────────────────────────────────────────────────────────────────────────────
 
 #[test]
-fn a_bound_is_rewritten_for_the_self_of_the_scope_that_declares_it() {
-    // `Self` is `W` where `Rel<T>` is written, but `T: ::p::Tr<Self>` meant `Self = S<T>`.
-    let mut leaker = Leaker::new();
-    let (outer, (_, ())) = leaker.enter_type(&common::ident("S"), &bound(), |v| {
-        v.enter_impl(&Generics::default(), &parse_quote!(W), None, |v| {
-            v.visit_type(&parse_quote!(Rel<T>))
-        })
-    });
-    let referrer = leaker.result().finish().unwrap();
-    assert_eq!(
-        entries(&referrer),
-        [e("Rel < T >", "< T : :: p :: Tr < S < T > > >", "-")]
-    );
-    // `Self` is not part of the entry, so the entry is not that of the scope.
-    assert_ne!(common::entry_id(&referrer, 0), outer);
+fn a_bound_on_the_self_of_another_scope_makes_no_entry() {
+    // `Rel<T>` uses `T`, whose bound names the `Self` of the scope that declares it, where `Self`
+    // is something else: no entry, no error. `Rel2` uses no such generic: an entry.
+    let mut self_predicate: Generics = parse_quote!(<T>);
+    self_predicate.where_clause = Some(parse_quote!(where Self: ::p::Tr<T>, Self: Sized));
+    let associated: Generics = parse_quote!(<T: ::p::Tr<Self::X>>);
+    let qualified: Generics = parse_quote!(<T: ::p::Tr<<Self as ::p::Q>::X>>);
+    for (name, generics) in [
+        ("bound", bound()),
+        ("predicate", predicate()),
+        ("predicate on Self", self_predicate),
+        ("Self::X", associated),
+        ("<Self as Q>::X", qualified),
+    ] {
+        // In an impl nested in the scope, and in a default of a parameter of one.
+        fn visit(v: &mut View<'_, '_>) {
+            v.enter_impl(&Generics::default(), &parse_quote!(W), None, |v| {
+                v.visit_type(&parse_quote!(Rel<T>));
+                v.visit_type(&parse_quote!(Rel2));
+            });
+            v.enter_impl(&parse_quote!(<U = Rel3<T>>), &parse_quote!(W), None, |_| ());
+        }
+        for kind in ["struct", "impl", "trait"] {
+            let mut leaker = Leaker::new();
+            match kind {
+                "struct" => {
+                    leaker.enter_type(&common::ident("S"), &generics, visit);
+                }
+                "impl" => {
+                    leaker.enter_impl(&generics, &parse_quote!(S<T>), None, visit);
+                }
+                _ => {
+                    leaker.enter_trait(&common::ident("Tr"), &generics, visit);
+                }
+            }
+            let result = leaker.result();
+            assert_eq!(messages(result.errors()), "", "{} {}", kind, name);
+            assert_eq!(
+                entries(&result.finish().unwrap()),
+                [e("Rel2", "", "-")],
+                "{} {}",
+                kind,
+                name
+            );
+        }
+    }
 }
 
 #[test]
@@ -82,8 +111,8 @@ fn a_scope_which_no_entry_depends_on_does_not_record_self() {
 
 #[test]
 fn the_same_type_in_the_scope_itself_keeps_self() {
-    // Where `Self` is the one that declares the bound, nothing changes: `Self` is part of the
-    // context, as it was. The two entries are told apart by it.
+    // Where `Self` is the one that declares the bound, `Self` is part of the context. In the impl
+    // nested in the scope the type is no entry.
     let mut leaker = Leaker::new();
     let (outer, ()) = leaker.enter_type(&common::ident("S"), &bound(), |v| {
         v.visit_type(&parse_quote!(Rel<T>));
@@ -94,52 +123,17 @@ fn the_same_type_in_the_scope_itself_keeps_self() {
     let referrer = leaker.result().finish().unwrap();
     assert_eq!(
         entries(&referrer),
-        [
-            e("Rel < T >", "< T : :: p :: Tr < Self > >", "Self = S < T >"),
-            e("Rel < T >", "< T : :: p :: Tr < S < T > > >", "-"),
-        ]
+        [e(
+            "Rel < T >",
+            "< T : :: p :: Tr < Self > >",
+            "Self = S < T >"
+        )]
     );
-    assert_eq!(common::self_of(&referrer, 0), "Self = S < T >");
     // The scope's own context has the bound as declared and `Self`, and is not the entry's.
     assert_ne!(common::entry_id(&referrer, 0), outer);
     assert!(quote!(#referrer)
         .to_string()
         .ends_with("declared < T : :: p :: Tr < Self > > ; Self = S < T > ; ()"));
-}
-
-#[test]
-fn a_where_predicate_is_rewritten_too() {
-    // The same bound as a predicate: the entry is the same. A predicate on `Self` itself, which
-    // brings `T` along, is rewritten as well.
-    for generics in [bound(), predicate()] {
-        let mut leaker = Leaker::new();
-        leaker.enter_type(&common::ident("S"), &generics, |v| {
-            v.enter_impl(&Generics::default(), &parse_quote!(W), None, |v| {
-                v.visit_type(&parse_quote!(Rel<T>))
-            })
-        });
-        assert_eq!(
-            entries(&leaker.result().finish().unwrap()),
-            [e("Rel < T >", "< T : :: p :: Tr < S < T > > >", "-")]
-        );
-    }
-    let mut leaker = Leaker::new();
-    let mut generics: Generics = parse_quote!(<T>);
-    generics.where_clause = Some(parse_quote!(where Self: ::p::Tr<T>, Self: Sized));
-    leaker.enter_type(&common::ident("S"), &generics, |v| {
-        v.enter_impl(&Generics::default(), &parse_quote!(W), None, |v| {
-            v.visit_type(&parse_quote!(Rel<T>))
-        })
-    });
-    // `Self: Sized` names no generic, so it is not one of the entry (it bounds the other `Self`).
-    assert_eq!(
-        entries(&leaker.result().finish().unwrap()),
-        [e(
-            "Rel < T >",
-            "< T > where S < T > : :: p :: Tr < T >",
-            "-"
-        )]
-    );
 }
 
 #[test]
@@ -214,38 +208,6 @@ fn an_unnameable_self_is_no_error_beside_another_conflict() {
     assert_eq!(result.recovered().iter().count(), 0);
 }
 
-#[test]
-fn an_associated_item_of_self_has_no_name() {
-    // `<S<T>>::X` is ambiguous (E0223), so it is no use to write it for the type: the type is
-    // written as written, with no error, as Rust refuses the nesting anyway (E0401).
-    let generics: Generics = parse_quote!(<T: ::p::Tr<Self::X>>);
-    let mut leaker = Leaker::new();
-    leaker.enter_impl(&generics, &parse_quote!(S<T>), None, |v| {
-        v.enter_impl(&Generics::default(), &parse_quote!(W), None, |v| {
-            v.visit_type(&parse_quote!(Rel<T>))
-        })
-    });
-    let result = leaker.result();
-    assert_eq!(messages(result.errors()), "");
-    assert_eq!(result.recovered().iter().count(), 0);
-    // `<Self as ::p::Tr>::X` is written in full, and `S<T>` is `Self` there.
-    let generics: Generics = parse_quote!(<T: ::p::Tr<<Self as ::p::Q>::X>>);
-    let mut leaker = Leaker::new();
-    leaker.enter_impl(&generics, &parse_quote!(S<T>), None, |v| {
-        v.enter_impl(&Generics::default(), &parse_quote!(W), None, |v| {
-            v.visit_type(&parse_quote!(Rel<T>))
-        })
-    });
-    assert_eq!(
-        entries(&leaker.result().finish().unwrap()),
-        [e(
-            "Rel < T >",
-            "< T : :: p :: Tr < < S < T > as :: p :: Q > :: X > >",
-            "-"
-        )]
-    );
-}
-
 // ── what is unchanged: the same `Self` ───────────────────────────────────────────────────────
 
 #[test]
@@ -304,34 +266,12 @@ fn the_same_self_changes_nothing() {
     );
 }
 
-#[test]
-fn a_bound_of_the_scope_itself_is_not_rewritten() {
-    // `U: ::p::Bar<Self>` is declared by the impl, whose `Self` is the one around `Rel<U>`.
-    let mut leaker = Leaker::new();
-    leaker.enter_type(&common::ident("S"), &bound(), |v| {
-        v.enter_impl(
-            &parse_quote!(<U: ::p::Bar<Self>>),
-            &parse_quote!(W<U>),
-            None,
-            |v| v.visit_type(&parse_quote!(Rel<T, U>)),
-        );
-    });
-    // `T` is the struct's, so its bound is for `S<T>`, and `U`'s is not.
-    assert_eq!(
-        entries(&leaker.result().finish().unwrap()),
-        [e(
-            "Rel < T , U >",
-            "< T : :: p :: Tr < S < T > > , U : :: p :: Bar < Self > >",
-            "Self = W < U >"
-        )]
-    );
-}
-
 // ── nested items ─────────────────────────────────────────────────────────────────────────────
 
 #[test]
-fn the_items_nested_in_a_struct_scope_use_its_generic() {
-    // Each item has a `Self` of its own, but the function has none.
+fn the_items_nested_in_a_struct_scope_cannot_use_its_bound() {
+    // Each item has a `Self` of its own, so the types that use `T` are no entries. The function
+    // has none: its type keeps the `Self` of the scope.
     let mut leaker = Leaker::new();
     let (outer, ()) = leaker.enter_type(&common::ident("S"), &bound(), |v| {
         v.visit_item(&parse_quote!(
@@ -358,15 +298,12 @@ fn the_items_nested_in_a_struct_scope_use_its_generic() {
             }
         ));
     });
-    let referrer = leaker.result().finish().unwrap();
-    let rewritten = "< T : :: p :: Tr < S < T > > >";
+    let result = leaker.result();
+    assert_eq!(messages(result.errors()), "");
+    let referrer = result.finish().unwrap();
     assert_eq!(
         entries(&referrer),
         [
-            e("Rel < T >", rewritten, "-"),
-            e("Rel2 < T >", rewritten, "-"),
-            e("Rel3 < T >", rewritten, "-"),
-            e("Rel5 < T >", rewritten, "-"),
             e(
                 "Rel4 < T >",
                 "< T : :: p :: Tr < Self > >",
@@ -375,92 +312,20 @@ fn the_items_nested_in_a_struct_scope_use_its_generic() {
             e(":: p :: W", "", "-"),
         ]
     );
-    // The first four share one context, and the scope records its `Self`.
-    assert_eq!(
-        common::entry_id(&referrer, 0),
-        common::entry_id(&referrer, 3)
-    );
-    assert_eq!(common::self_of(&referrer, 4), "Self = S < T >");
-    // The scope's own context records it too, and is not the entry's.
-    assert_ne!(common::entry_id(&referrer, 4), outer);
+    // The scope's own context records `Self` too, and is not the entry's.
+    assert_ne!(common::entry_id(&referrer, 0), outer);
     assert!(quote!(#referrer)
         .to_string()
         .ends_with("declared < T : :: p :: Tr < Self > > ; Self = S < T > ; ()"));
 }
 
-#[test]
-fn a_rewritten_bound_needs_no_self_so_its_entry_has_an_impl_for_the_unit() {
-    // The bound does not mention `Self` once it is rewritten, so the impl of the entry is for `()`;
-    // where `Self` is the struct, the bound keeps it and the impl is for `S`.
-    let repeater: Path = parse_quote!(::p::Repeater);
-    let mut leaker = Leaker::new();
-    leaker.enter_type(&common::ident("S"), &bound(), |v| {
-        v.enter_impl(&Generics::default(), &parse_quote!(W), None, |v| {
-            v.visit_type(&parse_quote!(Rel<T>))
-        });
-    });
-    let result = leaker.result();
-    assert!(result.errors().is_empty());
-    let impls = result.repeater_impls(&Projection::new(repeater.clone(), 7));
-    assert_eq!(impls.len(), 1);
-    assert_eq!(s(&impls[0].self_ty), "()");
-    // Where `Self` is the struct, the bound keeps it.
-    let mut leaker = Leaker::new();
-    leaker.enter_type(&common::ident("S"), &bound(), |v| {
-        v.enter_generics(&Generics::default(), |v| {
-            v.visit_type(&parse_quote!(Rel2<T>))
-        });
-    });
-    let result = leaker.result();
-    assert!(result.errors().is_empty());
-    let impls = result.repeater_impls(&Projection::new(repeater, 7));
-    assert_eq!(impls.len(), 1);
-    assert_ne!(s(&impls[0].self_ty), "()");
-    assert_ne!(s(&impls[0].self_ty), "__S");
-}
-
 // ── the defaults of a nested scope ───────────────────────────────────────────────────────────
 
 #[test]
-fn a_default_in_a_nested_scope_is_rewritten_for_the_outer_self() {
-    // `Rel<T>` is the default of `U` of an impl for `W`, nested in `struct S<T: ::p::Tr<Self>>`.
-    // The bound of `T` meant `Self = S<T>`, as for any type written there.
-    for generics in [bound(), predicate()] {
-        let mut leaker = Leaker::new();
-        let (_, (_, ())) = leaker.enter_type(&common::ident("S"), &generics, |v| {
-            v.enter_impl(&parse_quote!(<U = Rel<T>>), &parse_quote!(W), None, |_| ())
-        });
-        let referrer = leaker.result().finish().unwrap();
-        assert_eq!(
-            entries(&referrer),
-            [e("Rel < T >", "< T : :: p :: Tr < S < T > > >", "-")]
-        );
-    }
-    // A default that names the parameters before it keeps them, with the rewritten bound.
-    let mut leaker = Leaker::new();
-    leaker.enter_type(&common::ident("S"), &bound(), |v| {
-        v.enter_impl(
-            &parse_quote!(<U, V = Rel<T, U>>),
-            &parse_quote!(W),
-            None,
-            |_| (),
-        )
-    });
-    assert_eq!(
-        entries(&leaker.result().finish().unwrap()),
-        [e(
-            "Rel < T , U >",
-            "< T : :: p :: Tr < S < T > > , U >",
-            "-"
-        )]
-    );
-}
-
-#[test]
-fn a_default_has_no_self_so_the_same_self_is_rewritten_too() {
-    // Unlike a type in the scope, which keeps `Self` where it is the same (`Rel3<T>`), a default
-    // cannot depend on `Self` (the Repeater impl does not know it), so it is rewritten whatever
-    // the scope declares.
+fn a_default_in_a_nested_scope_has_no_self() {
+    // A default cannot depend on `Self` (the Repeater impl does not know it), so the bound of `T`
+    // names the `Self` of another scope there, whatever the nested scope declares: no entry. A
+    // type of the scope itself keeps `Self`.
     let mut leaker = Leaker::new();
     leaker.enter_type(&common::ident("S"), &bound(), |v| {
         v.enter_impl(
@@ -472,17 +337,15 @@ fn a_default_has_no_self_so_the_same_self_is_rewritten_too() {
         v.enter_generics(&parse_quote!(<U = Rel2<T>>), |_| ());
         v.visit_type(&parse_quote!(Rel3<T>));
     });
+    let result = leaker.result();
+    assert_eq!(messages(result.errors()), "");
     assert_eq!(
-        entries(&leaker.result().finish().unwrap()),
-        [
-            e("Rel < T >", "< T : :: p :: Tr < S < T > > >", "-"),
-            e("Rel2 < T >", "< T : :: p :: Tr < S < T > > >", "-"),
-            e(
-                "Rel3 < T >",
-                "< T : :: p :: Tr < Self > >",
-                "Self = S < T >"
-            ),
-        ]
+        entries(&result.finish().unwrap()),
+        [e(
+            "Rel3 < T >",
+            "< T : :: p :: Tr < Self > >",
+            "Self = S < T >"
+        )]
     );
 }
 
@@ -510,9 +373,9 @@ fn a_default_with_an_outer_bound_on_the_self_of_a_trait_is_no_entry() {
 // ── the Referrer ─────────────────────────────────────────────────────────────────────────────
 
 #[test]
-fn the_referrer_finds_the_entry_of_a_nested_scope() {
-    // `Rel<T>` of the scope itself (entry 1, with `Self`) and of the impl nested in it (entry 0,
-    // rewritten) are two entries, which the copy tells apart by the scopes it nests.
+fn the_referrer_writes_the_type_of_a_nested_scope_as_written() {
+    // `Rel<T>` of the scope itself is an entry (with `Self`); in the impl nested in it, and in the
+    // impl for the same type there, it is written as written.
     let mut leaker = Leaker::new();
     let (outer, ()) = leaker.enter_type(&common::ident("S"), &bound(), |v| {
         v.enter_impl(&Generics::default(), &parse_quote!(W), None, |v| {
@@ -521,218 +384,108 @@ fn the_referrer_finds_the_entry_of_a_nested_scope() {
         v.visit_type(&parse_quote!(Rel<T>));
     });
     let referrer = leaker.result().finish().unwrap();
-    assert_eq!(referrer.iter().count(), 2);
+    assert_eq!(referrer.iter().count(), 1);
     let copy: ItemImpl = parse_quote!(
         impl<T: ::p::Tr<Self>> Foo for S<T> {
             fn m(x: Rel<T>) {
                 impl W {
                     fn f(y: Rel<T>) {}
                 }
-            }
-        }
-    );
-    let expected: ItemImpl = parse_quote!(
-        impl<T: ::p::Tr<Self>> Foo for S<T> {
-            fn m(x: P<1>) {
-                impl W {
-                    fn f(y: P<0>) {}
-                }
-            }
-        }
-    );
-    let mut rewritten = copy.clone();
-    common::visitor(&referrer, outer, common::placeholder_unsuffixed)
-        .visit_item_impl_mut(&mut rewritten);
-    assert_eq!(s(&rewritten), s(&expected));
-    // The same after the Referrer was written and read back: the context knows the `Self`.
-    let tokens = quote!(#referrer);
-    let parsed: Referrer = syn::parse2(tokens).unwrap();
-    assert_eq!(parsed, referrer);
-    let mut rewritten = copy.clone();
-    common::visitor(&parsed, outer, common::placeholder_unsuffixed)
-        .visit_item_impl_mut(&mut rewritten);
-    assert_eq!(s(&rewritten), s(&expected));
-}
-
-#[test]
-fn the_referrer_needs_the_nesting_of_the_leaker() {
-    // Only the type of the nested impl is an entry. The same type in the scope itself is not, and
-    // neither is it in an impl nested at the same `Self`.
-    let mut leaker = Leaker::new();
-    let (outer, ()) = leaker.enter_type(&common::ident("S"), &bound(), |v| {
-        v.enter_impl(&Generics::default(), &parse_quote!(W), None, |v| {
-            v.visit_type(&parse_quote!(Rel<T>))
-        });
-    });
-    let referrer = leaker.result().finish().unwrap();
-    let mut copy: ItemImpl = parse_quote!(
-        impl<T: ::p::Tr<Self>> Foo for S<T> {
-            fn m(x: Rel<T>) {
                 impl S<T> {
-                    fn f(y: Rel<T>) {}
-                }
-                impl W {
                     fn g(z: Rel<T>) {}
                 }
-                fn h(w: Rel<T>) {}
             }
         }
     );
-    common::visitor(&referrer, outer, common::placeholder_unsuffixed)
-        .visit_item_impl_mut(&mut copy);
     let expected: ItemImpl = parse_quote!(
         impl<T: ::p::Tr<Self>> Foo for S<T> {
-            fn m(x: Rel<T>) {
-                impl S<T> {
+            fn m(x: P<0>) {
+                impl W {
                     fn f(y: Rel<T>) {}
                 }
-                impl W {
-                    fn g(z: P<0>) {}
-                }
-                fn h(w: Rel<T>) {}
-            }
-        }
-    );
-    assert_eq!(s(&copy), s(&expected));
-}
-
-#[test]
-fn the_referrer_nests_the_scopes_like_the_leaker() {
-    // `Rel<T, U>` in an impl for `V`, in an impl for `W<U>` with its own bound, in `S`.
-    let mut leaker = Leaker::new();
-    let (outer, ()) = leaker.enter_type(&common::ident("S"), &bound(), |v| {
-        // The Leaker does not look into the body of a function: the scopes are entered.
-        v.enter_impl(
-            &parse_quote!(<U: ::p::Bar<Self>>),
-            &parse_quote!(::p::W<U>),
-            None,
-            |v| {
-                v.enter_impl(&Generics::default(), &parse_quote!(V), None, |v| {
-                    v.visit_type(&parse_quote!(Rel<T, U>))
-                })
-            },
-        );
-    });
-    let referrer = leaker.result().finish().unwrap();
-    assert_eq!(
-        entries(&referrer),
-        [e(
-            "Rel < T , U >",
-            "< T : :: p :: Tr < S < T > > , U : :: p :: Bar < :: p :: W < U > > >",
-            "-"
-        )]
-    );
-    let mut copy: ItemImpl = parse_quote!(
-        impl<T: ::p::Tr<Self>> Foo for S<T> {
-            fn m() {
-                impl<U: ::p::Bar<Self>> ::p::Baz for ::p::W<U> {
-                    fn g() {
-                        impl V {
-                            fn h(x: Rel<T, U>) {}
-                        }
-                    }
+                impl S<T> {
+                    fn g(z: Rel<T>) {}
                 }
             }
         }
     );
-    common::visitor(&referrer, outer, common::placeholder_unsuffixed)
-        .visit_item_impl_mut(&mut copy);
-    let expected: ItemImpl = parse_quote!(
-        impl<T: ::p::Tr<Self>> Foo for S<T> {
-            fn m() {
-                impl<U: ::p::Bar<Self>> ::p::Baz for ::p::W<U> {
-                    fn g() {
-                        impl V {
-                            fn h(x: P<0>) {}
-                        }
-                    }
-                }
-            }
-        }
-    );
-    assert_eq!(s(&copy), s(&expected));
+    // The same after the Referrer was written and read back.
+    let parsed: Referrer = syn::parse2(quote!(#referrer)).unwrap();
+    assert_eq!(parsed, referrer);
+    for referrer in [referrer, parsed] {
+        let mut rewritten = copy.clone();
+        common::visitor(&referrer, outer, common::placeholder_unsuffixed)
+            .visit_item_impl_mut(&mut rewritten);
+        assert_eq!(s(&rewritten), s(&expected));
+    }
 }
 
 #[test]
 fn the_referrer_takes_the_self_of_each_nested_item() {
     // A struct, an enum, a union, a trait and an impl each have a `Self` of their own, which the
-    // Referrer takes from the item it visits.
+    // Referrer takes from the item it visits: the types that use `T` are written as written. The
+    // type of another crate (`::p::W`) is an entry.
+    let items: Vec<Item> = vec![
+        parse_quote!(
+            struct V {
+                a: Rel<T>,
+            }
+        ),
+        parse_quote!(
+            enum E {
+                A(Rel2<T>),
+            }
+        ),
+        parse_quote!(
+            union U {
+                a: Rel3<T>,
+            }
+        ),
+        parse_quote!(
+            trait Q {
+                fn g(x: Rel4<T>);
+            }
+        ),
+        parse_quote!(
+            impl ::p::W {
+                fn f(x: Rel5<T>) {}
+            }
+        ),
+    ];
     let mut leaker = Leaker::new();
     let (outer, ()) = leaker.enter_type(&common::ident("S"), &bound(), |v| {
-        for item in [
-            parse_quote!(
-                struct V {
-                    a: Rel<T>,
-                }
-            ),
-            parse_quote!(
-                enum E {
-                    A(Rel2<T>),
-                }
-            ),
-            parse_quote!(
-                union U {
-                    a: Rel3<T>,
-                }
-            ),
-            parse_quote!(
-                trait Q {
-                    fn g(x: Rel4<T>);
-                }
-            ),
-            parse_quote!(
-                impl ::p::W {
-                    fn f(x: Rel5<T>) {}
-                }
-            ),
-        ] {
-            let item: Item = item;
-            v.visit_item(&item);
+        for item in &items {
+            v.visit_item(item);
         }
     });
     let referrer = leaker.result().finish().unwrap();
-    assert_eq!(entries(&referrer).len(), 6);
+    assert_eq!(entries(&referrer), [e(":: p :: W", "", "-")]);
     let mut copy: ItemImpl = parse_quote!(
         impl<T: ::p::Tr<Self>> Foo for S<T> {
             fn m() {
-                struct V {
-                    a: Rel<T>,
-                }
-                enum E {
-                    A(Rel2<T>),
-                }
-                union U {
-                    a: Rel3<T>,
-                }
-                trait Q {
-                    fn g(x: Rel4<T>);
-                }
-                impl ::p::W {
-                    fn f(x: Rel5<T>) {}
-                }
+                #(#items)*
             }
         }
     );
-    // The type of another crate (`::p::W`) is an entry too, after the others.
     common::visitor(&referrer, outer, common::placeholder_unsuffixed)
         .visit_item_impl_mut(&mut copy);
     let expected: ItemImpl = parse_quote!(
         impl<T: ::p::Tr<Self>> Foo for S<T> {
             fn m() {
                 struct V {
-                    a: P<0>,
+                    a: Rel<T>,
                 }
                 enum E {
-                    A(P<1>),
+                    A(Rel2<T>),
                 }
                 union U {
-                    a: P<2>,
+                    a: Rel3<T>,
                 }
                 trait Q {
-                    fn g(x: P<3>);
+                    fn g(x: Rel4<T>);
                 }
-                impl P<5> {
-                    fn f(x: P<4>) {}
+                impl P<0> {
+                    fn f(x: Rel5<T>) {}
                 }
             }
         }
@@ -741,10 +494,11 @@ fn the_referrer_takes_the_self_of_each_nested_item() {
 }
 
 #[test]
-fn the_referrer_finds_the_default_of_a_nested_scope() {
-    // The default is analyzed without `Self`: a copy that nests the same scopes finds its entry
-    // where the nested scope has another `Self` (`W`), and where it has the same (`S<T>`, or none
-    // of its own as the generics of a method).
+fn the_referrer_finds_the_default_of_a_nested_scope_as_written() {
+    // The default is analyzed without `Self`: the bound of `T` names the `Self` of another scope,
+    // so the copy writes it as written where the nested scope has another `Self` (`W`) and where
+    // it has the same (`S<T>`, or none of its own as the generics of a method). A type of the
+    // scope itself is an entry, with its `Self`.
     let mut leaker = Leaker::new();
     let (outer, ()) = leaker.enter_type(&common::ident("S"), &bound(), |v| {
         v.enter_impl(&parse_quote!(<U = Rel<T>>), &parse_quote!(W), None, |_| ());
@@ -755,11 +509,10 @@ fn the_referrer_finds_the_default_of_a_nested_scope() {
             |_| (),
         );
         v.enter_generics(&parse_quote!(<U = Rel3<T>>), |_| ());
-        // A type of the scope itself is another entry, with its `Self`.
         v.visit_type(&parse_quote!(Rel4<T>));
     });
     let referrer = leaker.result().finish().unwrap();
-    assert_eq!(referrer.iter().count(), 4);
+    assert_eq!(referrer.iter().count(), 1);
     let copy: ItemImpl = parse_quote!(
         impl<T: ::p::Tr<Self>> Foo for S<T> {
             fn m<U = Rel3<T>>(x: Rel4<T>) {
@@ -770,21 +523,16 @@ fn the_referrer_finds_the_default_of_a_nested_scope() {
     );
     let expected: ItemImpl = parse_quote!(
         impl<T: ::p::Tr<Self>> Foo for S<T> {
-            fn m<U = P<2>>(x: P<3>) {
-                impl<U = P<0>> W {}
-                impl<U = P<1>> S<T> {}
+            fn m<U = Rel3<T>>(x: P<0>) {
+                impl<U = Rel<T>> W {}
+                impl<U = Rel2<T>> S<T> {}
             }
         }
     );
-    let tokens = quote!(#referrer);
-    let parsed: Referrer = syn::parse2(tokens).unwrap();
-    assert_eq!(parsed, referrer);
-    for referrer in [referrer, parsed] {
-        let mut rewritten = copy.clone();
-        common::visitor(&referrer, outer, common::placeholder_unsuffixed)
-            .visit_item_impl_mut(&mut rewritten);
-        assert_eq!(s(&rewritten), s(&expected));
-    }
+    let mut rewritten = copy.clone();
+    common::visitor(&referrer, outer, common::placeholder_unsuffixed)
+        .visit_item_impl_mut(&mut rewritten);
+    assert_eq!(s(&rewritten), s(&expected));
 }
 
 #[test]

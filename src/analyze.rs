@@ -8,9 +8,7 @@ use crate::analysis::{
     CheckResult, Effect, Lifetimes, Obstacle, Origin, OutputUse, Part, PendingType, SignatureFacts,
     SignatureMark,
 };
-use crate::context::{
-    Context, ContextId, Contexts, Enclosing, Gat, Scope, SelfRequirement, UnnameableSelf,
-};
+use crate::context::{Context, ContextId, Contexts, Enclosing, Gat, Scope, SelfRequirement};
 use crate::elided::Elision;
 use crate::error::{report, Cause, ErrorItem, Reason, SELF_HELP, SELF_NOTE};
 use crate::fastpath::{each_field, Members, Node};
@@ -581,12 +579,13 @@ struct Position {
     /// While a binder is probed: the addresses of the types found to be leaked whole.
     binder_probe: Option<HashSet<usize>>,
     /// The type is the default of a parameter, which cannot mention `Self`. It holds what `Self`
-    /// is in the declaring scope. `SelfScope::ty` is `None` meanwhile, and an item inside the type
-    /// leaves the default.
+    /// is in the declaring scope. `SelfScope::ty` is `None` meanwhile (but in the default of a
+    /// nested struct, enum or union, `in_nested_default`), and an item inside the type leaves the
+    /// default.
     in_default: Option<DefaultSelf>,
     /// The type is the default of a parameter of a nested item (`SelfScope::nested`). An entry here
-    /// has no `Self` and no bound that names it ([`AnalyzeVisitor::context_of()`]); a type that
-    /// names `Self` is an error if a bound does too.
+    /// has no `Self` and no bound that names it ([`AnalyzeVisitor::context_of()`]). `in_default`
+    /// is set too, so rustc reports a `Self` here (E0735).
     in_nested_default: bool,
     /// The depth of the type owning the expression (array length, const argument) being visited.
     /// Types in it are not leaked alone: the copy would put an associated type path in a constant.
@@ -1100,15 +1099,10 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.scopes.iter().rposition(|scope| scope.declares(name))
     }
 
-    /// Returns the context of `ty`, or why it cannot be written (see [`Context::of()`]). `any`: the
-    /// entry is for any type although `ty` names the `Self` of a nested struct, enum or union (see
-    /// [`Context::of_any()`]).
-    fn context_of(
-        &self,
-        ty: &Type,
-        inner: &Frame,
-        any: bool,
-    ) -> std::result::Result<Context, UnnameableSelf> {
+    /// Returns the context of `ty`, or `None` if it cannot be written (see [`Context::of()`]).
+    /// `any`: the entry is for any type although `ty` names the `Self` of a nested struct, enum or
+    /// union (see [`Context::of_any()`]).
+    fn context_of(&self, ty: &Type, inner: &Frame, any: bool) -> Option<Context> {
         let context = if inner.mentions_root
             || inner.mentions_self
             || inner.local_scope < self.scopes.len()
@@ -1144,7 +1138,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         } else {
             Context::none()
         };
-        Ok(context)
+        Some(context)
     }
 
     /// Returns `true` if `ty`, with `context`, names the `Self` of a nested item
@@ -1402,7 +1396,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         }
         // A scope that declares nothing keeps the `Self` around, so take it before leaving. It is
         // part of the top-level context only if an entry or a part copied as written names it, or
-        // has a bound rewritten for it: nothing else depends on it.
+        // keeps the bounds of its item (`Context::substitutes()`): nothing else depends on it.
         let scope_self = self.self_scope.ty.clone().filter(|declared| {
             names_self(&self.frame.effects[mark.effects..], declared)
                 || self
@@ -1454,11 +1448,13 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Records `cause`, a mention of `Self` in a type, as a cause that keeps the types that hold it
     /// from being leaked whole if `Self` has no meaning here, also in the default of a parameter
-    /// of a scope that declares nothing. A type that holds it is no entry, and the copy writes it as
-    /// written with no error unless something else keeps it from being leaked whole: rustc reports
-    /// the `Self`.
+    /// of a scope that declares nothing, or if it is in the default of a parameter of a struct, an
+    /// enum, a union or an impl (E0735). A type that holds it is no entry, and the copy writes it
+    /// as written with no error unless something else keeps it from being leaked whole: rustc
+    /// reports the `Self`.
     fn check_self_has_meaning(&mut self, cause: Cause) {
-        if self.position.type_depth > 0 && !self.self_has_meaning() {
+        let unwritable = self.position.in_default == Some(DefaultSelf::Type);
+        if self.position.type_depth > 0 && (unwritable || !self.self_has_meaning()) {
             self.impossibles.push_unmeant(cause);
         }
     }
@@ -1474,9 +1470,12 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Returns the first mention of a `Self` without meaning in the bounds of the generics of
     /// `context`: the impl of the Repeater would read it as its implementor, so a type with this
-    /// context is not leaked.
+    /// context is not leaked. In the default of a parameter of a nested struct, enum or union (not
+    /// in an item in it), the context has no `Self` (see [`AnalyzeVisitor::context_of()`]): one
+    /// there is another item's.
     fn unmeant_self_in(&self, context: &Context) -> Option<Cause> {
-        if self.self_has_meaning() {
+        let nested_default = self.position.in_nested_default && self.position.in_default.is_some();
+        if self.self_has_meaning() && !nested_default {
             return None;
         }
         first_self_in_generics(&context.generics)
@@ -1574,53 +1573,41 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         if self.impossibles.len() > inner.impossible_start {
             return Err(self.impossible_conflict(ty, depth, inner));
         }
-        let declared = self.position.in_default;
-        if declared.map_or(false, |d| d != DefaultSelf::Undeclared) && inner.mentions_self {
+        if self.position.in_default == Some(DefaultSelf::Trait) && inner.mentions_self {
             // The default is also used to compute the arguments of the trait, so the Repeater impl
-            // cannot know what `Self` is. A struct, an enum or a union cannot write it (E0735).
+            // cannot know what `Self` is.
             let paths = self.own_paths(inner.must_start, depth);
-            let trait_ = declared == Some(DefaultSelf::Trait);
-            return Err(self_in_default_conflict(ty, paths, trait_));
+            return Err(default_needs_itself_error(ty, paths));
         }
+        // A bound of the generics names a `Self` that the impl of the Repeater cannot write: that
+        // of another item (E0401), or one without meaning, which it would read as its implementor.
         let context = match self.context_of(ty, inner, false) {
-            Ok(context) => context,
-            Err(unnameable) => {
-                let paths = self.own_paths(inner.must_start, depth);
-                return Err(unnameable_conflict(ty, unnameable, paths));
-            }
+            Some(context) => context,
+            None => return Err(self.rustc_conflict(inner, depth, Cause::self_type())),
         };
-        // A bound of the generics names a `Self` without meaning, which the impl of the Repeater
-        // would read as its implementor.
         if let Some(unmeant) = self.unmeant_self_in(&context) {
-            let mut conflict =
-                self.conflict_causes(inner.must_start, inner.impossible_start, depth);
-            conflict.push_impossible(unmeant, Obstacle::rustc());
-            return Err(conflict);
+            return Err(self.rustc_conflict(inner, depth, unmeant));
         }
-        let self_in_bounds = self.self_in_bounds(&context);
-        // A bound names a nested `Self`: the entry is for any type (`SelfScope::nested`). Not in
-        // a default, where the copy cannot write `Self` (E0735).
-        if self_in_bounds.is_some() && !self.position.in_nested_default {
-            if let Ok(any) = self.context_of(ty, inner, true) {
-                return match self.associated_self_in_bounds(&any) {
-                    Some(conflict) => Err(conflict.of(ty, self.own_paths(inner.must_start, depth))),
-                    None => Ok(any),
-                };
-            }
+        // A bound names a nested `Self`: the entry is for any type (`SelfScope::nested`). In a
+        // default the context has none (`unmeant_self_in()`). `of_any()` names fewer generics
+        // than the `of()` that gave `context`, so it cannot fail.
+        let context = match self.self_in_bounds(&context) {
+            Some(_) => (self.context_of(ty, inner, true))
+                .unwrap_or_else(|| unreachable!("of_any() fails where of() succeeded")),
+            None => context,
+        };
+        match self.associated_self_in_bounds(&context) {
+            Some(conflict) => Err(conflict.of(ty, self.own_paths(inner.must_start, depth))),
+            None => Ok(context),
         }
-        match self_in_bounds {
-            Some(self_path) if self.position.in_nested_default => {
-                let paths = self.own_paths(inner.must_start, depth);
-                Err(nested_default_conflict(ty, self_path, paths))
-            }
-            // Outside a default the `if` above has returned unless `of_any()` failed, and it names
-            // fewer generics than the `of()` that gave `context`.
-            Some(_) => unreachable!("of_any() fails where of() succeeded"),
-            None => match self.associated_self_in_bounds(&context) {
-                Some(conflict) => Err(conflict.of(ty, self.own_paths(inner.must_start, depth))),
-                None => Ok(context),
-            },
-        }
+    }
+
+    /// The conflict of the type at `depth` whose context names `cause`, a `Self` that rustc reports
+    /// in crate A: no error.
+    fn rustc_conflict(&self, inner: &Frame, depth: usize, cause: Cause) -> CheckResult {
+        let mut conflict = self.conflict_causes(inner.must_start, inner.impossible_start, depth);
+        conflict.push_impossible(cause, Obstacle::rustc());
+        conflict
     }
 
     /// The conflict of `ty` at `depth`, which an impossible cause in it keeps from being leaked
@@ -1732,8 +1719,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 let without_slot = std::mem::take(&mut conflict.without_slot);
                 self.without_slot(ty, &without_slot);
                 // The type is copied as written: the Referrer leaves it so. One whose context
-                // cannot be written has none, and is found where the Referrer cannot write it.
-                let context = self.context_of(ty, &inner, false).ok();
+                // cannot be written (E0401) has no part: the Referrer finds no entry for it either.
+                let context = self.context_of(ty, &inner, false);
                 // Whole for a bare identifier (it may be a const: not leaked alone, and the errors
                 // of the parts stay), and in a predicate (a leaked type there is a projection that
                 // rustc cannot normalize while it checks the bounds, `env_cycle()`).
@@ -1742,7 +1729,10 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                     || inner.adopted.contains(&depth)
                     || self.in_predicate()
                     || is_whole_reference(ty);
-                let mut conflict = self.with_part(conflict, ty, context, whole, &effects);
+                let mut conflict = match context {
+                    Some(context) => self.with_part(conflict, ty, context, whole, &effects),
+                    None => conflict,
+                };
                 if let Some(part) = conflict.part.as_mut() {
                     part.mark = mark;
                 }
@@ -1998,8 +1988,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             return false;
         }
         let context = match self.context_of(ty, inner, false) {
-            Ok(context) => context,
-            Err(_) => return false,
+            Some(context) => context,
+            None => return false,
         };
         // The self type of an impl needs a rewrite only if it names a leaked type.
         if projection || self.self_type_names_leaked(&context, false) {
@@ -2019,7 +2009,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 if let Some(conflict) = self.self_env_cycle(ty, needed) {
                     // The type is left without an entry, and copied as written: `Self`
                     // or `Self::A` has no types in it to leak.
-                    let mut conflict = self.with_part(conflict, ty, Some(context), true, effects);
+                    let mut conflict = self.with_part(conflict, ty, context, true, effects);
                     conflict.place = self.place();
                     conflict.paths = self.own_paths(inner.must_start, depth);
                     self.records.env_errors.push(conflict);
@@ -2061,7 +2051,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             // The predicate must not hold a projection through the Repeater, also not in a
             // part of the type that conflicts (E0277: rustc does not normalize it while it
             // checks the bounds): nothing in it is leaked.
-            let mut conflict = self.with_part(conflict, ty, Some(context), true, &effects);
+            let mut conflict = self.with_part(conflict, ty, context, true, &effects);
             conflict.paths = self.own_paths(inner.must_start, depth);
             return self.conflict_inside(conflict, true, effects);
         }
@@ -2098,7 +2088,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         }
         // Not leaked itself if its generics cannot be written (`Self`).
         let context = match self.context_of(ty, inner, false) {
-            Ok(context)
+            Some(context)
                 if self.self_in_bounds(&context).is_none()
                     && self.associated_self_in_bounds(&context).is_none()
                     && self.unmeant_self_in(&context).is_none() =>
@@ -2118,7 +2108,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         let without_slot: Vec<&ConstParam> = context.consts_without_slot().collect();
         if leaked_whole {
             if let Some(conflict) = self.env_cycle(ty, &context) {
-                let mut conflict = self.with_part(conflict, ty, Some(context), true, &effects);
+                let mut conflict = self.with_part(conflict, ty, context, true, &effects);
                 conflict.paths = self.own_paths(inner.must_start, depth);
                 return self.push_error(conflict);
             }
@@ -2128,7 +2118,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 without_slot_causes(&mut conflict, &without_slot);
                 let without_slot = std::mem::take(&mut conflict.without_slot);
                 self.without_slot(ty, &without_slot);
-                let conflict = self.with_part(conflict, ty, Some(context), true, &effects);
+                let conflict = self.with_part(conflict, ty, context, true, &effects);
                 return self.conflict_inside(conflict, true, effects);
             }
             self.not_optional_in_bounds(&context);
@@ -2179,21 +2169,21 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// written inside `ty` only: it is their anchor, unless its context cannot be written.
     fn push_parts(&mut self, ty: &Type, depth: usize, inner: &Frame, mut effects: Vec<Effect>) {
         if self.impossibles.own_since(inner.impossible_start, depth) && has_error(&effects) {
-            if let Ok(context) = self.context_of(ty, inner, false) {
+            if let Some(context) = self.context_of(ty, inner, false) {
                 anchor_parts(&mut effects, ty, &context);
             }
         }
         self.frame.effects.extend(effects);
     }
 
-    /// Gives `conflict`, about `ty` in `context` (`None`: it cannot be written), the part that the
-    /// Referrer leaves as written (see [`Part`]). `whole`: nothing in `ty` is leaked, so the copy
-    /// writes the primitive names of `effects`, those of its components.
+    /// Gives `conflict`, about `ty` in `context`, the part that the Referrer leaves as written (see
+    /// [`Part`]). `whole`: nothing in `ty` is leaked, so the copy writes the primitive names of
+    /// `effects`, those of its components.
     fn with_part(
         &self,
         mut conflict: CheckResult,
         ty: &Type,
-        context: Option<Context>,
+        context: Context,
         whole: bool,
         effects: &[Effect],
     ) -> CheckResult {
@@ -2230,8 +2220,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Returns the part for a bound whose trait path conflicts (`Rel<R0>` in `T: Rel<R0>`), which
     /// the copy writes as it is with the types in it. `path` stands for it as a type to compute the
-    /// context (`None` if it cannot be written). `primitives`: the primitive names in it.
-    fn bound_part(&self, cause: Cause, path: &Path, primitives: Vec<Ident>) -> Part {
+    /// context (none if it cannot be written, E0401). `primitives`: the primitive names in it.
+    fn bound_part(&self, cause: Cause, path: &Path, primitives: Vec<Ident>) -> Option<Part> {
         let ty = path_type(path);
         let context = Context::of(
             &ty,
@@ -2239,9 +2229,14 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             self.self_scope.ty.as_ref(),
             self.self_scope.nested,
             &Enclosing::default(),
-        )
-        .ok();
-        Part::new(cause, true, context, self.in_predicate(), primitives)
+        )?;
+        Some(Part::new(
+            cause,
+            true,
+            context,
+            self.in_predicate(),
+            primitives,
+        ))
     }
 
     /// Returns the conflict if `ty`, leaked whole in `context`, would make a cycle in the copy: it
@@ -2316,7 +2311,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         if !self.nested_self_risk(ty, context) {
             return None;
         }
-        let plain = self.context_of(ty, inner, false).ok()?;
+        let plain = self.context_of(ty, inner, false)?;
         self.env_cycle(ty, &plain)
     }
 
@@ -3584,7 +3579,7 @@ fn self_in_environment_bounds(context: &Context) -> Option<Cause> {
     let generics = &context.generics;
     let in_params = generics.params.iter().find_map(|param| match param {
         // The default is no bound.
-        GenericParam::Type(_) => self_in_param(&without_default(param.clone())).first,
+        GenericParam::Type(_) => self_in_param(&without_default(param.clone())),
         _ => None,
     });
     in_params.or_else(|| {
@@ -3593,7 +3588,7 @@ fn self_in_environment_bounds(context: &Context) -> Option<Cause> {
             .iter()
             .flat_map(|where_clause| &where_clause.predicates)
             .filter(|predicate| needs_environment(predicate, context))
-            .find_map(|predicate| self_in_predicate(predicate).first)
+            .find_map(self_in_predicate)
     })
 }
 
@@ -4184,8 +4179,11 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
                 };
                 syn::visit::visit_type_param(self, &without);
                 if !alone {
+                    // The copy cannot write `Self` here (E0735): see `check_self_has_meaning()`.
                     let outer = std::mem::replace(&mut self.position.in_nested_default, true);
+                    let in_default = (self.position.in_default).replace(DefaultSelf::Type);
                     self.visit_type(default);
+                    self.position.in_default = in_default;
                     self.position.in_nested_default = outer;
                 }
             }
@@ -4620,7 +4618,7 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
                 _ => unreachable!("check_bound_path() pushed the error of the path"),
             };
             let mut inside = as_written(inside, &mut head.paths);
-            head.part = Some(part);
+            head.part = part;
             adopt(&mut inside, &head.origin.token);
             self.frame.effects.extend(inside);
         }
@@ -5681,19 +5679,10 @@ fn unstable_error(ty: &Type, unstable: &Unstable, why: String) -> CheckResult {
     }
 }
 
-/// The conflict of `ty`, in the default of a parameter, which names `Self`: `paths` are its own.
-/// In a trait (`trait_`) the default is that of a parameter that its entry needs
-/// ([`Reason::DefaultNeedsItself`]). In a struct, an enum or a union, rustc reports the `Self`
-/// (E0735): no error.
-fn self_in_default_conflict(ty: &Type, paths: Vec<Cause>, trait_: bool) -> CheckResult {
+/// The error of `ty`, in the default of a parameter of a trait, which names `Self`: `paths` are its
+/// own. Its entry needs the parameter that it is the default of ([`Reason::DefaultNeedsItself`]).
+fn default_needs_itself_error(ty: &Type, paths: Vec<Cause>) -> CheckResult {
     let must = vec![first_self_in_type(ty).unwrap_or_else(Cause::self_type)];
-    let impossible = Cause::Type(ty.clone());
-    if !trait_ {
-        return CheckResult {
-            paths,
-            ..CheckResult::blocked(must, vec![(impossible, Obstacle::rustc())])
-        };
-    }
     CheckResult {
         note: Some("a default of a parameter cannot depend on `Self`".to_string()),
         help: Some(format!(
@@ -5708,30 +5697,10 @@ fn self_in_default_conflict(ty: &Type, paths: Vec<Cause>, trait_: bool) -> Check
         // The default as a whole is what to change, the note is at the `Self` in it.
         cause: Some(Cause::Type(ty.clone())),
         paths,
-        ..CheckResult::conflict(must, vec![impossible], Reason::DefaultNeedsItself)
-    }
-}
-
-/// The conflict of `ty`, whose context names a `Self` that cannot be written (`unnameable`): no
-/// error, as rustc reports the generic of the item around (E0401).
-fn unnameable_conflict(ty: &Type, unnameable: UnnameableSelf, paths: Vec<Cause>) -> CheckResult {
-    CheckResult {
-        paths,
-        ..CheckResult::blocked(
+        ..CheckResult::conflict(
+            must,
             vec![Cause::Type(ty.clone())],
-            vec![(*unnameable.cause, Obstacle::rustc())],
-        )
-    }
-}
-
-/// The conflict of `ty`, in the default of a parameter of a nested item, where a bound of its
-/// generics names `Self` at `self_path`: no error, as rustc reports the `Self` (E0735).
-fn nested_default_conflict(ty: &Type, self_path: Cause, paths: Vec<Cause>) -> CheckResult {
-    CheckResult {
-        paths,
-        ..CheckResult::blocked(
-            vec![Cause::Type(ty.clone())],
-            vec![(self_path, Obstacle::rustc())],
+            Reason::DefaultNeedsItself,
         )
     }
 }

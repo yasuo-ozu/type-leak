@@ -33,7 +33,6 @@
 //! ```
 
 mod bare;
-mod nested;
 mod prop;
 mod scope;
 mod shared;
@@ -353,47 +352,6 @@ pub(crate) fn written_call(ty: &Type) -> Option<Written> {
 /// with the path of the Repeater module. `None` for another type.
 pub(crate) fn projected_entry(ty: &Type) -> Option<(u64, EntryId, Path)> {
     written_call(ty).map(|call| (call.id, call.entry, call.module))
-}
-
-/// Writes `host` for the `Self` that the visitor wrote in each call of the projection macro in `ty`
-/// (`CRATE::MODULE_proj!(D0 D1 D2 D3 Self ..)`), by `Projection::of()`: for a type outside an impl, where
-/// there is no `Self`.
-pub(crate) fn host_projections(
-    referrer: &Referrer,
-    projection: &Projection,
-    ty: &mut Type,
-    host: &Type,
-) -> Result<()> {
-    struct Hosts<'a> {
-        referrer: &'a Referrer,
-        projection: &'a Projection,
-        host: &'a Type,
-        error: Option<Error>,
-    }
-    impl VisitMut for Hosts<'_> {
-        fn visit_type_mut(&mut self, ty: &mut Type) {
-            match projected_entry(ty) {
-                Some((id, entry, _)) if id == self.projection.id => {
-                    let context = entry_context(self.referrer, entry);
-                    match self.projection.of(self.host, context, entry) {
-                        Ok(written) => *ty = written,
-                        Err(error) => {
-                            self.error.get_or_insert(Error::from(error));
-                        }
-                    }
-                }
-                _ => syn::visit_mut::visit_type_mut(self, ty),
-            }
-        }
-    }
-    let mut hosts = Hosts {
-        referrer,
-        projection,
-        host,
-        error: None,
-    };
-    hosts.visit_type_mut(ty);
-    hosts.error.map_or(Ok(()), Err)
 }
 
 /// The calls of the projection macro in `ty` (`projected_entry()`), outermost first.
@@ -1419,26 +1377,6 @@ pub fn scope_errors(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
 #[proc_macro]
 pub fn __scope_apply(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     match scope::apply(input.into()) {
-        Ok(ts) => ts.into(),
-        Err(e) => e.to_compile_error().into(),
-    }
-}
-
-/// Analyzes types in an impl nested in the scope of a trait, and exports the macro that copies them
-/// in another crate: see `nested.rs`.
-#[proc_macro]
-pub fn nested_leak(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    match nested::leak(input.into()) {
-        Ok(ts) => ts.into(),
-        Err(e) => e.to_compile_error().into(),
-    }
-}
-
-/// The Referrer's side of `nested_leak!`, invoked through the `macro_rules!` that it exports.
-#[doc(hidden)]
-#[proc_macro]
-pub fn __nested_apply(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
-    match nested::apply(input.into()) {
         Ok(ts) => ts.into(),
         Err(e) => e.to_compile_error().into(),
     }

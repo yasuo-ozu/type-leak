@@ -174,10 +174,9 @@ impl<A: Allow> View<'_, '_, A> {
     ///   ([`SelfRequirement::Any`](crate::SelfRequirement::Any)), also if it names `Self` too
     ///   (`Rel2<Self, T>`; see the [limitations](crate::Leaker#limitations)).
     ///
-    /// If the nested item uses a generic of the scope whose bound names the outer `Self`, the bound
-    /// is written with the outer self type. If the outer `Self` is the implementor of a trait, or
-    /// if the bound names `Self::X`, the type is copied as written with no error: Rust refuses such
-    /// nesting anyway (a nested item cannot use a generic of the item around, E0401).
+    /// If the nested item uses a generic of the scope whose bound names the outer `Self`, the type
+    /// is no entry: it is copied as written with no error, as Rust refuses such nesting (a nested
+    /// item cannot use a generic of the item around, E0401).
     ///
     /// A `mod` is an error ([`Reason::Unreadable`](crate::Reason::Unreadable)), and nothing in it
     /// is visited: analyze each item of the module with its own call.

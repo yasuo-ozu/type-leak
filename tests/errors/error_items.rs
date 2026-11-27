@@ -296,33 +296,6 @@ fn reason_self_projection() {
     );
 }
 
-/// A bound of an outer trait that names its `Self`, for a type in an item nested in it.
-fn unnameable_self() -> LeakerResult {
-    run(leaker_from(common::p_config()), |leaker| {
-        leaker.enter_trait(
-            &common::ident("Tr"),
-            &parse_quote!(<T: AsRef<Self>>),
-            |view| {
-                view.visit_item(&parse_quote!(
-                    impl ::p::W for X {
-                        fn f(&self, x: Rel<T>) {}
-                    }
-                ))
-            },
-        )
-    })
-}
-
-#[test]
-fn a_bound_that_names_a_self_with_no_name_is_no_error() {
-    // Rust refuses the nesting (a nested item cannot use a generic of the item around, E0401): the
-    // copy writes `Rel<T>` as written, and it is no entry. `X` is one.
-    let result = unnameable_self();
-    assert!(result.errors().is_empty(), "{:?}", result.errors());
-    let entries: Vec<String> = result.recovered().iter().map(|(_, ty, _)| s(ty)).collect();
-    assert_eq!(entries, ["X"]);
-}
-
 /// `Self` in the default of a parameter of a trait.
 fn self_in_default() -> LeakerResult {
     trait_result("trait Tr<T: Default = Wrap<Self>> {}", false)
@@ -342,21 +315,202 @@ fn reason_default_needs_itself() {
     assert_eq!(items[0].notes[0].0.to_string(), "Self");
 }
 
+/// Analyzes the input of the row `name` of `input_that_rustc_refuses_is_no_error_and_no_entry`.
+fn refused<A: Allow>(leaker: &mut Leaker<A>, name: &str) -> ContextId {
+    let item = |source: &str| -> Item { parse_str(source).unwrap() };
+    let bound: Generics = parse_quote!(<T: ::p::Tr<Self>>);
+    match name {
+        "E0401 struct" => {
+            (leaker.enter_type(&common::ident("S"), &bound, |v| {
+                v.enter_impl(&Generics::default(), &parse_quote!(W), None, |v| {
+                    v.visit_type(&parse_quote!(Rel<T>))
+                });
+            }))
+            .0
+        }
+        "E0401 trait" | "E0401 whole" => {
+            let nested = match name {
+                "E0401 trait" => item("impl ::p::W for X { fn f(&self, x: Rel<T>) {} }"),
+                _ => item("impl<'a> ::p::W for X { fn f(&self, x: ::p::W<'a, T, dyn RelTr>) {} }"),
+            };
+            (leaker.enter_trait(&common::ident("Tr"), &parse_quote!(<T: AsRef<Self>>), |v| {
+                v.visit_item(&nested)
+            }))
+            .0
+        }
+        "E0401 Self::X" => {
+            let generics: Generics = parse_quote!(<T: ::p::Tr<Self::X>>);
+            (leaker.enter_impl(&generics, &parse_quote!(S<T>), None, |v| {
+                v.enter_impl(&Generics::default(), &parse_quote!(W), None, |v| {
+                    v.visit_type(&parse_quote!(Rel<T>))
+                });
+            }))
+            .0
+        }
+        "E0401 E0411 nested default" => {
+            let nested = item("struct D<U = Wrap<T>>(U);");
+            leaker.enter_generics(&bound, |v| v.visit_item(&nested)).0
+        }
+        "E0735 nested" | "E0735 nested bound" | "valid nested" => {
+            let nested = match name {
+                "E0735 nested" => item("struct D<U = Rel<Self>>(U);"),
+                "E0735 nested bound" => {
+                    item("struct D<T: ::core::convert::AsRef<Self>, U = Rel2<Self, T>>(T, U);")
+                }
+                _ => item("struct D<T: ::core::convert::AsRef<Self>, U = Wrap<T>>(T, U);"),
+            };
+            (leaker.enter_generics(&Generics::default(), |v| v.visit_item(&nested))).0
+        }
+        "E0735 struct" | "E0735 enum" | "E0735 union" | "lint impl" => {
+            let source = match name {
+                "E0735 struct" => "struct S<T = Wrap<Self>>(T);",
+                "E0735 enum" => "enum E<T: ::core::convert::AsRef<Self> = Wrap<Self>> { A(T) }",
+                "E0735 union" => "union U<T: Copy = Wrap<Self>> { a: T }",
+                _ => "impl<U = Rel<Self>> ::p::Tr<U> for ::p::W {}",
+            };
+            common::intern_item(leaker, &item(source))
+        }
+        "lint method" | "lint method Self" => {
+            let (generics, self_ty, default): (Generics, Type, Generics) = match name {
+                "lint method" => (bound, parse_quote!(S<T>), parse_quote!(<U = Rel<T>>)),
+                _ => (
+                    Generics::default(),
+                    parse_quote!(::p::W),
+                    parse_quote!(<U = Rel<Self>>),
+                ),
+            };
+            (leaker.enter_impl(&generics, &self_ty, None, |v| {
+                v.enter_generics(&default, |_| ());
+            }))
+            .0
+        }
+        "lint trait method" => {
+            (leaker.enter_trait(&common::ident("Tr"), &bound, |v| {
+                v.enter_generics(&parse_quote!(<U = Rel<T>>), |_| ());
+            }))
+            .0
+        }
+        _ => unreachable!("{}", name),
+    }
+}
+
 #[test]
-fn self_in_the_default_of_a_parameter_of_a_struct_is_no_error() {
-    // rustc refuses it in crate A (E0735), with a bound that names `Self` or without one.
-    for source in [
-        "struct S<T = Wrap<Self>>(T);",
-        "enum E<T: ::core::convert::AsRef<Self> = Wrap<Self>> { A(T) }",
-        "union U<T: Copy = Wrap<Self>> { a: T }",
-    ] {
-        let item: Item = parse_str(source).unwrap();
+fn input_that_rustc_refuses_is_no_error_and_no_entry() {
+    // Each input stands for Rust that rustc refuses: E0401 (a nested item uses a generic of the
+    // item around), E0411 (a `Self` that no item declares), E0735 (`Self` in the default of a
+    // parameter of a struct, an enum or a union), or the lint `invalid_type_param_default`, an
+    // error unless allowed (a default of a parameter of a function or an impl). The Leaker gives no
+    // error and no panic, makes no entry of the type that names the `Self`, and the copy writes it
+    // as written. The last row is valid Rust: its default is an entry.
+    let rows: [(&str, &str, &[&str], &str); 15] = [
+        (
+            "E0401 struct",
+            "impl<T: ::p::Tr<Self>> Foo for S<T> { fn m() { impl W { fn f(y: Rel<T>) {} } } }",
+            &[],
+            "y : Rel < T >",
+        ),
+        (
+            "E0401 trait",
+            "trait Tr<T: AsRef<Self>> { fn m() { impl ::p::W for X { fn f(&self, x: Rel<T>) {} } } }",
+            &["X"],
+            "x : Rel < T >",
+        ),
+        (
+            "E0401 whole",
+            "trait Tr<T: AsRef<Self>> { fn m() { \
+             impl<'a> ::p::W for X { fn f(&self, x: ::p::W<'a, T, dyn RelTr>) {} } } }",
+            &["X"],
+            "x : :: p :: W < 'a , T , dyn RelTr >",
+        ),
+        (
+            "E0401 Self::X",
+            "impl<T: ::p::Tr<Self::X>> Foo for S<T> { fn m() { impl W { fn f(y: Rel<T>) {} } } }",
+            &[],
+            "y : Rel < T >",
+        ),
+        (
+            "E0401 E0411 nested default",
+            "fn f<T: ::p::Tr<Self>>() { struct D<U = Wrap<T>>(U); }",
+            &[],
+            "U = Wrap < T >",
+        ),
+        (
+            "E0735 struct",
+            "struct S<T = Wrap<Self>>(T);",
+            &[],
+            "T = Wrap < Self >",
+        ),
+        (
+            "E0735 enum",
+            "enum E<T: ::core::convert::AsRef<Self> = Wrap<Self>> { A(T) }",
+            &[],
+            "= Wrap < Self >",
+        ),
+        (
+            "E0735 union",
+            "union U<T: Copy = Wrap<Self>> { a: T }",
+            &[],
+            "= Wrap < Self >",
+        ),
+        (
+            "E0735 nested",
+            "fn f() { struct D<U = Rel<Self>>(U); }",
+            &[],
+            "U = Rel < Self >",
+        ),
+        (
+            "E0735 nested bound",
+            "fn f() { struct D<T: ::core::convert::AsRef<Self>, U = Rel2<Self, T>>(T, U); }",
+            &[],
+            "U = Rel2 < Self , T >",
+        ),
+        (
+            "lint impl",
+            "impl<U = Rel<Self>> ::p::Tr<U> for ::p::W {}",
+            &[],
+            "U = Rel < Self >",
+        ),
+        (
+            "lint method",
+            "impl<T: ::p::Tr<Self>> S<T> { fn f<U = Rel<T>>() {} }",
+            &[],
+            "U = Rel < T >",
+        ),
+        (
+            "lint method Self",
+            "impl ::p::W { fn f<U = Rel<Self>>() {} }",
+            &[],
+            "U = Rel < Self >",
+        ),
+        (
+            "lint trait method",
+            "trait Tr<T: ::p::Tr<Self>> { fn f<U = Rel<T>>(); }",
+            &[],
+            "U = Rel < T >",
+        ),
+        (
+            "valid nested",
+            "fn f() { struct D<T: ::core::convert::AsRef<Self>, U = Wrap<T>>(T, U); }",
+            &["Wrap < T >"],
+            "U = P < 0usize >",
+        ),
+    ];
+    for (name, copy, entries, written) in rows {
         let mut leaker = leaker_from(common::p_config());
-        common::intern_item(&mut leaker, &item);
+        let context = refused(&mut leaker, name);
         let result = leaker.result();
-        assert!(result.errors().is_empty(), "{}", source);
-        // The default is written as written: no entry.
-        assert_eq!(result.recovered().iter().count(), 0, "{}", source);
+        assert!(
+            result.errors().is_empty(),
+            "{}: {:?}",
+            name,
+            result.errors()
+        );
+        let referrer = result.finish().unwrap();
+        let found: Vec<String> = referrer.iter().map(|(_, ty, _)| s(ty)).collect();
+        assert_eq!(found, entries, "{}", name);
+        let mut copy: Item = parse_str(copy).unwrap();
+        common::visitor(&referrer, context, common::placeholder).visit_item_mut(&mut copy);
+        assert!(s(&copy).contains(written), "{}: {}", name, s(&copy));
     }
 }
 

@@ -528,12 +528,11 @@ pub mod accepted {
         allow(trait PlainTr, type Held)
     );
 
-    // Parts that name `Self` or have no context, found by the visitor (F43 to F45).
+    // Parts that name `Self`, found by the visitor (F44, F45).
     type_leak_test_leaker::__tl_prop_9196!(path = ::type_leak_test_leaker::kinds, accept);
     type_leak_test_leaker::__tl_prop_9197!(path = ::type_leak_test_leaker::kinds, accept);
     // No error: the entry for any type names the struct's own `Self` (a limitation, no error).
     type_leak_test_leaker::__tl_prop_9198!(path = ::type_leak_test_leaker::kinds);
-    type_leak_test_leaker::__nested_apply_9199!(path = ::type_leak_test_leaker::kinds);
     // Flat recovery: the types in what is written as it is are entries.
     type_leak_test_leaker::__tl_prop_9220!(path = ::type_leak_test_leaker::kinds, accept);
     // The types in a type written as it is that hold a lifetime of a method are written as they are.

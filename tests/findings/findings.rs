@@ -8346,188 +8346,38 @@ fn without_parts(referrer: &Referrer) -> Referrer {
     parse2(tokens.into_iter().collect()).unwrap()
 }
 
-/// The scope of F43: the trait `Tr<T: AsRef<Self>>` (a bound of `T` names the `Self` of the trait),
-/// with `direct` visited in it as types, and `nested` an item nested in it
-/// (`View::visit_item()`), which has a `Self` of its own.
-fn f43_analyze<A: Allow>(
-    config: A,
-    check_values: bool,
-    direct: &[Type],
-    nested: &Item,
-) -> (LeakerResult, ContextId) {
-    let mut leaker = Leaker::with_rule(config);
-    leaker.check_values = check_values;
-    leaker.check_bodies = check_values;
-    let generics: Generics = parse_quote!(<T: AsRef<Self>>);
-    let (context, ()) = leaker.enter_trait(&parse_quote!(Tr), &generics, |view| {
-        for ty in direct {
-            view.visit_type(ty);
-        }
-        view.visit_item(nested);
-    });
-    (leaker.result(), context)
-}
-
-/// The copy of the scope of F43: the trait, with `direct` as the arguments of a method, and the
-/// nested item in the body of another (the copy nests the items as the Leaker did).
-fn f43_copy(referrer: &Referrer, context: ContextId, direct: &[Type], nested: &Item) -> String {
-    let inputs = direct.iter().enumerate().map(|(i, ty)| {
-        let name = Ident::new(&format!("x{}", i), proc_macro2::Span::call_site());
-        quote!(#name: #ty)
-    });
-    let mut copy: ItemTrait = parse_quote!(trait Tr<T: AsRef<Self>> {
-        fn direct(&self, #(#inputs),*);
-        fn nested() { #nested }
-    });
-    common::visitor(referrer, context, common::placeholder).visit_item_trait_mut(&mut copy);
-    s(&copy)
-}
-
-/// F43 (fixed): a type copied as written because its context cannot be written (the error
-/// `UnnameableSelf` then; no error now, as Rust refuses such nesting, E0401) was unknown to the
-/// Referrer.
-///
-/// Trigger: `enter_trait(Tr<T: AsRef<Self>>)` around `impl ::p::W for X { fn f(&self, x: Rel<T,
-/// Other<u8>>) .. }`: the bound of `T` names a `Self` that has no name in the impl, so `Rel<T, ..>`
-/// is a conflict. The Visitor looked it up by its tokens and replaced the entries in it. Where the
-/// part is whole (`::p::W<'a, T, dyn RelTr>`) the copy broke: the entry `dyn RelTr` is `+
-/// 'static` where the path made it `+ 'a`, E0308 "lifetime mismatch".
-///
-/// Cause: a part was recorded only if its context could be written.
-///
-/// Fix: the part has no context (`unwritable` in the serialized form), and the Visitor finds it
-/// where it cannot write the context either: the same tokens, the same place in a predicate or
-/// not, the same anchor. Where the context can be written, the same tokens are an entry.
+/// F43 (gone): a type copied as written because its context could not be written (a bound of a
+/// generic of the item around names that item's `Self`) was unknown to the Referrer: in
+/// `enter_trait(Tr<T: AsRef<Self>>)` around an impl that uses `T`, a whole part `::p::W<'a, T, dyn
+/// RelTr>` had its `dyn RelTr` replaced (E0308). The fix gave such a part no context (`unwritable`
+/// in the serialized form). Only a nested item that uses a generic of the item around makes one,
+/// which Rust refuses (E0401), so the fix is gone (2026-11-18): such a type is no entry and has no
+/// part, and the parser refuses `unwritable`.
 #[test]
-fn f43_a_type_whose_context_cannot_be_written_is_copied_as_written() {
-    let nested: Item = parse_quote!(
-        impl ::p::W for X {
-            fn f(&self, x: Rel<T, Other<u8>>) {}
-            fn g(&self, y: Other<u8>) {}
-        }
-    );
-    // The same tokens where the context can be written: in the trait itself.
-    let direct: Vec<Type> = vec![parse_quote!(Rel<T, Other<u8>>)];
-    let (result, context) = f43_analyze(common::std_config(), false, &direct, &nested);
-    assert!(result.errors().is_empty(), "{}", messages(result.errors()));
-    let referrer = result.recovered();
-    // Not whole, and no error is about it: no part. No entry has its tokens and a context that the
-    // visitor can write there.
-    assert!(parts_of(&referrer).is_empty(), "{:?}", parts_of(&referrer));
-    let (other, outer) = (
-        entry_index(&referrer, "Other < u8 >"),
-        entry_index(&referrer, "Rel < T , Other < u8 > >"),
-    );
-    // The part is left as written, and `Other<u8>` in it is an entry as in `g`; `Rel<T, Other<u8>>`
-    // of the trait (a context that can be written) is one as ever.
-    let expected = format!(
-        "trait Tr < T : AsRef < Self > > {{ fn direct (& self , x0 : P < {outer}usize >) ; fn nested () {{ impl :: p :: W for P < {x}usize > {{ fn f (& self , x : Rel < T , P < {other}usize > >) {{ }} fn g (& self , y : P < {other}usize >) {{ }} }} }} }}",
-        outer = outer,
-        other = other,
-        x = entry_index(&referrer, "X"),
-    );
-    assert_eq!(f43_copy(&referrer, context, &direct, &nested), expected);
-    // The context of the entry of the trait that names `Self` has the `Self` of the scope.
-    assert!(common::entry(&referrer, outer).self_ty.is_some());
-    // It is written and read back.
-    let again: Referrer = parse2(quote!(#referrer)).unwrap();
-    assert_eq!(again, referrer);
-    assert_eq!(parts_of(&again), parts_of(&referrer));
-}
-
-/// F43: the whole part `::p::W<'a, T, dyn RelTr>` is left as written, though `dyn RelTr` is an
-/// entry beside it (`PhantomData<dyn RelTr>`, with another lifetime).
-#[test]
-fn f43_the_entry_inside_the_part_is_not_replaced() {
-    let nested: Item = parse_quote!(
-        impl<'a> ::p::W for X {
-            fn f(&self, x: ::p::W<'a, T, dyn RelTr>) {}
-            fn g(&self, y: ::core::marker::PhantomData<dyn RelTr>) {}
-        }
-    );
-    let (result, context) = f43_analyze(common::std_config(), false, &[], &nested);
-    assert!(result.errors().is_empty(), "{}", messages(result.errors()));
-    let referrer = result.recovered();
-    assert_eq!(
-        parts_of(&referrer),
-        ["type (:: p :: W < 'a , T , dyn RelTr >) unwritable whole"]
-    );
-    let (object, x) = (
-        entry_index(&referrer, "dyn RelTr"),
-        entry_index(&referrer, "X"),
-    );
-    let expected = format!(
-        "trait Tr < T : AsRef < Self > > {{ fn direct (& self ,) ; fn nested () {{ impl < 'a > :: p :: W for P < {}usize > {{ fn f (& self , x : :: p :: W < 'a , T , dyn RelTr >) {{ }} fn g (& self , y : :: core :: marker :: PhantomData < P < {}usize > >) {{ }} }} }} }}",
-        x, object
-    );
-    assert_eq!(f43_copy(&referrer, context, &[], &nested), expected);
-}
-
-/// F43: a conflicting bound (`U: RelTrait<T, Other>`) in the nested impl is a whole `unwritable`
-/// part; the path of a value (`inner::make::<T, Other>()`) is no part: it is written as it is, and
-/// the types in its arguments are replaced.
-#[test]
-fn f43_a_bound_and_a_value_whose_context_cannot_be_written_are_written_as_they_are() {
-    let nested: Item = parse_quote!(
-        impl<U: RelTrait<T, Other>> ::p::W for ::p::Host {
-            fn f(&self, y: Other) -> usize {
-                inner::make::<T, Other>()
-            }
-        }
-    );
-    // The rule of the Leaker allows `::p`: `::p::Host` is no entry, and the copy writes it as it is.
-    let config = common::p_config();
-    let (result, context) = f43_analyze(config, true, &[], &nested);
-    assert!(result
-        .errors()
-        .iter()
-        .all(|error| error.reason == Reason::NotAType));
-    assert_eq!(result.errors().len(), 2);
-    let referrer = result.recovered();
-    assert_eq!(
-        parts_of(&referrer),
-        ["trait (RelTrait < T , Other >) unwritable whole predicate"]
-    );
-    let other = entry_index(&referrer, "Other");
-    let expected = format!(
-        "trait Tr < T : AsRef < Self > > {{ fn direct (& self ,) ; fn nested () {{ impl < U : RelTrait < T , Other > > :: p :: W for :: p :: Host {{ fn f (& self , y : P < {other}usize >) -> usize {{ inner :: make :: < T , P < {other}usize > > () }} }} }} }}",
-        other = other
-    );
-    assert_eq!(f43_copy(&referrer, context, &[], &nested), expected);
-}
-
-/// F43: the serialized part. `unwritable` stands where the number of the context would be, before
-/// `predicate` and `in (..)`, and the parser reads what the serializer writes (and only that).
-#[test]
-fn f43_an_unwritable_part_is_serialized_and_read_back() {
-    // What is written is read back to the same Referrer, and written again as it was.
+fn f43_a_part_always_has_a_context() {
     assert_parts_read_back(
         &[
-            "type (R<T>) unwritable",
-            "trait (RelTr<T>) unwritable predicate",
-            "type (R<T>) unwritable whole in (Wrap<R<T>>) 1",
-            "type (R<T>) unwritable in (Wrap<R<T>>) 1",
-            "type (R<T>) unwritable predicate in (Wrap<R<T>>) 0",
-            "expr (f::<T>) unwritable, type (R) 1, type (R<T>) 0 predicate",
+            "type (R<T>) 1",
+            "trait (RelTr<T>) 1 predicate",
+            "type (R<T>) 1 whole in (Wrap<R<T>>) 1",
+            "type (R<T>) 0 in (Wrap<R<T>>) 1",
+            "expr (f::<T>) 1, type (R) 1, type (R<T>) 0 predicate",
         ],
         "< T >",
     );
     assert_parts_refused(
         &[
             ("type (R)", "expected integer literal"),
-            ("type (R) nothing", "expected a context or `unwritable`"),
+            ("type (R) unwritable", "expected integer literal"),
+            ("type (R) unwritable whole", "expected integer literal"),
             (
-                "type (R) unwritable nope",
+                "type (R) 1 nope",
                 "expected `whole`, `sig`, `predicate`, `in` or `,`",
             ),
-            ("type (R) unwritable in (&R)", "expected integer literal"),
+            ("type (R) 1 in (&R)", "expected integer literal"),
             (
-                "type (R) unwritable in (&R) 5",
+                "type (R) 1 in (&R) 5",
                 "the context 5 of a part is not one of the contexts",
-            ),
-            (
-                "type (R) unwritable unwritable",
-                "expected `whole`, `sig`, `predicate`, `in` or `,`",
             ),
         ],
         "< T >",
@@ -9076,7 +8926,7 @@ fn f48_a_mark_is_serialized_and_read_back() {
             "type (R<'x>) 0 sig ('x)",
             "type (R<'x, 'y>) 1 sig ('x, 'y) predicate",
             "type (R<T>) 0 sig (elided) in (Wrap<R<T>>) 1",
-            "type (R<T>) unwritable sig (elided) predicate in (Wrap<R<T>>) 0",
+            "type (R<T>) 1 sig (elided) predicate in (Wrap<R<T>>) 0",
             "type (R<'x>) 0, type (R<'x>) 0 sig ('x), type (R) 1 sig (elided)",
         ],
         generics,
@@ -13497,8 +13347,9 @@ fn f79_a_rule_on_self_is_never_asked_and_accepts_nothing() {
 /// Cause: the walk over the generics that the type and their bounds name used a stack filled from
 /// `HashSet`s, whose order varies, and it returns the first failure it finds.
 ///
-/// Fix: the names go on the stack in declaration order (outer scopes first), so the walk, its
-/// first failure and the list are the same every time.
+/// Fix: the names go on the stack in declaration order (outer scopes first), so the walk is the
+/// same every time. (Since such a bound is no longer rewritten for the outer `Self`, the type is no
+/// entry, and the list is gone.)
 #[test]
 fn f81_the_unnameable_self_is_found_in_declaration_order() {
     // The errors (none), and what keeps the type from being leaked.
@@ -13518,41 +13369,12 @@ fn f81_the_unnameable_self_is_found_in_declaration_order() {
             check.impossible.iter().map(s).collect::<Vec<_>>(),
         )
     };
-    // The context of the entry, written with `Debug`: its list of the outer `Self` is private.
-    let substituted = || {
-        let mut leaker = Leaker::new();
-        let generics: Generics = parse_quote!(<T: AsRef<Self>>);
-        leaker.enter_impl(&generics, &parse_quote!(S<T>), None, |view| {
-            view.enter_type(&parse_quote!(N1), &parse_quote!(<U: Into<Self>>), |view| {
-                view.enter_type(&parse_quote!(N2), &parse_quote!(<W>), |view| {
-                    view.visit_type(&parse_quote!(Rel<T, U, W>))
-                });
-            });
-        });
-        let referrer = leaker.result().finish().unwrap();
-        referrer
-            .iter()
-            .map(|(_, ty, context)| (s(ty), format!("{:?}", context)))
-            .collect::<Vec<_>>()
-    };
-
     let first = unnameable();
     assert_eq!(first.0, "");
     assert_eq!(first.1, ["Self"]);
-    let outer = substituted();
-    assert_eq!(outer.len(), 1);
-    assert_eq!(outer[0].0, t(parse_quote!(Rel<T, U, W>)));
-    // `S<T>`, then `N1<U>`: the outer scope first.
-    let list = &outer[0].1[outer[0].1.find("substituted: ").unwrap()..];
-    let (s, n1) = (
-        list.find("Ident(S)").unwrap(),
-        list.find("Ident(N1)").unwrap(),
-    );
-    assert!(s < n1, "{}", list);
     // Each `HashSet` has a hasher of its own: a run in one process shows what runs of many do.
     for _ in 0..100 {
         assert_eq!(unnameable(), first);
-        assert_eq!(substituted(), outer);
     }
 }
 

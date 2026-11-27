@@ -1231,28 +1231,20 @@ pub(crate) fn without_self_bounds(predicate: &WherePredicate) -> Option<WherePre
     }
 }
 
-/// The mentions of `Self` in a generic parameter or a where predicate.
-pub(crate) struct SelfMentions {
-    pub(crate) first: Option<Cause>,
-    /// The first `Self::X`, an associated item of `Self`.
-    pub(crate) associated: Option<Cause>,
+/// The first mention of `Self` in a generic parameter.
+pub(crate) fn self_in_param(param: &GenericParam) -> Option<Cause> {
+    find_self(|f| f.visit_generic_param(param))
+        .found
+        .into_iter()
+        .next()
 }
 
-impl From<SelfFinder> for SelfMentions {
-    fn from(finder: SelfFinder) -> Self {
-        Self {
-            first: finder.found.first().cloned(),
-            associated: finder.associated.first().cloned(),
-        }
-    }
-}
-
-pub(crate) fn self_in_param(param: &GenericParam) -> SelfMentions {
-    find_self(|f| f.visit_generic_param(param)).into()
-}
-
-pub(crate) fn self_in_predicate(predicate: &WherePredicate) -> SelfMentions {
-    find_self(|f| f.visit_where_predicate(predicate)).into()
+/// The first mention of `Self` in a where predicate.
+pub(crate) fn self_in_predicate(predicate: &WherePredicate) -> Option<Cause> {
+    find_self(|f| f.visit_where_predicate(predicate))
+        .found
+        .into_iter()
+        .next()
 }
 
 pub(crate) fn first_self_in_generics(generics: &Generics) -> Option<Cause> {

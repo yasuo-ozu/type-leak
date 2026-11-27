@@ -1,7 +1,6 @@
 //! The context of a leaked type: its generics and what `Self` means.
 
 use crate::elided::self_breaks_elision;
-use crate::error::Cause;
 use crate::repeater::is_const_param_ty;
 use crate::unstable::{bound_text, hiding_bounds, trait_bounds};
 use crate::util::{
@@ -9,9 +8,9 @@ use crate::util::{
     generic_param_mentions_self, generic_param_name, has_lifetime, ident_name, is_bare_self,
     is_lifetime_param, is_named, is_self_projection, is_type_param_named, lifetime_name, names_in,
     plain_self_head, projection, projection_head, push_once, same_lifetime, same_name,
-    self_in_param, self_in_predicate, sorted_by_tokens, token_names, tokens_text, type_contains,
-    type_mentions_self, type_names, unwrap_type_group, where_clause, where_predicate_mentions_self,
-    without_default, without_self_bounds, ReplaceSelf, SelfMentions, Unraw,
+    sorted_by_tokens, token_names, tokens_text, type_contains, type_mentions_self, type_names,
+    unwrap_type_group, where_clause, where_predicate_mentions_self, without_default,
+    without_self_bounds, Unraw,
 };
 use proc_macro2::{Literal, TokenStream};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -853,9 +852,10 @@ pub struct Context {
     /// context of a scope. Part of the identity: equal `generics` declared otherwise are two
     /// contexts.
     pub(crate) declared: Option<Generics>,
-    /// The `Self` of the outer scopes whose bounds this context depends on (`S<T>` for the entry
-    /// `Wrap<S<T>>` of `struct S<T: Fn(T::Item) + Iterator<Item = u8>>`), so that the scope that
-    /// declares it records it in its `self_ty`. Not part of the identity, not kept in tokens.
+    /// The `Self` whose item's bounds this context keeps, as the type writes out its self type
+    /// (`S<T>` for the entry `Wrap<S<T>>` of `struct S<T: Fn(T::Item) + Iterator<Item = u8>>`), so
+    /// that the scope that declares it records it in its `self_ty`. Not part of the identity, not
+    /// kept in tokens.
     substituted: Vec<SelfRequirement>,
     /// The outlives bounds that rustc infers for the type of a [`SelfRequirement::Public`] from
     /// its fields (`T: 'a` for a field `&'a T`), sorted: the impl of an entry no longer has the
@@ -863,15 +863,6 @@ pub struct Context {
     /// another `self_ty`. Set by the Leaker for each context of the type: they come from the item,
     /// so not part of the identity (the Visitor finds an entry without them), but kept in tokens.
     pub(crate) implied: Vec<WherePredicate>,
-}
-
-/// A bound that mentions the `Self` of an outer scope, which cannot be written where `Self` is
-/// something else (see [`Context::of()`]). Only input that rustc refuses comes to it (a nested
-/// item cannot use a generic of the item around, E0401), so it is no error.
-#[derive(Clone, Debug)]
-pub(crate) struct UnnameableSelf {
-    /// The mention of `Self` that cannot be written.
-    pub(crate) cause: Box<Cause>,
 }
 
 impl Context {
@@ -917,8 +908,8 @@ impl Context {
         self
     }
 
-    /// Returns `true` if a bound of this context was rewritten for another `Self`, the one that
-    /// `declared` is.
+    /// Returns `true` if this context keeps the bounds of the item whose `Self` is `declared`, as
+    /// its type writes out the self type.
     pub(crate) fn substitutes(&self, declared: &SelfRequirement) -> bool {
         self.substituted.contains(declared)
     }
@@ -965,16 +956,18 @@ impl Context {
         rendered
     }
 
-    /// Returns the context of `ty` in `scopes` (outermost first), where `Self` is `self_req`. A
-    /// bound written for another `Self` is rewritten (see [`for_self_of()`]). With `nested_type`,
-    /// `self_req` is a nested struct, enum or union, and `ty` may be for any type.
+    /// Returns the context of `ty` in `scopes` (outermost first), where `Self` is `self_req`, or
+    /// `None` if a bound that it needs names the `Self` of another scope: only Rust that rustc
+    /// refuses does, a nested item that uses a generic of the item around (E0401) or a default of
+    /// a parameter of a method (`invalid_type_param_default`). With `nested_type`, `self_req` is a
+    /// nested struct, enum or union, and `ty` may be for any type.
     pub(crate) fn of(
         ty: &Type,
         scopes: &[Scope],
         self_req: Option<&SelfRequirement>,
         nested_type: bool,
         enclosing: &Enclosing,
-    ) -> std::result::Result<Self, UnnameableSelf> {
+    ) -> Option<Self> {
         Self::compute(ty, scopes, self_req, nested_type, false, enclosing)
     }
 
@@ -986,7 +979,7 @@ impl Context {
         self_req: Option<&SelfRequirement>,
         nested_type: bool,
         enclosing: &Enclosing,
-    ) -> std::result::Result<Self, UnnameableSelf> {
+    ) -> Option<Self> {
         Self::compute(ty, scopes, self_req, nested_type, true, enclosing)
     }
 
@@ -998,7 +991,7 @@ impl Context {
         nested_type: bool,
         any: bool,
         enclosing: &Enclosing,
-    ) -> std::result::Result<Self, UnnameableSelf> {
+    ) -> Option<Self> {
         if any {
             Self::of_any(ty, scopes, self_req, nested_type, enclosing)
         } else {
@@ -1015,7 +1008,7 @@ impl Context {
         nested_type: bool,
         any: bool,
         enclosing: &Enclosing,
-    ) -> std::result::Result<Self, UnnameableSelf> {
+    ) -> Option<Self> {
         let context = Self::compute_with(
             ty,
             scopes,
@@ -1035,7 +1028,7 @@ impl Context {
             Some(SelfRequirement::Type(_) | SelfRequirement::Public(_) | SelfRequirement::Bound(_))
         );
         if !(names_self_type || depends_on_self) {
-            return Ok(context);
+            return Some(context);
         }
         // The self type, or an associated type of its trait, is well-formed only with the bounds
         // that the item declares (E0277 in the Leaker's crate otherwise). A type that depends on
@@ -1061,7 +1054,7 @@ impl Context {
                 }
             }
         }
-        Ok(whole)
+        Some(whole)
     }
 
     /// Like `compute()`; `whole` says which generics keep the bounds that [`LeftOut`] leaves out.
@@ -1073,7 +1066,7 @@ impl Context {
         any: bool,
         enclosing: &Enclosing,
         whole: Whole,
-    ) -> std::result::Result<Self, UnnameableSelf> {
+    ) -> Option<Self> {
         let mut names = HashSet::new();
         type_names(ty, &mut names);
         let mut mentions_self = type_mentions_self(ty);
@@ -1096,7 +1089,6 @@ impl Context {
             work: Vec::new(),
             params: BTreeMap::new(),
             predicates: BTreeMap::new(),
-            substituted: Vec::new(),
             left_out: LeftOut::new(whole, inner),
         };
         if let Some(from) = scopes.len().checked_sub(1) {
@@ -1184,9 +1176,7 @@ impl Context {
             Some(_) if free_self => Some(SelfRequirement::Any),
             self_req => self_req.cloned(),
         };
-        let mut context = Self::new(generics, self_ty).with_self_outlives(self_outlives);
-        context.substituted = gather.substituted;
-        Ok(context)
+        Some(Self::new(generics, self_ty).with_self_outlives(self_outlives))
     }
 
     pub(crate) fn none() -> Self {
@@ -1447,8 +1437,6 @@ struct Gather<'a> {
     params: BTreeMap<(usize, usize), GenericParam>,
     /// The where predicates taken, by scope and position.
     predicates: BTreeMap<(usize, usize), WherePredicate>,
-    /// The outer `Self`s that a bound was rewritten for, in the order found.
-    substituted: Vec<SelfRequirement>,
     left_out: LeftOut,
 }
 
@@ -1485,16 +1473,10 @@ impl<'a> Gather<'a> {
 
     /// Takes the generic `name`, the parameter `pos` of `scopes[ix]`, and the where predicates
     /// that belong to it, of that scope and of the scopes inside it, and puts the names they write
-    /// on `work`. Returns `true` if they mention `Self`.
-    fn take(
-        &mut self,
-        ix: usize,
-        pos: usize,
-        name: &str,
-    ) -> std::result::Result<bool, UnnameableSelf> {
+    /// on `work`. Returns `true` if they mention `Self`, `None` if one mentions the `Self` of
+    /// another scope (see [`Context::of()`]).
+    fn take(&mut self, ix: usize, pos: usize, name: &str) -> Option<bool> {
         let scopes = self.scopes;
-        // The bounds are written for the `Self` of the scope, which may not be this one.
-        let outer = self.foreign(ix);
         let mut param = scopes[ix].params[pos].clone();
         if let GenericParam::Type(param) = &mut param {
             let left_out = self.left_out.of(scopes, ix, name);
@@ -1507,8 +1489,9 @@ impl<'a> Gather<'a> {
                     .collect();
             }
         }
-        if let Some(outer) = outer.filter(|_| generic_param_mentions_self(&param)) {
-            param = self.substitute(outer, &param)?;
+        // The bounds are written for the `Self` of the scope, which may not be this one.
+        if self.foreign(ix).is_some() && generic_param_mentions_self(&param) {
+            return None;
         }
         let names = names_in(&param);
         push_names(&mut self.work, scopes, ix, names);
@@ -1520,7 +1503,7 @@ impl<'a> Gather<'a> {
                 continue;
             }
             // The predicates are written for the `Self` of their own scope.
-            let outer = self.foreign(at);
+            let foreign = self.foreign(at).is_some();
             for (k, predicate) in scopes[at].predicates.iter().enumerate() {
                 // A scope inside adds its bounds of the generics around it (`T: Clone`, `T::Item:
                 // Clone`), which the type may need. Its predicates on other types (`Rel<T>:
@@ -1535,7 +1518,7 @@ impl<'a> Gather<'a> {
                     Some(predicate) => predicate,
                     None => continue,
                 };
-                let mut names = names_in(predicate);
+                let names = names_in(predicate);
                 // A predicate on a generic is a bound of it, as `canonicalize()` makes it: it is
                 // in the context of what uses that generic, not of what its arguments name. So
                 // `T: Iterator<Item = Rel<'a>>` is no more in the context of `Rel<'a>` than the
@@ -1548,33 +1531,17 @@ impl<'a> Gather<'a> {
                     None => names.contains(name),
                 };
                 if belongs {
-                    let mut predicate = predicate.clone();
-                    if let Some(outer) = outer.filter(|_| where_predicate_mentions_self(&predicate))
-                    {
-                        predicate = self.substitute(outer, &predicate)?;
-                        names = names_in(&predicate);
+                    let mentions_self = where_predicate_mentions_self(predicate);
+                    if foreign && mentions_self {
+                        return None;
                     }
                     push_names(&mut self.work, scopes, at, names);
-                    found_self |= where_predicate_mentions_self(&predicate);
-                    self.predicates.insert((at, k), predicate);
+                    found_self |= mentions_self;
+                    self.predicates.insert((at, k), predicate.clone());
                 }
             }
         }
-        Ok(found_self)
-    }
-
-    /// Rewrites `node` of a scope whose `Self` is `outer` (see [`for_self_of()`]), and records
-    /// `outer` in `substituted`.
-    fn substitute<T: WrittenForSelf>(
-        &mut self,
-        outer: &SelfRequirement,
-        node: &T,
-    ) -> std::result::Result<T, UnnameableSelf> {
-        let node = for_self_of(outer, node)?;
-        if !self.substituted.contains(outer) {
-            self.substituted.push(outer.clone());
-        }
-        Ok(node)
+        Some(found_self)
     }
 }
 
@@ -1714,30 +1681,6 @@ fn left_out_bounds(scopes: &[Scope], ix: usize, name: &str) -> HashSet<String> {
         .collect()
 }
 
-/// A generic parameter or a where predicate, written for the `Self` of the scope that declares it.
-trait WrittenForSelf: Clone {
-    fn self_mentions(&self) -> SelfMentions;
-    fn rewrite(self, folder: &mut ReplaceSelf<'_>) -> Self;
-}
-
-impl WrittenForSelf for GenericParam {
-    fn self_mentions(&self) -> SelfMentions {
-        self_in_param(self)
-    }
-    fn rewrite(self, folder: &mut ReplaceSelf<'_>) -> Self {
-        folder.fold_generic_param(self)
-    }
-}
-
-impl WrittenForSelf for WherePredicate {
-    fn self_mentions(&self) -> SelfMentions {
-        self_in_predicate(self)
-    }
-    fn rewrite(self, folder: &mut ReplaceSelf<'_>) -> Self {
-        folder.fold_where_predicate(self)
-    }
-}
-
 /// The scope and the position of the generic `name` that is in scope in `scopes[from]`: the
 /// innermost one that declares it.
 fn declared_at(scopes: &[Scope], from: usize, name: &str) -> Option<(usize, usize)> {
@@ -1758,34 +1701,9 @@ fn push_names(
         .into_iter()
         .map(|name| (declared_at(scopes, from, &name), name))
         .collect();
-    // Not the order of the set: the walk reports the first failure it finds and lists the outer
-    // `Self`s that it rewrites in the order found.
+    // Not the order of the set, which changes from run to run.
     names.sort();
     work.extend(names.into_iter().rev().map(|(_, name)| (from, name)));
-}
-
-/// Rewrites `node`, written where `Self` is `outer`, with `Self` replaced by the type `outer` is.
-/// Fails if `outer` is the implementor of a trait or `node` names an associated item of `Self`
-/// (`S::X` of a type is ambiguous).
-fn for_self_of<T: WrittenForSelf>(
-    outer: &SelfRequirement,
-    node: &T,
-) -> std::result::Result<T, UnnameableSelf> {
-    let mentions = node.self_mentions();
-    let cause = match outer {
-        SelfRequirement::Type(ty) | SelfRequirement::Public(ty) => match mentions.associated {
-            Some(cause) => cause,
-            None => return Ok(node.clone().rewrite(&mut ReplaceSelf { self_ty: ty })),
-        },
-        // No scope declares an `Any` `Self` (it is the context of an entry), and the implementor
-        // of a trait has no name.
-        SelfRequirement::Any | SelfRequirement::Bound(_) => {
-            mentions.first.unwrap_or_else(Cause::self_type)
-        }
-    };
-    Err(UnnameableSelf {
-        cause: Box::new(cause),
-    })
 }
 
 /// The lifetimes a type must outlive because of the types around it, as in `&'a Vec<Rel2<T>>` (see

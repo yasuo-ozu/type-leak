@@ -171,9 +171,8 @@ pub(crate) struct Part {
     /// in a predicate of the item, a type that holds a trait object that takes its lifetime from
     /// it). Else only its own path is written as it is, and the analysis went on inside it.
     pub(crate) whole: bool,
-    /// The context that an entry of it would have, or `None` if it cannot be written here (a
-    /// bound names a `Self` that has no name, which rustc reports: E0401).
-    pub(crate) context: Option<Context>,
+    /// The context that an entry of it would have.
+    pub(crate) context: Context,
     /// In a bound or where predicate of the item (`Position::env_depth > 0`).
     pub(crate) in_predicate: bool,
     /// The innermost type around it that owns the cause of the conflict, with its context
@@ -191,7 +190,7 @@ impl Part {
     pub(crate) fn new(
         cause: Cause,
         whole: bool,
-        context: Option<Context>,
+        context: Context,
         in_predicate: bool,
         primitives: Vec<Ident>,
     ) -> Self {
@@ -211,10 +210,7 @@ impl Part {
         PartItem {
             part: self.cause.clone(),
             whole: self.whole,
-            context: self
-                .context
-                .as_ref()
-                .map(|context| contexts.intern(context.clone())),
+            context: contexts.intern(self.context.clone()),
             in_predicate: self.in_predicate,
             within: self
                 .within
@@ -242,9 +238,8 @@ pub(crate) struct PartItem {
     /// No entry is looked up in it. Else only the type itself is not looked up, and the types in
     /// it are.
     pub(crate) whole: bool,
-    /// The context that an entry of it would have. `None`: it cannot be written, so the part is
-    /// the one at a place where the Referrer cannot write its context either.
-    pub(crate) context: Option<ContextId>,
+    /// The context that an entry of it would have.
+    pub(crate) context: ContextId,
     /// In a bound or where predicate of the item.
     pub(crate) in_predicate: bool,
     /// The type that owns the cause of the conflict, with its context: the part is left as written
@@ -392,7 +387,7 @@ impl SignatureFacts {
     /// Returns `true` if the part with `mark` and `context` has the same fault in this signature,
     /// so it is copied as written in its arguments. Where `in_copy` is known, the copy must leave
     /// one of the mark's lifetimes unconstrained.
-    pub(crate) fn covers(&self, mark: &SignatureMark, context: Option<&Context>) -> bool {
+    pub(crate) fn covers(&self, mark: &SignatureMark, context: &Context) -> bool {
         match mark {
             SignatureMark::Unconstrained(lifetimes) => {
                 lifetimes
@@ -404,9 +399,10 @@ impl SignatureFacts {
                             .any(|lifetime| has_lifetime(left, lifetime))
                     })
             }
-            SignatureMark::Elided => self.elision.as_ref().map_or(false, |elision| {
-                context.map_or(true, |context| !elision.added(context).is_empty())
-            }),
+            SignatureMark::Elided => self
+                .elision
+                .as_ref()
+                .map_or(false, |elision| !elision.added(context).is_empty()),
         }
     }
 }
@@ -794,7 +790,7 @@ impl PendingType {
         Part::new(
             Cause::Type(self.ty.clone()),
             whole,
-            Some(self.context.clone()),
+            self.context.clone(),
             self.in_predicate,
             primitives,
         )
@@ -1145,7 +1141,7 @@ fn collect_errors(effects: &[Effect], errors: &mut Vec<CheckResult>) {
 }
 
 /// Returns `true` if a type that may become an entry (of either kind), or a part copied as written,
-/// names `Self` or has bounds rewritten for the `Self` that `declared` is, so the Referrer needs to
+/// names `Self` or keeps the bounds of the item whose `Self` `declared` is, so the Referrer needs to
 /// know what `Self` is to find it.
 pub(crate) fn names_self(effects: &[Effect], declared: &SelfRequirement) -> bool {
     effects.iter().any(|effect| match effect {
@@ -1158,15 +1154,11 @@ pub(crate) fn names_self(effects: &[Effect], declared: &SelfRequirement) -> bool
     })
 }
 
-/// Returns `true` if the part of `error`, if any, has a context that depends on `Self`, or none (a
-/// bound names a `Self` without a name): the Referrer then needs `Self` to find it. That holds for
-/// a part that is not recorded too, as `ignore()` may make it whole.
+/// Returns `true` if the part of `error`, if any, has a context that depends on `Self`: the
+/// Referrer then needs `Self` to find it. That holds for a part that is not recorded too, as
+/// `ignore()` may make it whole.
 pub(crate) fn part_names_self(error: &CheckResult, declared: &SelfRequirement) -> bool {
-    error.part.as_ref().map_or(false, |part| {
-        part.context
-            .as_ref()
-            .map_or(true, |context| depends_on_self(context, declared))
-    })
+    (error.part.as_ref()).map_or(false, |part| depends_on_self(&part.context, declared))
 }
 
 fn depends_on_self(context: &Context, declared: &SelfRequirement) -> bool {

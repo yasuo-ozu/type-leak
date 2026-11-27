@@ -2218,7 +2218,7 @@ pub mod kinds {
     }
 
     // Parts that the Referrer must find to leave them as written (tests/findings/findings.rs F18,
-    // F43 to F45). Their trait objects take their lifetime from the path around them (`ObjOf`), and
+    // F44, F45). Their trait objects take their lifetime from the path around them (`ObjOf`), and
     // the entry `dyn SharedTr` of `Bare<dyn SharedTr>` is `+ 'static`: a copy that replaced the one
     // in a part would not be the original type (E0308 in the Referrer's crate). The paths of
     // `ObjOf` and `Bare` are absolute, as the names of this crate: the copies of the parts resolve
@@ -2321,22 +2321,6 @@ pub mod kinds {
     pub struct NestedSelfObject<'a, T: ::core::convert::AsRef<Self>> {
         pub obj: ::type_leak_test_leaker::kinds::ObjOf<'a, (Self, T), dyn SharedTr>,
         pub bare: ::type_leak_test_leaker::kinds::Bare<dyn SharedTr>,
-    }
-
-    /// An impl nested in the scope of a trait (`View::enter_impl()` in `enter_trait()`), with the
-    /// generic of the trait, whose bound names the `Self` of the trait: that `Self` has no name in
-    /// the impl, so the type that uses `T` has no context, and is copied as written with no error
-    /// (F43; Rust refuses such nesting, E0401). The Referrer's macro nests the impl in a method of the trait, as the Leaker
-    /// nested the scopes. `Bare<dyn SharedTr>` is an entry beside it.
-    pub struct NestedHost;
-    type_leak_test_macro::nested_leak! {
-        id = 9199;
-        scope trait Tr<T: ?Sized + ::core::convert::AsRef<Self>>;
-        nested impl<'a> ::type_leak_test_leaker::kinds::NestedHost;
-        types [
-            <'a, T: ?Sized> => ::type_leak_test_leaker::kinds::ObjOf<'a, T, dyn SharedTr>;
-            <> => ::type_leak_test_leaker::kinds::Bare<dyn SharedTr>;
-        ];
     }
 
     // F50 to F52 (`tests/findings/findings.rs`): what a rule after the analysis, a nested item and

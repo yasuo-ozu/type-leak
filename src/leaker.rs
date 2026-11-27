@@ -522,7 +522,7 @@ impl<A: Allow> Leaker<A> {
         // The parts are looked up by their contexts too.
         for item in self.parts.iter() {
             let anchor = item.within.iter().map(|(_, id)| *id);
-            for id in item.context.into_iter().chain(anchor) {
+            for id in std::iter::once(item.context).chain(anchor) {
                 context_map.entry(id).or_insert_with(|| context_of(id));
             }
         }
@@ -682,8 +682,8 @@ impl<A: Allow> Leaker<A> {
             }
             self.types.merge(analysis.types);
         }
-        // `Self` is part of the top-level context only if an entry names it, or has a bound
-        // rewritten for it (see `Context::of()`).
+        // `Self` is part of the top-level context only if an entry names it, or keeps the bounds of
+        // its item (see `Context::substitutes()`).
         let scope_self = spec
             .declared_self()
             .filter(|declared| names_self(&effects, declared))

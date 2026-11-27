@@ -606,32 +606,8 @@ impl Referrer {
         Self::cost(at.matching, ty, scopes, enclosing, self.context(context)).is_some()
     }
 
-    /// Returns `true` if a part with the `context` that the Leaker recorded (`None`: one that
-    /// cannot be written) is the one that `ty` has at `at`, in `scopes`.
-    fn part_fits(
-        &self,
-        context: Option<ContextId>,
-        ty: &Type,
-        at: Lookup,
-        scopes: &[Scope],
-        enclosing: &Enclosing,
-    ) -> bool {
-        match context {
-            Some(context) => self.fits(context, ty, at, scopes, enclosing),
-            // The context of `ty` cannot be written here (see `Context::of()`).
-            None => {
-                let Matching {
-                    self_ty,
-                    nested_type,
-                    ..
-                } = at.matching;
-                Context::of(ty, scopes, self_ty, nested_type, enclosing).is_err()
-            }
-        }
-    }
-
     /// Whether `ty` is copied whole ([`PartItem::whole`]), if it is a part: one with its tokens, in
-    /// a predicate as `at` says, with its context in `scopes` (or none), and with an `active`
+    /// a predicate as `at` says, with its context in `scopes`, and with an `active`
     /// anchor ([`Referrer::anchors()`]), or without one a mark or `whole`.
     fn part_of(
         &self,
@@ -663,12 +639,11 @@ impl Referrer {
                     (None, _) => true,
                     // Made by a signature: in the arguments of one that has the same fault.
                     (Some(mark), Some(facts)) => {
-                        at.place.in_fn_arg
-                            && facts.covers(mark, context.map(|context| self.context(context)))
+                        at.place.in_fn_arg && facts.covers(mark, self.context(*context))
                     }
                     (Some(_), None) => false,
                 }
-                && self.part_fits(*context, ty, at, scopes, enclosing);
+                && self.fits(*context, ty, at, scopes, enclosing);
             if matches {
                 found = Some(found.unwrap_or(false) || *whole);
             }
@@ -697,7 +672,7 @@ impl Referrer {
                 } = &self.parts[ix];
                 mark.is_some()
                     && *in_predicate == at.place.in_predicate
-                    && self.part_fits(*context, ty, at, scopes, enclosing)
+                    && self.fits(*context, ty, at, scopes, enclosing)
             })
         })
     }
@@ -803,7 +778,7 @@ impl Referrer {
         // has the `Self` of a nested struct, enum or union as the implementor, also where its type
         // names it.
         let any = nested_type && matches!(entry.self_ty, Some(SelfRequirement::Any));
-        let context = Context::of_as(ty, scopes, self_ty, nested_type, any, enclosing).ok()?;
+        let context = Context::of_as(ty, scopes, self_ty, nested_type, any, enclosing)?;
         let after = usize::from(without_self_first);
         if context == *entry {
             Some(after)
@@ -1779,9 +1754,8 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
 //     referrer    = tag [parts] [count] group ..
 //     tag         = "type-leak-format-N"        (N is `FORMAT_VERSION`)
 //     parts       = [ part , .. ]               (only if there is a part)
-//     part        = KIND ( CAUSE ) context [whole] [sig ( mark )] [predicate] [in ( Type ) context]
+//     part        = KIND ( CAUSE ) id [whole] [sig ( mark )] [predicate] [in ( Type ) id]
 //     mark        = elided | 'x , ..
-//     context     = id | unwritable             (`unwritable`: no context can be written)
 //     count       = the number of groups        (only if it is not 1)
 //     group       = [# id] [declaration] ( Type , .. )
 //     declaration = [< generics > where .. ; | declared < params > where .. ;]
@@ -1804,7 +1778,8 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
 // - `Self pub = Type` is the `Self` of a `pub` struct, enum or union (`SelfRequirement::Public`),
 //   and its `where` clause holds the outlives bounds that rustc infers for the type
 //   (`Context::implied`), as `T: 'a` and `'b: 'a`, sorted.
-// - The `KIND ( CAUSE )` of a part is that of an `ErrorItem`. A bracket cannot start a group, so
+// - The `KIND ( CAUSE )` of a part is that of an `ErrorItem`; its `id` is that of its context, and
+//   after `in ( Type )` that of the context of its anchor. A bracket cannot start a group, so
 //   `parts` needs no marker. The count lets other tokens follow the Referrer.
 // - A `LeakerResult` writes the errors after the Referrer: `@ [ { error } .. ]`, each error
 //   `KIND ( CAUSE ) Reason "message" notes [help] [value] [default] [paths [..]] [id N] [part N]
@@ -1952,6 +1927,9 @@ impl Referrer {
     //      `SelfWithoutMeaning`). No error is about an entry any more, so an error has no
     //      `entry N` and a group no `- Type` (an entry that `LeakerResult::ignore()` removed): the
     //      parser refuses both.
+    //    - Serialized: a part always has a context. The word `unwritable` in its place (a part
+    //      whose context names the `Self` of another scope, which only Rust that rustc refuses
+    //      makes, E0401) is gone, and the parser refuses it.
     //
     // Not serialized, but both macros must agree on it: the hash and its digits, the grammar of
     // the call, the layout of `Projection::key()`, and the slots of `repeater_definition()` and
@@ -2034,7 +2012,7 @@ fn read_parts(input: parse::ParseStream) -> Result<(Vec<PartItem>, ContextRefs)>
         while !list.is_empty() {
             let span = list.span();
             let item: PartItem = list.parse()?;
-            part_contexts.extend(item.context.map(|context| (span, context)));
+            part_contexts.push((span, item.context));
             part_contexts.extend(item.within.iter().map(|(_, anchor)| (span, *anchor)));
             parts.push(item);
             if !list.is_empty() {
@@ -2223,18 +2201,7 @@ impl Parse for PartItem {
         let cause;
         parenthesized!(cause in input);
         let part = Cause::parse(&kind, &cause)?;
-        let context = if input.peek(Ident) {
-            let word: Ident = input.parse()?;
-            if word != "unwritable" {
-                return Err(Error::new(
-                    word.span(),
-                    "expected a context or `unwritable`",
-                ));
-            }
-            None
-        } else {
-            Some(input.parse()?)
-        };
+        let context = input.parse()?;
         let mut mark = None;
         let (mut whole, mut in_predicate) = (false, false);
         // `whole`, `sig (..)` and `predicate`, in this order: what the words so far allow is next.
@@ -2296,10 +2263,6 @@ impl ToTokens for PartItem {
             mark,
         } = self;
         let kind = Ident::new(part.kind(), Span::call_site());
-        let context = match context {
-            Some(context) => quote!(#context),
-            None => quote!(unwritable),
-        };
         tokens.extend(quote! {
             #kind (#part) #context
             #(if *whole) { whole }

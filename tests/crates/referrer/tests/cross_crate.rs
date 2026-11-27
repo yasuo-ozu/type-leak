@@ -2101,7 +2101,7 @@ fn errors_are_reported_item_by_item_through_a_macro() {
 
 // ---------------------------------------------------------------------------------------------
 // The parts and the optional entries that the Visitor must tell apart (tests/findings/findings.rs
-// F18, F43 to F45).
+// F18, F44, F45).
 // ---------------------------------------------------------------------------------------------
 
 /// F18: `Held<'b>` is the only input of `f` that holds the method lifetime, written with an
@@ -2165,25 +2165,6 @@ fn parts_that_name_self_are_left_as_written() {
     // written, and the entry in `g`.
     fn predicate<T: l::PredicateObject<'static>>() {}
     predicate::<r::Host9196>();
-}
-
-/// F43: the impl nested in the scope of a trait, whose generic has a bound that names the `Self` of
-/// the trait, has a type with no context. It is copied as written, with no error (Rust refuses such
-/// nesting, E0401), and the entry `dyn SharedTr` of the other type is replaced.
-#[test]
-fn a_part_with_no_context_is_left_as_written() {
-    use type_leak_test_leaker::*;
-    use type_leak_test_referrer::accepted as r;
-
-    assert_eq!(__nested_report_9199!(), "9199|entries=1|errors=");
-    assert_eq!(
-        squash(r::NESTED_9199_TYPES),
-        squash(&format!(
-            "::type_leak_test_leaker::kinds::ObjOf<'a, T, dyn SharedTr> ;; \
-             ::type_leak_test_leaker::kinds::Bare<{}>",
-            call_text("::type_leak_test_leaker::Repeater", 9199, 0, "()", "")
-        ))
-    );
 }
 
 /// F48 (E0195 and E0106): two items analyzed together, a trait and a struct. The method that has
