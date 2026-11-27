@@ -9918,11 +9918,11 @@ fn f62_the_impl_written_through_the_path_is_the_impl_written_by_hand() {
                 let (args, self_ty, ty) = (common::impl_args(&r), &r.self_ty, &r.ty);
                 let key = common::key(id, entry);
                 let module_trait = common::repeater_trait(&r);
-                let by_hand: ItemImpl = parse_quote! {
+                let by_hand: ItemImpl = common::attributed(parse_quote! {
                     impl #impl_generics #module_trait<#args, #key> for #self_ty #where_clause {
                         type Type = #ty;
                     }
-                };
+                });
                 // `ToTokens` of the impl writes it too, with the `KEY`, which `path` has not.
                 assert_eq!(
                     r.path,
@@ -11911,7 +11911,7 @@ fn f75_the_generics_of_a_repeater_impl_have_their_angle_brackets() {
             type Type = Rel;
         }
     );
-    assert_eq!(ItemImpl::from(r), expected);
+    assert_eq!(ItemImpl::from(r), common::attributed(expected));
     let mut leaker = common::std_leaker();
     leaker.intern_trait(&parse_quote!(
         trait Tr {
@@ -11929,7 +11929,7 @@ fn f75_the_generics_of_a_repeater_impl_have_their_angle_brackets() {
             type Type = Rel<__S>;
         }
     );
-    assert_eq!(ItemImpl::from(r), expected);
+    assert_eq!(ItemImpl::from(r), common::attributed(expected));
 
     // The impl is what `syn` reads from its tokens, whether the context has generics or not, and
     // for each way to name the implementor.
@@ -12364,6 +12364,11 @@ fn f77_the_path_of_the_repeater_is_checked_before_it_is_used() {
                 "{}",
                 s(empty)
             );
+            assert!(
+                Projection::try_new(empty.clone(), 5).is_ok(),
+                "{}",
+                s(empty)
+            );
         }
     }
     assert_eq!(compared, 3 * 2);
@@ -12387,7 +12392,15 @@ fn f77_the_path_of_the_repeater_is_checked_before_it_is_used() {
             "the path of the Repeater module has no arguments: `{}`",
             written
         );
-        // `Projection::new()` refuses it.
+        // `Projection::try_new()` returns it as an error, and `Projection::new()` panics with it.
+        assert_eq!(
+            Projection::try_new(repeater.clone(), 5)
+                .unwrap_err()
+                .to_string(),
+            message,
+            "Projection::try_new with {}",
+            written
+        );
         assert_eq!(
             common::panic_message(|| {
                 let _ = common::projection(repeater.clone(), 5);

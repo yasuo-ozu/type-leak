@@ -109,7 +109,10 @@ pub fn define_repeater(input: proc_macro::TokenStream) -> proc_macro::TokenStrea
         }
     }
     let Input(vis, path) = parse_macro_input!(input as Input);
-    let mut def = repeater_definition(&path);
+    let mut def = match repeater_definition(&path) {
+        Ok(def) => def,
+        Err(error) => return error.to_compile_error().into(),
+    };
     def.vis = vis;
     // The tests name the module `Repeater`.
     def.attrs.push(parse_quote!(#[allow(non_snake_case)]));

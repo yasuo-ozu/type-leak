@@ -138,8 +138,10 @@ pub fn expand_const_args(args: &Type, module: &Path) -> Type {
 
 /// The impl `imp` with its trait `MODULE::Repeater{N}` written as `plain` (with the arguments of
 /// the trait): `MODULE::Repeater{N}` is the trait that the digits of the entry choose, so a table of
-/// impls names it by the one name. Panics if the trait is not one of the module `module`.
+/// impls names it by the one name. Panics if the trait is not one of the module `module`. The
+/// attributes that `From<RepeaterImpl>` writes (`#[doc(hidden)]`, `#[allow(..)]`) are dropped.
 pub fn with_plain_repeater(mut imp: ItemImpl, module: &Path, plain: &Path) -> ItemImpl {
+    imp.attrs.clear();
     let (_, path, _) = imp.trait_.as_mut().expect("an impl of a trait");
     let last = path
         .segments
@@ -161,6 +163,15 @@ pub fn with_plain_repeater(mut imp: ItemImpl, module: &Path, plain: &Path) -> It
     );
     *path = plain.clone();
     path.segments.last_mut().expect("a name").arguments = last.arguments;
+    imp
+}
+
+/// The impl `imp` with the attributes that `From<RepeaterImpl>` writes on each impl.
+pub fn attributed(mut imp: ItemImpl) -> ItemImpl {
+    imp.attrs = vec![
+        parse_quote!(#[doc(hidden)]),
+        parse_quote!(#[allow(deprecated, unknown_lints, non_local_definitions)]),
+    ];
     imp
 }
 
@@ -598,6 +609,7 @@ pub fn expand_const_call(call: &Type, module: &Path) -> Type {
         _ => return call.clone(),
     };
     let items = type_leak::repeater_definition(module)
+        .unwrap()
         .content
         .expect("the module has items")
         .1;

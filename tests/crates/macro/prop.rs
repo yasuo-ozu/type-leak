@@ -769,6 +769,7 @@ type Impls = Vec<TokenStream>;
 fn arm_trait(module: &Ident, digits: &[u8]) -> Result<Ident> {
     use proc_macro2::TokenTree;
     let items = repeater_definition(&parse_quote!(crate::#module))
+        .expect("a path of a module")
         .content
         .expect("the module has items")
         .1;

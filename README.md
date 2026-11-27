@@ -110,6 +110,8 @@ let impls: Vec<ItemImpl> = referrer
 let (wrap, my_type) = (projection.key(parse_quote!(0)), projection.key(parse_quote!(1)));
 assert_eq!(impls.len(), 2);
 assert_eq!(impls[1], parse_quote! {
+    #[doc(hidden)]
+    #[allow(deprecated, unknown_lints, non_local_definitions)]
     impl crate::__repeater::Repeater4<(), #my_type> for () {
         type Type = MyType;
     }

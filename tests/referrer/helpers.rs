@@ -327,6 +327,8 @@ fn the_tokens_of_a_repeater_impl_are_the_impl_written_by_hand() {
                 let path: Path = parse_quote!(#tr<#args, #key>);
                 let (self_ty, ty) = (&r.self_ty, &r.ty);
                 let by_hand = quote! {
+                    #[doc(hidden)]
+                    #[allow(deprecated, unknown_lints, non_local_definitions)]
                     impl #impl_generics #path for #self_ty #where_clause {
                         type Type = #ty;
                     }

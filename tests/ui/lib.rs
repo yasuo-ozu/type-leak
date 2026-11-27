@@ -215,6 +215,61 @@ pub mod impl_of_a_hidden_type {
     }
 }
 
+/// A path that `repeater_definition()` refuses is an error of the macro, at the path.
+#[subcrate(
+    ::type_leak_ui_shim,
+    should_error = "starts with `crate` or `$crate`",
+    should_spanned = "a :: Repeater"
+)]
+pub mod path_of_no_crate_module {
+    type_leak_ui_shim::macros::define_repeater!(pub a::Repeater);
+}
+
+/// The path that the module gets names no module: the check in the Repeater module is E0433, at the
+/// first name that is missing.
+#[subcrate(
+    ::type_leak_ui_shim,
+    should_error = "E0433",
+    should_spanned = "nowhere"
+)]
+pub mod path_to_nothing {
+    type_leak_ui_shim::macros::define_repeater!(pub crate::nowhere::Repeater);
+}
+
+/// The same with a path that a `macro_rules!` gives with `$crate`.
+#[subcrate(
+    ::type_leak_ui_shim,
+    should_error = "E0433",
+    should_spanned = "nowhere"
+)]
+pub mod dollar_crate_path_to_nothing {
+    macro_rules! define {
+        () => {
+            type_leak_ui_shim::macros::define_repeater!(pub $crate::nowhere::Repeater);
+        };
+    }
+    define!();
+}
+
+/// The path names another Repeater module (here one that is written by hand, as a second
+/// `define_repeater!` would repeat the name of the macro): E0308, at the last name of the path.
+#[subcrate(
+    ::type_leak_ui_shim,
+    should_error = "E0308",
+    should_spanned = "Repeater"
+)]
+pub mod path_to_another_module {
+    pub mod other {
+        #[allow(non_snake_case)]
+        pub mod Repeater {
+            pub trait Repeater0<T: ?Sized, const KEY: u128> {
+                type Type: ?Sized;
+            }
+        }
+    }
+    type_leak_ui_shim::macros::define_repeater!(pub crate::other::Repeater);
+}
+
 /// The UI checks are made when the package is built; this test shows only that the Leaker's crate of
 /// the copies is a real crate, usable from here, and gives `cargo test` something to build and run.
 #[cfg(test)]

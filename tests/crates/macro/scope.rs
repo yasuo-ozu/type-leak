@@ -230,9 +230,11 @@ pub(crate) fn leak(input: TokenStream) -> Result<TokenStream> {
     let mut heads: Vec<String> = Vec::new();
     let targets = result.repeater_impls(&projection);
     for r in targets {
-        let tokens = r.to_token_stream();
-        // The head is the impl without its body, the last token.
-        let mut head: Vec<TokenTree> = tokens.clone().into_iter().collect();
+        let mut imp = ItemImpl::from(r);
+        let tokens = imp.to_token_stream();
+        // The head is the impl without its attributes and its body, the last token.
+        imp.attrs.clear();
+        let mut head: Vec<TokenTree> = imp.to_token_stream().into_iter().collect();
         head.pop();
         heads.push(head.into_iter().collect::<TokenStream>().to_string());
         impls.extend(tokens);

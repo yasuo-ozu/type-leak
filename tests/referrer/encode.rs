@@ -14,6 +14,7 @@ use crate::common::Clean;
 
 use common::{arguments, panic_message, repeater, s, t, Kept, Recovered};
 
+use proc_macro2::TokenStream;
 use syn::parse::Parser;
 use syn::visit_mut::VisitMut;
 use syn::*;
@@ -27,11 +28,11 @@ use type_leak::*;
 /// the visibility and the unsized `Type` are also pinned by the fixture crates compiling.
 #[test]
 fn the_repeater_definition_has_the_documented_shape() {
-    let module = repeater_definition(&parse_quote!(crate::__repeater));
+    let module = repeater_definition(&parse_quote!(crate::__repeater)).unwrap();
     assert_eq!(module.ident, "__repeater");
     assert_eq!(module.vis, parse_quote!(pub));
     let items = module.content.expect("the module has items").1;
-    assert_eq!(items.len(), 17 + 1);
+    assert_eq!(items.len(), 17 + 2);
     for (n, item) in items[..17].iter().enumerate() {
         let name = Ident::new(&format!("Repeater{}", n), proc_macro2::Span::call_site());
         let expected: ItemTrait = parse_quote! {
@@ -64,6 +65,19 @@ fn the_repeater_definition_has_the_documented_shape() {
         }
         other => panic!("{}", s(other)),
     }
+    // Then the check that the path names this module: a function from a trait object of the module
+    // to the same trait at the path.
+    let check: Item = parse_quote! {
+        const _: () = {
+            #[allow(dead_code)]
+            fn __type_leak_is_here(
+                x: &dyn self::Repeater0<(), 0, Type = ()>,
+            ) -> &dyn crate::__repeater::Repeater0<(), 0, Type = ()> {
+                x
+            }
+        };
+    };
+    assert_eq!(items[18], check);
     // (The name of the module is the caller's, and the macro is named after it: the next test.)
 
     // Each primitive fills its own slot, after the defaults of the slots before it: the call that a
@@ -155,7 +169,7 @@ fn the_arms_of_the_macro_name_the_traits_by_the_path_of_the_module_with_dollar_c
             "m_proj",
         ),
     ] {
-        let module = repeater_definition(&path);
+        let module = repeater_definition(&path).unwrap();
         assert_eq!(
             module.ident,
             path.segments.last().unwrap().ident,
@@ -164,7 +178,7 @@ fn the_arms_of_the_macro_name_the_traits_by_the_path_of_the_module_with_dollar_c
         );
         assert_eq!(module.vis, parse_quote!(pub), "{}", s(&path));
         let items = module.content.expect("the module has items").1;
-        assert_eq!(items.len(), 17 + 1, "{}", s(&path));
+        assert_eq!(items.len(), 17 + 2, "{}", s(&path));
         // The traits are the module's own, whatever its path.
         for (n, item) in items[..17].iter().enumerate() {
             match item {
@@ -269,7 +283,7 @@ fn the_call_names_the_macro_at_the_root_of_crate_a_whatever_the_path_of_the_modu
 
 /// `repeater_definition()` takes a path in crate A: it starts with `crate` (or `$crate`), has no
 /// leading `::`, ends with the name of the module (so it is more than `crate`), and has no
-/// arguments, else it panics with a message that names the path.
+/// arguments, else it returns an error with a message that names the path.
 #[test]
 fn a_path_that_is_not_a_module_of_crate_a_is_refused_by_the_definition() {
     let rows: [(Path, &str); 9] = [
@@ -311,14 +325,102 @@ fn a_path_that_is_not_a_module_of_crate_a_is_refused_by_the_definition() {
         ),
     ];
     for (path, message) in rows {
-        let found = panic_message(|| {
-            let _ = repeater_definition(&path);
-        });
+        let found = repeater_definition(&path).unwrap_err().to_string();
         assert!(found.contains(message), "{}: {}", s(&path), found);
     }
-    // An empty `<>` is no argument, as for `Projection::new()`.
-    let module = repeater_definition(&parse_quote!(crate::detail::__repeater));
+    // An empty `<>` is no argument, as for `Projection::try_new()`: the module is written, and its
+    // check names the path without it.
+    let empty: Path = parse_str("crate::detail::__repeater<>").unwrap();
+    let module = repeater_definition(&empty).unwrap();
     assert_eq!(module.ident, "__repeater");
+    let check = module.content.unwrap().1.pop().unwrap();
+    assert!(s(&check).contains("crate :: detail :: __repeater :: Repeater0"));
+    assert!(Projection::try_new(empty, 7).is_ok());
+}
+
+/// A projection is written as `PATH ID` (the id a `u64` literal), or `()` if it is unused, and read
+/// back with other tokens after it. The read projection writes the same calls and keys.
+#[test]
+fn a_projection_is_written_and_read_back_with_other_tokens_after_it() {
+    let mut leaker = common::std_leaker();
+    leaker.intern_struct(&parse_quote!(
+        struct S<T>(Rel<T>);
+    ));
+    let referrer = leaker.into_referrer();
+    let (entry, _, context) = referrer.iter().next().unwrap();
+    let read = |tokens: TokenStream| -> Result<(Projection, String)> {
+        (|input: syn::parse::ParseStream| {
+            let projection: Projection = input.parse()?;
+            let rest: TokenStream = input.parse()?;
+            Ok((projection, rest.to_string()))
+        })
+        .parse2(tokens)
+    };
+    let after = quote!([x], 3);
+    let mut compared = 0;
+    for path in [
+        "crate::__repeater",
+        "::a::detail::__repeater",
+        "a::m",
+        "__repeater",
+    ] {
+        for id in [0, 7, u64::MAX] {
+            let path: Path = parse_str(path).unwrap();
+            let projection = Projection::new(path.clone(), id);
+            let tokens = projection.to_token_stream();
+            // The id is a literal with the suffix `u64`.
+            assert_eq!(tokens.to_string(), format!("{} {}u64", s(&path), id));
+            let (back, rest) = read(quote!(#tokens #after)).unwrap();
+            assert_eq!(rest, after.to_string());
+            assert_eq!(format!("{:?}", back), format!("{:?}", projection));
+            let call = |p: &Projection| p.of(&parse_quote!(Self), context, entry).unwrap();
+            assert_eq!(call(&back), call(&projection), "{}", s(&path));
+            assert_eq!(back.key(entry), projection.key(entry));
+            compared += 1;
+        }
+    }
+    assert_eq!(compared, 12);
+
+    // `Projection::unused()` is `()`: it is read back unused.
+    let tokens = Projection::unused().to_token_stream();
+    assert_eq!(tokens.to_string(), "()");
+    let (back, rest) = read(quote!(#tokens #after)).unwrap();
+    assert_eq!(rest, after.to_string());
+    assert_eq!(format!("{:?}", back), format!("{:?}", Projection::unused()));
+    assert!(panic_message(|| {
+        let _ = back.key(entry);
+    })
+    .contains("Projection::unused()"));
+}
+
+/// What is no projection is a `syn::Error`: a path that `Projection::try_new()` refuses (with its
+/// text), no id, an id that is no `u64`, and a group that is not `()`.
+#[test]
+fn a_projection_that_cannot_be_read_is_an_error() {
+    let rows: [(TokenStream, &str); 7] = [
+        (
+            quote!(crate::__repeater<u8> 7u64),
+            "the path of the Repeater module has no arguments: `crate::__repeater<u8>`",
+        ),
+        (quote!(crate::__repeater), "expected integer literal"),
+        (quote!(crate::__repeater 7u8), "the id is a `u64`"),
+        (quote!(crate::__repeater 7.5), "expected integer literal"),
+        (quote!(crate::__repeater 18446744073709551616), "too large"),
+        (quote!((7)), "expected `()`"),
+        (quote!(7u64), "expected identifier"),
+    ];
+    for (tokens, message) in rows {
+        let found = parse2::<Projection>(tokens.clone())
+            .unwrap_err()
+            .to_string();
+        assert!(found.contains(message), "{}: {}", tokens, found);
+    }
+    // An empty `<>` is no argument (`Projection::try_new()`); the suffix is optional.
+    let path: Path = parse_str("crate::__repeater<>").unwrap();
+    let projection = parse2::<Projection>(quote!(#path 7)).unwrap();
+    assert_eq!(projection.id, 7);
+    // Tokens after the id are not read by `parse2`, which wants the end.
+    assert!(parse2::<Projection>(quote!(crate::m 7u64 x)).is_err());
 }
 
 /// The value that a site gives for a const goes into its call braced unless it is a literal-like

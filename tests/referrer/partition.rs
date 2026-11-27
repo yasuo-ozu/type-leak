@@ -90,7 +90,7 @@ fn read_matcher(matcher: TokenStream) -> Vec<Pat> {
 
 /// The arms of the macro of the module `__repeater`, in order.
 fn arms() -> Vec<Arm> {
-    let module = repeater_definition(&parse_quote!(crate::__repeater));
+    let module = repeater_definition(&parse_quote!(crate::__repeater)).unwrap();
     let items = module.content.expect("the module has items").1;
     let mac = items
         .iter()

@@ -51,7 +51,8 @@ fn impls_of(item: &Item) -> Vec<RepeaterImpl> {
 fn impl_text(r: &RepeaterImpl) -> String {
     let projection = Projection::new(parse_quote!(crate::__repeater), 7);
     let key = projection.key(r.entry);
-    let item = ItemImpl::from(r.clone());
+    let mut item = ItemImpl::from(r.clone());
+    item.attrs.clear();
     compact(&item)
         .replace(&compact(&common::repeater_trait(r)), "TRAIT")
         .replace(&format!("{}u128", key), "KEY")

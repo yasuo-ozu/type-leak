@@ -61,9 +61,11 @@ use type_leak::{repeater_definition, ContextId, Leaker, Projection, Referrer, Ru
 #[proc_macro]
 pub fn define_repeater(input: TokenStream) -> TokenStream {
     let module = parse_macro_input!(input as Ident);
-    repeater_definition(&parse_quote!(crate::#module))
-        .into_token_stream()
-        .into()
+    match repeater_definition(&parse_quote!(crate::#module)) {
+        Ok(module) => module.into_token_stream(),
+        Err(error) => error.to_compile_error(),
+    }
+    .into()
 }
 
 /// Writes the trait back, with the Repeater impls for its leaked types and the macro
@@ -99,7 +101,7 @@ pub fn export_trait(_attr: TokenStream, item: TokenStream) -> TokenStream {
         macro_rules! #macro_name {
             ($($input:tt)*) => {
                 $crate::__macros::__forward_finish! {
-                    $crate::__repeater, #id, #referrer, #top_level, #item_trait ; $($input)*
+                    $crate::__repeater #id, #referrer, #top_level, #item_trait ; $($input)*
                 }
             };
         }
@@ -152,11 +154,9 @@ struct Finish {
 
 impl Parse for Finish {
     fn parse(input: ParseStream) -> syn::Result<Self> {
-        let repeater = input.parse()?;
+        // `PATH ID`, as `ToTokens` of a `Projection` writes it (crate A writes `$crate` for `crate`).
+        let projection = input.parse()?;
         input.parse::<Token![,]>()?;
-        let id = input.parse::<syn::LitInt>()?.base10_parse()?;
-        input.parse::<Token![,]>()?;
-        let projection = Projection::new(repeater, id);
         // They read what `ToTokens` wrote.
         let referrer = input.parse()?;
         input.parse::<Token![,]>()?;

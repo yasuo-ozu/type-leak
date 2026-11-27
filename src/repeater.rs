@@ -18,13 +18,13 @@ use crate::util::{
 };
 use proc_macro2::{Literal, Span, TokenStream, TokenTree};
 use syn::fold::Fold;
-use syn::parse::ParseStream;
+use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::visit_mut::VisitMut;
 use syn::*;
-use template_quote::{quote, ToTokens};
+use template_quote::{quote, quote_spanned, ToTokens};
 
 /// Const parameter types with a slot, in slot order. `usize` uses `[(); N]`, and `u128` uses `KEY`.
 const REPEATER_SLOTS: &[(&str, &str, &str)] = &[
@@ -164,6 +164,9 @@ fn macro_name(module: &Ident) -> Ident {
 /// [`Referrer::complete_args()`]. Both must use the same `id` and a `path` that names the same
 /// module, as each crate names it. The `path` must have no arguments: the methods panic otherwise.
 ///
+/// A `Projection` is also [`ToTokens`] and [`Parse`], to carry it from crate A to crate B. The path is
+/// written as it is: a `macro_rules!` of crate A writes it with `$crate`.
+///
 /// ```
 /// # use type_leak::*;
 /// # use syn::*;
@@ -176,6 +179,8 @@ fn macro_name(module: &Ident) -> Ident {
 /// let impls = referrer.repeater_impls(&projection);
 /// let key = projection.key(impls[0].entry);
 /// assert_eq!(ItemImpl::from(impls[0].clone()), parse_quote! {
+///     #[doc(hidden)]
+///     #[allow(deprecated, unknown_lints, non_local_definitions)]
 ///     impl crate::__repeater::Repeater9<(), #key> for () {
 ///         type Type = Rel;
 ///     }
@@ -214,15 +219,25 @@ impl Projection {
     ///
     /// # Panics
     ///
-    /// If the last segment of `path` has arguments (`crate::__repeater<u8>`; an empty `<>` is accepted).
+    /// If [`try_new()`](Projection::try_new) returns an error.
     #[must_use]
     pub fn new(path: Path, id: u64) -> Self {
-        check_repeater_path(&path);
-        Projection {
+        Self::try_new(path, id).unwrap_or_else(|error| panic!("{}", error))
+    }
+
+    /// Returns a projection with these fields, or an error at `path` if it is not the path of a
+    /// module.
+    ///
+    /// # Errors
+    ///
+    /// If the last segment of `path` has arguments (`crate::__repeater<u8>`; an empty `<>` is accepted).
+    pub fn try_new(path: Path, id: u64) -> Result<Self> {
+        projection_path(&path)?;
+        Ok(Projection {
             path,
             id,
             unused: false,
-        }
+        })
     }
 
     /// Returns a projection for a Referrer with no entries: crate A writes no Repeater impls, for example
@@ -419,6 +434,40 @@ impl Projection {
     }
 }
 
+/// Writes `PATH ID` (`crate::detail::__repeater 7u64`: the path, then the id as a `u64` literal), or
+/// `()` for [`Projection::unused()`]. Other tokens may follow: [`Parse`] reads no more.
+impl ToTokens for Projection {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        if self.unused {
+            tokens.extend(quote!(()));
+        } else {
+            self.path.to_tokens(tokens);
+            Literal::u64_suffixed(self.id).to_tokens(tokens);
+        }
+    }
+}
+
+/// Reads what [`ToTokens`] writes. The path is checked by [`Projection::try_new()`]; the id is a
+/// `u64` literal, with the suffix `u64` or none.
+impl Parse for Projection {
+    fn parse(input: ParseStream) -> Result<Self> {
+        if input.peek(token::Paren) {
+            let content;
+            parenthesized!(content in input);
+            if !content.is_empty() {
+                return Err(content.error("expected `()` for `Projection::unused()`"));
+            }
+            return Ok(Projection::unused());
+        }
+        let path: Path = input.parse()?;
+        let id: LitInt = input.parse()?;
+        if !matches!(id.suffix(), "" | "u64") {
+            return Err(Error::new(id.span(), "the id is a `u64`"));
+        }
+        Projection::try_new(path, id.base10_parse()?)
+    }
+}
+
 fn key_of(id: u64, entry: EntryId) -> u128 {
     (u128::from(id) << 64) | entry.index() as u128
 }
@@ -442,7 +491,8 @@ fn key_of(id: u64, entry: EntryId) -> u128 {
 /// comes from a macro. The macro reaches the traits by `path`, with `$crate` in place of its leading
 /// `crate`. A call is `NAME_proj!(D0 D1 D2 D3 HOST KEY (ARGS))`: the macro has an arm for each
 /// pattern of digits, which takes the other tokens as three token trees, and an arm for each const
-/// slot (`NAME_proj!(@const bool B)`).
+/// slot (`NAME_proj!(@const bool B)`). A `const _` after them checks that `path` names the module
+/// itself: if not, rustc reports E0433 or E0308 at its last name.
 ///
 /// - `T` of a trait holds the generics of an entry, and `KEY` is [`Projection::key()`] of the
 ///   entry.
@@ -458,20 +508,20 @@ fn key_of(id: u64, entry: EntryId) -> u128 {
 /// `#![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)]` at its root: the copies call
 /// `NAME_proj!` by an absolute path. An `#[allow]` on an item does not work.
 ///
-/// # Panics
+/// # Errors
 ///
 /// If `path` has a leading `::`, does not start with `crate` or `$crate`, is only `crate`, or has
-/// arguments.
+/// arguments (an empty `<>` is accepted). The error is at `path`.
 ///
 /// ```
 /// # use type_leak::*;
 /// # use syn::*;
 /// // In crate a: `pub mod detail { <the module> }`.
-/// let module = repeater_definition(&parse_quote!(crate::detail::__repeater));
+/// let module = repeater_definition(&parse_quote!(crate::detail::__repeater)).unwrap();
 /// assert_eq!(module.ident, "__repeater");
 /// let items = module.content.unwrap().1;
-/// // 17 traits and the macro `__repeater_proj`, at the root of crate a.
-/// assert_eq!(items.len(), 17 + 1);
+/// // 17 traits and the macro `__repeater_proj` (at the root of crate a), then a check of the path.
+/// assert_eq!(items.len(), 17 + 2);
 /// assert!(matches!(&items[0], Item::Trait(t) if t.ident == "Repeater0"));
 /// let mac = match &items[17] {
 ///     Item::Macro(mac) => mac.ident.as_ref().unwrap(),
@@ -479,9 +529,8 @@ fn key_of(id: u64, entry: EntryId) -> u128 {
 /// };
 /// assert_eq!(mac, "__repeater_proj");
 /// ```
-#[must_use]
-pub fn repeater_definition(path: &Path) -> ItemMod {
-    let module = &check_definition_path(path).ident;
+pub fn repeater_definition(path: &Path) -> Result<ItemMod> {
+    let module = &check_definition_path(path)?.ident;
     let slots: Vec<GenericParam> = REPEATER_SLOTS
         .iter()
         .map(|(ty, name, default)| -> GenericParam {
@@ -504,12 +553,42 @@ pub fn repeater_definition(path: &Path) -> ItemMod {
         }
     });
     let mac = projection_macro(path);
-    parse_quote! {
+    let check = module_check(path);
+    Ok(parse_quote! {
         pub mod #module {
             #(#traits)*
             #mac
+            #check
         }
+    })
+}
+
+/// A `const _` that compiles only if `path` is the module it stands in: a function from a trait
+/// object of this module to the same trait at `path`. No module there is E0433, another Repeater
+/// module E0308, both at the last name of `path`.
+fn module_check(path: &Path) -> ItemConst {
+    let at = path
+        .segments
+        .last()
+        .expect("a path has a name")
+        .ident
+        .span();
+    // An empty `<>` on the module is no argument (rustc refuses it on a module).
+    let mut path = path.clone();
+    if let Some(last) = path.segments.last_mut() {
+        last.arguments = PathArguments::None;
     }
+    parse2(quote_spanned! {at =>
+        const _: () = {
+            #[allow(dead_code)]
+            fn __type_leak_is_here(
+                x: &dyn self::Repeater0<(), 0, Type = ()>,
+            ) -> &dyn #path::Repeater0<(), 0, Type = ()> {
+                x
+            }
+        };
+    })
+    .expect("an item")
 }
 
 /// The path of the Repeater module for the bodies of the macro, as text: `path` with a leading
@@ -597,56 +676,61 @@ fn has_arguments(arguments: &PathArguments) -> bool {
     }
 }
 
-/// Panics unless `module` names the Repeater module without arguments: `__repeater`, or
+/// Errors unless `module` names the Repeater module without arguments: `__repeater`, or
 /// `__repeater<>`.
-pub(crate) fn check_repeater_path(module: &Path) {
+fn projection_path(module: &Path) -> Result<()> {
     let bare = module
         .segments
         .last()
         .map_or(false, |segment| !has_arguments(&segment.arguments));
     if !bare {
-        panic!(
-            "the path of the Repeater module has no arguments: `{}`",
-            tidy(&module.to_token_stream())
-        );
+        return Err(Error::new_spanned(
+            module,
+            format!(
+                "the path of the Repeater module has no arguments: `{}`",
+                tidy(&module.to_token_stream())
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Panics unless `module` names the Repeater module without arguments (`projection_path()`).
+pub(crate) fn check_repeater_path(module: &Path) {
+    if let Err(error) = projection_path(module) {
+        panic!("{}", error);
     }
 }
 
-/// Panics unless `path` is the path of a Repeater module in crate A, as `repeater_definition()`
+/// Errors unless `path` is the path of a Repeater module in crate A, as `repeater_definition()`
 /// takes it: `crate` or `$crate`, then the names of the modules, the last one the module's own, no
 /// leading `::`, no arguments. Returns the last segment, which names the module.
-fn check_definition_path(path: &Path) -> &PathSegment {
-    let shown = || tidy(&path.to_token_stream());
+fn check_definition_path(path: &Path) -> Result<&PathSegment> {
+    let refuse = |text: &str| {
+        let shown = tidy(&path.to_token_stream());
+        Err(Error::new_spanned(
+            path,
+            format!("the path of the Repeater module {}: `{}`", text, shown),
+        ))
+    };
     if path.leading_colon.is_some() {
-        panic!(
-            "the path of the Repeater module has no leading `::`: `{}`",
-            shown()
-        );
+        return refuse("has no leading `::`");
     }
-    let first = path.segments.first().expect("a path has a name");
-    if first.ident != "crate" && first.ident != "$crate" {
-        panic!(
-            "the path of the Repeater module starts with `crate` or `$crate`: `{}`",
-            shown()
-        );
+    match path.segments.first() {
+        Some(first) if first.ident == "crate" || first.ident == "$crate" => (),
+        _ => return refuse("starts with `crate` or `$crate`"),
     }
     if path.segments.len() < 2 {
-        panic!(
-            "the path of the Repeater module ends with the name of the module: `{}`",
-            shown()
-        );
+        return refuse("ends with the name of the module");
     }
     if path
         .segments
         .iter()
         .any(|segment| has_arguments(&segment.arguments))
     {
-        panic!(
-            "the path of the Repeater module has no arguments: `{}`",
-            shown()
-        );
+        return refuse("has no arguments");
     }
-    path.segments.last().expect("a path has a name")
+    Ok(path.segments.last().expect("a path has a name"))
 }
 
 /// Where a const generic of an entry is written: crate A's impls name the trait of its slot, and
@@ -966,9 +1050,10 @@ pub(crate) fn fold_call<F: Fold>(mac: Macro, folder: &mut F) -> std::result::Res
 ///
 /// [`ToTokens`] and `ItemImpl::from()` write the whole impl, `impl #generics #path for #self_ty
 /// #where { type Type = #ty; }`, with the `KEY` ([`Projection::key()`] of
-/// [`entry`](RepeaterImpl::entry)) added as the last argument of [`path`](RepeaterImpl::path). The
-/// tokens of `type Type = ..;` are at the place of the leaked type, so an error of rustc at that item
-/// (E0446, a bound) points at the leaked type.
+/// [`entry`](RepeaterImpl::entry)) added as the last argument of [`path`](RepeaterImpl::path), and
+/// two attributes: `#[doc(hidden)]` and `#[allow(deprecated, unknown_lints, non_local_definitions)]`.
+/// The tokens of `type Type = ..;` are at the place of the leaked type, so an error of rustc at that
+/// item (E0446, a bound) points at the leaked type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RepeaterImpl {
@@ -1022,13 +1107,18 @@ impl RepeaterImpl {
     }
 }
 
-/// Builds the whole impl, with the `KEY` (see [`RepeaterImpl`]).
+/// Builds the whole impl, with the `KEY` (see [`RepeaterImpl`]), and `#[doc(hidden)]` and
+/// `#[allow(deprecated, unknown_lints, non_local_definitions)]` on it: a leaked type may be
+/// deprecated, and the impl may stand in a function body.
 impl From<RepeaterImpl> for ItemImpl {
     fn from(r: RepeaterImpl) -> Self {
         let path = r.path_with_key();
         let ty = r.ty;
         ItemImpl {
-            attrs: Vec::new(),
+            attrs: vec![
+                parse_quote!(#[doc(hidden)]),
+                parse_quote!(#[allow(deprecated, unknown_lints, non_local_definitions)]),
+            ],
             defaultness: None,
             unsafety: None,
             impl_token: Default::default(),
