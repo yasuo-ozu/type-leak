@@ -1,0 +1,77 @@
+error[E0277]: the trait bound `Foo: Tr` is not satisfied
+  --> lib.rs:30:17
+   |
+30 |     pub fn k(x: Rel<Self>) -> u8 {
+   |                 ^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `Tr` is not implemented for `Foo`
+  --> lib.rs:28:1
+   |
+28 | pub struct Foo;
+   | ^^^^^^^^^^^^^^
+   = note: required for `Foo` to implement `Repeater14<(), 313528773841011312169986253614403813377>`
+   = note: this error originates in the macro `$crate::Repeater_proj` which comes from the expansion of the macro `type_leak_test_located_a::m::Tr` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Foo: Tr` is not satisfied
+  --> lib.rs:34:26
+   |
+34 |     pub struct Holds(pub Rel<Self>);
+   |                          ^^^^^^^^^ unsatisfied trait bound
+   |
+help: the trait `Tr` is not implemented for `Foo`
+  --> lib.rs:28:1
+   |
+28 | pub struct Foo;
+   | ^^^^^^^^^^^^^^
+   = note: required for `Foo` to implement `Repeater14<(), 313528773841011312169986253614403813377>`
+   = note: this error originates in the macro `$crate::Repeater_proj` which comes from the expansion of the macro `type_leak_test_located_a::m::Tr` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0277]: the trait bound `Self: Tr` is not satisfied
+  --> lib.rs:13:9
+   |
+13 | /         fn f(&self)
+14 | |         where
+15 | |             Rel<Self>: Sized;
+   | |_____________________________^ the trait `Tr` is not implemented for `Self`
+   |
+   = note: required for `Self` to implement `Repeater16<(), 313528773841011312169986253614403813376>`
+help: consider further restricting `Self`
+   |
+15 |             Rel, Self: Tr<Self>: Sized;
+   |                ++++++++++
+
+error[E0277]: the trait bound `Self: Tr` is not satisfied
+  --> lib.rs:15:24
+   |
+15 |             Rel<Self>: Sized;
+   |                        ^^^^^ the trait `Tr` is not implemented for `Self`
+   |
+   = note: required for `Self` to implement `Repeater16<(), 313528773841011312169986253614403813376>`
+help: consider further restricting `Self`
+   |
+15 |             Rel, Self: Tr<Self>: Sized;
+   |                ++++++++++
+
+error[E0277]: the trait bound `Self: Tr` is not satisfied
+  --> lib.rs:22:24
+   |
+22 |         fn g(&self, x: Rel<Self>) -> u8;
+   |                        ^^^^^^^^^ the trait `Tr` is not implemented for `Self`
+   |
+   = note: required for `Self` to implement `Repeater14<(), 313528773841011312169986253614403813377>`
+   = note: this error originates in the macro `$crate::Repeater_proj` which comes from the expansion of the macro `type_leak_test_located_a::m::Tr` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: consider further restricting `Self`
+   |
+22 |         fn g(&self, x: Rel<Self>) -> u8 where Self: Tr;
+   |                                         ++++++++++++++
+
+error[E0277]: the trait bound `Self: Tr` is not satisfied
+  --> lib.rs:23:24
+   |
+23 |         fn h(&self) -> Rel<Self>;
+   |                        ^^^^^^^^^ the trait `Tr` is not implemented for `Self`
+   |
+   = note: required for `Self` to implement `Repeater14<(), 313528773841011312169986253614403813377>`
+   = note: this error originates in the macro `$crate::Repeater_proj` which comes from the expansion of the macro `type_leak_test_located_a::m::Tr` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+For more information about this error, try `rustc --explain E0277`.

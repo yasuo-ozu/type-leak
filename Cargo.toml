@@ -20,6 +20,7 @@ exclude = [
   "examples",
   "tests/crates",
   "tests/diagnostic.rs",
+  "tests/ui",
   "tests/prop_cross_crate",
   "logo.png",
   "CLAUDE.md",

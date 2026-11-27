@@ -8,7 +8,7 @@ use crate::error::Cause;
 use crate::graph::TypeKey;
 #[cfg(doc)]
 use crate::repeater::repeater_definition;
-use crate::repeater::{check_repeater_path, Projection, RepeaterImpl};
+use crate::repeater::{check_repeater_path, located_at, Projection, RepeaterImpl};
 use crate::util::{
     bound_cause, declared_names, generic_param_name, has_lifetime, ident_name, mentions_idents,
     parenthesize_bounded, parenthesize_leading_qualified_path, path_type, type_mentions_self,
@@ -398,6 +398,10 @@ impl Referrer {
     /// [`repeater_impls()`](crate::LeakerResult::repeater_impls). The visitor writes each entry as
     /// `projection.of(Self, context, entry)` ([`Projection::of()`]). See [`Visitor`] for where it
     /// finds the entries.
+    ///
+    /// The call that replaces a type has the location of that type. On rustc 1.94 and newer, an
+    /// error that rustc finds in the copy at the call points at that type; on older rustc, it
+    /// points at the macro invocation.
     ///
     /// For an impl at a use site, visit the copy first. Then write the arguments of the impl with
     /// the [`Substitute`] that [`complete_args()`](Referrer::complete_args) returns.
@@ -970,7 +974,7 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> EntryFolder<'a, 'b, N> 
     /// The path through the Repeater for the entry `ix`, or `None` if it is left as written: it
     /// fails, which `failed` keeps, or it is for the own type of a nested item that has no self
     /// type to write. The probe of a signature writes `()`, which holds no lifetime.
-    fn write(&self, ix: usize) -> Option<Type> {
+    fn write(&self, ix: usize, original: &Type) -> Option<Type> {
         let (_, context) = self.referrer.entry(ix);
         let EntryProjector {
             projection,
@@ -998,7 +1002,7 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> EntryFolder<'a, 'b, N> 
             return Some(unit_type());
         }
         match projection.of(self_ty, context, EntryId::new(ix)) {
-            Ok(written) => Some(written),
+            Ok(written) => Some(located_at(written, original)),
             Err(error) => {
                 failed.borrow_mut().get_or_insert(error);
                 None
@@ -1029,7 +1033,7 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> Fold for EntryFolder<'a
         let folded = match (found, self.replace_self()) {
             (None, _) if leaked => unit_type(),
             // A failure leaves the entry as written (with the host for `Self`).
-            (Some(ix), replace) => self.write(ix).unwrap_or_else(|| match replace {
+            (Some(ix), replace) => self.write(ix, &ty).unwrap_or_else(|| match replace {
                 Some(mut replace) => replace.fold_type(ty),
                 None => ty,
             }),

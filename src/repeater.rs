@@ -20,6 +20,7 @@ use proc_macro2::{Literal, Span, TokenStream, TokenTree};
 use syn::fold::Fold;
 use syn::parse::ParseStream;
 use syn::punctuated::Punctuated;
+use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::visit_mut::VisitMut;
 use syn::*;
@@ -350,7 +351,10 @@ impl Projection {
     ///   `'b: 'a` or `Self: 'a` adds `&'a T`, `&'a &'b ()` or `&'a HOST`.
     ///
     /// The macro expands the call to `<HOST as CRATE::MODULE::Repeater{N}<(ARGS), KEY>>::Type`.
-    /// [`Referrer::visitor()`] calls this method for each entry. At a use site,
+    /// [`Referrer::visitor()`] calls this method for each entry. The tokens of the call have the
+    /// span of the macro's call site. The visitor gives the call the location of the type that it
+    /// replaces, so on rustc 1.94 and newer an error in the copy points at that type; on older
+    /// rustc, it points at the macro invocation. At a use site,
     /// [`Substitute`](crate::Substitute) then writes the arguments of the site into `HOST` and
     /// `ARGS`.
     ///
@@ -854,6 +858,80 @@ impl Call {
     }
 }
 
+/// Gives the call `call` the location of the type `original` that it replaces, so that an error of
+/// rustc in the copy points at `original` (on rustc 1.94 and newer). Each token keeps its own name
+/// resolution (`Span::located_at()`): `T`, `'a`, `Self` and `$crate` mean what they meant. The
+/// macro path takes the location of the first token of `original` and the closing delimiter that
+/// of the last one, so the call spans the type (rustc takes that as the span of a call of a macro
+/// of another crate); the tokens inside take the span of all of it (on stable Rust, the first
+/// token only). A `call` that is not a macro is returned as it is.
+///
+/// The spans of `call` and of `original` are always of one kind. `proc-macro2` decides once for
+/// the process whether it is inside a proc macro, and makes every span, whether the token comes
+/// from a `parse_str()`, a `quote!` or the macro's input, of that kind, so `Span::located_at()`
+/// cannot meet a compiler span and a fallback one (the case where it panics).
+pub(crate) fn located_at(call: Type, original: &Type) -> Type {
+    let mut mac = match call {
+        Type::Macro(TypeMacro { mac }) => mac,
+        call => return call,
+    };
+    let tokens = original.to_token_stream();
+    let whole = tokens.span();
+    let mut trees = tokens.into_iter();
+    let first = match trees.next() {
+        Some(tree) => tree.span(),
+        None => return Type::Macro(TypeMacro { mac }),
+    };
+    let last = trees.last().map_or(first, |tree| tree.span());
+    if let Some(colon) = &mut mac.path.leading_colon {
+        colon.spans = colon.spans.map(|span| span.located_at(first));
+    }
+    for pair in mac.path.segments.pairs_mut() {
+        let (segment, colon) = pair.into_tuple();
+        let span = segment.ident.span().located_at(first);
+        segment.ident.set_span(span);
+        if let Some(colon) = colon {
+            colon.spans = colon.spans.map(|span| span.located_at(first));
+        }
+    }
+    mac.bang_token.spans = mac.bang_token.spans.map(|span| span.located_at(first));
+    // The delimiter has the name resolution of the path, so that rustc joins them into one span.
+    let head = match &mac.path.leading_colon {
+        Some(colon) => colon.spans[0],
+        None => mac.path.segments[0].ident.span(),
+    };
+    mac.delimiter = MacroDelimiter::Paren(token::Paren(head.located_at(last)));
+    mac.tokens = located_tokens(mac.tokens, whole);
+    Type::Macro(TypeMacro { mac })
+}
+
+/// `tokens` with the place of each token (and the delimiters of each group) that of `place`.
+fn located_tokens(tokens: TokenStream, place: Span) -> TokenStream {
+    use proc_macro2::Group;
+    tokens
+        .into_iter()
+        .map(|tree| match tree {
+            TokenTree::Group(group) => {
+                let mut new = Group::new(group.delimiter(), located_tokens(group.stream(), place));
+                new.set_span(group.span().located_at(place));
+                TokenTree::Group(new)
+            }
+            TokenTree::Ident(mut ident) => {
+                ident.set_span(ident.span().located_at(place));
+                TokenTree::Ident(ident)
+            }
+            TokenTree::Punct(mut punct) => {
+                punct.set_span(punct.span().located_at(place));
+                TokenTree::Punct(punct)
+            }
+            TokenTree::Literal(mut literal) => {
+                literal.set_span(literal.span().located_at(place));
+                TokenTree::Literal(literal)
+            }
+        })
+        .collect()
+}
+
 /// Visits the types of the call `mac` (the host, then the arguments, or the value of a const) and
 /// returns `true`; `false` if `mac` is no call.
 pub(crate) fn visit_call<V>(mac: &Macro, visitor: &mut V) -> bool
@@ -929,7 +1007,8 @@ pub(crate) fn fold_call<F: Fold>(mac: Macro, folder: &mut F) -> std::result::Res
 /// [`ToTokens`] and `ItemImpl::from()` write the whole impl:
 /// `impl #generics #path for #self_ty #where { type Type = #ty; }`. They add the `KEY`
 /// ([`Projection::key()`] of [`entry`](RepeaterImpl::entry)) as the last argument of
-/// [`path`](RepeaterImpl::path).
+/// [`path`](RepeaterImpl::path). The tokens of `type Type = ..;` are at the place of the leaked
+/// type, so an error of rustc at that item (E0446, a bound) points at the leaked type.
 ///
 /// ```
 /// # use type_leak::*;
@@ -1052,9 +1131,24 @@ impl From<RepeaterImpl> for ItemImpl {
             trait_: Some((None, path, Default::default())),
             self_ty: Box::new(r.self_ty),
             brace_token: Default::default(),
-            items: vec![parse_quote!(type Type = #ty;)],
+            items: vec![ImplItem::Type(located_type_item(ty))],
         }
     }
+}
+
+/// The item `type Type = #ty;` of a Repeater impl, with `type`, `Type`, `=` and `;` at the place
+/// of `ty`, so that an error of rustc at the item (E0446 for a type less visible than the impl,
+/// a bound that the type does not meet) points at `ty`. Each token keeps its own name resolution
+/// (`Span::located_at()`); the tokens of `ty` keep their spans. The spans of `ty` and of the new
+/// tokens are of one kind (see [`located_at()`]).
+fn located_type_item(ty: Type) -> ImplItemType {
+    let place = ty.span();
+    let mut item: ImplItemType = parse_quote!(type Type = #ty;);
+    item.type_token.span = item.type_token.span.located_at(place);
+    item.ident.set_span(item.ident.span().located_at(place));
+    item.eq_token.spans = item.eq_token.spans.map(|span| span.located_at(place));
+    item.semi_token.spans = item.semi_token.spans.map(|span| span.located_at(place));
+    item
 }
 
 impl Projection {

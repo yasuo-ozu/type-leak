@@ -1,0 +1,16 @@
+[package]
+name = "type-leak-test-located-impl"
+version = "0.0.0"
+edition = "2018"
+publish = false
+description = "A Leaker's crate whose Repeater impl rustc rejects (E0446), for tests/diagnostic.rs (`located`)"
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+type-leak-test-macro = { path = "../macro" }
+
+# Its own workspace, as the other fixtures: built on its own by tests/diagnostic.rs (`located`,
+# `ui`).
+[workspace]

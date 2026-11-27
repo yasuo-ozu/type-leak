@@ -24,6 +24,26 @@ pub fn rustc_is_nightly() -> bool {
     version.contains("nightly") || version.contains("-dev")
 }
 
+/// The version of the compiler that builds the fixtures: `(minor, nightly)` of `rustc 1.99.1`
+/// (`(99, false)`) or `rustc 1.101.0-nightly` (`(101, true)`), for the behaviour of rustc that
+/// differs from one version to another.
+pub fn rustc_minor_version() -> (u32, bool) {
+    let output = Command::new("rustc").arg("-V").output().unwrap();
+    let version = String::from_utf8(output.stdout).unwrap();
+    let number = version.split_whitespace().nth(1).unwrap();
+    let minor = number.split('.').nth(1).unwrap().parse().unwrap();
+    (minor, number.contains('-') && !number.contains("-beta"))
+}
+
+/// Whether the compiler that builds the fixtures is a release of the stable channel (`rustc
+/// 1.99.1`, not `rustc 1.100.0-beta.1` or `rustc 1.101.0-nightly`): the snapshots of its output
+/// (`ui` of tests/diagnostic.rs) are compared only then.
+pub fn rustc_is_stable() -> bool {
+    let output = Command::new("rustc").arg("-V").output().unwrap();
+    let version = String::from_utf8(output.stdout).unwrap();
+    !version.split_whitespace().nth(1).unwrap().contains('-')
+}
+
 /// Runs `cargo <args> --quiet` on the fixture `tests/crates/<fixture>` with these features.
 /// `check` is enough to know whether a crate compiles (its dependencies are built in full).
 pub fn cargo(fixture: &str, args: &[&str], features: &[&str]) -> Built {

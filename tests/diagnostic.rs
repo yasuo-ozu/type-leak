@@ -6,6 +6,8 @@
 //!
 //! - the top level: how rustc renders the errors of the Leaker (below);
 //! - `spans`: the spans of the errors, by the tests of `tests/crates/spans`;
+//! - `located`: where rustc reports an error in a copy or in the impl of an entry;
+//! - `ui`: snapshots of the whole output of rustc for those (`tests/ui`), on the stable channel;
 //! - `outlives`: the outlives bounds in the Repeater's implementations and the copies;
 //! - `two_macros`: the example of the README, with a macro in each of two crates.
 //!
@@ -617,8 +619,10 @@ mod spans {
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(output.status.success(), "{}\n{}", stdout, stderr);
         // The tests ran (the other targets of the package have none): 16 of the Leaker (its errors
-        // and its assertions), and 2 of `EncodeError`.
+        // and its assertions), 4 of the location of the calls the Visitor writes and of the type
+        // item of the impl of an entry, and 2 of `EncodeError`.
         assert!(stdout.contains("test result: ok. 16 passed"), "{}", stdout);
+        assert!(stdout.contains("test result: ok. 4 passed"), "{}", stdout);
         assert!(stdout.contains("test result: ok. 2 passed"), "{}", stdout);
     }
 }
@@ -806,6 +810,276 @@ mod outlives {
                 feature, headline, shown, built.stderr
             );
         }
+    }
+}
+
+mod located {
+    //! Builds `tests/crates/located_b`, copies that rustc rejects, and checks where rustc reports
+    //! each error.
+    //!
+    //! The Visitor writes each entry as a call of a macro of the Leaker's crate, and gives the call
+    //! the location of the type it replaces (`Span::located_at()`). rustc reports an error at such a
+    //! call at the span of the call, so with rustc 1.94 and newer the error is at the type in the
+    //! copy: an argument, a return type, a field. Older rustc replaces the span of an expansion of a
+    //! macro of another crate with the outermost macro invocation, so the errors are at the
+    //! invocation, which this test does not check: it checks only that the same errors are made.
+    //!
+    //! An error in a where predicate (`Rel<Self>: Sized`, issue 19) is at the item or at the bound, in
+    //! the code of the copy, whichever rustc: it is not at the call.
+    //!
+    //! The impl of an entry that the Leaker's macro writes (`type Type = ..;`) has the location of the
+    //! leaked type too, so an error of rustc at it (E0446 for a type less visible than the Repeater,
+    //! `tests/crates/located_impl`) is at the type, on every rustc: the impl is written by a macro of
+    //! the same crate as the type.
+
+    use super::nested;
+
+    /// The `(line, column)` of the `nth` (from 0) occurrence of `needle` in `source`, as rustc counts
+    /// them (from 1).
+    fn position(source: &str, needle: &str, nth: usize) -> (usize, usize) {
+        let (line, text, at) = source
+            .lines()
+            .enumerate()
+            .flat_map(|(line, text)| {
+                text.match_indices(needle)
+                    .map(move |(at, _)| (line, text, at))
+            })
+            .nth(nth)
+            .unwrap_or_else(|| panic!("no occurrence {} of `{}`", nth, needle));
+        (line + 1, text[..at].chars().count() + 1)
+    }
+
+    /// The `(line, column)` of the first source preview of each error, with its headline.
+    fn errors(stderr: &str) -> Vec<(String, (usize, usize))> {
+        let mut found = Vec::new();
+        let mut lines = stderr.lines();
+        while let Some(line) = lines.next() {
+            if !line.starts_with("error[") {
+                continue;
+            }
+            let at = lines.next().unwrap().trim_start();
+            let at = at
+                .strip_prefix("--> lib.rs:")
+                .unwrap_or_else(|| panic!("{}", at));
+            let mut parts = at.split(':');
+            let line_no = parts.next().unwrap().parse().unwrap();
+            let column = parts.next().unwrap().parse().unwrap();
+            found.push((line.to_string(), (line_no, column)));
+        }
+        found
+    }
+
+    #[test]
+    #[ignore = "builds crates with a nested cargo; run with `cargo test --test diagnostic -- --ignored`"]
+    fn an_error_at_a_call_is_at_the_type_it_replaces() {
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/crates/located_b/lib.rs"
+        ))
+        .unwrap();
+        let built = nested::cargo("located_b", &["check"], &[]);
+        assert!(!built.success, "{}", built.stderr);
+        let codes = nested::error_codes(&built.stderr);
+        assert!(
+            !codes.is_empty() && codes.iter().all(|code| code == "E0277"),
+            "{}",
+            built.stderr
+        );
+        let found = errors(&built.stderr);
+        // The same errors on every rustc: one about `Self` of the copy of a trait, one about the
+        // host (the number of them varies: rustc reports an error once for a span).
+        let mut subjects: Vec<&str> = found
+            .iter()
+            .map(|(headline, _)| {
+                assert!(
+                    headline.starts_with("error[E0277]: the trait bound `")
+                        && headline.ends_with("Tr` is not satisfied"),
+                    "{}",
+                    built.stderr
+                );
+                headline
+                    .split('`')
+                    .nth(1)
+                    .unwrap()
+                    .split(':')
+                    .next()
+                    .unwrap()
+            })
+            .collect();
+        subjects.sort_unstable();
+        subjects.dedup();
+        assert_eq!(subjects, ["Foo", "Self"], "{}", built.stderr);
+
+        let (minor, nightly) = nested::rustc_minor_version();
+        // 1.94 is the first release with it; a nightly of 1.94 may be before the change.
+        if minor < 94 || (minor == 94 && nightly) {
+            return;
+        }
+        // An argument, a return type, and both of the host: the span of the type.
+        let positions: Vec<(usize, usize)> = found.iter().map(|(_, at)| *at).collect();
+        for (name, expected) in [
+            ("the argument", position(&source, "Rel<Self>", 1)),
+            ("the return type", position(&source, "Rel<Self>", 2)),
+            (
+                "the argument of the host",
+                position(&source, "Rel<Self>", 3),
+            ),
+            ("the field of the host", position(&source, "Rel<Self>", 4)),
+        ] {
+            assert!(
+                positions.contains(&expected),
+                "no error at {} {:?}: {:?}\n{}",
+                name,
+                expected,
+                positions,
+                built.stderr
+            );
+        }
+        // The predicate of the method: only in the lines of the copy of the trait (`Tr2`), at the
+        // item or at the bound, never at the invocation, which is the line before the trait.
+        let first = position(&source, "pub trait Tr2", 0).0;
+        let last = position(&source, "pub trait Tr2", 0).0 + 5;
+        for (line, column) in positions {
+            let exact = [1, 2, 3, 4]
+                .iter()
+                .any(|nth| position(&source, "Rel<Self>", *nth) == (line, column));
+            assert!(
+                exact || (first..=last).contains(&line),
+                "an error is at {}:{}, not at a type of the copy:\n{}",
+                line,
+                column,
+                built.stderr
+            );
+        }
+    }
+
+    /// The impl of an entry is `impl .. for __S { type Type = Hidden; }`, written by the macro of
+    /// the crate, and `Hidden` is `pub(crate)` in a `pub` trait: E0446, which rustc reports at the
+    /// associated type. It is at `Hidden` in the method that the entry comes from, not at the
+    /// attribute of the macro.
+    #[test]
+    #[ignore = "builds crates with a nested cargo; run with `cargo test --test diagnostic -- --ignored`"]
+    fn the_impl_of_an_entry_is_at_the_type_it_leaks() {
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/crates/located_impl/lib.rs"
+        ))
+        .unwrap();
+        let built = nested::cargo("located_impl", &["check"], &[]);
+        assert!(!built.success, "{}", built.stderr);
+        // The argument of the method, after `x: `.
+        let (line, column) = position(&source, "x: Hidden", 0);
+        let expected = (line, column + 3);
+        let attribute = position(&source, "#[leak(", 0);
+        let found: Vec<_> = errors(&built.stderr)
+            .into_iter()
+            .filter(|(headline, _)| {
+                headline.starts_with("error[E0446]: crate-private type `Hidden`")
+            })
+            .map(|(_, at)| at)
+            .collect();
+        assert!(
+            found.contains(&expected),
+            "no E0446 at {:?}: {:?}\n{}",
+            expected,
+            found,
+            built.stderr
+        );
+        assert!(
+            !found.contains(&attribute),
+            "an E0446 is at the attribute {:?}:\n{}",
+            attribute,
+            built.stderr
+        );
+    }
+}
+
+mod ui {
+    //! Snapshots of the whole output of rustc for the crates of `located` that fail to build:
+    //! `tests/ui/<case>.stderr`, the stderr of the nested build, normalized (below). They show the
+    //! error codes, messages, spans, labels, notes and helps that a user of the macros reads.
+    //!
+    //! The output differs from one rustc to another (the spans of the calls move on rustc 1.94 and
+    //! newer, and the notes and helps change), so a snapshot is compared only on the stable channel;
+    //! on beta and nightly the test does nothing (`located` checks the positions on every channel).
+    //!
+    //! To rewrite the files after a change that is meant to move an error (or after a new stable
+    //! rustc), run on stable `TYPE_LEAK_BLESS=1 cargo +stable test --test diagnostic ui:: -- --ignored`,
+    //! and read the diff of `tests/ui/`.
+
+    use super::nested;
+
+    /// What rustc printed, in a form that does not depend on the machine: no progress or summary
+    /// line of cargo (`Compiling`, `Finished`, `warning: .. generated 1 warning`, `error: could not
+    /// compile ..`), no trailing whitespace, and the directory of this package as `$DIR`.
+    fn normalized(stderr: &str) -> String {
+        let root = env!("CARGO_MANIFEST_DIR");
+        let mut text = String::new();
+        for line in stderr.lines() {
+            let line = line.trim_end();
+            let progress = ["Compiling ", "Checking ", "Fresh ", "Finished "]
+                .iter()
+                .any(|word| line.trim_start().starts_with(word));
+            let summary = (line.starts_with("warning: `") && line.contains(") generated "))
+                || line.starts_with("error: could not compile ")
+                || line.starts_with("error: aborting due to ");
+            if progress || summary {
+                continue;
+            }
+            text.push_str(&line.replace(root, "$DIR"));
+            text.push('\n');
+        }
+        text.trim_end().to_string() + "\n"
+    }
+
+    /// Compares the normalized `stderr` with `tests/ui/<case>.stderr` (or writes it, with
+    /// `TYPE_LEAK_BLESS=1`), on the stable channel.
+    fn check(case: &str, stderr: &str) {
+        if !nested::rustc_is_stable() {
+            return;
+        }
+        let path = format!("{}/tests/ui/{}.stderr", env!("CARGO_MANIFEST_DIR"), case);
+        let actual = normalized(stderr);
+        if std::env::var_os("TYPE_LEAK_BLESS").is_some() {
+            std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
+            std::fs::write(&path, &actual).unwrap();
+            return;
+        }
+        let expected = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+            panic!(
+                "no snapshot {} ({}); make it with TYPE_LEAK_BLESS=1, see the top of `ui`",
+                path, error
+            )
+        });
+        assert!(
+            actual == expected,
+            "the output of rustc is not {}; if the change is meant, run with TYPE_LEAK_BLESS=1\n\
+             --- expected\n{}--- actual\n{}",
+            path,
+            expected,
+            actual
+        );
+    }
+
+    /// `tests/crates/located_impl`: E0446 for the impl of an entry that names a type less visible
+    /// than the Repeater, at the type in the item.
+    #[test]
+    #[ignore = "builds crates with a nested cargo; run with `cargo test --test diagnostic -- --ignored`"]
+    fn the_impl_of_an_entry_that_leaks_a_private_type() {
+        let built = nested::cargo("located_impl", &["check"], &[]);
+        assert!(!built.success, "{}", built.stderr);
+        check("located_impl", &built.stderr);
+    }
+
+    /// `tests/crates/located_b`: the copies of the trait of `located_a` that rustc rejects (E0277), at
+    /// the argument, the return type and the field that an entry replaces, and at the where
+    /// predicate (issue 19).
+    #[test]
+    #[ignore = "builds crates with a nested cargo; run with `cargo test --test diagnostic -- --ignored`"]
+    fn the_copies_that_rustc_rejects() {
+        let built = nested::cargo("located_b", &["check"], &[]);
+        assert!(!built.success, "{}", built.stderr);
+        check("located_b", &built.stderr);
     }
 }
 
