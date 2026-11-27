@@ -172,7 +172,7 @@ pub(crate) fn needs_self(referrer: &Referrer, id: u64, ix: EntryId) -> bool {
 }
 
 /// A call of the projection macro that `Projection::of()` writes for an entry,
-/// `CRATE::MODULE_proj!([D0 D1 D2 D3]; HOST; KEY; ARGS)`, in parts.
+/// `CRATE::MODULE_proj!(D0 D1 D2 D3 HOST KEY (ARGS))`, in parts.
 pub(crate) struct Written {
     /// The Leaker id, in the high half of the `KEY`.
     pub(crate) id: u64,
@@ -180,14 +180,16 @@ pub(crate) struct Written {
     pub(crate) entry: EntryId,
     /// The path of the Repeater module: the path of the macro without `_proj`.
     pub(crate) module: Path,
-    /// What `Self` is for the entry, or `()`.
+    /// What `Self` is for the entry, or `()`: the type of the token tree HOST, without the
+    /// parentheses that make a longer type one tree.
     pub(crate) host: Type,
 }
 
 /// A call of the projection macro in parts that a visitor reaches (what the library's own visits
 /// see through a call): the host and the arguments of an entry, the value of a const.
 enum CallParts {
-    /// `[D0 D1 D2 D3]; HOST; KEY; ARGS`
+    /// `D0 D1 D2 D3 HOST KEY (ARGS)`; `host` is the type of the token tree HOST as it was read
+    /// (a parenthesized type stays one)
     Entry {
         digits: TokenStream,
         host: Type,
@@ -228,15 +230,21 @@ impl CallParts {
                     value: parse2(value.into())?,
                 });
             }
-            let digits;
-            bracketed!(digits in input);
-            let digits: TokenStream = digits.parse()?;
-            input.parse::<Token![;]>()?;
-            let host: Type = input.parse()?;
-            input.parse::<Token![;]>()?;
+            let digits: TokenStream = (0..4)
+                .map(|_| input.parse::<LitInt>())
+                .collect::<Result<Vec<_>>>()?
+                .into_iter()
+                .map(|digit| quote!(#digit))
+                .collect();
+            let host: TokenTree = input.parse()?;
+            let host: Type = parse2(host.into())?;
             let key: LitInt = input.parse()?;
-            input.parse::<Token![;]>()?;
-            let args = Punctuated::<Type, Token![,]>::parse_terminated(input)?;
+            let args;
+            parenthesized!(args in input);
+            let args = Punctuated::<Type, Token![,]>::parse_terminated(&args)?;
+            if !input.is_empty() {
+                return Err(input.error("the end of the call"));
+            }
             Ok(CallParts::Entry {
                 digits,
                 host,
@@ -247,7 +255,8 @@ impl CallParts {
         .ok()
     }
 
-    /// The tokens of the call, each argument with a comma after it.
+    /// The tokens of the call: the host as one token tree (a type that is none gets parentheses),
+    /// each argument with a comma after it in one tuple.
     fn tokens(&self) -> TokenStream {
         match self {
             CallParts::Entry {
@@ -255,7 +264,23 @@ impl CallParts {
                 host,
                 key,
                 args,
-            } => quote!([#digits]; #host; #key; #(#args,)*),
+            } => {
+                let one_tree = match host {
+                    Type::Paren(_) | Type::Tuple(_) => true,
+                    Type::Path(TypePath { qself: None, path }) => {
+                        path.leading_colon.is_none()
+                            && path.segments.len() == 1
+                            && path.segments[0].arguments.is_none()
+                    }
+                    _ => false,
+                };
+                let host = if one_tree {
+                    quote!(#host)
+                } else {
+                    quote!((#host))
+                };
+                quote!(#digits #host #key (#(#args,)*))
+            }
             CallParts::Const { prim, value } => quote!(@const #prim #value),
         }
     }
@@ -305,6 +330,10 @@ pub(crate) fn written_call(ty: &Type) -> Option<Written> {
     let CallParts::Entry { host, key, .. } = CallParts::of(ty)? else {
         return None;
     };
+    let host = match host {
+        Type::Paren(paren) => *paren.elem,
+        host => host,
+    };
     let key: u128 = key.base10_parse().ok()?;
     let mut module = mac.path.clone();
     let last = module.segments.last_mut()?;
@@ -327,7 +356,7 @@ pub(crate) fn projected_entry(ty: &Type) -> Option<(u64, EntryId, Path)> {
 }
 
 /// Writes `host` for the `Self` that the visitor wrote in each call of the projection macro in `ty`
-/// (`CRATE::MODULE_proj!(..; Self; ..)`), by `Projection::of()`: for a type outside an impl, where
+/// (`CRATE::MODULE_proj!(D0 D1 D2 D3 Self ..)`), by `Projection::of()`: for a type outside an impl, where
 /// there is no `Self`.
 pub(crate) fn host_projections(
     referrer: &Referrer,
@@ -827,7 +856,7 @@ fn leak_impl(args: LeakArgs, item_trait: ItemTrait) -> Result<TokenStream> {
     // The Repeater's implementation of each entry declares exactly the generics the type uses, and
     // encodes them. If the type mentions `Self`, it is implemented for the implementor of the
     // trait (bounded by the trait with its parameters) or for the type `Self` is, and any other is
-    // for any type: that is what `LeakerResult::repeater_impls()` describes, with the consts
+    // for `()`: that is what `LeakerResult::repeater_impls()` describes, with the consts
     // encoded by the slots.
     let mut repeater_impls = TokenStream::new();
     let projection = Projection::new(repeater.clone(), id);
@@ -881,7 +910,7 @@ struct Header {
     referrer: Referrer,
     /// The top-level context of the trait: the scope of the copies.
     context: ContextId,
-    /// The Repeater, as the crate of the copy names it: the impls are for `__S`.
+    /// The Repeater, as the crate of the copy names it.
     projection: Projection,
     module: Path,
 }

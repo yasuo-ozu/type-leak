@@ -443,9 +443,9 @@ fn the_items_nested_in_a_struct_scope_use_its_generic() {
 }
 
 #[test]
-fn a_rewritten_bound_needs_no_self_so_its_entry_has_an_impl_for_any_type() {
-    // The bound does not mention `Self` once it is rewritten, so the impl of the entry is for any
-    // type (`__S`); where `Self` is the struct, the bound keeps it and the impl is for `S`.
+fn a_rewritten_bound_needs_no_self_so_its_entry_has_an_impl_for_the_unit() {
+    // The bound does not mention `Self` once it is rewritten, so the impl of the entry is for `()`;
+    // where `Self` is the struct, the bound keeps it and the impl is for `S`.
     let repeater: Path = parse_quote!(::p::Repeater);
     let mut leaker = Leaker::new();
     leaker.enter_type(&common::ident("S"), &bound(), |v| {
@@ -457,7 +457,7 @@ fn a_rewritten_bound_needs_no_self_so_its_entry_has_an_impl_for_any_type() {
     assert!(result.errors().is_empty());
     let impls = result.repeater_impls(&Projection::new(repeater.clone(), 7));
     assert_eq!(impls.len(), 1);
-    assert_eq!(s(&impls[0].self_ty), "__S");
+    assert_eq!(s(&impls[0].self_ty), "()");
     // Where `Self` is the struct, the bound keeps it.
     let mut leaker = Leaker::new();
     leaker.enter_type(&common::ident("S"), &bound(), |v| {
@@ -469,6 +469,7 @@ fn a_rewritten_bound_needs_no_self_so_its_entry_has_an_impl_for_any_type() {
     assert!(result.errors().is_empty());
     let impls = result.repeater_impls(&Projection::new(repeater, 7));
     assert_eq!(impls.len(), 1);
+    assert_ne!(s(&impls[0].self_ty), "()");
     assert_ne!(s(&impls[0].self_ty), "__S");
 }
 

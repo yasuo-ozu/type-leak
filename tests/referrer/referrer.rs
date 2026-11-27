@@ -531,10 +531,15 @@ fn test_repeater_impl_replaces_self() {
         .repeater_impls(&Projection::new(repeater.clone(), 7))
         .into_iter()
         .map(|r| {
-            // The implementor, `__S`, is the last parameter of the impl.
+            // The implementor, `__S`, is the last parameter of the impl, unless the entry needs no
+            // `Self`: its impl is for `()`.
             let mut generics = r.generics;
             let mut params: Vec<GenericParam> = generics.params.into_iter().collect();
-            assert!(matches!(params.pop(), Some(GenericParam::Type(p)) if p.ident == marker));
+            if r.self_ty == parse_quote!(()) {
+                assert!(params.is_empty());
+            } else {
+                assert!(matches!(params.pop(), Some(GenericParam::Type(p)) if p.ident == marker));
+            }
             generics.params = params.into_iter().collect();
             let ty = r.ty;
             (

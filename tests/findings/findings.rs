@@ -3309,9 +3309,9 @@ fn f25_supertrait_item_in_bound_of_entry_in_predicate() {
     );
 }
 
-/// The Repeater's impl of the entry `ix`, for the implementor `__S` (what a macro writes), with
-/// the key of `id` and the entry. Its trait is written `crate::Repeater`, as the tables name it:
-/// the trait of the module that the digits of the entry choose is not what they check.
+/// The Repeater's impl of the entry `ix`, for `()` or the implementor `__S` (what a macro writes),
+/// with the key of `id` and the entry. Its trait is written `crate::Repeater`, as the tables name
+/// it: the trait of the module that the digits of the entry choose is not what they check.
 fn repeater_impl_item(result: &LeakerResult, ix: usize, id: u64) -> ItemImpl {
     let r = result
         .repeater_impls(&Projection::new(repeater(), id))
@@ -3398,8 +3398,8 @@ fn f26_alias_hides_projection_in_bound_of_entry_in_predicate() {
     );
     assert_eq!(
         s(&repeater_impl_item(&result, ix, 0)),
-        "impl < T : Iterator < Item = u8 > , __S : ? :: core :: marker :: Sized > crate :: \
-         Repeater < (T ,) , 0u128 > for __S { type Type = Rel < T > ; }"
+        "impl < T : Iterator < Item = u8 > > crate :: Repeater < (T ,) , 0u128 > for () { type Type \
+         = Rel < T > ; }"
     );
     assert!(has_replacement_in_predicate(&copy), "{}", s(&copy));
     assert_eq!(
@@ -7878,7 +7878,7 @@ fn f41_items() -> Vec<(Item, &'static str)> {
 ///
 /// Fix: rustc checks a default where it is used, so its entry needs no `Self`: the context is the
 /// generics before it without the bounds that name `Self` (`T: Clone`), the impl is `impl<T:
-/// Clone, __S: ?Sized> Repeater<(T,), KEY> for __S`, and the copy writes an ordinary default.
+/// Clone> Repeater<(T,), KEY> for ()`, and the copy writes an ordinary default.
 ///
 /// Limitation: if `Wrap` needs a bound that only a dropped bound implies (`struct Wrap<A:
 /// Iterator>` with `T: Iterator<Item = Self>`), the generated impl fails with E0277.
@@ -7892,17 +7892,12 @@ fn f41_a_default_that_needs_self_only_through_a_bound_is_accepted() {
         // The entry has no `Self`, and none of the bounds that name it.
         assert!(common::entry(&referrer, 0).self_ty.is_none(), "{}", what);
         assert_eq!(context_text(&referrer, 0), *generics, "{}", what);
-        // Its impl is for any type, with no bound of its own.
+        // Its impl is for `()`, with no parameter for `Self`.
         let r = result
             .repeater_impls(&Projection::new(repeater(), 7))
             .remove(0);
-        assert_eq!(r.self_ty, parse_quote!(__S), "{}", what);
-        assert_eq!(
-            r.generics.params.last().unwrap(),
-            &parse_quote!(__S: ?::core::marker::Sized),
-            "{}",
-            what
-        );
+        assert_eq!(r.self_ty, parse_quote!(()), "{}", what);
+        assert!(!s(&r.generics).contains("__S"), "{}", what);
         assert!(!s(&r.generics).contains("Self"), "{}", what);
         // A marker will do as well.
         result
@@ -7922,7 +7917,7 @@ fn f41_a_default_that_needs_self_only_through_a_bound_is_accepted() {
     let imp = repeater_impl_item(&result, 0, 7);
     let key = key_of(&result, 7, 0);
     let expected: ItemImpl = parse_quote! {
-        impl<T: Clone, __S: ?::core::marker::Sized> crate::Repeater<(T,), #key> for __S {
+        impl<T: Clone> crate::Repeater<(T,), #key> for () {
             type Type = Wrap<T>;
         }
     };
@@ -7930,7 +7925,7 @@ fn f41_a_default_that_needs_self_only_through_a_bound_is_accepted() {
 }
 
 /// F41: the Visitor finds the entry of the default without the bounds that name `Self`; the copy
-/// keeps the bound and writes an ordinary default (`U = Repeater_proj!([..]; (); KEY; T,)`, which
+/// keeps the bound and writes an ordinary default (`U = Repeater_proj!(D0 D1 D2 D3 () KEY (T,))`, which
 /// was `<() as Repeater<(T,), KEY>>::Type` before format 17).
 #[test]
 fn f41_the_copy_writes_an_ordinary_default() {
@@ -9694,15 +9689,15 @@ fn f53_declared(result: &LeakerResult, entry: &str) -> (String, String) {
 /// Fix: `repeater_impls()` declares the parameter after the lifetimes and the types, before the
 /// first const parameter.
 ///
-/// `ImplSelf` was removed in format 17: the impl of every entry is in a trait of the module, and
-/// declares the parameter `__S` where it is for any type, so the cases of a `Bucket` (an impl for a
-/// primitive type, which declared nothing) are gone.
+/// `ImplSelf` was removed in format 17: the impl of every entry is in a trait of the module. An
+/// entry that needs no `Self` has an impl for `()` that declares no parameter, so only the entries
+/// of a trait's `Self` and of a nested item whose bound names its `Self` declare `__S`.
 #[test]
 fn f53_the_parameter_for_the_implementor_is_declared_before_the_const_parameters() {
     let analyze =
         |item: Item| assert_accepted(&item, analyze_result_in(common::std_leaker(), &item)).1;
     let declared = |generics: Generics| with_where(&generics);
-    // A trait: an entry for any type, and one for the implementor (`Self::Out` is bound by it).
+    // A trait: an entry for `()`, and one for the implementor (`Self::Out` is bound by it).
     let result = analyze(parse_quote! {
         trait Tr<'a, T: 'a, const N: usize> {
             type Out;
@@ -9712,11 +9707,8 @@ fn f53_the_parameter_for_the_implementor_is_declared_before_the_const_parameters
     let any = "& 'a Wrap < T , N >";
     let implementor = "Rel < Self :: Out , N >";
     let (generics, self_ty) = f53_declared(&result, any);
-    assert_eq!(
-        generics,
-        declared(parse_quote!(<'a, T, __S: ?::core::marker::Sized, const N: usize>))
-    );
-    assert_eq!(self_ty, "__S");
+    assert_eq!(generics, declared(parse_quote!(<'a, T, const N: usize>)));
+    assert_eq!(self_ty, "()");
     let (generics, self_ty) = f53_declared(&result, implementor);
     assert_eq!(
         generics,
@@ -9728,15 +9720,13 @@ fn f53_the_parameter_for_the_implementor_is_declared_before_the_const_parameters
         >))
     );
     assert_eq!(self_ty, "__S");
-    // A struct: an entry for any type, and one for the type, which declares no parameter.
+    // A struct: an entry for `()`, and one for the type; neither declares a parameter.
     let result = analyze(parse_quote! {
         struct S<'a, T: 'a, const N: usize> { a: &'a Wrap<T, N>, b: Rel<Self, N> }
     });
-    let (generics, _) = f53_declared(&result, any);
-    assert_eq!(
-        generics,
-        declared(parse_quote!(<'a, T, __S: ?::core::marker::Sized, const N: usize>))
-    );
+    let (generics, self_ty) = f53_declared(&result, any);
+    assert_eq!(generics, declared(parse_quote!(<'a, T, const N: usize>)));
+    assert_eq!(self_ty, "()");
     let (generics, self_ty) = f53_declared(&result, "Rel < Self , N >");
     assert_eq!(generics, declared(parse_quote!(<'a, T, const N: usize>)));
     assert_eq!(self_ty, "S < 'a , T , N >");
@@ -10716,7 +10706,7 @@ fn f60_a_type_is_written_at_the_use_site() {
 /// the Repeater path it was given, with `KEY = Projection::key(entry)`.
 ///
 /// Format 17 writes a call of the macro of the Repeater module instead,
-/// `MODULE_proj!([D0 D1 D2 D3]; HOST; KEY; ARGS)`, with `HOST` the given type only for an entry that
+/// `MODULE_proj!(D0 D1 D2 D3 HOST KEY (ARGS))`, with `HOST` the given type only for an entry that
 /// needs `Self`.
 #[test]
 fn f62_the_repeater_path_and_the_projection_are_what_a_macro_wrote_by_hand() {
@@ -12859,9 +12849,10 @@ fn f73_complete_args_braces_a_braced_const_argument_once() {
 /// F75 (fixed): the generics of a `RepeaterImpl` that declared the parameter for the implementor
 /// had no angle brackets, so `ItemImpl::from(r)` was not equal to the impl written by hand.
 ///
-/// Trigger: `struct S(Rel)` with `ImplSelf::Param(__S)`: the impl declares `__S` alone. Its tokens
+/// Trigger: `trait Tr { fn f(&self) -> Rel<Self>; }`: the impl declares `__S` alone. Its tokens
 /// were right, but `syn` compares `<` and `>` as `Option`s, so it was not equal to
-/// `impl<__S: ?Sized> Repeater<(), KEY> for __S { .. }` parsed by `syn`.
+/// `impl<__S: ?Sized + Tr> Repeater<(), KEY> for __S { .. }` parsed by `syn`. (An entry that needs
+/// no `Self` has an impl for `()`, with no generics and no brackets, as `syn` reads it.)
 ///
 /// Cause: the parameter was inserted into the empty generics of the context, whose `<` and `>` are
 /// `None`.
@@ -12883,8 +12874,26 @@ fn f75_the_generics_of_a_repeater_impl_have_their_angle_brackets() {
     let key = common::key(5, r.entry);
     let module_trait = common::repeater_trait(&r);
     let expected: ItemImpl = parse_quote!(
-        impl<__S: ?::core::marker::Sized> #module_trait<(), #key> for __S {
+        impl #module_trait<(), #key> for () {
             type Type = Rel;
+        }
+    );
+    assert_eq!(ItemImpl::from(r), expected);
+    let mut leaker = common::std_leaker();
+    leaker.intern_trait(&parse_quote!(
+        trait Tr {
+            fn f(&self) -> Rel<Self>;
+        }
+    ));
+    let r = leaker
+        .result()
+        .repeater_impls(&Projection::new(repeater.clone(), 5))
+        .remove(0);
+    let key = common::key(5, r.entry);
+    let module_trait = common::repeater_trait(&r);
+    let expected: ItemImpl = parse_quote!(
+        impl<__S: ?::core::marker::Sized + Tr> #module_trait<(), #key> for __S {
+            type Type = Rel<__S>;
         }
     );
     assert_eq!(ItemImpl::from(r), expected);
@@ -13021,7 +13030,9 @@ fn plain_repeater(imp: ItemImpl) -> ItemImpl {
 ///
 /// `ImplSelf` was removed in format 17: the parameter is always `__S` and the impl is in a trait of
 /// the module (the tables below name the trait `crate::Repeater`, as `common::with_plain_repeater()`
-/// writes it), and there are no Bucket and Marker impls, so their cases are gone.
+/// writes it), and there are no Bucket and Marker impls, so their cases are gone. An entry that
+/// needs no `Self` has an impl for `()` that declares no parameter, so the cases that need one are
+/// traits whose entries name `Self` (a struct has no parameter for its own `Self`).
 ///
 /// Trigger: `struct S<__S>(Rel<__S>)` with `ImplSelf::Param(__S)`, or a trait `Tr<__S>` whose
 /// method returns `Rel<Self, __S>`: the impl declared `__S` twice (`impl<__S, __S: ?Sized> ..`,
@@ -13048,16 +13059,7 @@ fn f76_the_parameter_for_self_does_not_clash_with_a_generic_of_the_entry() {
     };
     let key0 = common::key(5, parse_quote!(0));
 
-    // The trigger: the generic of the entry is `__S`.
-    let item: Item = parse_quote!(
-        struct S<__S>(Rel<__S>);
-    );
-    let expected: ItemImpl = parse_quote!(
-        impl<__S, __S0: ?::core::marker::Sized> crate::Repeater<(__S,), #key0> for __S0 {
-            type Type = Rel<__S>;
-        }
-    );
-    assert_eq!(impls_of(item), [expected]);
+    // The trigger: the generic of the entry is `__S`, and the entry needs `Self`.
     // The trait's `Self` is `__S0`, and the bound names the trait's own `__S`.
     let item_self: Item = parse_quote!(
         trait Tr<__S> {
@@ -13073,53 +13075,74 @@ fn f76_the_parameter_for_self_does_not_clash_with_a_generic_of_the_entry() {
 
     // The next free name: `__S0` is used too. A const parameter keeps its place after the types.
     let item: Item = parse_quote!(
-        struct S<__S, __S0, const N: usize>(Rel<__S, __S0, N>);
+        trait Tr<__S, __S0, const N: usize> {
+            fn f(&self) -> Rel<Self, __S, __S0, N>;
+        }
     );
     let expected: ItemImpl = parse_quote!(
-        impl<__S, __S0, __S1: ?::core::marker::Sized, const N: usize>
+        impl<__S, __S0, __S1: ?::core::marker::Sized + Tr<__S, __S0, N>, const N: usize>
             crate::Repeater<(__S, __S0, [(); N]), #key0> for __S1
         {
-            type Type = Rel<__S, __S0, N>;
+            type Type = Rel<__S1, __S, __S0, N>;
         }
     );
     assert_eq!(impls_of(item), [expected]);
 
     // A lifetime named like the parameter is no clash, a type of that name that is not declared is.
     let item: Item = parse_quote!(
-        struct S<'__S>(Rel<'__S>);
+        trait Tr<'__S> {
+            fn f(&self) -> Rel<'__S, Self>;
+        }
     );
     let expected: ItemImpl = parse_quote!(
-        impl<'__S, __S: ?::core::marker::Sized> crate::Repeater<(&'__S (),), #key0> for __S {
-            type Type = Rel<'__S>;
+        impl<'__S, __S: ?::core::marker::Sized + Tr<'__S>>
+            crate::Repeater<(&'__S (),), #key0> for __S
+        {
+            type Type = Rel<'__S, __S>;
         }
     );
     assert_eq!(impls_of(item), [expected]);
     let item: Item = parse_quote!(
-        struct S<T>(Rel<T, __S>);
+        trait Tr<T> {
+            fn f(&self) -> Rel<Self, T, __S>;
+        }
     );
     let expected: ItemImpl = parse_quote!(
-        impl<T, __S0: ?::core::marker::Sized> crate::Repeater<(T,), #key0> for __S0 {
-            type Type = Rel<T, __S>;
+        impl<T, __S0: ?::core::marker::Sized + Tr<T>> crate::Repeater<(T,), #key0> for __S0 {
+            type Type = Rel<__S0, T, __S>;
         }
     );
     assert_eq!(impls_of(item), [expected]);
 
-    // No clash, no change: the name is the one given. A struct that names `Self` declares none.
+    // No clash, no change: the name is the one given.
     let item: Item = parse_quote!(
-        struct S<T>(Rel<T>);
+        trait Tr<T> {
+            fn f(&self) -> Rel<Self, T>;
+        }
     );
     let expected: ItemImpl = parse_quote!(
-        impl<T, __S: ?::core::marker::Sized> crate::Repeater<(T,), #key0> for __S {
-            type Type = Rel<T>;
+        impl<T, __S: ?::core::marker::Sized + Tr<T>> crate::Repeater<(T,), #key0> for __S {
+            type Type = Rel<__S, T>;
         }
     );
     assert_eq!(impls_of(item), [expected]);
+    // A struct that names `Self` declares none, nor does an entry that does not need it: its impl
+    // is for `()`, so nothing is renamed.
     let item: Item = parse_quote!(
         struct S<__S>(Rel<Self, __S>);
     );
     let expected: ItemImpl = parse_quote!(
         impl<__S> crate::Repeater<(__S,), #key0> for S<__S> {
             type Type = Rel<Self, __S>;
+        }
+    );
+    assert_eq!(impls_of(item), [expected]);
+    let item: Item = parse_quote!(
+        struct S<__S>(Rel<__S>);
+    );
+    let expected: ItemImpl = parse_quote!(
+        impl<__S> crate::Repeater<(__S,), #key0> for () {
+            type Type = Rel<__S>;
         }
     );
     assert_eq!(impls_of(item), [expected]);
@@ -13150,38 +13173,50 @@ fn f76_the_name_in_the_tokens_of_a_macro_is_taken_and_so_is_the_one_of_an_any_en
         common::key(5, parse_quote!(1)),
     );
 
-    // The macro is in the type of the entry.
+    // The macro is in the type of an entry that needs no `Self`: its impl is for `()` and declares
+    // no parameter, so nothing is renamed.
     let item: Item = parse_quote!(
         struct S<T>(Rel<T, ::p::m!(__S)>);
     );
     let expected: ItemImpl = parse_quote!(
-        impl<T, __S0: ?::core::marker::Sized> crate::Repeater<(T,), #key0> for __S0 {
+        impl<T> crate::Repeater<(T,), #key0> for () {
             type Type = Rel<T, ::p::m!(__S)>;
         }
     );
     assert_eq!(impls_of(top_level(item)), [expected]);
 
     // The macro is in a bound of the generic that the entry uses: the entry `::p::m!(__S)` has no
-    // generics and its own tokens, and `Rel<T>` carries the bound. The macro in a predicate that
-    // the context of `Rel<T>` leaves out clashes with nothing: its entry is the only one renamed.
+    // generics and its own tokens, and `Rel<T>` carries the bound. Both are for `()`.
     let item: Item = parse_quote!(
         struct S<T: ::p::Tr<::p::m!(__S)>>(Rel<T>);
     );
     let expected: [ItemImpl; 2] = [
         parse_quote!(
-            impl<__S0: ?::core::marker::Sized> crate::Repeater<(), #key0> for __S0 {
+            impl crate::Repeater<(), #key0> for () {
                 type Type = ::p::m!(__S);
             }
         ),
         parse_quote!(
-            impl<T: ::p::Tr<::p::m!(__S)>, __S0: ?::core::marker::Sized>
-                crate::Repeater<(T,), #key1> for __S0
-            {
+            impl<T: ::p::Tr<::p::m!(__S)>> crate::Repeater<(T,), #key1> for () {
                 type Type = Rel<T>;
             }
         ),
     ];
     assert_eq!(impls_of(top_level(item)), expected);
+    // The entry of a trait's `Self` has the parameter, which the name in the bound takes.
+    let item: Item = parse_quote!(
+        trait Tr<T: ::p::Tr<::p::m!(__S)>> {
+            fn f(&self) -> Rel<Self, T>;
+        }
+    );
+    let expected: ItemImpl = parse_quote!(
+        impl<T: ::p::Tr<::p::m!(__S)>, __S0: ?::core::marker::Sized + Tr<T>>
+            crate::Repeater<(T,), #key1> for __S0
+        {
+            type Type = Rel<__S0, T>;
+        }
+    );
+    assert_eq!(impls_of(top_level(item))[1], expected);
     let item: Item = parse_quote!(
         struct S<T>(Rel<T>)
         where
@@ -13189,12 +13224,12 @@ fn f76_the_name_in_the_tokens_of_a_macro_is_taken_and_so_is_the_one_of_an_any_en
     );
     let expected: [ItemImpl; 2] = [
         parse_quote!(
-            impl<__S0: ?::core::marker::Sized> crate::Repeater<(), #key0> for __S0 {
+            impl crate::Repeater<(), #key0> for () {
                 type Type = ::p::m!(__S);
             }
         ),
         parse_quote!(
-            impl<T, __S: ?::core::marker::Sized> crate::Repeater<(T,), #key1> for __S {
+            impl<T> crate::Repeater<(T,), #key1> for () {
                 type Type = Rel<T>;
             }
         ),
@@ -17348,10 +17383,9 @@ fn f112_the_impls_and_the_assertions_keep_the_spelling() {
         .repeater_impls(&Projection::new(repeater(), 7));
     let written: Vec<String> = impls.iter().map(|r| s(&r.ty)).collect();
     assert_eq!(written, ["r#try < r#async >"]);
-    assert_eq!(
-        s(&impls[0].generics),
-        "< r#async , __S : ? :: core :: marker :: Sized >"
-    );
+    // The entry needs no `Self`: its impl is for `()` and declares only the generic.
+    assert_eq!(s(&impls[0].generics), "< r#async >");
+    assert_eq!(s(&impls[0].self_ty), "()");
 }
 
 /// F112: `Referrer::complete_args()` writes the argument of `r#T` for `T`, and `substitute_args()`
@@ -18748,7 +18782,8 @@ fn f120_the_attributes_in_a_const_argument_of_a_bound_are_read() {
 ///
 /// `ImplSelf` was removed in format 17, and the path is that of the module: the trait is
 /// `__S::Repeater::Repeater{N}` (the tables write it as the module, as they wrote the trait), and
-/// the parameter is `__S` or the first free name, whatever the entry.
+/// the parameter, which only an entry that needs `Self` has (an impl for `()` declares none), is
+/// `__S` or the first free name.
 ///
 /// Cause: F76 renamed the parameter when the entry, its generics or the bound used the name, but
 /// did not look at the path of the Repeater.
@@ -18777,11 +18812,13 @@ fn f117_the_parameter_for_self_does_not_hide_the_module_of_the_repeater_path() {
 
     // The trigger: the path starts with the name of the parameter.
     let item: Item = parse_quote!(
-        struct S<T>(Rel<T>);
+        trait Tr<T> {
+            fn f(&self) -> Rel<Self, T>;
+        }
     );
     let expected: ItemImpl = parse_quote!(
-        impl<T, __S0: ?::core::marker::Sized> __S::Repeater<(T,), #key0> for __S0 {
-            type Type = Rel<T>;
+        impl<T, __S0: ?::core::marker::Sized + Tr<T>> __S::Repeater<(T,), #key0> for __S0 {
+            type Type = Rel<__S0, T>;
         }
     );
     assert_eq!(
@@ -18790,15 +18827,15 @@ fn f117_the_parameter_for_self_does_not_hide_the_module_of_the_repeater_path() {
     );
     // A raw identifier is the same name.
     let expected: ItemImpl = parse_quote!(
-        impl<T, __S0: ?::core::marker::Sized> r#__S::Repeater<(T,), #key0> for __S0 {
-            type Type = Rel<T>;
+        impl<T, __S0: ?::core::marker::Sized + Tr<T>> r#__S::Repeater<(T,), #key0> for __S0 {
+            type Type = Rel<__S0, T>;
         }
     );
     assert_eq!(
         impls_of(parse_quote!(r#__S::Repeater), item.clone()),
         [expected]
     );
-    // An entry that needs `Self`.
+    // An entry that needs `Self`, with no generics.
     let item_self: Item = parse_quote!(
         trait Tr {
             fn f(&self) -> Rel<Self>;
@@ -18812,13 +18849,15 @@ fn f117_the_parameter_for_self_does_not_hide_the_module_of_the_repeater_path() {
     assert_eq!(impls_of(parse_quote!(__S::Repeater), item_self), [expected]);
     // The slot of a `u128` const names the Repeater again, in the arguments.
     let item_u128: Item = parse_quote!(
-        struct S<const N: u128>(Rel<N>);
+        trait Tr<const N: u128> {
+            fn f(&self) -> Rel<Self, N>;
+        }
     );
     let expected: ItemImpl = parse_quote!(
-        impl<__S0: ?::core::marker::Sized, const N: u128>
+        impl<__S0: ?::core::marker::Sized + Tr<N>, const N: u128>
             __S::Repeater<(*const dyn __S::Repeater::Repeater0<(), N, Type = ()>,), #key0> for __S0
         {
-            type Type = Rel<N>;
+            type Type = Rel<__S0, N>;
         }
     );
     assert_eq!(impls_of(parse_quote!(__S::Repeater), item_u128), [expected]);
@@ -18826,11 +18865,27 @@ fn f117_the_parameter_for_self_does_not_hide_the_module_of_the_repeater_path() {
     // The name that the path takes is skipped by the next free one: `__S1` beside the generic
     // `__S0`.
     let item: Item = parse_quote!(
-        struct S<__S0>(Rel<__S0>);
+        trait Tr<__S0> {
+            fn f(&self) -> Rel<Self, __S0>;
+        }
     );
     let expected: ItemImpl = parse_quote!(
-        impl<__S0, __S1: ?::core::marker::Sized> __S::Repeater<(__S0,), #key0> for __S1 {
-            type Type = Rel<__S0>;
+        impl<__S0, __S1: ?::core::marker::Sized + Tr<__S0>>
+            __S::Repeater<(__S0,), #key0> for __S1
+        {
+            type Type = Rel<__S1, __S0>;
+        }
+    );
+    assert_eq!(impls_of(parse_quote!(__S::Repeater), item), [expected]);
+
+    // An entry that needs no `Self` has an impl for `()`, which declares no parameter to hide the
+    // module.
+    let item: Item = parse_quote!(
+        struct S<T>(Rel<T>);
+    );
+    let expected: ItemImpl = parse_quote!(
+        impl<T> __S::Repeater<(T,), #key0> for () {
+            type Type = Rel<T>;
         }
     );
     assert_eq!(impls_of(parse_quote!(__S::Repeater), item), [expected]);
@@ -18846,11 +18901,13 @@ fn f117_the_parameter_for_self_does_not_hide_the_module_of_the_repeater_path() {
     ] {
         let path: Path = path;
         let item: Item = parse_quote!(
-            struct S<T>(Rel<T>);
+            trait Tr<T> {
+                fn f(&self) -> Rel<Self, T>;
+            }
         );
         let expected: ItemImpl = parse_quote!(
-            impl<T, __S: ?::core::marker::Sized> #path<(T,), #key0> for __S {
-                type Type = Rel<T>;
+            impl<T, __S: ?::core::marker::Sized + Tr<T>> #path<(T,), #key0> for __S {
+                type Type = Rel<__S, T>;
             }
         );
         assert_eq!(impls_of(path.clone(), item), [expected], "{}", s(&path));

@@ -45,7 +45,7 @@ crate A that expands to `<Self as ::a::__repeater::Repeater9<..>>::Type`.
   crate B as tokens. There, the Referrer rewrites the copy.
 - The **Repeater module** is the one thing that both crates see. Define it once in crate A
   ([`repeater_definition()`] writes it). It cannot be in the proc-macro crate: its impls are for
-  any type, and only a local trait allows that.
+  `()` or for any type, and only a local trait allows that.
 
   ```rust,ignore
   pub mod __repeater {
@@ -60,8 +60,8 @@ crate A that expands to `<Self as ::a::__repeater::Repeater9<..>>::Type`.
 
   `T` encodes the generics that the entry uses. `KEY` holds the Leaker's id and the [`EntryId`] of
   the entry, so each entry has its own impl. A hash of both chooses the trait of the impl. Crate B
-  writes its digits into a call of the macro, and the macro finds the trait, so crate B needs no
-  more than the module's path.
+  writes its digits into a call of the macro (`__repeater_proj!(D0 D1 D2 D3 HOST KEY (ARGS))`),
+  and the macro finds the trait, so crate B needs no more than the module's path.
 
   The module can be anywhere in crate A that crate B can reach by its path (each module on the way
   must be `pub`): `crate::__repeater`, or `crate::detail::__repeater` for `__repeater` in
@@ -102,11 +102,11 @@ let impls: Vec<ItemImpl> = result
     .map(|r| parse_quote!(#r))
     .collect();
 // The entries are `MyWrap<T>` (0) and `MyType` (1). The `KEY` tells them apart. The impls are for
-// any type `__S`, as the entries do not need `Self`.
+// `()`, as the entries do not need `Self`.
 let (wrap, my_type) = (projection.key(parse_quote!(0)), projection.key(parse_quote!(1)));
 assert_eq!(impls.len(), 2);
 assert_eq!(impls[1], parse_quote! {
-    impl<__S: ?::core::marker::Sized> crate::__repeater::Repeater4<(), #my_type> for __S {
+    impl crate::__repeater::Repeater4<(), #my_type> for () {
         type Type = MyType;
     }
 });
@@ -132,8 +132,8 @@ assert_eq!(
     imp,
     parse_quote! {
         impl<U> MyTrait<U> for Foo {
-            fn f(&self, t: U) -> ::a::__repeater_proj!([1 0 5 2]; (); #wrap; U,) { todo!() }
-            fn g(&self) -> ::a::__repeater_proj!([1 3 0 2]; (); #my_type;) { todo!() }
+            fn f(&self, t: U) -> ::a::__repeater_proj!(1 0 5 2 () #wrap (U,)) { todo!() }
+            fn g(&self) -> ::a::__repeater_proj!(1 3 0 2 () #my_type ()) { todo!() }
         }
     }
 );

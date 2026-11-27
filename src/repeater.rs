@@ -99,7 +99,7 @@ fn mix64(id: u64, entry: usize) -> u64 {
 }
 
 /// The base-6 digits of the hash of `id` and `entry`, the least significant first: what a call
-/// passes in its brackets.
+/// passes first, as four tokens.
 fn hash_digits(id: u64, entry: EntryId) -> [u8; DIGITS] {
     let mut hash = mix64(id, entry.index());
     let mut digits = [0; DIGITS];
@@ -184,7 +184,7 @@ fn macro_name(module: &Ident) -> Ident {
 /// let impls = result.repeater_impls(&projection);
 /// let key = projection.key(impls[0].entry);
 /// assert_eq!(ItemImpl::from(impls[0].clone()), parse_quote! {
-///     impl<__S: ?::core::marker::Sized> crate::__repeater::Repeater9<(), #key> for __S {
+///     impl crate::__repeater::Repeater9<(), #key> for () {
 ///         type Type = Rel;
 ///     }
 /// });
@@ -194,7 +194,7 @@ fn macro_name(module: &Ident) -> Ident {
 /// let referrer = result.finish().unwrap();
 /// let (entry, _, context) = referrer.iter().next().unwrap();
 /// let written = projection.of(&parse_quote!(Self), context, entry).unwrap();
-/// assert_eq!(written, parse_quote!(::a::__repeater_proj!([3 0 5 4]; (); #key;)));
+/// assert_eq!(written, parse_quote!(::a::__repeater_proj!(3 0 5 4 () #key ())));
 /// ```
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -335,7 +335,7 @@ impl Projection {
     }
 
     /// Returns the type that stands for `entry` in the copy: a call of the macro of the module,
-    /// `CRATE::MODULE_proj!([D0 D1 D2 D3]; HOST; KEY; ARGS)`.
+    /// `CRATE::MODULE_proj!(D0 D1 D2 D3 HOST KEY (ARGS))`.
     ///
     /// - `self_ty` is what `Self` means in the copy: `Self` in an impl, or a host type.
     /// - `context` is the [`Context`] of the entry ([`Referrer::iter()`] gives it).
@@ -343,21 +343,24 @@ impl Projection {
     ///   the first name of [`path`](Projection::path), and `MODULE` is its last name. For example,
     ///   `::a::detail::__repeater` has the macro `::a::__repeater_proj`. A `path` of one name has
     ///   the macro beside it (`__repeater_proj`).
-    /// - `D0 D1 D2 D3` are digits from the [`id`](Projection::id) and the entry. The macro takes
-    ///   the trait of the entry's impl from them.
+    /// - `D0 D1 D2 D3` are digits from the [`id`](Projection::id) and the entry, four tokens. The
+    ///   macro takes the trait of the entry's impl from them.
     /// - `HOST` is `self_ty` for an entry that needs `Self` (its type or its context names it),
     ///   else `()`. It is `()` for an entry of a `pub` item's own `Self` too
-    ///   ([`SelfRequirement::Public`]): its impl names the item's type.
+    ///   ([`SelfRequirement::Public`]): its impl names the item's type. It is one token tree: `()`,
+    ///   `Self` and a name as they are, any other type in parentheses (`(::a::S<T>)`, `(&'a T)`).
     /// - `KEY` is [`key(entry)`](Projection::key).
-    /// - `ARGS` are the generics of the context, each by its own name and with a comma after it:
-    ///   `'a` is `&'a ()`, and `T` is `T` (`*const T` if `T: ?Sized`). A const of a primitive type
+    /// - `ARGS` are the generics of the context, each by its own name and with a comma after it,
+    ///   in one tuple (`(T, &'a (),)`, `()` for none): `'a` is `&'a ()`, and `T` is `T` (`*const T`
+    ///   if `T: ?Sized`). A const of a primitive type
     ///   is `CRATE::MODULE_proj!(@const bool B)` (`[(); N]` for a `usize`). Each bound `T: 'a`,
     ///   `'b: 'a` or `Self: 'a` adds `&'a T`, `&'a &'b ()` or `&'a HOST`. For
     ///   [`SelfRequirement::Public`], `Self: 'a` adds `&'a (..)` of the lifetime and type arguments
     ///   of the item's type (`&'a (&'b (), T,)` for `S<'b, T>`), and each outlives bound that rustc
     ///   infers for the type (`T: 'b` for a field `&'b T`) adds `&'b T` or `&'b &'c ()`.
     ///
-    /// The macro expands the call to `<HOST as CRATE::MODULE::Repeater{N}<(ARGS), KEY>>::Type`.
+    /// The macro expands the call to `<HOST as CRATE::MODULE::Repeater{N}<(ARGS), KEY>>::Type`
+    /// (its arms take `HOST`, `KEY` and the tuple as token trees).
     /// [`Referrer::visitor()`] calls this method for each entry. The tokens of the call have the
     /// span of the macro's call site. The visitor gives the call the location of the type that it
     /// replaces, so on rustc 1.94 and newer an error in the copy points at that type; on older
@@ -394,7 +397,7 @@ impl Projection {
     /// let ty = projection.of(&parse_quote!(Self), context, entry).unwrap();
     /// let key = projection.key(entry);
     /// assert_eq!(ty, parse_quote! {
-    ///     ::a::__repeater_proj!([1 0 5 2]; (); #key; T, ::a::__repeater_proj!(@const bool B),)
+    ///     ::a::__repeater_proj!(1 0 5 2 () #key (T, ::a::__repeater_proj!(@const bool B),))
     /// });
     ///
     /// // `Rel<Self>` does: the host is `Self`. `Self: Tr<T, B>` names `T` and `B`.
@@ -402,14 +405,14 @@ impl Projection {
     /// let ty = projection.of(&parse_quote!(Self), context, entry).unwrap();
     /// let key = projection.key(entry);
     /// assert_eq!(ty, parse_quote! {
-    ///     ::a::__repeater_proj!([1 3 0 2]; Self; #key; T, ::a::__repeater_proj!(@const bool B),)
+    ///     ::a::__repeater_proj!(1 3 0 2 Self #key (T, ::a::__repeater_proj!(@const bool B),))
     /// });
     ///
     /// // The module is in `detail` of crate a: the macro is still at its root.
     /// let projection = Projection::new(parse_quote!(::a::detail::__repeater), 42);
     /// let ty = projection.of(&parse_quote!(Self), context, entry).unwrap();
     /// assert_eq!(ty, parse_quote! {
-    ///     ::a::__repeater_proj!([1 3 0 2]; Self; #key; T, ::a::__repeater_proj!(@const bool B),)
+    ///     ::a::__repeater_proj!(1 3 0 2 Self #key (T, ::a::__repeater_proj!(@const bool B),))
     /// });
     /// ```
     pub fn of(
@@ -422,7 +425,7 @@ impl Projection {
         check_repeater_path(&self.path);
         let mac = self.macro_path();
         // The impl of an entry that needs `Self` is for what `Self` is in the copy, the others
-        // (and those of a `pub` item's own `Self`) for any type.
+        // (and those of a `pub` item's own `Self`) for `()`: `RepeaterImpl::self_ty`.
         let host = if context.needs_host() {
             self_ty.clone()
         } else {
@@ -495,15 +498,17 @@ fn key_of(id: u64, entry: EntryId) -> u128 {
 /// [`Projection::new()`] in both crates, as each crate names it: `crate::detail::__repeater` in
 /// crate A, `::a::detail::__repeater` in crate B.
 ///
-/// Do not put the module in the proc-macro crate: the impls are for any type, which Rust allows
-/// only for a local trait. The module can be anywhere in crate A, if crate B can reach it by the
-/// path (each module on the way must be `pub`).
+/// Do not put the module in the proc-macro crate: the impls are for `()` or for any type, which
+/// Rust allows only for a local trait. The module can be anywhere in crate A, if crate B can reach
+/// it by the path (each module on the way must be `pub`).
 ///
 /// The module has 17 traits, `Repeater0` .. `Repeater16`, and the macro `NAME_proj` (`NAME` is the
 /// name of the module), which crate B calls ([`Projection::of()`]). `#[macro_export]` puts the
 /// macro at the root of crate A, whatever the path: crate B calls `::a::NAME_proj!`, also when the
 /// module comes from a macro. The macro reaches the traits by `path`, with `$crate` in place of its
-/// leading `crate`.
+/// leading `crate`. A call is `NAME_proj!(D0 D1 D2 D3 HOST KEY (ARGS))`: the macro has an arm for
+/// each pattern of digits, which takes the other tokens as three token trees, and an arm for each
+/// const slot (`NAME_proj!(@const bool B)`).
 ///
 /// - `T` of a trait holds the generics of an entry, and `KEY` is [`Projection::key()`] of the
 ///   entry.
@@ -610,16 +615,20 @@ fn dollar_crate_path(path: &Path) -> String {
 }
 
 /// The projection macro of the module at `path`: an arm for each pattern of the digits
-/// ([`digit_patterns()`]), in order, then an arm for the const slot of each primitive type.
+/// ([`digit_patterns()`]), in order, then an arm for the const slot of each primitive type. A digit
+/// arm matches the fixed digits, the tail of the `DIGITS` digits, then `HOST`, `KEY` and `ARGS`,
+/// each one token tree; it starts with a digit, a const arm with `@`, so a call fits only one kind.
 fn projection_macro(path: &Path) -> ItemMacro {
     let module = dollar_crate_path(path);
     let mut arms = String::new();
     for (prefix, class) in digit_patterns() {
         let digits: Vec<String> = prefix.iter().map(u8::to_string).collect();
+        // The fixed digits, then a tail of unmatched tokens up to the width of the digits.
+        let tail = (0..DIGITS - prefix.len()).map(|at| format!("$x{}:tt", at));
+        let matcher: Vec<String> = digits.iter().cloned().chain(tail).collect();
         arms.push_str(&format!(
-            "([{} $($d:tt)*]; $h:ty; $k:literal; $($a:tt)*) => {{ \
-             <$h as {}::{}<($($a)*), $k>>::Type }};",
-            digits.join(" "),
+            "({} $h:tt $k:tt $a:tt) => {{ <$h as {}::{}<$a, $k>>::Type }};",
+            matcher.join(" "),
             module,
             repeater_trait(class)
         ));
@@ -768,7 +777,8 @@ pub(crate) fn slot_const(
 /// [`visit_call_mut()`], [`fold_call()`]), as it saw the type the call expands to: the host, then
 /// the arguments; the digits, the `KEY` and the path are not types.
 pub(crate) enum Call {
-    /// `[D0 D1 D2 D3]; HOST; KEY; ARGS`: an entry.
+    /// `D0 D1 D2 D3 HOST KEY (ARGS,)`: an entry. The host is a type, written as one token tree
+    /// (`()`, `Self`, an identifier, else in parentheses); the arguments one parenthesized tuple.
     Entry {
         digits: Vec<LitInt>,
         host: Type,
@@ -778,6 +788,25 @@ pub(crate) enum Call {
     /// `@const PRIM VALUE`: a const generic in the slot of `PRIM`. The value is the generic
     /// argument it was in the slot: a name is a type (`B`), a literal or a block a const.
     Const { prim: Ident, value: GenericArgument },
+}
+
+/// The tokens of the host `host` as one token tree: `()`, a parenthesized or tuple type and an
+/// identifier (`Self`, `Host`) as they are, any other type in parentheses.
+fn one_tree(host: &Type) -> TokenStream {
+    let bare = match host {
+        Type::Paren(_) | Type::Tuple(_) => true,
+        Type::Path(TypePath { qself: None, path }) => {
+            path.leading_colon.is_none()
+                && path.segments.len() == 1
+                && path.segments[0].arguments.is_none()
+        }
+        _ => false,
+    };
+    if bare {
+        host.to_token_stream()
+    } else {
+        quote!((#host))
+    }
 }
 
 impl Call {
@@ -803,21 +832,19 @@ impl Call {
             let value = parse2(value.into_token_stream())?;
             return Ok(Call::Const { prim, value });
         }
-        let content;
-        bracketed!(content in input);
         let mut digits = Vec::new();
-        while !content.is_empty() {
-            digits.push(content.parse::<LitInt>()?);
+        for _ in 0..DIGITS {
+            digits.push(input.parse::<LitInt>()?);
         }
-        if digits.len() != DIGITS {
-            return Err(content.error("expected the digits of the hash"));
-        }
-        input.parse::<Token![;]>()?;
-        let host: Type = input.parse()?;
-        input.parse::<Token![;]>()?;
+        let host: TokenTree = input.parse()?;
+        let host: Type = parse2(host.into_token_stream())?;
         let key: LitInt = input.parse()?;
-        input.parse::<Token![;]>()?;
-        let args = Punctuated::<Type, Token![,]>::parse_terminated(input)?;
+        let content;
+        parenthesized!(content in input);
+        let args = Punctuated::<Type, Token![,]>::parse_terminated(&content)?;
+        if !input.is_empty() {
+            return Err(input.error("expected the end of the call"));
+        }
         Ok(Call::Entry {
             digits,
             host,
@@ -826,8 +853,9 @@ impl Call {
         })
     }
 
-    /// The tokens of the call: each argument with a comma after it, and the value of a const as
-    /// one token tree (braced unless it is a name, a literal or a block).
+    /// The tokens of the call: the host as one token tree, each argument with a comma after it in
+    /// one tuple, and the value of a const as one token tree (braced unless it is a name, a literal
+    /// or a block).
     fn tokens(&self) -> TokenStream {
         match self {
             Call::Entry {
@@ -835,7 +863,10 @@ impl Call {
                 host,
                 key,
                 args,
-            } => quote!([#(#digits)*]; #host; #key; #(for arg in args) { #arg, }),
+            } => {
+                let host = one_tree(host);
+                quote!(#(#digits)* #host #key (#(for arg in args) { #arg, }))
+            }
             Call::Const { prim, value } => {
                 let one_tree = match value {
                     GenericArgument::Type(Type::Path(TypePath { qself: None, path })) => {
@@ -1039,7 +1070,7 @@ pub(crate) fn fold_call<F: Fold>(mac: Macro, folder: &mut F) -> std::result::Res
 /// let key = projection.key(r.entry);
 /// let imp: ItemImpl = parse_quote!(#r);
 /// assert_eq!(imp, parse_quote! {
-///     impl<__S: ?::core::marker::Sized> crate::__repeater::Repeater9<(), #key> for __S {
+///     impl crate::__repeater::Repeater9<(), #key> for () {
 ///         type Type = Rel;
 ///     }
 /// });
@@ -1059,11 +1090,17 @@ pub struct RepeaterImpl {
     pub entry: EntryId,
     /// The generics of the impl, with its where clause.
     ///
-    /// Lifetimes come first, then types (the parameter for `Self` last), then consts, as rustc
-    /// before 1.59 requires.
+    /// Lifetimes come first, then types (the parameter for `Self`, if any, last), then consts, as
+    /// rustc before 1.59 requires.
     pub generics: Generics,
-    /// The type that the impl is for: the type of a [`SelfRequirement::Type`], else the parameter
-    /// `__S` (`__S0`, .. if the impl uses the name), which the generics declare.
+    /// The type that the impl is for, as the call of the entry writes its host
+    /// ([`Projection::of()`]):
+    ///
+    /// - `()` for an entry whose call has the host `()`: it needs no `Self`, or it is of a `pub`
+    ///   item's own `Self` ([`SelfRequirement::Public`]). The impl declares no parameter for it.
+    /// - the type of a [`SelfRequirement::Type`].
+    /// - else the parameter `__S` (`__S0`, .. if the impl uses the name), which the generics
+    ///   declare.
     pub self_ty: Type,
     /// The path of the trait of the entry in the Repeater module, with the first argument (the
     /// tuple of `ARGS` of [`Projection::of()`]), without the `KEY`.
@@ -1174,10 +1211,19 @@ impl Projection {
         context: &Context,
     ) -> RepeaterImpl {
         // The type the impl is for, `Self` as the impl writes it, and the parameter to declare with
-        // its bound. The impl of an entry of a `pub` item's own `Self` writes the item's type for
-        // `Self`, and is for any type.
+        // its bound. An entry whose call has the host `()` (`Projection::of()` decides it by the
+        // same test) has an impl for `()` and no parameter. For an entry of a `pub` item's own
+        // `Self` the impl writes the item's type for `Self`.
         let (self_ty, self_in_impl, param): (Type, Type, Option<(Ident, Option<&Path>)>) =
             match context.self_ty.as_ref() {
+                requirement if !context.needs_host() => {
+                    let unit: Type = parse_quote!(());
+                    let self_in_impl = match requirement {
+                        Some(SelfRequirement::Public(item)) => item.clone(),
+                        _ => unit.clone(),
+                    };
+                    (unit, self_in_impl, None)
+                }
                 // The impl of a struct, an enum or a union declares no parameter.
                 Some(SelfRequirement::Type(ty)) => (ty.clone(), parse_quote!(Self), None),
                 requirement => {
@@ -1193,11 +1239,11 @@ impl Projection {
                         Some(SelfRequirement::Bound(path)) => Some(path),
                         _ => None,
                     };
-                    let self_in_impl = match requirement {
-                        Some(SelfRequirement::Public(item)) => item.clone(),
-                        _ => parse_quote!(#ident),
-                    };
-                    (parse_quote!(#ident), self_in_impl, Some((ident, bound)))
+                    (
+                        parse_quote!(#ident),
+                        parse_quote!(#ident),
+                        Some((ident, bound)),
+                    )
                 }
             };
         // The implementor is a parameter, where `Self` of the trait is not available: the type and
@@ -1294,14 +1340,9 @@ fn self_param(ty: &Type, context: &Context, ident: &Ident, repeater: &Path) -> I
         Some(SelfRequirement::Bound(path)) => Some(path),
         _ => None,
     };
-    // The type that the impl of a `pub` item's own `Self` writes for it.
-    let item = match &context.self_ty {
-        Some(SelfRequirement::Public(item)) => Some(item),
-        _ => None,
-    };
     // Every identifier counts, those of the tokens of a macro too. A lifetime has its own
     // names, as `'__S`.
-    let mut used = names_in(quote!(#ty #generics #where_clause #bound #item));
+    let mut used = names_in(quote!(#ty #generics #where_clause #bound));
     // The parameter hides a module that the path of the Repeater module starts with. A path that
     // starts with `::` names a crate, which a parameter does not hide.
     if repeater.leading_colon.is_none() {

@@ -194,7 +194,7 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
     let mut out = TokenStream::new();
     for n in copies {
         let (mut item, context) = (items[n].clone(), contexts[n]);
-        // No entry needs `Self`: the impls are for any type.
+        // No entry needs `Self`: the impls are for `()`.
         referrer
             .visitor(context, &projection)
             .visit_item_mut(&mut item);

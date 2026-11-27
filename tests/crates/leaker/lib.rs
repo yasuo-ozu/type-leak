@@ -1042,7 +1042,7 @@ pub mod scoped {
     impl Tr<Rel2, Rel3> for Holder<Rel2, Rel3> {}
 
     // `coinduction`: the trait and the self type are resolved by name, so only their arguments are
-    // leaked. Three required entries: `Rel3` (no generics, so its blanket impl is
+    // leaked. Three required entries: `Rel3` (no generics, so its impl for `()` is
     // plain), `Rel<T>` and `&'a Rel2`.
     scope_leak! {
         id = 7001, marker = M7001,
@@ -1051,7 +1051,7 @@ pub mod scoped {
     }
 
     // `newer-type`: `Self` is the self type, and `Wrap<Self>` is an entry of it (the Repeater's impl
-    // is for the self type), next to `Rel<T>`, whose impl is a blanket one: the copy writes the
+    // is for the self type), next to `Rel<T>`, whose impl is for `()`: the copy writes the
     // self type as the host of the first and `()` for the other.
     scope_leak! {
         id = 7002, marker = M7002,
@@ -1527,8 +1527,8 @@ pub mod kinds {
     pub struct Defd2<A, B>(pub A, pub B);
 
     /// The impls of the entries that do not name `Self` (`Rel`, `Defd2<Rel, u8>`, `Defd<V>`) are
-    /// blanket impls, for any type, and those that do (`Wrap<Self>`) are for the implementor. The
-    /// default `Defd<T>` is one of the first.
+    /// for `()`, and those that do (`Wrap<Self>`) are for the implementor. The default `Defd<T>`
+    /// is one of the first.
     #[prop_leak(id = 9209, scope = "nested", prelude = true, redeclare = true)]
     pub trait BlanketMix<T, U = Defd<T>> {
         fn plain(&self) -> Rel;
@@ -1541,7 +1541,7 @@ pub mod kinds {
     /// chose the self type of the impls until the projection became a call, and is no longer read).
     pub struct Marker9210;
 
-    /// The impls of the entries that name no `Self`, nor do their generics, are blanket impls: the
+    /// The impls of the entries that name no `Self`, nor do their generics, are for `()`: the
     /// host of their calls is `()`. One entry needs `Self` here, though no type of the trait names
     /// it: the trait is the item itself (not nested in a module), so its default `Defd<T>` does not
     /// name `Self` while the bound of `T` does (`Context::self_ty` is `None`), and that entry is
@@ -1577,7 +1577,7 @@ pub mod kinds {
     // AsRef<Self>`), and whose parameter defaults use the generic (`U = Defd<T>`, a type that the
     // Referrer's crate does not import). The copy cannot write `Self` in a default (E0735), so the
     // entry in a default is analyzed without `Self` and without the bounds that name it: the
-    // Repeater's impl is for any type, with the other bounds (`T: Clone`), and the copy writes an
+    // Repeater's impl is for `()`, with the other bounds (`T: Clone`), and the copy writes an
     // ordinary default through it. rustc checks a default that uses a generic where it is used, so
     // the default is the type of the original there.
 
@@ -3276,13 +3276,13 @@ pub mod kinds {
 }
 
 /// Fixture 9283 (request 20): the entries of a `pub` item's own `Self` have impls that write the
-/// type for `Self` and are for any type (`SelfRequirement::Public`), so the Referrer's crate copies
+/// type for `Self` and are for `()` (`SelfRequirement::Public`), so the Referrer's crate copies
 /// them with no host, also those of the items of `hidden`, which it cannot name. `Self: 'a` and the
 /// outlives bounds that rustc infers for the type (`T: 'a` for `&'a [T; N]`) are in the arguments.
 /// `Iter9283` is `pub`, but its field `Iter<'a, T>` may make rustc infer bounds that the Leaker
 /// cannot see: its impls are for the type, and the copy gives the type as the host. The impls of the
-/// private `Priv9283` are for its type too (a blanket impl that names it would be E0446), and this
-/// crate copies it with the host.
+/// private `Priv9283` are for its type too (an impl for `()` that names it would be E0446), and
+/// this crate copies it with the host.
 pub mod p9283 {
     use type_leak_test_macro::leak_type;
 

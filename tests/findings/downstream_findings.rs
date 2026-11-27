@@ -75,10 +75,10 @@ fn key_of_first(result: &LeakerResult) -> u128 {
     common::key(7, common::entry_id_at(&result.clone().finish().unwrap(), 0))
 }
 
-/// The Repeater impl of the entry `ix`, for any type `__S`, as a macro writes it from
-/// `LeakerResult::repeater_impls()`. The key is that of the entry 0 whatever the index is: the
-/// impls are compared by what they declare, so the entry that `ToTokens` writes the key of is the
-/// first.
+/// The Repeater impl of the entry `ix`, for `()` (the implementor `__S` if the entry needs `Self`),
+/// as a macro writes it from `LeakerResult::repeater_impls()`. The key is that of the entry 0
+/// whatever the index is: the impls are compared by what they declare, so the entry that `ToTokens`
+/// writes the key of is the first.
 fn impl_of(result: &LeakerResult, ix: usize) -> ItemImpl {
     let first = common::entry_id_at(&result.clone().finish().unwrap(), 0);
     let repeater = common::repeater();
@@ -129,7 +129,7 @@ fn a_methods_with_a_same_named_generic_get_the_bounds_of_their_own() {
     assert_eq!(
         impl_and_args(&result, parse_quote!(inner::GC<X>)),
         parse_quote! {
-            impl<X: Clone, __S: ?::core::marker::Sized> crate::Repeater<(X,), #key> for __S {
+            impl<X: Clone> crate::Repeater<(X,), #key> for () {
                 type Type = inner::GC<X>;
             }
         }
@@ -137,7 +137,7 @@ fn a_methods_with_a_same_named_generic_get_the_bounds_of_their_own() {
     assert_eq!(
         impl_and_args(&result, parse_quote!(inner::G<X>)),
         parse_quote! {
-            impl<X, __S: ?::core::marker::Sized> crate::Repeater<(X,), #key> for __S {
+            impl<X> crate::Repeater<(X,), #key> for () {
                 type Type = inner::G<X>;
             }
         }
@@ -178,12 +178,12 @@ fn a_the_same_type_under_different_bounds_is_two_entries() {
         common::types(&referrer).collect::<Vec<_>>()
     );
     assert!(impls.contains(&parse_quote! {
-        impl<X: Clone, __S: ?::core::marker::Sized> crate::Repeater<(X,), #key> for __S {
+        impl<X: Clone> crate::Repeater<(X,), #key> for () {
             type Type = inner::G<X>;
         }
     }));
     assert!(impls.contains(&parse_quote! {
-        impl<X, __S: ?::core::marker::Sized> crate::Repeater<(X,), #key> for __S {
+        impl<X> crate::Repeater<(X,), #key> for () {
             type Type = inner::G<X>;
         }
     }));
@@ -206,7 +206,7 @@ fn a_a_method_generic_named_like_a_relative_type_is_not_the_type() {
     assert_eq!(
         impl_and_args(&result, parse_quote!(Local)),
         parse_quote! {
-            impl<__S: ?::core::marker::Sized> crate::Repeater<(), #key> for __S {
+            impl crate::Repeater<(), #key> for () {
                 type Type = Local;
             }
         }
@@ -230,7 +230,7 @@ fn a_a_method_generic_named_like_a_relative_type_is_not_the_type() {
     assert_eq!(
         impl_and_args(&result, parse_quote!(inner::Wrap<Local>)),
         parse_quote! {
-            impl<Local, __S: ?::core::marker::Sized> crate::Repeater<(Local,), #key> for __S {
+            impl<Local> crate::Repeater<(Local,), #key> for () {
                 type Type = inner::Wrap<Local>;
             }
         }
@@ -238,7 +238,7 @@ fn a_a_method_generic_named_like_a_relative_type_is_not_the_type() {
     assert_eq!(
         impl_and_args(&result, parse_quote!(Local)),
         parse_quote! {
-            impl<__S: ?::core::marker::Sized> crate::Repeater<(), #key> for __S {
+            impl crate::Repeater<(), #key> for () {
                 type Type = Local;
             }
         }
@@ -260,7 +260,7 @@ fn one_a_bound_naming_another_parameter_brings_it_in() {
     assert_eq!(
         impl_and_args(&result, parse_quote!(inner::LocalG<T>)),
         parse_quote! {
-            impl<T: Into<V>, V, __S: ?::core::marker::Sized> crate::Repeater<(T, V), #key> for __S {
+            impl<T: Into<V>, V> crate::Repeater<(T, V), #key> for () {
                 type Type = inner::LocalG<T>;
             }
         }
@@ -280,7 +280,7 @@ fn one_a_method_bound_naming_a_trait_parameter_brings_it_in() {
     assert_eq!(
         impl_and_args(&result, parse_quote!(inner::LocalG<U>)),
         parse_quote! {
-            impl<T, U: Into<T>, __S: ?::core::marker::Sized> crate::Repeater<(T, U), #key> for __S {
+            impl<T, U: Into<T>> crate::Repeater<(T, U), #key> for () {
                 type Type = inner::LocalG<U>;
             }
         }
@@ -305,7 +305,7 @@ fn one_an_outlives_bound_is_encoded_with_its_lifetime() {
     assert_eq!(
         impl_and_args(&result, parse_quote!(inner::LocalG<T>)),
         parse_quote! {
-            impl<'a, T, __S: ?::core::marker::Sized> crate::Repeater<(&'a (), T, &'a T), #key> for __S {
+            impl<'a, T> crate::Repeater<(&'a (), T, &'a T), #key> for () {
                 type Type = inner::LocalG<T>;
             }
         }
@@ -325,7 +325,7 @@ fn two_the_where_clause_reaches_the_impl() {
     assert_eq!(
         impl_and_args(&result, parse_quote!(inner::LocalC<T>)),
         parse_quote! {
-            impl<T: Clone, __S: ?::core::marker::Sized> crate::Repeater<(T,), #key> for __S {
+            impl<T: Clone> crate::Repeater<(T,), #key> for () {
                 type Type = inner::LocalC<T>;
             }
         }
@@ -337,7 +337,7 @@ fn two_the_where_clause_reaches_the_impl() {
     assert_eq!(
         impl_and_args(&result, parse_quote!(inner::LocalC<T>)),
         parse_quote! {
-            impl<T, __S: ?::core::marker::Sized> crate::Repeater<(T,), #key> for __S
+            impl<T> crate::Repeater<(T,), #key> for ()
             where
                 Vec<T>: Clone
             {
@@ -365,7 +365,7 @@ fn three_a_path_segment_named_like_a_generic_is_not_a_generic() {
     assert_eq!(
         impl_and_args(&result, parse_quote!(inner::U)),
         parse_quote! {
-            impl<__S: ?::core::marker::Sized> crate::Repeater<(), #key> for __S {
+            impl crate::Repeater<(), #key> for () {
                 type Type = inner::U;
             }
         }
@@ -373,7 +373,7 @@ fn three_a_path_segment_named_like_a_generic_is_not_a_generic() {
     assert_eq!(
         impl_and_args(&result, parse_quote!(inner::LocalG<U>)),
         parse_quote! {
-            impl<U, __S: ?::core::marker::Sized> crate::Repeater<(U,), #key> for __S {
+            impl<U> crate::Repeater<(U,), #key> for () {
                 type Type = inner::LocalG<U>;
             }
         }
@@ -388,7 +388,7 @@ fn three_a_path_segment_named_like_a_generic_is_not_a_generic() {
     assert_eq!(
         impl_and_args(&result, parse_quote!(inner::U::V)),
         parse_quote! {
-            impl<__S: ?::core::marker::Sized> crate::Repeater<(), #key> for __S {
+            impl crate::Repeater<(), #key> for () {
                 type Type = inner::U::V;
             }
         }
@@ -434,7 +434,7 @@ fn four_sibling_scopes_keep_the_kind_of_their_parameter() {
     assert_eq!(
         impl_and_args(&result, parse_quote!(inner::LocalG<N>)),
         parse_quote! {
-            impl<N, __S: ?::core::marker::Sized> crate::Repeater<(N,), #key> for __S {
+            impl<N> crate::Repeater<(N,), #key> for () {
                 type Type = inner::LocalG<N>;
             }
         }
@@ -442,7 +442,7 @@ fn four_sibling_scopes_keep_the_kind_of_their_parameter() {
     assert_eq!(
         impl_and_args(&result, parse_quote!(inner::Arr<N>)),
         parse_quote! {
-            impl<__S: ?::core::marker::Sized, const N: usize> crate::Repeater<([(); N],), #key> for __S {
+            impl<const N: usize> crate::Repeater<([(); N],), #key> for () {
                 type Type = inner::Arr<N>;
             }
         }
@@ -544,7 +544,7 @@ fn seven_a_binder_lifetime_is_declared_by_the_impl() {
     assert_eq!(
         impl_and_args(&result, parse_quote!(inner::LocalL<'b>)),
         parse_quote! {
-            impl<'b, __S: ?::core::marker::Sized> crate::Repeater<(&'b (),), #key> for __S {
+            impl<'b> crate::Repeater<(&'b (),), #key> for () {
                 type Type = inner::LocalL<'b>;
             }
         }
@@ -716,8 +716,8 @@ fn twelve_a_relaxed_bound_is_copied_as_written() {
     assert_eq!(
         impl_and_args(&result, parse_quote!(Wrap<T>)),
         parse_quote! {
-            impl<T: ::core::fmt::Debug + ?Sized, __S: ?::core::marker::Sized>
-                crate::Repeater<(*const T,), #key> for __S
+            impl<T: ::core::fmt::Debug + ?Sized>
+                crate::Repeater<(*const T,), #key> for ()
             {
                 type Type = Wrap<T>;
             }

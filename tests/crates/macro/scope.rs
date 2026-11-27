@@ -13,7 +13,7 @@
 //! whose trait and self type are resolved by name, so only their arguments are leaked:
 //! `Leaker::enter_impl(&generics, &self_ty, None, |view| { view.visit_path_arguments(..) .. })`.
 //! It emits the marker type (a host type for the `Self` of the copy of the self type; it chooses no
-//! impl's self type any more), the Repeater's implementation of each entry (a blanket impl, or for
+//! impl's self type any more), the Repeater's implementation of each entry (for `()`, or for
 //! the self type or for the implementor of a trait where an entry names `Self`), a witness for
 //! each type argument,
 //! and the exported `macro_rules! __scope_apply_7001`, which carries the Referrer and the top-level

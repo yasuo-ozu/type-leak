@@ -69,8 +69,34 @@ fn impl_text(r: &RepeaterImpl) -> String {
         .replace(&format!("{}u128", key), "KEY")
 }
 
+/// The calls of the projection macro in a node, each as `HOST;ARGS` (no digits, no key; the host
+/// without the parentheses that make it one token tree).
+struct Calls(Vec<String>);
+
+impl<'ast> syn::visit::Visit<'ast> for Calls {
+    fn visit_type(&mut self, ty: &'ast Type) {
+        match common::call_of(ty) {
+            Some(common::Call::Entry { host, args, .. }) => {
+                let args: String = args
+                    .iter()
+                    .map(|arg| format!("{},", compact(arg)))
+                    .collect();
+                self.0.push(format!("{};{}", compact(&host), args));
+            }
+            _ => syn::visit::visit_type(self, ty),
+        }
+    }
+}
+
+/// The calls in `item`, as `Calls` writes them.
+fn calls_in(item: &Item) -> Vec<String> {
+    let mut calls = Calls(Vec::new());
+    syn::visit::Visit::visit_item(&mut calls, item);
+    calls.0
+}
+
 /// The calls that the copy `copy` of `item` has after a visit (with `with_self(host)` if `host`),
-/// each as `HOST; ARGS` (no digits, no key).
+/// each as `HOST;ARGS` (no digits, no key).
 fn calls_in_copy(item: &Item, copy: &mut Item, host: Option<Type>) -> Vec<String> {
     let (leaker, top_level) = leak(item);
     let referrer = referrer(leaker.result());
@@ -81,28 +107,7 @@ fn calls_in_copy(item: &Item, copy: &mut Item, host: Option<Type>) -> Vec<String
         None => visitor,
     };
     visitor.visit_item_mut(copy);
-    let mut calls = Vec::new();
-    let text = compact(copy);
-    for (at, _) in text.match_indices("__repeater_proj!(") {
-        let rest = &text[at + "__repeater_proj!(".len()..];
-        // `[D0 D1 D2 D3]; HOST; KEY; ARGS)`: the host and the arguments.
-        let parts: Vec<&str> = rest.splitn(4, ';').collect();
-        let mut depth = 0;
-        let args: String = parts[3]
-            .chars()
-            .take_while(|c| {
-                match c {
-                    '(' => depth += 1,
-                    ')' if depth == 0 => return false,
-                    ')' => depth -= 1,
-                    _ => (),
-                }
-                true
-            })
-            .collect();
-        calls.push(format!("{};{}", parts[1], args));
-    }
-    calls
+    calls_in(copy)
 }
 
 /// Exactly a `pub` struct, enum or union that an `intern_*` method analyzes has `Public`: not one
@@ -275,15 +280,15 @@ fn the_outlives_bounds_that_rustc_infers_for_a_pub_item() {
 }
 
 /// The impl of an entry of a `pub` item's own `Self` writes the item's type for `Self` (in the
-/// type and in the bounds), is for any type `__S: ?Sized`, and carries `Self: 'a` as the arguments
+/// type and in the bounds), is for `()` with no parameter, and carries `Self: 'a` as the arguments
 /// of the type and the inferred outlives bounds. The impl for the `Self` of an item that is not
-/// `pub` is for its type, which a blanket impl could not name (E0446).
+/// `pub` is for its type, which an impl for `()` could not name (E0446).
 #[test]
 fn the_impl_of_a_pub_item_writes_its_type_for_self() {
     let cases: &[(&str, &str)] = &[
         (
             "pub struct S<T, U>(Rel<Self>, T, U);",
-            "impl<T,U,__S:?::core::marker::Sized>TRAIT<(T,U),KEY>for__S{typeType=Rel<S<T,U>>;}",
+            "impl<T,U>TRAIT<(T,U),KEY>for(){typeType=Rel<S<T,U>>;}",
         ),
         (
             "struct S<T, U>(Rel<Self>, T, U);",
@@ -292,22 +297,22 @@ fn the_impl_of_a_pub_item_writes_its_type_for_self() {
         // `Self: 'a` is `&'a` of the arguments of the type; `T: 'a` is inferred from the field.
         (
             "pub struct S<'a, T: Clone, const N: usize> { a: &'a Wrap<Self>, t: [T; N] }",
-            "impl<'a,T:Clone,__S:?::core::marker::Sized,constN:usize>TRAIT<(&'a(),T,[();N],&'a(&'a(),T),&'aT),KEY>for__S{typeType=&'aWrap<S<'a,T,N>>;}",
+            "impl<'a,T:Clone,constN:usize>TRAIT<(&'a(),T,[();N],&'a(&'a(),T),&'aT),KEY>for(){typeType=&'aWrap<S<'a,T,N>>;}",
         ),
         // A `?Sized` parameter is `*const T` in both.
         (
             "pub struct S<'a, T: ?Sized> { a: &'a T, b: &'a Wrap<Self> }",
-            "impl<'a,T:?Sized,__S:?::core::marker::Sized>TRAIT<(&'a(),*constT,&'a(&'a(),*constT),&'aT),KEY>for__S{typeType=&'aWrap<S<'a,T>>;}",
+            "impl<'a,T:?Sized>TRAIT<(&'a(),*constT,&'a(&'a(),*constT),&'aT),KEY>for(){typeType=&'aWrap<S<'a,T>>;}",
         ),
         // A bound that names `Self` names the type.
         (
             "pub struct S<T: AsRef<Self>>(Rel<Self>, T);",
-            "impl<T:AsRef<S<T>>,__S:?::core::marker::Sized>TRAIT<(T,),KEY>for__S{typeType=Rel<S<T>>;}",
+            "impl<T:AsRef<S<T>>>TRAIT<(T,),KEY>for(){typeType=Rel<S<T>>;}",
         ),
-        // The parameter of the impl is not named like the item.
+        // The impl has no parameter that the name of the item could clash with.
         (
             "pub struct __S<T>(Rel<Self>, T);",
-            "impl<T,__S0:?::core::marker::Sized>TRAIT<(T,),KEY>for__S0{typeType=Rel<__S<T>>;}",
+            "impl<T>TRAIT<(T,),KEY>for(){typeType=Rel<__S<T>>;}",
         ),
         // A `pub` item whose inferred bounds are not known keeps the impl for its type.
         (
@@ -491,10 +496,13 @@ fn a_copy_of_a_pub_item_in_a_module_writes_its_entries() {
             referrer
                 .visitor(top_level, &projection)
                 .visit_item_mut(&mut copy);
+            let calls = calls_in(&copy);
             let copy = compact(&copy);
             assert_eq!(copy.contains("Rel<Self>"), !written, "{}", copy);
             if written {
-                assert!(copy.contains(";();"), "{}", copy);
+                // The entry has the host `()`.
+                assert_eq!(calls.len(), 1, "{}", copy);
+                assert!(calls[0].starts_with("();"), "{}", copy);
             }
         }
     }

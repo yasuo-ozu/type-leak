@@ -680,11 +680,9 @@ fn the_top_level_generics_do_not_have_the_bounds_the_entries_imply() {
     let r = result
         .repeater_impls(&Projection::new(repeater.clone(), 7))
         .remove(ix);
-    // The impl of an entry without `Self` is for any type, a parameter that the generics declare.
-    assert_eq!(
-        s(&r.generics),
-        "< 'a , T , __S : ? :: core :: marker :: Sized >"
-    );
+    // The impl of an entry without `Self` is for `()`: the generics declare no parameter for it.
+    assert_eq!(s(&r.generics), "< 'a , T >");
+    assert_eq!(s(&r.self_ty), "()");
 }
 
 /// What `common::context_ids()` and `common::entry_id()` read from the serialized form agrees with

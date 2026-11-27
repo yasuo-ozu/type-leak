@@ -114,8 +114,8 @@ pub(crate) struct Args {
     ignore: bool,
     /// `marker = "::path::Marker"`: no effect since the projection is a call of a macro (it chose the
     /// self type of the impls, `ImplSelf::Marker`, which is gone: an entry that names no `Self` has
-    /// a blanket impl). It is still read, so that the attributes of the fixtures stay, and written
-    /// back for the second pass of a stage.
+    /// an impl for `()`). It is still read, so that the attributes of the fixtures stay, and
+    /// written back for the second pass of a stage.
     marker: Option<Type>,
     /// `TYPE_LEAK_PROP_FEATURES=allow_stages`: for each [`Rule`] the macro also tells how many errors
     /// remain with the rule given to the config and to the result, and makes a copy after each
@@ -815,11 +815,9 @@ fn arm_trait(module: &Ident, digits: &[u8]) -> Result<Ident> {
         let (TokenTree::Group(matcher), TokenTree::Group(body)) = (&arm[0], &arm[3]) else {
             continue;
         };
-        // The digits of the arm are the literals of its first group, `[0 1 $($d:tt)*]`.
-        let Some(TokenTree::Group(prefix)) = matcher.stream().into_iter().next() else {
-            continue;
-        };
-        let prefix: Vec<u8> = prefix
+        // The digits of the arm are the literals that its matcher starts with, `0 1 $x0:tt ..`; a
+        // const arm starts with `@`.
+        let prefix: Vec<u8> = matcher
             .stream()
             .into_iter()
             .map_while(|tree| match tree {
@@ -827,7 +825,8 @@ fn arm_trait(module: &Ident, digits: &[u8]) -> Result<Ident> {
                 _ => None,
             })
             .collect();
-        if prefix.len() > digits.len() || digits[..prefix.len()] != prefix[..] {
+        if prefix.is_empty() || prefix.len() > digits.len() || digits[..prefix.len()] != prefix[..]
+        {
             continue;
         }
         // The trait is `Repeater` and a number; the module may be named `Repeater` too.
@@ -847,7 +846,7 @@ fn arm_trait(module: &Ident, digits: &[u8]) -> Result<Ident> {
     )))
 }
 
-/// The digits of a call of the projection macro, `CRATE::MODULE_proj!([D0 D1 D2 D3]; ..)`.
+/// The digits of a call of the projection macro, `CRATE::MODULE_proj!(D0 D1 D2 D3 ..)`.
 fn call_digits(ty: &Type) -> Result<Vec<u8>> {
     let Type::Macro(TypeMacro { mac }) = ty else {
         return Err(helpers_disagree(format!(
@@ -856,12 +855,10 @@ fn call_digits(ty: &Type) -> Result<Vec<u8>> {
         )));
     };
     let digits = mac.parse_body_with(|input: syn::parse::ParseStream| -> Result<Vec<u8>> {
-        let content;
-        bracketed!(content in input);
-        // The digits are separated by spaces.
+        // The four digits are the first tokens.
         let mut digits = Vec::new();
-        while !content.is_empty() {
-            digits.push(content.parse::<LitInt>()?.base10_parse()?);
+        for _ in 0..4 {
+            digits.push(input.parse::<LitInt>()?.base10_parse()?);
         }
         let _: TokenStream = input.parse()?;
         Ok(digits)
@@ -880,7 +877,9 @@ fn repeater_impls(result: &LeakerResult, referrer: &Referrer, id: u64) -> Result
     let mut impls = Vec::new();
     for r in targets {
         let ix = r.entry;
-        check_impl_pieces(referrer, ix, &r, &self_param)?;
+        // The host of the call: `()` or what `Self` is.
+        let needs_self = crate::needs_self(referrer, id, ix);
+        check_impl_pieces(referrer, ix, &r, &self_param, needs_self)?;
         // `ToTokens` writes the `KEY`: the trait path of the written impl is the one that the
         // copy's side chooses with the digits of the call.
         let tokens = r.to_token_stream();
@@ -901,8 +900,7 @@ fn repeater_impls(result: &LeakerResult, referrer: &Referrer, id: u64) -> Result
             ))
         })?;
         // The host of a call is what `Self` is for an entry that needs it, else `()`: its impl
-        // is for that, or for any type.
-        let needs_self = crate::needs_self(referrer, id, ix);
+        // is for that (`check_impl_pieces()`), or for `()`.
         let expected: Type = if needs_self {
             self_in_impl.clone()
         } else {
@@ -1049,17 +1047,40 @@ fn declared_generics(generics: &Generics) -> Generics {
 /// The generics of the impl of an entry are those of its context without the lifetime bounds that
 /// its trait arguments encode (`declared_generics()`), with the parameter of the implementor added
 /// (`__S: ?Sized`, and the trait for a `Self` that a trait bounds) unless the impl is for a type;
-/// its module is the context's. An entry that names no `Self` has the blanket impl, for any type.
+/// its module is the context's. An entry whose call has the host `()` (`host_is_unit`: it needs no
+/// `Self`, or is the `Self` of a `pub` item) has an impl for `()` and no parameter, any other
+/// entry has the impl it had before: for its type, or for the parameter of the implementor.
 fn check_impl_pieces(
     referrer: &Referrer,
     ix: EntryId,
     r: &RepeaterImpl,
     self_param: &Ident,
+    needs_self: bool,
 ) -> Result<()> {
     let context = crate::entry_context(referrer, ix);
     let declared = declared_generics(&context.generics);
     let mut got = r.generics.clone();
+    let public = matches!(context.self_ty, Some(SelfRequirement::Public(_)));
+    // The host of the call is `()` exactly when the entry needs no `Self`, or its `Self` is
+    // a `pub` item's own.
+    let host_is_unit = !needs_self;
     match context.self_ty.as_ref() {
+        _ if host_is_unit => {
+            if r.self_ty != parse_quote!(()) {
+                let self_ty = &r.self_ty;
+                return Err(helpers_disagree(format!(
+                    "the call of the entry {} has the host `()` and its impl is for `{}`",
+                    ix,
+                    quote!(#self_ty)
+                )));
+            }
+        }
+        _ if public => {
+            return Err(helpers_disagree(format!(
+                "the entry {} is of a `pub` item's own `Self` and its call has a host",
+                ix
+            )))
+        }
         Some(SelfRequirement::Type(_)) => (),
         _ => match implementor_param(&mut got) {
             Some(GenericParam::Type(t)) if t.ident == *self_param => {
@@ -1976,7 +1997,7 @@ fn nested_self<'a>(
 }
 
 /// Finishes a copy that the Visitor has written: each call of the projection macro that it wrote,
-/// `Repeater_proj!(..; Self; ..)`, is written again for what the Leaker's impl of the entry is for
+/// `Repeater_proj!(D0 D1 D2 D3 Self ..)`, is written again for what the Leaker's impl of the entry is for
 /// in this crate, with the arguments of the site.
 ///
 /// The Visitor does not know that type. The Leaker's impl of an entry that names `Self` is for the
@@ -1984,7 +2005,7 @@ fn nested_self<'a>(
 /// neither where a trait is declared again (`<Name>Copy`: its `Self` has not the Leaker's trait),
 /// and in the self type of an impl (it has no `Self`). So the host of a trait and the type of an
 /// impl are written here, as the closure of the Visitor wrote them before it held the
-/// `Projection`, and the entries that need no `Self` are for any type (the host `()`). The
+/// `Projection`, and the entries that need no `Self` are for `()` (the host `()`). The
 /// entries that depend on the own `Self` of a nested item are not touched when they are for its
 /// own type (`Type`, `Bound`): `Visitor::with_nested_self()` wrote those ([`nested_self()`]). The
 /// site is the instantiation of the item or the placeholder of a default (`rewrite_defaults()`):
@@ -5354,8 +5375,8 @@ fn fast_differs(item: &Item, args: &Args, what: &str, scanned: &str, analyzed: &
     )
 }
 
-/// The type with each call of the projection macro (`Repeater_proj!([D0 D1 D2 D3]; HOST; KEY;
-/// ARGS)`) replaced by the entry that its `KEY` names (the index is in the low half).
+/// The type with each call of the projection macro (`Repeater_proj!(D0 D1 D2 D3 HOST KEY
+/// (ARGS))`) replaced by the entry that its `KEY` names (the index is in the low half).
 fn unreplaced(referrer: &Referrer, ty: &Type) -> Type {
     struct Back<'a>(&'a Referrer);
     impl VisitMut for Back<'_> {
@@ -6449,7 +6470,13 @@ mod tests {
                 trait Tr<T: for<'h> ::core::ops::Fn(&'h u8) -> &'h Self, U = D<T>> {}
             );
             let host: Type = host_type(&ident("Host7I"), dyn_host);
-            let entry: Type = parse_quote!(::k::Repeater_proj!([0 0 0 0]; #host; 5; T,));
+            // The host is one token tree: `dyn Host7I` goes in parentheses.
+            let host_tree = if dyn_host {
+                quote!((#host))
+            } else {
+                quote!(#host)
+            };
+            let entry: Type = parse_quote!(::k::Repeater_proj!(0 0 0 0 #host_tree 5 (T,)));
             let mut inst = Instance {
                 id: 7,
                 params: item.generics.params.clone(),
@@ -6476,10 +6503,13 @@ mod tests {
             let need = text("__tl_need_7");
             assert_eq!(need.matches("->&'h__X").count(), 1, "{}: {}", case, need);
             assert!(!need.contains("Host7I"), "{}: {}", case, need);
+            // (A host in parentheses keeps them when `__X` takes its place.)
+            let x_host = if dyn_host { "(__X)" } else { "__X" };
             assert!(
-                need.contains(
-                    "__X:?::core::marker::Sized+::k::Tr<T,::k::Repeater_proj!([0000];__X;5;T,)>"
-                ),
+                need.contains(&format!(
+                    "__X:?::core::marker::Sized+::k::Tr<T,::k::Repeater_proj!(0000{}5(T,))>",
+                    x_host
+                )),
                 "{}: {}",
                 case,
                 need
@@ -6502,8 +6532,8 @@ mod tests {
             );
             assert!(!on_host.contains("__X"), "{}: {}", case, on_host);
             let predicate = format!(
-                "{}:::k::Tr<T,::k::Repeater_proj!([0000];{};5;T,)>",
-                bounded, host_text
+                "{}:::k::Tr<T,::k::Repeater_proj!(0000{}5(T,))>",
+                bounded, bounded
             );
             assert!(on_host.contains(&predicate), "{}: {}", case, on_host);
             let def = text("__tl_def_7");
@@ -6564,10 +6594,7 @@ mod tests {
         let projection = Projection::new(parse_quote!(::k::Repeater), 1);
         let entry = |host: &str, args: &str, ix: EntryId| {
             let key = projection.key(ix);
-            format!(
-                "::k::Repeater_proj!([0 0 0 0]; {}; {}; {})",
-                host, key, args
-            )
+            format!("::k::Repeater_proj!(0 0 0 0 {} {} ({}))", host, key, args)
         };
         let with_args = entry("u8", "T,", parse_quote!(2));
         let no_args = entry("u8", "", parse_quote!(2));

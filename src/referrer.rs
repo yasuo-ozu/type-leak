@@ -449,7 +449,7 @@ impl Referrer {
     /// let key = projection.key(parse_quote!(0));
     /// assert_eq!(imp, parse_quote! {
     ///     impl Tr<u8> for W {
-    ///         fn f(&self, t: u8) -> ::a::__repeater_proj!([3 0 5 4]; (); #key; u8,) { todo!() }
+    ///         fn f(&self, t: u8) -> ::a::__repeater_proj!(3 0 5 4 () #key (u8,)) { todo!() }
     ///     }
     /// });
     /// ```
@@ -490,8 +490,8 @@ impl Referrer {
     ///   parameters, each in the declared order. Bindings (`Item = u8`) are skipped.
     /// - A parameter with no argument takes its default, with the earlier arguments written in.
     /// - A leaked type in a default is written as a call of the projection macro
-    ///   (`::a::__repeater_proj!([..]; (); KEY; u8,)`), with the host `Self` if it needs `Self`. A
-    ///   default that names `Self` stays as written.
+    ///   (`::a::__repeater_proj!(D0 D1 D2 D3 () KEY (u8,))`), with the host `Self` if it needs
+    ///   `Self`. A default that names `Self` stays as written.
     /// - `T::A` in a default is `<V>::A` if the argument `V` of `T` is one identifier. Otherwise it
     ///   is `<V as Trait>::A`, where `Trait` is the one trait bound of `T` (inline or in the where
     ///   clause).
@@ -535,7 +535,7 @@ impl Referrer {
     /// let key = projection.key(entry);
     /// assert_eq!(
     ///     sig,
-    ///     parse_quote!(fn get(&self, key: u8) -> ::a::__repeater_proj!([3 0 5 4]; (); #key; u8,))
+    ///     parse_quote!(fn get(&self, key: u8) -> ::a::__repeater_proj!(3 0 5 4 () #key (u8,)))
     /// );
     ///
     /// // `K` has no default.
@@ -1138,7 +1138,7 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> Fold for EntryFolder<'a
 /// referrer.visitor(top_level, &projection).visit_item_trait_mut(&mut item);
 /// let key = projection.key(parse_quote!(0));
 /// assert_eq!(item, parse_quote! {
-///     trait Tr { fn f(&self) -> ::a::__repeater_proj!([3 0 5 4]; Self; #key;); }
+///     trait Tr { fn f(&self) -> ::a::__repeater_proj!(3 0 5 4 Self #key ()); }
 /// });
 /// ```
 #[must_use]
@@ -1362,8 +1362,8 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
     /// assert_eq!(item, parse_quote! {
     ///     mod m {
     ///         struct N<T>(
-    ///             ::a::__repeater_proj!([3 0 5 4]; ::a::N<T>; #wrap; T,),
-    ///             ::a::__repeater_proj!([0 4 3 5]; (); #rel; T,)
+    ///             ::a::__repeater_proj!(3 0 5 4 (::a::N<T>) #wrap (T,)),
+    ///             ::a::__repeater_proj!(0 4 3 5 () #rel (T,))
     ///         );
     ///     }
     /// });
@@ -1956,19 +1956,24 @@ impl Referrer {
     // 17: The copies of 16 do not match the impls:
     //    - The Repeater is a module of 17 traits and a projection macro (`repeater_definition()`).
     //      The copy writes each entry as a call of the macro,
-    //      `CRATE::MODULE_proj!([D0 D1 D2 D3]; HOST; KEY; ARGS)` (the macro is at the root of
+    //      `CRATE::MODULE_proj!(D0 D1 D2 D3 HOST KEY (ARGS))` (the macro is at the root of
     //      crate A: `CRATE` is the first name of the module's path, `MODULE` its last one, so a
     //      module in `crate::detail` has `crate::MODULE_proj`): the digits are the base-6 digits
     //      (the least significant first) of the finalizer of splitmix64 of the id and the entry,
     //      which the arms of the macro map to a trait; HOST is what `Self` is for an entry that
-    //      needs it, else `()`; ARGS are the elements of the tuple of 16, each with a comma.
+    //      needs it, else `()`, as one token tree (`()`, `Self` or a name as it is, any other
+    //      type in parentheses); ARGS are the elements of the tuple of 16, each with a comma, in
+    //      one parenthesized tuple. The digits, HOST, KEY and ARGS are flat tokens, matched by
+    //      arms of a fixed width (`0 0 $x0:tt $x1:tt $h:tt $k:tt $a:tt`).
     //    - A const of a type with a slot is `CRATE::MODULE_proj!(@const PRIM VALUE)` in ARGS, which
     //      the macro writes in the slot of `Repeater0`, as the impls do.
-    //    - `ImplSelf` is gone: an entry that needs no `Self` has an impl for any type (`__S`),
-    //      in the trait of its digits; a bucket type or a marker is never the self type.
+    //    - `ImplSelf` is gone: an entry whose call has the host `()` (it needs no `Self`, or it is
+    //      of a `pub` item's own `Self`) has an impl `impl<..> TRAIT<..> for ()` in the trait of
+    //      its digits, with no parameter for `Self`; a bucket type or a marker is never the self
+    //      type.
     //    - `Self pub = Type [where ..] ;` (the only change of the tokens): the `Self` of a `pub`
-    //      struct, enum or union. Its entries' impls write the type for `Self` and are for any
-    //      type, so HOST is `()`; `Self: 'a` is `&'a (..)` of the lifetime and type arguments of
+    //      struct, enum or union. Its entries' impls write the type for `Self` and are for `()`,
+    //      so HOST is `()`; `Self: 'a` is `&'a (..)` of the lifetime and type arguments of
     //      the type, and each outlives bound of the `where` clause (what rustc infers for the type)
     //      adds `&'a T` or `&'a &'b ()` after the other elements.
     //    - Serialized: the reason `SelfWithoutMeaning` is gone: the parser refuses its name. A

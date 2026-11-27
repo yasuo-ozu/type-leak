@@ -1311,6 +1311,107 @@ fn complete_args_answers_each_parameter_by_its_name_and_kind() {
     }
 }
 
+/// A host of several tokens (`&'a Host`, `::a::S<T>`) is one token tree in the call, in parentheses.
+/// A substitution at the use site writes into it and keeps them (`(&'a Host)` -> `(&'x Host)`), and
+/// puts them round a host of one name that the site replaces by a longer type (`T` ->
+/// `(::a::S<u8>)`). A host of one name has none.
+#[test]
+fn a_host_of_several_tokens_keeps_its_parentheses_through_a_substitution() {
+    let mut leaker = Leaker::new();
+    let top_level = leaker.intern_trait(&parse_quote!(
+        trait Tr<'a, T> {
+            fn f(&self) -> Wrap<Self, T>;
+        }
+    ));
+    let referrer = leaker.result().finish().unwrap();
+    let projection = common::projection(parse_quote!(::a::__repeater), 3);
+    // The tokens of the call that a signature returns: the digits, the host, the key, the tuple.
+    let parts = |sig: &Signature| -> Vec<String> {
+        let ty = match &sig.output {
+            ReturnType::Type(_, ty) => ty,
+            ReturnType::Default => panic!("a type"),
+        };
+        match &**ty {
+            Type::Macro(TypeMacro { mac }) => mac
+                .tokens
+                .clone()
+                .into_iter()
+                .map(|tree| common::compact(&tree))
+                .collect(),
+            other => panic!("not a call: {}", s(other)),
+        }
+    };
+    // (case, host given to `with_self()`, arguments of the site, host written, host at the site)
+    for (case, host, given, written, at_site) in [
+        (
+            "a reference",
+            "&'a Host",
+            &["'x", "u8"][..],
+            "(&'aHost)",
+            "(&'xHost)",
+        ),
+        (
+            "a path with arguments",
+            "::a::S<T>",
+            &["'x", "u8"][..],
+            "(::a::S<T>)",
+            "(::a::S<u8>)",
+        ),
+        (
+            "a parenthesized type",
+            "(&'a T)",
+            &["'x", "u8"][..],
+            "(&'aT)",
+            "(&'xu8)",
+        ),
+        ("a name", "Host", &["'x", "u8"][..], "Host", "Host"),
+        (
+            "a parameter replaced by a name",
+            "T",
+            &["'x", "u8"][..],
+            "T",
+            "u8",
+        ),
+        (
+            "a parameter replaced by a longer type",
+            "T",
+            &["'x", "::a::S<u8>"][..],
+            "T",
+            "(::a::S<u8>)",
+        ),
+        (
+            "a parameter replaced by a reference",
+            "T",
+            &["'x", "&'x u8"][..],
+            "T",
+            "(&'xu8)",
+        ),
+    ] {
+        let host: Type = parse_str(host).unwrap();
+        let mut sig: Signature = parse_quote!(fn f(&self) -> Wrap<Self, T>);
+        referrer
+            .visitor(top_level, &projection)
+            .with_self(host)
+            .unwrap()
+            .visit_signature_mut(&mut sig);
+        let before = parts(&sig);
+        assert_eq!(before.len(), 7, "{}: {:?}", case, before);
+        assert_eq!(before[4], written, "{}: {:?}", case, before);
+        let given: Vec<GenericArgument> = given.iter().map(|arg| parse_str(arg).unwrap()).collect();
+        referrer
+            .complete_args(top_level, &given, &projection)
+            .unwrap()
+            .visit_signature_mut(&mut sig);
+        let after = parts(&sig);
+        assert_eq!(after.len(), 7, "{}: {:?}", case, after);
+        assert_eq!(after[4], at_site, "{}: {:?}", case, after);
+        // The digits and the key stay, and the arguments are written for the site.
+        assert_eq!(after[..4], before[..4], "{}", case);
+        assert_eq!(after[5], before[5], "{}", case);
+        assert!(after[6].contains("&'x()"), "{}: {:?}", case, after);
+    }
+}
+
 #[test]
 fn complete_args_fails_for_each_error() {
     // (case, the generics of the trait, the arguments given, the error)
@@ -2611,7 +2712,7 @@ fn a_malformed_declaration_is_refused() {
 
 /// The default that names an entry (the shape of `trait Store<'a, K: 'a, D = Page<K>>` of
 /// `examples/two-macros`) is written for the self type of the impl that `repeater_impls()` wrote
-/// for that entry: `()` for an entry that needs no `Self`, as the impl is for any type, and `Self`
+/// for that entry: `()` for an entry that needs no `Self`, as the impl is for `()`, and `Self`
 /// for one that does, as the impl is for a parameter that is the implementor.
 #[test]
 fn a_default_is_written_for_the_self_type_of_the_impl_of_its_entry() {
@@ -2628,10 +2729,10 @@ fn a_default_is_written_for_the_self_type_of_the_impl_of_its_entry() {
     let page = entry_of(&referrer, "Page < K >");
     let given: Vec<GenericArgument> = vec![parse_quote!('static), parse_quote!(u8)];
     let projection = Projection::new(repeater(), 7);
-    // The impl of `Page<K>`, in crate A: for any type.
+    // The impl of `Page<K>`, in crate A: for `()`.
     let impls = result.repeater_impls(&projection);
     let imp = impls.iter().find(|r| r.entry == page).unwrap();
-    assert_eq!(s(&imp.self_ty), "__S");
+    assert_eq!(s(&imp.self_ty), "()");
     // The omitted `D` of `impl Store<'static, u8> for ..`, in crate B.
     let completed =
         common::completed_args_for(&referrer, context, &tr.generics, &given, &projection).unwrap();

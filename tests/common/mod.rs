@@ -397,7 +397,8 @@ pub fn test_projection() -> &'static Projection {
 /// A call of the projection macro that a copy writes for an entry (`Projection::of()`), in parts.
 #[allow(dead_code, clippy::large_enum_variant)]
 pub enum Call {
-    /// `[D0 D1 D2 D3]; HOST; KEY; ARGS`
+    /// `D0 D1 D2 D3 HOST KEY (ARGS)`: `host` is the type in the token tree HOST (the parentheses
+    /// that make a longer type one tree are taken off, `()` stays).
     Entry {
         digits: Vec<u8>,
         host: Type,
@@ -422,18 +423,22 @@ fn parse_call(input: ParseStream) -> syn::Result<Call> {
             value: value.into(),
         });
     }
-    let content;
-    bracketed!(content in input);
     let mut digits = Vec::new();
-    while !content.is_empty() {
-        digits.push(content.parse::<LitInt>()?.base10_parse()?);
+    for _ in 0..4 {
+        digits.push(input.parse::<LitInt>()?.base10_parse()?);
     }
-    input.parse::<Token![;]>()?;
-    let host: Type = input.parse()?;
-    input.parse::<Token![;]>()?;
+    let host: TokenTree = input.parse()?;
+    let host = match syn::parse2::<Type>(host.into())? {
+        Type::Paren(paren) => *paren.elem,
+        host => host,
+    };
     let key: u128 = input.parse::<LitInt>()?.base10_parse()?;
-    input.parse::<Token![;]>()?;
-    let args = Punctuated::<Type, Token![,]>::parse_terminated(input)?;
+    let content;
+    parenthesized!(content in input);
+    let args = Punctuated::<Type, Token![,]>::parse_terminated(&content)?;
+    if !input.is_empty() {
+        return Err(input.error("the end of the call"));
+    }
     Ok(Call::Entry {
         digits,
         host,
@@ -463,7 +468,7 @@ pub fn call_of(ty: &Type) -> Option<Call> {
 }
 
 /// The entry of a call of the projection macro that the visitor wrote,
-/// `CRATE::MODULE_proj!([D0 D1 D2 D3]; HOST; KEY; ARGS)` (the entry is in the low half of the
+/// `CRATE::MODULE_proj!(D0 D1 D2 D3 HOST KEY (ARGS))` (the entry is in the low half of the
 /// `KEY`, `Projection::key()`). `None` for another type, a const slot too.
 #[allow(dead_code)]
 pub fn written_entry(ty: &Type) -> Option<EntryId> {
@@ -727,15 +732,34 @@ pub fn macro_path(module: &Path) -> Path {
 }
 
 /// The call that `Projection::of()` writes for `entry` of the Leaker `id` in the Repeater module
-/// `module`, written by hand from the format: `MACRO!([D0 D1 D2 D3]; HOST; KEY; ARGS)`, with `MACRO`
+/// `module`, written by hand from the format: `MACRO!(D0 D1 D2 D3 HOST KEY (ARGS))`, with `MACRO`
 /// from [`macro_path()`]. `args` are the elements of `ARGS`, each with a comma after it, as the call
-/// has them.
+/// has them. `host` is put in parentheses unless it is one token tree already (`()`, a one-name
+/// path).
 #[allow(dead_code)]
 pub fn call(module: &Path, id: u64, entry: EntryId, host: &Type, args: TokenStream) -> Type {
     let mac = macro_path(module);
     let digits = digits(id, entry).map(proc_macro2::Literal::u8_unsuffixed);
     let key = key(id, entry);
-    parse_quote!(#mac!([#(#digits)*]; #host; #key; #args))
+    let host = host_tree(host);
+    parse_quote!(#mac!(#(#digits)* #host #key (#args)))
+}
+
+/// The tokens of the host `host` of a call as one token tree: `()` and a path of one name as they
+/// are, any other type in parentheses.
+#[allow(dead_code)]
+pub fn host_tree(host: &Type) -> TokenStream {
+    match host {
+        Type::Tuple(tuple) if tuple.elems.is_empty() => quote!(#host),
+        Type::Path(TypePath { qself: None, path })
+            if path.leading_colon.is_none()
+                && path.segments.len() == 1
+                && path.segments[0].arguments.is_none() =>
+        {
+            quote!(#host)
+        }
+        _ => quote!((#host)),
+    }
 }
 
 /// The tokens of `x` as text without whitespace: calls and what they hold compare equal whatever
@@ -857,7 +881,7 @@ pub fn substitute_type(
     }
 }
 
-/// `ARGS` of the call `CRATE::MODULE_proj!([..]; HOST; KEY; ARGS)` as the tuple type `(ARGS)`, the
+/// `ARGS` of the call `CRATE::MODULE_proj!(D0 D1 D2 D3 HOST KEY (ARGS))` as the tuple type `(ARGS)`, the
 /// argument of the Repeater (a single element has a comma after it).
 #[allow(dead_code)]
 pub fn projection_args(projection: &Type) -> Type {
@@ -876,7 +900,8 @@ pub fn projection_args(projection: &Type) -> Type {
     }
 }
 
-/// The host that a call `CRATE::MODULE_proj!([..]; HOST; KEY; ARGS)` is written for: `HOST`.
+/// The host that a call `CRATE::MODULE_proj!(D0 D1 D2 D3 HOST KEY (ARGS))` is written for: the type
+/// of `HOST` (without the parentheses that make it one token tree).
 #[allow(dead_code)]
 pub fn projection_self(projection: &Type) -> Type {
     match call_of(projection) {

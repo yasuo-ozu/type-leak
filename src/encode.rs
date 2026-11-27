@@ -306,7 +306,7 @@ pub(crate) fn public_self_tuple(item: &Type, params: &[GenericParam]) -> Type {
 
 /// The elements for the outlives bounds `implied` that rustc infers for the type of a `pub` item
 /// (`Context::implied`), after the others: `&'a T` for `T: 'a` and `&'a &'b ()` for `'b: 'a`,
-/// unless the bounds of `params` have it already. The impl of an entry is for any type, so these
+/// unless the bounds of `params` have it already. The impl of the entry is for `()`, so these
 /// elements, not its header, imply them.
 pub(crate) fn encode_implied(implied: &[WherePredicate], params: &[GenericParam]) -> Vec<Type> {
     // Whether the parameter that `named` finds has the bound `lifetime` written.

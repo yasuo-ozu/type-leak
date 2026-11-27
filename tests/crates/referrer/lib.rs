@@ -338,9 +338,9 @@ pub mod kinds {
     // declared here, with the defaults written through the host.
     type_leak_test_leaker::__tl_prop_9131!(path = ::type_leak_test_leaker::kinds);
     type_leak_test_leaker::__tl_prop_9132!(path = ::type_leak_test_leaker::kinds);
-    // The entries that do not name `Self` have blanket impls, the others are for the host.
+    // The entries that do not name `Self` have impls for `()`, the others are for the host.
     type_leak_test_leaker::__tl_prop_9209!(path = ::type_leak_test_leaker::kinds);
-    // The entries that do not need `Self` have blanket impls, the others are for the host. The
+    // The entries that do not need `Self` have impls for `()`, the others are for the host. The
     // default of `MarkerDefaultCopy` is written through the host: an impl that takes it needs
     // `Owner9210: AsRef<Host9210>` (and would need `AsRef<Marker9210>` if it were another type).
     type_leak_test_leaker::__tl_prop_9210!(path = ::type_leak_test_leaker::kinds);

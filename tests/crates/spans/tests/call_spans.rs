@@ -117,7 +117,7 @@ fn inside(tokens: TokenStream, whole: (LineColumn, LineColumn)) {
 }
 
 /// The entry names `Self`, so its host is written; the trait has a lifetime and a const, which make
-/// the arguments (`&'a (), ::a::__repeater_proj!(@const bool B),`), so the call has a call of the
+/// the arguments (`(&'a (), ::a::__repeater_proj!(@const bool B),)`), so the call has a call of the
 /// macro inside it.
 #[test]
 fn a_call_has_the_location_of_the_type_it_replaces() {
@@ -131,7 +131,9 @@ fn a_call_has_the_location_of_the_type_it_replaces() {
         .collect();
     // The call of the entry, with a call for the const inside it.
     assert!(text.contains("__repeater_proj!(@constboolB)"), "{}", text);
-    assert!(text.contains("Self;"), "{}", text);
+    // The four digits, then the host `Self`.
+    let at = text.find("__repeater_proj!(").unwrap() + "__repeater_proj!(".len();
+    assert!(text[at + 4..].starts_with("Self"), "{}", text);
     assert_call_located(&written, copy, "Wrap<Self, B>", true);
 }
 

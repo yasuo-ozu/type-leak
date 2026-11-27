@@ -230,7 +230,7 @@ pub enum SelfRequirement {
     /// impl<__S: ?Sized + Tr> __repeater::Repeater9<(), KEY> for __S { type Type = Rel<<__S>::A>; }
     ///
     /// // In crate b: `Self` implements `a::Tr`, and is the host.
-    /// fn f(&self) -> ::a::__repeater_proj!([3 0 5 4]; Self; KEY;);
+    /// fn f(&self) -> ::a::__repeater_proj!(3 0 5 4 Self KEY ());
     /// ```
     Bound(Path),
     /// `Self` is one type: a struct, an enum, a union, or the self type of an impl.
@@ -249,7 +249,7 @@ pub enum SelfRequirement {
     /// impl __repeater::Repeater9<(), KEY> for S { type Type = Rel<Self>; }
     ///
     /// // In crate b: `Self` is the copy's own type, so the host is `a`'s `S` by its path.
-    /// pub struct S { a: ::a::__repeater_proj!([3 0 5 4]; ::a::S; KEY;) }
+    /// pub struct S { a: ::a::__repeater_proj!(3 0 5 4 (::a::S) KEY ()) }
     /// ```
     ///
     /// The impl is for this type. In crate B, `Self` is the copy's own type, so the copy must
@@ -270,17 +270,17 @@ pub enum SelfRequirement {
     /// [`Leaker`](crate::Leaker) analyzed: the item's type, written as for
     /// [`Type`](SelfRequirement::Type).
     ///
-    /// The impl writes the type in place of `Self`, also in its bounds, and is for any type. So the
+    /// The impl writes the type in place of `Self`, also in its bounds, and is for `()`. So the
     /// copy writes the entry with the host `()`, as an entry that does not need `Self`: it needs
     /// no path of the type, and no [`Visitor::with_self()`](crate::Visitor::with_self) for it.
     ///
     /// ```ignore
     /// // In crate a: the entry `Rel<Self>` of a `pub` struct.
     /// pub struct S<T> { a: Rel<Self>, t: T }
-    /// impl<T, __S: ?Sized> __repeater::Repeater9<(T,), KEY> for __S { type Type = Rel<S<T>>; }
+    /// impl<T> __repeater::Repeater9<(T,), KEY> for () { type Type = Rel<S<T>>; }
     ///
     /// // In crate b: the copy needs no host.
-    /// pub struct S<T> { a: ::a::__repeater_proj!([3 0 5 4]; (); KEY; T,), t: T }
+    /// pub struct S<T> { a: ::a::__repeater_proj!(3 0 5 4 () KEY (T,)), t: T }
     /// ```
     ///
     /// The type is `pub`, so the impl is no less visible than the item (a type that is not `pub`
@@ -311,7 +311,7 @@ pub enum SelfRequirement {
     /// }
     ///
     /// // In crate b: the copy has the same bound on its own `Self`, the host.
-    /// struct N<T: AsRef<Self>>(::a::__repeater_proj!([3 0 5 4]; Self; KEY; T,));
+    /// struct N<T: AsRef<Self>>(::a::__repeater_proj!(3 0 5 4 Self KEY (T,)));
     /// ```
     ///
     /// Only the entries of a struct, enum or union nested in the analyzed code have it
@@ -903,7 +903,7 @@ impl Context {
 
     /// Returns `true` if the call of an entry of this context needs the host: it needs `Self`
     /// ([`Context::needs_self()`]), which is not a `pub` item's own ([`SelfRequirement::Public`]),
-    /// whose impl is for any type.
+    /// whose impl is for `()`.
     pub(crate) fn needs_host(&self) -> bool {
         self.needs_self() && !matches!(self.self_ty, Some(SelfRequirement::Public(_)))
     }

@@ -270,8 +270,8 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
     referrer
         .visitor(context, &projection)
         .visit_item_trait_mut(&mut wrapper);
-    // The probes are free functions, where there is no `Self`: the entries are for any type, and
-    // `()` is one.
+    // The probes are free functions, where there is no `Self`: the entries are for `()`, which is
+    // the host.
     let mut rewritten = probe_types(&wrapper);
     assert_eq!(rewritten.len(), nested.types.len());
     for ty in &mut rewritten {

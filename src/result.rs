@@ -734,8 +734,8 @@ impl LeakerResult {
     /// assert_eq!(copy, parse_quote! {
     ///     struct S<'a>(
     ///         MyType<'_, Inner<'_>, Rel>,
-    ///         ::a::__repeater_proj!([3 0 5 4]; (); #e0;),
-    ///         ::a::__repeater_proj!([0 4 3 5]; (); #e1; &'a (),)
+    ///         ::a::__repeater_proj!(3 0 5 4 () #e0 ()),
+    ///         ::a::__repeater_proj!(0 4 3 5 () #e1 (&'a (),))
     ///     );
     /// });
     /// ```
@@ -831,11 +831,12 @@ impl LeakerResult {
     /// path of the Repeater module in crate A (`crate::__repeater`, the path that
     /// [`repeater_definition()`](crate::repeater_definition) got). Its
     /// [`path`](Projection::path) and [`id`](Projection::id) give the trait and the `KEY` of each
-    /// impl ([`RepeaterImpl`]). Each impl is for the item's type if its `Self` is a struct, an enum
-    /// or a union ([`SelfRequirement::Type`](crate::SelfRequirement::Type)), else for a parameter
-    /// `__S`, which has the trait as its bound for the `Self` of a trait. The impl for a `pub`
-    /// one's `Self` ([`SelfRequirement::Public`](crate::SelfRequirement::Public)) writes its type
-    /// for `Self` and is for `__S`.
+    /// impl ([`RepeaterImpl`]). Each impl is for `()` if the call of its entry has the host `()`
+    /// ([`Projection::of()`]): the entry needs no `Self`, or it is of a `pub` item's own `Self`
+    /// ([`SelfRequirement::Public`](crate::SelfRequirement::Public)), whose impl writes the item's
+    /// type for `Self`. Else it is for the item's type if its `Self` is a struct, an enum or a
+    /// union ([`SelfRequirement::Type`](crate::SelfRequirement::Type)), else for a parameter
+    /// `__S`, which has the trait as its bound for the `Self` of a trait.
     ///
     /// It cannot fail: the analysis finds what an impl cannot have, as an error of the result
     /// ([`errors()`](LeakerResult::errors)).
@@ -856,7 +857,8 @@ impl LeakerResult {
     /// let projection = Projection::new(parse_quote!(crate::__repeater), 7);
     /// let impls = result.repeater_impls(&projection);
     /// assert_eq!(impls[0].ty, parse_quote!(Wrap<T>));
-    /// assert_eq!(impls[0].self_ty, parse_quote!(__S));
+    /// // `Wrap<T>` needs no `Self`: its impl is for `()`.
+    /// assert_eq!(impls[0].self_ty, parse_quote!(()));
     /// // `path` names the trait of the entry, without the `KEY`: `ToTokens` writes the one of the
     /// // id 7.
     /// assert_eq!(impls[0].path, parse_quote!(crate::__repeater::Repeater9<(T,)>));
