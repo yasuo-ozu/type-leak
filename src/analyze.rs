@@ -265,8 +265,14 @@ pub(crate) struct DeclaredSelf {
 impl ScopeSpec {
     /// The scope of the struct, enum or union `ident`.
     pub(crate) fn of_type(ident: &Ident, generics: &Generics) -> Self {
+        Self::of_analyzed_type(generics, SelfRequirement::of_item(ident, generics))
+    }
+
+    /// The scope of a struct, enum or union with `generics` whose `Self` is `requirement`: its
+    /// type, [`SelfRequirement::Public`] for a `pub` one that an `intern_*` method analyzes.
+    pub(crate) fn of_analyzed_type(generics: &Generics, requirement: SelfRequirement) -> Self {
         let declares = DeclaredSelf {
-            requirement: SelfRequirement::of_item(ident, generics),
+            requirement,
             written: false,
             inherent: false,
             gats: Vec::new(),
@@ -1061,7 +1067,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     fn names_nested_self(&self, ty: &Type, context: &Context) -> bool {
         self.self_scope.nested
             && match &context.self_ty {
-                Some(SelfRequirement::Type(_)) => true,
+                Some(SelfRequirement::Type(_) | SelfRequirement::Public(_)) => true,
                 Some(SelfRequirement::Any) => type_mentions_self(ty),
                 _ => false,
             }
@@ -1112,10 +1118,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         if self.position.in_receiver || self.self_scope.written || !is_self_path(ty) {
             return None;
         }
-        let self_ty = match &self.self_scope.ty {
-            Some(SelfRequirement::Type(self_ty)) => self_ty,
-            _ => return None,
-        };
+        let self_ty = self.self_scope.ty.as_ref()?.item_type()?;
         let elision = self.elisions.last()?.as_ref()?;
         if elision.binder && !elision.hidden {
             return None;
@@ -1523,9 +1526,11 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         if let (None, Some(lifetime)) = (&conflict.note, &inner.unconstrained) {
             unconstrained_advice(&mut conflict, lifetime, true);
         }
-        if let (Some(cause), Some(SelfRequirement::Type(_))) =
-            (&inner.assoc_self, &self.self_scope.ty)
-        {
+        let self_is_type = matches!(
+            self.self_scope.ty,
+            Some(SelfRequirement::Type(_) | SelfRequirement::Public(_))
+        );
+        if let (Some(cause), true) = (&inner.assoc_self, self_is_type) {
             AssocSelf::new(cause.clone(), self.self_scope.trait_.clone()).give(
                 &mut conflict,
                 ty,
@@ -1540,7 +1545,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// `A` from. (The impl for the implementor of a trait can write it: `__S::A`.)
     fn associated_self_in_bounds(&self, context: &Context) -> Option<AssocSelf> {
         match &context.self_ty {
-            Some(SelfRequirement::Type(_) | SelfRequirement::Any) => {
+            Some(SelfRequirement::Type(_) | SelfRequirement::Public(_) | SelfRequirement::Any) => {
                 first_associated_self_in_generics(&context.generics)
                     .map(|cause| AssocSelf::new(cause, self.self_scope.trait_.clone()))
             }
@@ -2319,7 +2324,10 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         let generic = |param: &GenericParam| !matches!(param, GenericParam::Lifetime(_));
         if !self.checks_env()
             || self.self_scope.nested
-            || !matches!(context.self_ty, Some(SelfRequirement::Type(_)))
+            || !matches!(
+                context.self_ty,
+                Some(SelfRequirement::Type(_) | SelfRequirement::Public(_))
+            )
             || !context.generics.params.iter().any(generic)
         {
             return None;
@@ -2392,7 +2400,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// checked (see `checks_env()`).
     fn env_self_type<'c>(&self, context: &'c Context) -> Option<&'c Type> {
         match &context.self_ty {
-            Some(SelfRequirement::Type(ty)) if self.checks_env() => Some(ty),
+            Some(SelfRequirement::Type(ty) | SelfRequirement::Public(ty)) if self.checks_env() => {
+                Some(ty)
+            }
             _ => None,
         }
     }
@@ -2585,7 +2595,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         let keys = self.in_context(context, |probe| {
             probe.visit_generics(&context.generics);
             // The bound that names `Self` is unstable for the self type that the copy writes.
-            if let (true, Some(SelfRequirement::Type(ty))) = (names_self, &context.self_ty) {
+            if let (true, Some(SelfRequirement::Type(ty) | SelfRequirement::Public(ty))) =
+                (names_self, &context.self_ty)
+            {
                 probe.visit_type(ty);
             }
             optional_keys(&probe.frame.effects)
@@ -4543,7 +4555,10 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
         if i.qself.is_none()
             && i.path.segments.len() > 1
             && self_head(&i.path).is_some()
-            && matches!(self.self_scope.ty, Some(SelfRequirement::Type(_)))
+            && matches!(
+                self.self_scope.ty,
+                Some(SelfRequirement::Type(_) | SelfRequirement::Public(_))
+            )
         {
             let cause = Cause::type_path(&i.path);
             self.impossibles.push(cause.clone());
@@ -5099,10 +5114,7 @@ fn declared_self_mention(declared: &Generics, context: &Context) -> Option<Cause
 fn self_type_conflict(pending: &PendingType, declared: &Generics) -> Option<CheckResult> {
     let ty = &pending.ty;
     let context = &pending.context;
-    let self_ty = match &context.self_ty {
-        Some(SelfRequirement::Type(self_ty)) => self_ty,
-        _ => return None,
-    };
+    let self_ty = context.self_ty.as_ref()?.item_type()?;
     let cause = declared_self_mention(declared, context)?;
     let shown = tidy(&quote!(#ty));
     let what = if tokens_text(self_ty) == tokens_text(ty) {

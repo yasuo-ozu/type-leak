@@ -57,7 +57,7 @@
 //! `allow(cause)`), [`apply()`] reports every error that remains with
 //! `ErrorItem::emit()`, and copies the item with the recovered Referrer either way.
 
-use proc_macro2::{Punct, Spacing, Span, TokenStream};
+use proc_macro2::{Punct, Spacing, Span, TokenStream, TokenTree};
 use std::collections::HashSet;
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
@@ -1098,9 +1098,12 @@ fn check_impl_pieces(
             }
         },
     }
-    if impl_text(&generics_text(&got), self_param)
-        != impl_text(&generics_text(&declared), self_param)
-    {
+    let mut got_text = impl_text(&generics_text(&got), self_param);
+    // The impl of a `pub` item's own `Self` writes the item's type for it, also in the bounds.
+    if let Some(SelfRequirement::Public(ty)) = context.self_ty.as_ref() {
+        got_text = got_text.replace(&impl_text(&quote!(#ty).to_string(), self_param), "Self");
+    }
+    if got_text != impl_text(&generics_text(&declared), self_param) {
         return Err(helpers_disagree(format!(
             "the impl of the entry {} declares `{}` and the generics of its context declare `{}`",
             ix,
@@ -4874,9 +4877,14 @@ fn same_analysis(
             .map(|e| e.to_token_stream().to_string())
             .collect()
     };
+    // Only `intern_*` sees that an item is `pub`, which gives its `Self` the impls for any type
+    // (`SelfRequirement::Public`): `enter_type()` gives `SelfRequirement::Type`.
+    let referrer = |result: &LeakerResult| {
+        without_public_self(crate::recovered(result.clone()).to_token_stream()).to_string()
+    };
     let what = if got.1 != plain.1 {
         Some("the context")
-    } else if crate::recovered(got.0.clone()) != crate::recovered(plain.0.clone()) {
+    } else if referrer(got.0) != referrer(plain.0) {
         Some("the Referrer")
     } else if errors(got.0) != errors(plain.0) {
         Some("the errors")
@@ -4895,6 +4903,37 @@ fn same_analysis(
             ),
         )),
     }
+}
+
+/// The serialized Referrer `tokens` with the `Self` of a `pub` item, `Self pub = T where .. ;`,
+/// written as that of any other item, `Self = T ;`.
+fn without_public_self(tokens: TokenStream) -> TokenStream {
+    let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+    let mut written = Vec::new();
+    let mut at = 0;
+    while at < tokens.len() {
+        let public = matches!(&tokens[at], TokenTree::Ident(i) if i == "Self")
+            && matches!(tokens.get(at + 1), Some(TokenTree::Ident(i)) if i == "pub");
+        if !public {
+            written.push(tokens[at].clone());
+            at += 1;
+            continue;
+        }
+        written.push(tokens[at].clone());
+        at += 2;
+        // The type, then the inferred outlives bounds up to the `;`, which are left out.
+        let mut bounds = false;
+        while at < tokens.len() {
+            match &tokens[at] {
+                TokenTree::Punct(p) if p.as_char() == ';' => break,
+                TokenTree::Ident(i) if i == "where" => bounds = true,
+                token if !bounds => written.push(token.clone()),
+                _ => (),
+            }
+            at += 1;
+        }
+    }
+    written.into_iter().collect()
 }
 
 // ---------------------------------------------------------------------------------------------

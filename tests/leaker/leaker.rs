@@ -202,7 +202,7 @@ fn intern_enum() {
             "Rel |  | -",
             "Self2 |  | -",
             "Wrap < U > | < U : :: core :: marker :: Copy > | -",
-            "Rel2 < Self > | < T , U : :: core :: marker :: Copy > | Self = MyEnum < T , U >",
+            "Rel2 < Self > | < T , U : :: core :: marker :: Copy > | Self pub = MyEnum < T , U >",
         ]
     );
     assert_eq!(ids(&referrer), [0, 0, 1, 2]);

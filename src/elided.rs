@@ -423,6 +423,77 @@ impl Elision {
     }
 }
 
+/// Returns `true` if writing `self_ty` for `Self` in `types` or `generics` (the bounds and the where
+/// clause) breaks the elision of a function pointer or `Fn(..) -> R` there (E0106): its output has
+/// an elided lifetime ([`Elision::of()`]), its inputs name `Self` (not in a signature of their own),
+/// and `self_ty` adds a lifetime to them ([`Elision::added_by_self()`]). `Self` hides the lifetimes
+/// of its type from elision, so the inputs may show none (`fn(Iter<u8>, Self) -> &u8`, whose output
+/// takes the lifetime that `Iter<u8>` hides, which cannot be named).
+pub(crate) fn self_breaks_elision<'a>(
+    types: impl IntoIterator<Item = &'a Type>,
+    generics: &Generics,
+    self_ty: &Type,
+) -> bool {
+    struct Breaks<'a> {
+        self_ty: &'a Type,
+        broken: bool,
+    }
+    impl Breaks<'_> {
+        fn check<'t>(&mut self, inputs: impl IntoIterator<Item = &'t Type>, output: &ReturnType) {
+            let inputs: Vec<&Type> = inputs.into_iter().collect();
+            let names_self = inputs.iter().any(|input| {
+                let mut shown = ShownSelf(false);
+                shown.visit_type(input);
+                shown.0
+            });
+            if names_self {
+                self.broken |= Elision::of(0, true, inputs, output).map_or(false, |elision| {
+                    !elision.added_by_self(self.self_ty).is_empty()
+                });
+            }
+        }
+    }
+    impl<'ast> Visit<'ast> for Breaks<'_> {
+        fn visit_type_bare_fn(&mut self, i: &'ast TypeBareFn) {
+            self.check(i.inputs.iter().map(|arg| &arg.ty), &i.output);
+            syn::visit::visit_type_bare_fn(self, i)
+        }
+        fn visit_parenthesized_generic_arguments(
+            &mut self,
+            i: &'ast ParenthesizedGenericArguments,
+        ) {
+            self.check(&i.inputs, &i.output);
+            syn::visit::visit_parenthesized_generic_arguments(self, i)
+        }
+        fn visit_expr(&mut self, _: &'ast Expr) {}
+    }
+    /// `Self` in an input as elision counts its lifetimes: not in a signature inside.
+    struct ShownSelf(bool);
+    impl<'ast> Visit<'ast> for ShownSelf {
+        fn visit_path(&mut self, i: &'ast Path) {
+            self.0 |= i.leading_colon.is_none()
+                && i.segments.first().map_or(false, |seg| seg.ident == "Self");
+            syn::visit::visit_path(self, i)
+        }
+        fn visit_type_bare_fn(&mut self, _: &'ast TypeBareFn) {}
+        fn visit_parenthesized_generic_arguments(
+            &mut self,
+            _: &'ast ParenthesizedGenericArguments,
+        ) {
+        }
+        fn visit_expr(&mut self, _: &'ast Expr) {}
+    }
+    let mut breaks = Breaks {
+        self_ty,
+        broken: false,
+    };
+    for ty in types {
+        breaks.visit_type(ty);
+    }
+    breaks.visit_generics(generics);
+    breaks.broken
+}
+
 /// The copy's side of an [`Elision`]: it names the lifetime where the inputs as written do not show
 /// it alone ([`before_fold()`], [`after_fold()`]).
 impl Elision {

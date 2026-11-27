@@ -1206,6 +1206,144 @@ fn implement_impl(input: ImplementInput) -> Result<TokenStream> {
     })
 }
 
+/// The Leaker side for a struct, an enum or a union: `#[leak_type(helper = .., repeater = ..,
+/// module = ..)]` writes the item, the Repeater impls of its entries and the exported
+/// `macro_rules! __tl_type_<Name>`, which the Referrer's crate calls as
+/// `__tl_type_<Name>!(copy [SelfTy] { items })` (with `SelfTy` given to `Visitor::with_self()`, if
+/// there is one) or `show NAME [SelfTy] { items }`, as the `copy` of `#[leak(..)]` (fixture 9283).
+#[proc_macro_attribute]
+pub fn leak_type(
+    attr: proc_macro::TokenStream,
+    item: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+    let args = parse_macro_input!(attr as LeakArgs);
+    let item = parse_macro_input!(item as Item);
+    match leak_type_impl(args, item) {
+        Ok(ts) => ts.into(),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+fn leak_type_impl(args: LeakArgs, item: Item) -> Result<TokenStream> {
+    let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude());
+    let (context, ident) = match &item {
+        Item::Struct(i) => (leaker.intern_struct(i), &i.ident),
+        Item::Enum(i) => (leaker.intern_enum(i), &i.ident),
+        Item::Union(i) => (leaker.intern_union(i), &i.ident),
+        _ => {
+            return Err(Error::new(
+                item.span(),
+                "expected a struct, an enum or a union",
+            ))
+        }
+    };
+    let assertions = leaker.assertions();
+    let result = leaker.result();
+    let referrer = result.clone().finish().map_err(syn::Error::from)?;
+    let id = trait_id(&args.module, ident);
+    let projection = Projection::new(args.repeater.clone(), id);
+    let impls = result.repeater_impls(&projection).map_err(Error::from)?;
+    let mac_name = Ident::new(&format!("__tl_type_{}", ident), Span::call_site());
+    let dollar = Punct::new('$', Spacing::Alone);
+    let helper = dollar_crate(&args.helper);
+    let repeater = dollar_crate(&args.repeater);
+    Ok(quote! {
+        #item
+        #assertions
+        #(#impls)*
+        #[doc(hidden)]
+        #[macro_export]
+        macro_rules! #mac_name {
+            (#dollar(#dollar t:tt)*) => {
+                #helper::__copy_type! {
+                    { #referrer , #context }
+                    { #id }
+                    { #repeater }
+                    #dollar(#dollar t)*
+                }
+            };
+        }
+    })
+}
+
+/// The Referrer side of `#[leak_type(..)]`, invoked through the `macro_rules!` that it exports:
+/// copies the items with the leaked types rewritten.
+#[doc(hidden)]
+#[proc_macro]
+pub fn __copy_type(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    struct TypeCopy {
+        referrer: Referrer,
+        context: ContextId,
+        projection: Projection,
+        show: Option<Ident>,
+        self_ty: Option<Type>,
+        items: Vec<Item>,
+    }
+    impl Parse for TypeCopy {
+        fn parse(input: ParseStream) -> Result<Self> {
+            let (result, context): (LeakerResult, ContextId) = {
+                let content;
+                braced!(content in input);
+                let result = content.parse()?;
+                content.parse::<Token![,]>()?;
+                (result, content.parse()?)
+            };
+            let id = braced_parse::<LitInt>(input)?.base10_parse()?;
+            let repeater = braced_parse::<Path>(input)?;
+            let keyword: Ident = input.parse()?;
+            let show = match keyword.to_string().as_str() {
+                "copy" => None,
+                "show" => Some(input.parse()?),
+                _ => return Err(Error::new(keyword.span(), "expected `copy` or `show`")),
+            };
+            let content;
+            bracketed!(content in input);
+            let self_ty = if content.is_empty() {
+                None
+            } else {
+                Some(content.parse()?)
+            };
+            let content;
+            braced!(content in input);
+            let mut items = Vec::new();
+            while !content.is_empty() {
+                items.push(content.parse()?);
+            }
+            Ok(Self {
+                referrer: result.finish().map_err(syn::Error::from)?,
+                context,
+                projection: Projection::new(repeater, id),
+                show,
+                self_ty,
+                items,
+            })
+        }
+    }
+    let copy = |input: TypeCopy| -> Result<TokenStream> {
+        let mut copies = TokenStream::new();
+        for mut item in input.items {
+            let mut visitor = input.referrer.visitor(input.context, &input.projection);
+            if let Some(self_ty) = &input.self_ty {
+                visitor = visitor.with_self(self_ty.clone())?;
+            }
+            visitor.visit_item_mut(&mut item);
+            drop(visitor);
+            copies.extend(quote!(#item));
+        }
+        Ok(match input.show {
+            Some(name) => {
+                let text = copies.to_string();
+                quote!(pub const #name: &str = #text;)
+            }
+            None => copies,
+        })
+    };
+    match syn::parse::<TypeCopy>(input).and_then(copy) {
+        Ok(ts) => ts.into(),
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
 /// The Leaker's side of a fragment of an impl, analyzed with the scope API (`Leaker::enter_impl()`),
 /// in the style of `coinduction`: see `scope.rs`.
 #[proc_macro]

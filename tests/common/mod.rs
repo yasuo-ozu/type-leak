@@ -73,13 +73,14 @@ pub fn type_texts(referrer: &Referrer) -> Vec<String> {
 }
 
 /// What `Self` means in the context of an entry, as text: `-` (nothing), `Self: Tr` (the implementor of
-/// a trait) or `Self = T` (a type).
+/// a trait), `Self = T` (a type) or `Self pub = T` (a `pub` item's own type).
 #[allow(dead_code)]
 pub fn self_text(context: &Context) -> String {
     match context.self_ty.as_ref() {
         None => "-".to_string(),
         Some(SelfRequirement::Bound(path)) => format!("Self: {}", s(path)),
         Some(SelfRequirement::Type(ty)) => format!("Self = {}", s(ty)),
+        Some(SelfRequirement::Public(ty)) => format!("Self pub = {}", s(ty)),
         Some(other) => format!("{:?}", other),
     }
 }

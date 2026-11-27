@@ -4,6 +4,9 @@
 // The Repeater's implementations copy the types as they are written, including the parentheses
 // of `(dyn RelTr)` in `s::PathDyn`, and the braces of a const parameter (`[u8; { N }]`).
 #![allow(unused_parens, unused_braces)]
+// Fixture 9283 copies an item into this crate: the copy calls `$crate::Repeater_proj!`, which a
+// macro (`define_repeater!`) exports, by its absolute path. An `#[allow]` on an item does not work.
+#![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)]
 
 #[doc(hidden)]
 pub use type_leak_test_macro as __macro;
@@ -3242,5 +3245,75 @@ pub mod kinds {
     #[prop_leak(id = 9290, prelude = true)]
     pub trait SelfFixedDefault<T: for<'h> ::core::ops::Fn(&'h u8) -> &'h Self, U = Defd<T>> {
         fn get(&self, t: T, u: U);
+    }
+}
+
+/// Fixture 9283 (request 20): the entries of a `pub` item's own `Self` have impls that write the
+/// type for `Self` and are for any type (`SelfRequirement::Public`), so the Referrer's crate copies
+/// them with no host, also those of the items of `hidden`, which it cannot name. `Self: 'a` and the
+/// outlives bounds that rustc infers for the type (`T: 'a` for `&'a [T; N]`) are in the arguments.
+/// `Iter9283` is `pub`, but its field `Iter<'a, T>` may make rustc infer bounds that the Leaker
+/// cannot see: its impls are for the type, and the copy gives the type as the host. The impls of the
+/// private `Priv9283` are for its type too (a blanket impl that names it would be E0446), and this
+/// crate copies it with the host.
+pub mod p9283 {
+    use type_leak_test_macro::leak_type;
+
+    pub struct Rel<T: ?Sized>(pub ::core::marker::PhantomData<T>);
+    pub struct Wrap<T: ?Sized>(pub ::core::marker::PhantomData<T>);
+
+    mod hidden {
+        use super::{Rel, Wrap};
+        use type_leak_test_macro::leak_type;
+
+        #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9283)]
+        pub struct Pub9283<'a, T: Clone, const N: usize> {
+            pub me: Rel<Self>,
+            pub by_ref: &'a Wrap<Self>,
+            pub t: &'a [T; N],
+        }
+
+        /// A `?Sized` parameter, in `Self: 'a` too, and a const of a slot.
+        #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9283)]
+        pub enum PubEnum9283<'a, T: ?Sized, const B: bool> {
+            A(&'a T),
+            B(&'a Wrap<Self>),
+            C(Rel<Self>),
+        }
+    }
+
+    /// The types of the fields of the items of `hidden`, which the Referrer's crate cannot name.
+    pub type PubMe9283<'a, T, const N: usize> = Rel<hidden::Pub9283<'a, T, N>>;
+    pub type PubByRef9283<'a, T, const N: usize> = &'a Wrap<hidden::Pub9283<'a, T, N>>;
+    pub type PubEnumB9283<'a, T, const B: bool> = &'a Wrap<hidden::PubEnum9283<'a, T, B>>;
+    pub type PubEnumC9283<'a, T, const B: bool> = Rel<hidden::PubEnum9283<'a, T, B>>;
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9283)]
+    pub struct Iter9283<'a, T> {
+        pub it: ::core::slice::Iter<'a, T>,
+        pub me: Rel<Self>,
+    }
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9283)]
+    #[allow(dead_code)]
+    struct Priv9283<T> {
+        me: Rel<Self>,
+        t: T,
+    }
+
+    /// The copy of `Priv9283`, where `Rel` is not in scope, with the host.
+    #[allow(dead_code)]
+    mod copies {
+        __tl_type_Priv9283!(copy [super::Priv9283<T>] {
+            struct Priv9283<T> {
+                me: Rel<Self>,
+                t: T,
+            }
+        });
+
+        /// The field has the type of the original's.
+        fn same<T>(copy: Priv9283<T>) -> super::Rel<super::Priv9283<T>> {
+            copy.me
+        }
     }
 }

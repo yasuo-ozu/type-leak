@@ -88,9 +88,17 @@ impl PartialEq for Referrer {
             parts,
             ..
         } = self;
+        // `Context::implied` is not part of the identity of a context, but of what it holds.
+        let implied = |contexts: &BTreeMap<ContextId, Context>| -> Vec<Vec<WherePredicate>> {
+            contexts
+                .values()
+                .map(|context| context.implied.clone())
+                .collect()
+        };
         *entries == other.entries
             && *removed == other.removed
             && *contexts == other.contexts
+            && implied(contexts) == implied(&other.contexts)
             && *parts == other.parts
     }
 }
@@ -380,7 +388,8 @@ impl Referrer {
     /// Returns `true` if some entry needs `Self`: the entry names `Self` (`Self::Item` too), or its
     /// context does.
     ///
-    /// Removed entries do not count.
+    /// Removed entries do not count. An entry of a `pub` item's own `Self` counts, though its copy
+    /// needs no host ([`SelfRequirement::Public`]).
     pub fn has_self(&self) -> bool {
         self.live().any(|ix| self.needs_self(ix))
     }
@@ -397,7 +406,9 @@ impl Referrer {
     /// `projection` is the one that crate A gave to
     /// [`repeater_impls()`](crate::LeakerResult::repeater_impls). The visitor writes each entry as
     /// `projection.of(Self, context, entry)` ([`Projection::of()`]). See [`Visitor`] for where it
-    /// finds the entries.
+    /// finds the entries. An entry that needs the `Self` of a struct, enum or union that is not
+    /// `pub`, or of an impl, needs [`Visitor::with_self()`] where the copy's `Self` is another
+    /// type; one of a `pub` item's own `Self` does not ([`SelfRequirement::Public`]).
     ///
     /// The call that replaces a type has the location of that type. On rustc 1.94 and newer, an
     /// error that rustc finds in the copy at the call points at that type; on older rustc, it
@@ -741,6 +752,24 @@ impl Referrer {
                     active.push(ix);
                 }
             }
+        }
+    }
+
+    /// Returns what `Self` is in a nested item of the copy that declares `requirement`: the
+    /// [`SelfRequirement::Public`] of the Leaker's item if it is of the same type, so that a copy of
+    /// the item placed in a module or a block finds its entries, else `requirement`.
+    fn public_self(&self, requirement: &SelfRequirement) -> SelfRequirement {
+        let ty = match requirement {
+            SelfRequirement::Type(ty) => ty,
+            _ => return requirement.clone(),
+        };
+        let public = SelfRequirement::Public(ty.clone());
+        let known =
+            (self.contexts.values()).any(|context| context.self_ty.as_ref() == Some(&public));
+        if known {
+            public
+        } else {
+            requirement.clone()
         }
     }
 
@@ -1251,6 +1280,10 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
     /// and `Self` in expressions (`Self::new()`) stay. The own `Self` of a nested struct, enum,
     /// union, trait or impl stays too (see [`with_nested_self()`](Visitor::with_nested_self)).
     ///
+    /// The entries of a `pub` item's own `Self` need no host ([`SelfRequirement::Public`]): they
+    /// are written with `()` whatever `self_ty` is. A bound of the copy that names `Self` still
+    /// gets `self_ty`.
+    ///
     /// # Errors
     ///
     /// [`EncodeError::UnboundedTraitObject`] if `self_ty` is a trait object with no lifetime bound
@@ -1280,8 +1313,12 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
         for ix in self.referrer.live() {
             let (_, context) = self.referrer.entry(ix);
             // The host is written only for the `Self` of the visited context: an entry of another
-            // `Self` (another item of the Leaker, a nested item) is never found with it.
-            if context.self_ty == self.state.self_req && !context.self_outlives.is_empty() {
+            // `Self` (another item of the Leaker, a nested item) is never found with it, and the
+            // call of an entry of a `pub` item's own `Self` has none.
+            if context.self_ty == self.state.self_req
+                && context.needs_host()
+                && !context.self_outlives.is_empty()
+            {
                 let params: Vec<&GenericParam> = context.generics.params.iter().collect();
                 encode_self_outlives(&params, &self_ty, &context.self_outlives)?;
             }
@@ -1449,7 +1486,7 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
                     visitor.state.shadows.unshadow(visitor.referrer, name);
                 }
                 own_trait = matches!(nested.requirement, SelfRequirement::Bound(_));
-                visitor.state.self_req = Some(nested.requirement.clone());
+                visitor.state.self_req = Some(self.referrer.public_self(&nested.requirement));
                 visitor.state.own_self = OwnSelf::Nested(Rc::new(nested));
             }
         }
@@ -1787,7 +1824,7 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
 //     count       = the number of groups        (only if it is not 1)
 //     group       = [# id] [declaration] ( [-] Type , .. )
 //     declaration = [< generics > where .. ; | declared < params > where .. ;]
-//                   [Self : path ; | Self = Type ; | Self ;]
+//                   [Self : path ; | Self = Type ; | Self pub = Type [where ..] ; | Self ;]
 //                   [Self : 'a + 'b ;]
 //                   [type G < 'b > where Self : 'b ; ..]
 //
@@ -1803,6 +1840,9 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
 //   kinds, defaults, bounds and where clause), with `<` `>` when there are no parameters. The
 //   parser computes the canonical form from it, and refuses a declaration that has both. The
 //   generics as written are part of the identity of the context.
+// - `Self pub = Type` is the `Self` of a `pub` struct, enum or union (`SelfRequirement::Public`),
+//   and its `where` clause holds the outlives bounds that rustc infers for the type
+//   (`Context::implied`), as `T: 'a` and `'b: 'a`, sorted.
 // - `- Type` is an entry that `LeakerResult::ignore()` removed: it has its index, no impl, and the
 //   copy writes its type as written.
 // - The `KIND ( CAUSE )` of a part is that of an `ErrorItem`. A bracket cannot start a group, so
@@ -1917,7 +1957,7 @@ impl Referrer {
     //    - Not serialized: the Repeater has one `KEY: u128` (`Projection::key()`) instead of
     //      `ID: u64, NTH: usize`, and a `U64` slot instead of the `U128` one (a `u128` const goes
     //      in `KEY`), so the impls and projections of 15 do not match.
-    // 17: Not serialized (the tokens are those of 16), but the copies of 16 do not match the impls:
+    // 17: The copies of 16 do not match the impls:
     //    - The Repeater is a module of 17 traits and a projection macro (`repeater_definition()`).
     //      The copy writes each entry as a call of the macro,
     //      `CRATE::MODULE_proj!([D0 D1 D2 D3]; HOST; KEY; ARGS)` (the macro is at the root of
@@ -1930,6 +1970,11 @@ impl Referrer {
     //      the macro writes in the slot of `Repeater0`, as the impls do.
     //    - `ImplSelf` is gone: an entry that needs no `Self` has an impl for any type (`__S`),
     //      in the trait of its digits; a bucket type or a marker is never the self type.
+    //    - `Self pub = Type [where ..] ;` (the only change of the tokens): the `Self` of a `pub`
+    //      struct, enum or union. Its entries' impls write the type for `Self` and are for any
+    //      type, so HOST is `()`; `Self: 'a` is `&'a (..)` of the lifetime and type arguments of
+    //      the type, and each outlives bound of the `where` clause (what rustc infers for the type)
+    //      adds `&'a T` or `&'a &'b ()` after the other elements.
     //
     // Not serialized, but both macros must agree on it: the hash and its digits, the grammar of
     // the call, the layout of `Projection::key()`, and the slots of `repeater_definition()` and
@@ -2064,10 +2109,18 @@ fn read_declaration(input: parse::ParseStream, context: ContextId) -> Result<Con
     // `Self: 'a + 'b ;` is told from `Self: path ;` by the lifetime.
     let mut self_ty = None;
     let mut self_outlives = Vec::new();
+    let mut implied = Vec::new();
     while input.peek(Token![Self]) {
         input.parse::<Token![Self]>()?;
         if input.peek(Token![;]) {
             self_ty = Some(SelfRequirement::Any);
+        } else if input.parse::<Option<Token![pub]>>()?.is_some() {
+            // `Self pub = Type where 'b: 'a, T: 'a ;`: the outlives bounds that rustc infers.
+            input.parse::<Token![=]>()?;
+            self_ty = Some(SelfRequirement::Public(input.parse()?));
+            if let Some(clause) = input.parse::<Option<WhereClause>>()? {
+                implied = clause.predicates.into_iter().collect();
+            }
         } else if input.parse::<Option<Token![:]>>()?.is_none() {
             input.parse::<Token![=]>()?;
             self_ty = Some(SelfRequirement::Type(input.parse()?));
@@ -2093,10 +2146,11 @@ fn read_declaration(input: parse::ParseStream, context: ContextId) -> Result<Con
         ));
     }
     // As the Leaker makes it: `Context::new()` gives the canonical generics.
-    let found = match declared {
+    let mut found = match declared {
         Some(declared) => Context::new(declared.clone(), self_ty).with_declared(declared),
         None => Context::new(generics, self_ty),
     };
+    found.implied = implied;
     Ok(found.with_self_outlives(self_outlives).with_gats(gats))
 }
 
@@ -2398,6 +2452,12 @@ impl Referrer {
             None => (),
             Some(SelfRequirement::Bound(path)) => tokens.extend(quote!(Self : #path ;)),
             Some(SelfRequirement::Type(ty)) => tokens.extend(quote!(Self = #ty ;)),
+            Some(SelfRequirement::Public(ty)) => {
+                let implied = &found.implied;
+                tokens.extend(quote! {
+                    Self pub = #ty #(if !implied.is_empty()) { where #(#implied),* } ;
+                })
+            }
             Some(SelfRequirement::Any) => tokens.extend(quote!(Self ;)),
         }
         if !outlives.is_empty() {

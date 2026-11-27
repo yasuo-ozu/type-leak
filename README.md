@@ -169,6 +169,12 @@ of the Repeater module (`$crate::__repeater`) to the input (as tokens: `ToTokens
 and calls crate B's proc macro. Both macros must use the same version of `type-leak`. [`examples/two-macros`] is a
 complete, tested setup.
 
+An entry that names `Self` (`Wrap<Self>`) needs the type that `Self` is in crate A. For a `pub` struct, enum or union,
+crate A's impl names that type itself, so the copy needs nothing more ([`SelfRequirement::Public`]). For other items (a
+struct that is not `pub`, an impl), crate B's macro must give the type with its path (`::a::MyType`) to
+[`Visitor::with_self()`], where the copy's `Self` is another type. Crate A's macro can add the path to the input of
+crate B's macro.
+
 # Learn more
 
 - [`Leaker`]: the `intern_*` methods analyze a whole item ([`intern_trait()`]), and the `enter_*`
@@ -200,6 +206,8 @@ complete, tested setup.
 [`complete_args()`]: https://docs.rs/type-leak/latest/type_leak/struct.Referrer.html#method.complete_args
 [`Referrer::complete_args()`]: https://docs.rs/type-leak/latest/type_leak/struct.Referrer.html#method.complete_args
 [`Visitor`]: https://docs.rs/type-leak/latest/type_leak/struct.Visitor.html
+[`Visitor::with_self()`]: https://docs.rs/type-leak/latest/type_leak/struct.Visitor.html#method.with_self
+[`SelfRequirement::Public`]: https://docs.rs/type-leak/latest/type_leak/enum.SelfRequirement.html#variant.Public
 [`Substitute`]: https://docs.rs/type-leak/latest/type_leak/struct.Substitute.html
 [`substitute_args()`]: https://docs.rs/type-leak/latest/type_leak/fn.substitute_args.html
 [`EntryId`]: https://docs.rs/type-leak/latest/type_leak/struct.EntryId.html

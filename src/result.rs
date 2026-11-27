@@ -837,7 +837,9 @@ impl LeakerResult {
     /// [`path`](Projection::path) and [`id`](Projection::id) give the trait and the `KEY` of each
     /// impl ([`RepeaterImpl`]). Each impl is for the item's type if its `Self` is a struct, an enum
     /// or a union ([`SelfRequirement::Type`](crate::SelfRequirement::Type)), else for a parameter
-    /// `__S`, which has the trait as its bound for the `Self` of a trait.
+    /// `__S`, which has the trait as its bound for the `Self` of a trait. The impl for a `pub`
+    /// one's `Self` ([`SelfRequirement::Public`](crate::SelfRequirement::Public)) writes its type
+    /// for `Self` and is for `__S`.
     ///
     /// Fails with [`EncodeError::UnsupportedConstType`] for the first const parameter whose type is
     /// not a primitive type, in the order of the entries and of their parameters, and returns no

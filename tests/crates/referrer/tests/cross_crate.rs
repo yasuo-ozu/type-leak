@@ -247,6 +247,82 @@ fn a_host_with_a_lifetime_is_the_host_of_the_call_and_adds_a_named_lifetime_to_a
     );
 }
 
+/// Fixture 9283 (request 20): the copies of the `pub` items `Pub9283` and `PubEnum9283`, which are in
+/// a private module of the Leaker's crate, have the types of the original's fields, though this
+/// crate cannot name the items: their calls have the host `()`, and `Self: 'a` and the inferred
+/// `T: 'a` are in their arguments. The copy of `Iter9283`, whose field `Iter<'a, T>` may make rustc
+/// infer bounds that the Leaker cannot see, has the type as the host. (The Leaker's crate copies its
+/// private `Priv9283` with the host: a blanket impl would be E0446 there.)
+#[test]
+fn the_copy_of_a_pub_item_names_its_own_self_with_no_host() {
+    use std::marker::PhantomData;
+    use type_leak_test_leaker::p9283::{
+        Iter9283, PubByRef9283, PubEnumB9283, PubEnumC9283, PubMe9283, Rel, Wrap,
+    };
+    use type_leak_test_referrer::p9283::{Iter9283 as IterCopy, Pub9283, PubEnum9283};
+    // The fields have the types of the original's (the compiler checks).
+    fn fields<'a, T: Clone, const N: usize>(
+        copy: Pub9283<'a, T, N>,
+    ) -> (PubMe9283<'a, T, N>, PubByRef9283<'a, T, N>, &'a [T; N]) {
+        (copy.me, copy.by_ref, copy.t)
+    }
+    fn variants<'a, T: ?Sized, const B: bool>(
+        copy: PubEnum9283<'a, T, B>,
+    ) -> (
+        Option<PubEnumB9283<'a, T, B>>,
+        Option<PubEnumC9283<'a, T, B>>,
+    ) {
+        match copy {
+            PubEnum9283::A(_) => (None, None),
+            PubEnum9283::B(b) => (Some(b), None),
+            PubEnum9283::C(c) => (None, Some(c)),
+        }
+    }
+    fn iter_field<'a, T>(copy: IterCopy<'a, T>) -> Rel<Iter9283<'a, T>> {
+        copy.me
+    }
+    let t = [1u8, 2];
+    let copy = Pub9283::<u8, 2> {
+        me: Rel(PhantomData),
+        by_ref: &Wrap(PhantomData),
+        t: &t,
+    };
+    assert_eq!(fields(copy).2, &[1, 2]);
+    let copy = PubEnum9283::<'_, str, true>::B(&Wrap(PhantomData));
+    assert!(variants(copy).0.is_some());
+    let copy = IterCopy::<u8> {
+        it: t.iter(),
+        me: Rel(PhantomData),
+    };
+    let _ = iter_field(copy);
+
+    // The calls: the host `()`, and `Self: 'a` as the arguments of the type, then `T: 'a`.
+    let copy = squash(type_leak_test_referrer::p9283::PUB_9283);
+    let calls: Vec<&str> = copy.split("Repeater_proj!(").skip(1).collect();
+    assert_eq!(calls.len(), 2, "{}", copy);
+    for call in &calls {
+        let host = call.split(';').nth(1).unwrap();
+        assert_eq!(host, "()", "{}", copy);
+    }
+    assert!(
+        copy.contains("u128;&'a(),T,[();N],&'aT,)"),
+        "`Rel<Self>`: {}",
+        copy
+    );
+    assert!(
+        copy.contains("u128;&'a(),T,[();N],&'a(&'a(),T),&'aT,)"),
+        "`&'a Wrap<Self>`: {}",
+        copy
+    );
+    // The host of `Iter9283` is its type.
+    let copy = squash(type_leak_test_referrer::p9283::ITER_9283);
+    assert!(
+        copy.contains("];::type_leak_test_leaker::p9283::Iter9283<'a,T>;"),
+        "{}",
+        copy
+    );
+}
+
 /// Fixture 9252 (F90): `Proj9252<T: Iterator>` has `T::Item` in a signature, and the Referrer's
 /// crate implements it for `::std::vec::IntoIter<u8>`. `<IntoIter<u8>>::Item`, which the macro wrote
 /// before the fix, is E0223 ("ambiguous associated type") there.

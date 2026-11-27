@@ -592,3 +592,44 @@ pub mod stage_copies {
 pub mod clean {
     type_leak_test_leaker::__tl_st_std_res_9205!(clean path = ::type_leak_test_leaker::kinds, accept);
 }
+
+/// 9283 (request 20): the copies of `pub` items of the Leaker's crate whose entries name their own
+/// `Self` need no host, also those of items in a private module there, which this crate cannot
+/// name. The copy of `Iter9283`, whose impls are for its type, gives the type as the host. `Rel`
+/// and `Wrap` are not in scope here: the calls replace them.
+pub mod p9283 {
+    type_leak_test_leaker::__tl_type_Pub9283!(copy [] {
+        pub struct Pub9283<'a, T: Clone, const N: usize> {
+            pub me: Rel<Self>,
+            pub by_ref: &'a Wrap<Self>,
+            pub t: &'a [T; N],
+        }
+    });
+    type_leak_test_leaker::__tl_type_PubEnum9283!(copy [] {
+        pub enum PubEnum9283<'a, T: ?Sized, const B: bool> {
+            A(&'a T),
+            B(&'a Wrap<Self>),
+            C(Rel<Self>),
+        }
+    });
+    type_leak_test_leaker::__tl_type_Iter9283!(copy [::type_leak_test_leaker::p9283::Iter9283<'a, T>] {
+        pub struct Iter9283<'a, T> {
+            pub it: ::core::slice::Iter<'a, T>,
+            pub me: Rel<Self>,
+        }
+    });
+    // The texts of the copies.
+    type_leak_test_leaker::__tl_type_Pub9283!(show PUB_9283 [] {
+        pub struct Pub9283<'a, T: Clone, const N: usize> {
+            pub me: Rel<Self>,
+            pub by_ref: &'a Wrap<Self>,
+            pub t: &'a [T; N],
+        }
+    });
+    type_leak_test_leaker::__tl_type_Iter9283!(show ITER_9283 [::type_leak_test_leaker::p9283::Iter9283<'a, T>] {
+        pub struct Iter9283<'a, T> {
+            pub it: ::core::slice::Iter<'a, T>,
+            pub me: Rel<Self>,
+        }
+    });
+}

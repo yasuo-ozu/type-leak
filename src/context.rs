@@ -1,5 +1,6 @@
 //! The context of a leaked type: its generics and what `Self` means.
 
+use crate::elided::self_breaks_elision;
 use crate::error::Cause;
 use crate::unstable::{bound_text, hiding_bounds, trait_bounds};
 use crate::util::{
@@ -201,6 +202,8 @@ impl Scope {
 ///
 /// The Repeater impl of an entry that needs `Self` must be for the type that `Self` means, and the
 /// copy writes that type as the host of the call ([`Projection::of()`](crate::Projection::of)).
+/// The impl of a `pub` struct, enum or union names its type itself
+/// ([`Public`](SelfRequirement::Public)), so the copy needs no host for it.
 ///
 /// ```
 /// # use type_leak::*;
@@ -256,9 +259,46 @@ pub enum SelfRequirement {
     /// macro's input. If the self type of an impl is a relative path, rewrite it like any other
     /// type ([`Referrer::visitor()`](crate::Referrer::visitor)).
     ///
+    /// A `pub` struct, enum or union has [`Public`](SelfRequirement::Public) instead, which needs
+    /// no host.
+    ///
     /// In a nested struct, enum or union, an absolute type that names `Self` (`::p::Wrap<Self>`)
     /// is no entry: the copy keeps it as written, with its own `Self`.
     Type(Type),
+    /// `Self` is a `pub` struct, enum or union, which an `intern_*` method of the
+    /// [`Leaker`](crate::Leaker) analyzed: the item's type, written as for
+    /// [`Type`](SelfRequirement::Type).
+    ///
+    /// The impl writes the type in place of `Self`, also in its bounds, and is for any type. So the
+    /// copy writes the entry with the host `()`, as an entry that does not need `Self`: it needs
+    /// no path of the type, and no [`Visitor::with_self()`](crate::Visitor::with_self) for it.
+    ///
+    /// ```ignore
+    /// // In crate a: the entry `Rel<Self>` of a `pub` struct.
+    /// pub struct S<T> { a: Rel<Self>, t: T }
+    /// impl<T, __S: ?Sized> __repeater::Repeater9<(T,), KEY> for __S { type Type = Rel<S<T>>; }
+    ///
+    /// // In crate b: the copy needs no host.
+    /// pub struct S<T> { a: ::a::__repeater_proj!([3 0 5 4]; (); KEY; T,), t: T }
+    /// ```
+    ///
+    /// The type is `pub`, so the impl is no less visible than the item (a type that is not `pub`
+    /// would fail with E0446). `Self: 'a` is written as `&'a (..)` of the lifetime and type
+    /// arguments of the type, and the outlives bounds that rustc infers for the type from its
+    /// fields (`T: 'a` for a field `&'a T`) are written too, as `&'a T`.
+    ///
+    /// The item has [`Type`](SelfRequirement::Type) instead where the impl cannot write its type
+    /// for `Self`:
+    /// - The fields have a path with a lifetime argument (`Iter<'a, T>`), a type macro or an
+    ///   associated type: the outlives bounds that rustc infers are not known.
+    /// - A function pointer or `Fn(..)` has `Self` in its inputs and an elided lifetime in its
+    ///   output, and the type has a lifetime (`fn(Iter<u8>, Self) -> &u8` in `S<'a>`): `Self`
+    ///   hides the lifetimes of its type from elision, which `S<'a>` would break (E0106).
+    /// - A parameter has the name of the item.
+    ///
+    /// A bound of the item that names `Self` (`T: AsRef<Self>`) still needs the host in the
+    /// copy's own bounds, which `with_self()` writes.
+    Public(Type),
     /// `Self` is any type that the bounds hold for: the entry does not name `Self`, but a bound of
     /// its generics does (`Rel<T>` with `T: AsRef<Self>`).
     ///
@@ -300,10 +340,51 @@ impl SelfRequirement {
         }))
     }
 
+    /// The requirement of the struct, enum or union `ident` with `generics` that an `intern_*`
+    /// method analyzes: [`SelfRequirement::Public`] if it is `pub` and its impls can write its type
+    /// for `Self`, with the outlives bounds that rustc infers for it, else
+    /// [`SelfRequirement::Type`]. They can if `fields` (its field types) let the bounds be known
+    /// ([`inferred_outlives()`]), the type adds no lifetime to the inputs of a signature whose
+    /// output has an elided lifetime ([`self_breaks_elision()`]), and no parameter has the name
+    /// of the item.
+    pub(crate) fn of_analyzed_item<'a>(
+        vis: &Visibility,
+        ident: &Ident,
+        generics: &Generics,
+        fields: impl IntoIterator<Item = &'a Type>,
+    ) -> (Self, Vec<WherePredicate>) {
+        let ty = match Self::of_item(ident, generics) {
+            Self::Type(ty) => ty,
+            _ => unreachable!("the requirement of an item is its type"),
+        };
+        let fields: Vec<&Type> = fields.into_iter().collect();
+        let named_like_item =
+            (generics.params.iter()).any(|param| generic_param_name(param) == ident_name(ident));
+        if matches!(vis, Visibility::Public(_))
+            && !named_like_item
+            && !self_breaks_elision(fields.iter().copied(), generics, &ty)
+        {
+            let public = Self::Public(ty.clone());
+            if let Some(implied) = inferred_outlives(generics, &public, fields) {
+                return (public, implied);
+            }
+        }
+        (Self::Type(ty), Vec::new())
+    }
+
+    /// The type that `Self` is, for [`SelfRequirement::Type`] and [`SelfRequirement::Public`]:
+    /// the analysis treats both alike.
+    pub(crate) fn item_type(&self) -> Option<&Type> {
+        match self {
+            Self::Type(ty) | Self::Public(ty) => Some(ty),
+            Self::Bound(_) | Self::Any => None,
+        }
+    }
+
     fn names(&self, names: &mut HashSet<String>) {
         match self {
             Self::Bound(path) => token_names(quote!(#path), names),
-            Self::Type(ty) => token_names(quote!(#ty), names),
+            Self::Type(ty) | Self::Public(ty) => token_names(quote!(#ty), names),
             Self::Any => (),
         }
     }
@@ -312,6 +393,7 @@ impl SelfRequirement {
         match self {
             Self::Bound(path) => format!(" Self: {}", tokens_text(path)),
             Self::Type(ty) => format!(" Self = {}", tokens_text(ty)),
+            Self::Public(ty) => format!(" Self pub = {}", tokens_text(ty)),
             Self::Any => " Self any".to_string(),
         }
     }
@@ -323,7 +405,9 @@ impl PartialEq for SelfRequirement {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Bound(a), Self::Bound(b)) => a == b || tokens_text(a) == tokens_text(b),
-            (Self::Type(a), Self::Type(b)) => a == b || tokens_text(a) == tokens_text(b),
+            (Self::Type(a), Self::Type(b)) | (Self::Public(a), Self::Public(b)) => {
+                a == b || tokens_text(a) == tokens_text(b)
+            }
             (Self::Any, Self::Any) => true,
             _ => false,
         }
@@ -732,13 +816,15 @@ pub struct Context {
     /// `Self`.
     ///
     /// ```ignore
-    /// // In crate a: the entries `Rel<Self>`, `Rel2<Self>` and `Rel3<T>`.
-    /// pub struct S { a: Rel<Self> }
+    /// // In crate a: the entries `Rel<Self>`, `Rel1<Self>`, `Rel2<Self>` and `Rel3<T>`.
+    /// struct S { a: Rel<Self> }
+    /// pub struct P { a: Rel1<Self> }
     /// pub trait Tr { fn f(&self) -> Rel2<Self>; }
     /// struct N<T: AsRef<Self>>(Rel3<T>); // nested in the analyzed code
     ///
-    /// // `self_ty` of the contexts of `Rel<Self>`, `Rel2<Self>` and `Rel3<T>`:
+    /// // `self_ty` of the contexts of `Rel<Self>`, `Rel1<Self>`, `Rel2<Self>` and `Rel3<T>`:
     /// Some(SelfRequirement::Type(S))
+    /// Some(SelfRequirement::Public(P))
     /// Some(SelfRequirement::Bound(Tr))
     /// Some(SelfRequirement::Any)
     /// // `self_ty` of the context of an entry that does not need `Self`:
@@ -771,6 +857,12 @@ pub struct Context {
     /// `Wrap<S<T>>` of `struct S<T: Fn(T::Item) + Iterator<Item = u8>>`), so that the scope that
     /// declares it records it in its `self_ty`. Not part of the identity, not kept in tokens.
     substituted: Vec<SelfRequirement>,
+    /// The outlives bounds that rustc infers for the type of a [`SelfRequirement::Public`] from
+    /// its fields (`T: 'a` for a field `&'a T`), sorted: the impl of an entry no longer has the
+    /// type in its header to imply them, so the arguments of the Repeater carry them. Empty for
+    /// another `self_ty`. Set by the Leaker for each context of the type: they come from the item,
+    /// so not part of the identity (the Visitor finds an entry without them), but kept in tokens.
+    pub(crate) implied: Vec<WherePredicate>,
 }
 
 /// A bound that mentions the `Self` of an outer scope, which cannot be written where `Self` is
@@ -797,6 +889,7 @@ impl Context {
             gats: Vec::new(),
             declared: None,
             substituted: Vec::new(),
+            implied: Vec::new(),
         }
     }
 
@@ -805,6 +898,13 @@ impl Context {
     /// `Projection::of()` (the host of the call) decide it here.
     pub(crate) fn needs_self(&self) -> bool {
         self.self_ty.is_some() || first_self_in_generics(&self.generics).is_some()
+    }
+
+    /// Returns `true` if the call of an entry of this context needs the host: it needs `Self`
+    /// ([`Context::needs_self()`]), which is not a `pub` item's own ([`SelfRequirement::Public`]),
+    /// whose impl is for any type.
+    pub(crate) fn needs_host(&self) -> bool {
+        self.needs_self() && !matches!(self.self_ty, Some(SelfRequirement::Public(_)))
     }
 
     pub(crate) fn with_self_outlives(mut self, lifetimes: Vec<Lifetime>) -> Self {
@@ -927,11 +1027,12 @@ impl Context {
         )?;
         // The self type of an impl, a struct, an enum or a union, written out (`impl<T: Fn(T::Item)>
         // S<T> { .. }` with the entry `S<T>`), is declared with the bounds of the item.
-        let names_self_type = matches!(self_req, Some(SelfRequirement::Type(self_ty))
-            if type_contains(ty, self_ty));
+        let names_self_type = self_req
+            .and_then(SelfRequirement::item_type)
+            .map_or(false, |self_ty| type_contains(ty, self_ty));
         let depends_on_self = matches!(
             context.self_ty,
-            Some(SelfRequirement::Type(_)) | Some(SelfRequirement::Bound(_))
+            Some(SelfRequirement::Type(_) | SelfRequirement::Public(_) | SelfRequirement::Bound(_))
         );
         if !(names_self_type || depends_on_self) {
             return Ok(context);
@@ -978,7 +1079,7 @@ impl Context {
         let mut mentions_self = type_mentions_self(ty);
         let free_self = nested_type
             && (any || !mentions_self)
-            && matches!(self_req, Some(SelfRequirement::Type(_)));
+            && self_req.and_then(SelfRequirement::item_type).is_some();
         let mut self_names = HashSet::new();
         if let Some(self_req) = self_req {
             self_req.names(&mut self_names);
@@ -1701,7 +1802,7 @@ fn for_self_of<T: WrittenForSelf>(
             node.what(),
             tidy(&quote!(#path))
         ),
-        SelfRequirement::Type(ty) => {
+        SelfRequirement::Type(ty) | SelfRequirement::Public(ty) => {
             return match mentions.associated {
                 Some(cause) => Err(UnnameableSelf {
                     headline: format!(
@@ -2311,6 +2412,176 @@ fn add_implied_outlives(
             }
         }
     }
+}
+
+/// The outlives bounds that rustc infers (RFC 2093) for the struct, enum or union with `generics`
+/// whose `Self` is `self_req` from the types of its fields `fields`, as the where predicates `T:
+/// 'a` and `'b: 'a`, sorted, without those that `generics` write. Each reference `&'a X` in a field
+/// makes what `X` mentions outlive `'a`, as [`implied_outlives()`] finds it (`Self` is each
+/// parameter). `None` if more may be inferred than the Leaker sees: a field has a path with a
+/// lifetime argument that is a parameter (`Iter<'a, T>`, whose predicates may relate them), an
+/// associated type or a type macro. Without a lifetime parameter, or with no other lifetime or
+/// type parameter, nothing is inferred (`'static` is not, on stable Rust).
+pub(crate) fn inferred_outlives<'a>(
+    generics: &Generics,
+    self_req: &SelfRequirement,
+    fields: impl IntoIterator<Item = &'a Type>,
+) -> Option<Vec<WherePredicate>> {
+    let lifetimes: Vec<Lifetime> = generics.lifetimes().map(|p| p.lifetime.clone()).collect();
+    let related = (generics.params.iter())
+        .filter(|param| !matches!(param, GenericParam::Const(_)))
+        .count();
+    if lifetimes.is_empty() || related < 2 {
+        return Some(Vec::new());
+    }
+    let scopes = [Scope::new(generics, Some(self_req.clone()))];
+    let params: Vec<GenericParam> = scopes[0].params.clone();
+    let env = Binding::of(&params, &scopes[0].predicates);
+    let mut found: Vec<(String, Lifetime)> = Vec::new();
+    let mut push = |bounded: String, lifetime: &Lifetime| {
+        if bounded != lifetime_name(lifetime) {
+            push_once(&mut found, (bounded, lifetime.clone()));
+        }
+    };
+    for ty in fields {
+        if hides_outlives(ty, &lifetimes, &params) {
+            return None;
+        }
+        for (bounded, lifetime) in implied_outlives(ty, &scopes, &params, &env, Some(self_req), &[])
+        {
+            match bounded {
+                Bounded::Type(name) => push(name, &lifetime),
+                Bounded::Lifetime(other) => push(lifetime_name(&other), &lifetime),
+                // `S<'b, T>: 'a` is each argument outliving `'a`.
+                Bounded::SelfTy => {
+                    for param in &params {
+                        match param {
+                            GenericParam::Lifetime(other) => {
+                                push(lifetime_name(&other.lifetime), &lifetime)
+                            }
+                            GenericParam::Type(param) => push(ident_name(&param.ident), &lifetime),
+                            GenericParam::Const(_) => (),
+                        }
+                    }
+                }
+                Bounded::Projection(_) => return None,
+            }
+        }
+    }
+    // What the generics write is in the context of each entry already.
+    let written = written_outlives(generics);
+    let predicates = found
+        .into_iter()
+        .filter(|(bounded, lifetime)| {
+            !written
+                .iter()
+                .any(|(b, l)| b == bounded && same_lifetime(l, lifetime))
+        })
+        .filter_map(|(bounded, lifetime)| -> Option<WherePredicate> {
+            // The parameter as declared, with its `r#`.
+            params.iter().find_map(|param| match param {
+                GenericParam::Lifetime(param) if lifetime_name(&param.lifetime) == bounded => {
+                    let bounded = &param.lifetime;
+                    Some(parse_quote!(#bounded: #lifetime))
+                }
+                GenericParam::Type(param) if ident_name(&param.ident) == bounded => {
+                    let bounded = &param.ident;
+                    Some(parse_quote!(#bounded: #lifetime))
+                }
+                _ => None,
+            })
+        });
+    Some(sorted_by_tokens(predicates))
+}
+
+/// The outlives bounds that `generics` write, inline or in the where clause, as the name of the
+/// bounded parameter (a lifetime with its `'`) and the lifetime.
+fn written_outlives(generics: &Generics) -> Vec<(String, Lifetime)> {
+    let mut written = Vec::new();
+    for param in &generics.params {
+        match param {
+            GenericParam::Lifetime(param) => (param.bounds.iter())
+                .for_each(|l| written.push((lifetime_name(&param.lifetime), l.clone()))),
+            GenericParam::Type(param) => {
+                for bound in &param.bounds {
+                    if let TypeParamBound::Lifetime(l) = bound {
+                        written.push((ident_name(&param.ident), l.clone()));
+                    }
+                }
+            }
+            GenericParam::Const(_) => (),
+        }
+    }
+    for predicate in generics.where_clause.iter().flat_map(|wc| &wc.predicates) {
+        match predicate {
+            WherePredicate::Lifetime(predicate) => (predicate.bounds.iter())
+                .for_each(|l| written.push((lifetime_name(&predicate.lifetime), l.clone()))),
+            WherePredicate::Type(PredicateType {
+                lifetimes: None,
+                bounded_ty,
+                bounds,
+                ..
+            }) => {
+                if let Some(name) = bounded_ident(bounded_ty) {
+                    for bound in bounds {
+                        if let TypeParamBound::Lifetime(l) = bound {
+                            written.push((name.clone(), l.clone()));
+                        }
+                    }
+                }
+            }
+            _ => (),
+        }
+    }
+    written
+}
+
+/// Returns `true` if `ty`, a field type of an item with the lifetime parameters `lifetimes` and
+/// the parameters `params`, may make rustc infer outlives bounds that the Leaker does not see (see
+/// [`inferred_outlives()`]): it has a path with an argument in `lifetimes`, an associated type of
+/// a parameter or of `Self` (`T::A`, `<X as Tr>::A`), or a type macro.
+fn hides_outlives(ty: &Type, lifetimes: &[Lifetime], params: &[GenericParam]) -> bool {
+    struct Hidden<'a> {
+        lifetimes: &'a [Lifetime],
+        params: &'a [GenericParam],
+        found: bool,
+    }
+    impl<'ast> Visit<'ast> for Hidden<'_> {
+        fn visit_type_path(&mut self, i: &'ast TypePath) {
+            let first = i.path.segments.first().map(|seg| ident_name(&seg.ident));
+            let projection = i.qself.is_some()
+                || (i.path.leading_colon.is_none()
+                    && i.path.segments.len() > 1
+                    && first.map_or(false, |first| {
+                        first == "Self"
+                            || self.params.iter().any(|p| is_type_param_named(p, &first))
+                    }));
+            if projection {
+                self.found = true;
+            }
+            syn::visit::visit_type_path(self, i)
+        }
+        fn visit_generic_argument(&mut self, i: &'ast GenericArgument) {
+            match i {
+                GenericArgument::Lifetime(lifetime) if has_lifetime(self.lifetimes, lifetime) => {
+                    self.found = true
+                }
+                _ => syn::visit::visit_generic_argument(self, i),
+            }
+        }
+        fn visit_type_macro(&mut self, _: &'ast TypeMacro) {
+            self.found = true;
+        }
+        // The types in an expression (an array length) are no part of the type.
+        fn visit_expr(&mut self, _: &'ast Expr) {}
+    }
+    let mut hidden = Hidden {
+        lifetimes,
+        params,
+        found: false,
+    };
+    hidden.visit_type(ty);
+    hidden.found
 }
 
 /// Returns the outlives bounds `ty` implies on `params`: `&'a X` requires `X: 'a`, as does each of

@@ -8,7 +8,10 @@
 //! arm per digit pattern, so crate B never knows the number of traits or the partition.
 
 use crate::context::{Context, SelfRequirement};
-use crate::encode::{encode_entry_args, with_trailing_comma, without_encoded_bounds, EncodeError};
+use crate::encode::{
+    encode_entry_args, encode_implied, public_self_tuple, with_trailing_comma,
+    without_encoded_bounds, EncodeError,
+};
 use crate::referrer::EntryId;
 #[cfg(doc)]
 use crate::referrer::Referrer;
@@ -343,12 +346,16 @@ impl Projection {
     /// - `D0 D1 D2 D3` are digits from the [`id`](Projection::id) and the entry. The macro takes
     ///   the trait of the entry's impl from them.
     /// - `HOST` is `self_ty` for an entry that needs `Self` (its type or its context names it),
-    ///   else `()`.
+    ///   else `()`. It is `()` for an entry of a `pub` item's own `Self` too
+    ///   ([`SelfRequirement::Public`]): its impl names the item's type.
     /// - `KEY` is [`key(entry)`](Projection::key).
     /// - `ARGS` are the generics of the context, each by its own name and with a comma after it:
     ///   `'a` is `&'a ()`, and `T` is `T` (`*const T` if `T: ?Sized`). A const of a primitive type
     ///   is `CRATE::MODULE_proj!(@const bool B)` (`[(); N]` for a `usize`). Each bound `T: 'a`,
-    ///   `'b: 'a` or `Self: 'a` adds `&'a T`, `&'a &'b ()` or `&'a HOST`.
+    ///   `'b: 'a` or `Self: 'a` adds `&'a T`, `&'a &'b ()` or `&'a HOST`. For
+    ///   [`SelfRequirement::Public`], `Self: 'a` adds `&'a (..)` of the lifetime and type arguments
+    ///   of the item's type (`&'a (&'b (), T,)` for `S<'b, T>`), and each outlives bound that rustc
+    ///   infers for the type (`T: 'b` for a field `&'b T`) adds `&'b T` or `&'b &'c ()`.
     ///
     /// The macro expands the call to `<HOST as CRATE::MODULE::Repeater{N}<(ARGS), KEY>>::Type`.
     /// [`Referrer::visitor()`] calls this method for each entry. The tokens of the call have the
@@ -412,19 +419,25 @@ impl Projection {
         self.check_used();
         check_repeater_path(&self.path);
         let mac = self.macro_path();
-        // The impl of an entry that needs `Self` is for what `Self` is in the copy, the others for
-        // any type.
-        let host = if context.needs_self() {
+        // The impl of an entry that needs `Self` is for what `Self` is in the copy, the others
+        // (and those of a `pub` item's own `Self`) for any type.
+        let host = if context.needs_host() {
             self_ty.clone()
         } else {
             parse_quote!(())
         };
-        let args = encode_entry_args(
-            &context.generics.params,
-            &host,
+        let params: Vec<GenericParam> = context.generics.params.iter().cloned().collect();
+        let outlived = match &context.self_ty {
+            Some(SelfRequirement::Public(item)) => public_self_tuple(item, &params),
+            _ => host.clone(),
+        };
+        let mut args = encode_entry_args(
+            &params,
+            &outlived,
             &context.self_outlives,
             Slots::Call(&mac),
         )?;
+        args.extend(encode_implied(&context.implied, &params));
         let call = Call::Entry {
             digits: hash_digits(self.id, entry)
                 .iter()
@@ -1056,8 +1069,10 @@ pub struct RepeaterImpl {
     /// The path of the trait of the entry in the Repeater module, with the first argument (the
     /// tuple of `ARGS` of [`Projection::of()`]), without the `KEY`.
     ///
-    /// In the argument, `Self` is the self type of the impl (`&'a __S` for `Self: 'a`). A const
-    /// generic names the slot of its type in `Repeater0`.
+    /// In the argument, `Self` is the self type of the impl (`&'a __S` for `Self: 'a`), but for
+    /// [`SelfRequirement::Public`] the arguments of the item's type (`&'a (&'b (), T,)` for
+    /// `S<'b, T>`), as [`Projection::of()`] writes them. A const generic names the slot of its type
+    /// in `Repeater0`.
     ///
     /// ```ignore
     /// // In crate a, with the module at `crate::__repeater`: the entry `Wrap<T>`.
@@ -1067,7 +1082,8 @@ pub struct RepeaterImpl {
     /// crate::__repeater::Repeater9<(T,)>
     /// ```
     pub path: Path,
-    /// The leaked type: the `Type` of the impl.
+    /// The leaked type: the `Type` of the impl. For [`SelfRequirement::Public`], `Self` is the
+    /// item's type in it, and in `generics`.
     pub ty: Type,
     /// The [`id`](Projection::id) of the [`Projection`] given to `repeater_impls()`: the high bits
     /// of the `KEY`.
@@ -1162,7 +1178,8 @@ impl Projection {
         context: &Context,
     ) -> std::result::Result<RepeaterImpl, EncodeError> {
         // The type the impl is for, `Self` as the impl writes it, and the parameter to declare with
-        // its bound.
+        // its bound. The impl of an entry of a `pub` item's own `Self` writes the item's type for
+        // `Self`, and is for any type.
         let (self_ty, self_in_impl, param): (Type, Type, Option<(Ident, Option<&Path>)>) =
             match context.self_ty.as_ref() {
                 // The impl of a struct, an enum or a union declares no parameter.
@@ -1180,17 +1197,17 @@ impl Projection {
                         Some(SelfRequirement::Bound(path)) => Some(path),
                         _ => None,
                     };
-                    (
-                        parse_quote!(#ident),
-                        parse_quote!(#ident),
-                        Some((ident, bound)),
-                    )
+                    let self_in_impl = match requirement {
+                        Some(SelfRequirement::Public(item)) => item.clone(),
+                        _ => parse_quote!(#ident),
+                    };
+                    (parse_quote!(#ident), self_in_impl, Some((ident, bound)))
                 }
             };
         // The implementor is a parameter, where `Self` of the trait is not available: the type and
         // the generics of the context have `self_in_impl` for it before the bounds are encoded.
         let (ty, generics) = match context.self_ty.as_ref() {
-            Some(SelfRequirement::Bound(_) | SelfRequirement::Any) => {
+            Some(SelfRequirement::Bound(_) | SelfRequirement::Any | SelfRequirement::Public(_)) => {
                 let mut replace = ReplaceSelf {
                     self_ty: &self_in_impl,
                 };
@@ -1199,12 +1216,18 @@ impl Projection {
             }
             _ => (entry_ty.clone(), context.generics.clone()),
         };
-        let elems = encode_entry_args(
-            &generics.params,
-            &self_in_impl,
+        let params: Vec<GenericParam> = generics.params.iter().cloned().collect();
+        let outlived = match &context.self_ty {
+            Some(SelfRequirement::Public(item)) => public_self_tuple(item, &params),
+            _ => self_in_impl.clone(),
+        };
+        let mut elems = encode_entry_args(
+            &params,
+            &outlived,
             &context.self_outlives,
             Slots::Trait(&self.trait_path(0)),
         )?;
+        elems.extend(encode_implied(&context.implied, &params));
         let args = Type::Tuple(TypeTuple {
             paren_token: Default::default(),
             elems: with_trailing_comma(elems),
@@ -1264,9 +1287,14 @@ fn self_param(ty: &Type, context: &Context, ident: &Ident, repeater: &Path) -> I
         Some(SelfRequirement::Bound(path)) => Some(path),
         _ => None,
     };
+    // The type that the impl of a `pub` item's own `Self` writes for it.
+    let item = match &context.self_ty {
+        Some(SelfRequirement::Public(item)) => Some(item),
+        _ => None,
+    };
     // Every identifier counts, those of the tokens of a macro too. A lifetime has its own
     // names, as `'__S`.
-    let mut used = names_in(quote!(#ty #generics #where_clause #bound));
+    let mut used = names_in(quote!(#ty #generics #where_clause #bound #item));
     // The parameter hides a module that the path of the Repeater module starts with. A path that
     // starts with `::` names a crate, which a parameter does not hide.
     if repeater.leading_colon.is_none() {

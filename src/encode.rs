@@ -255,6 +255,106 @@ pub(crate) fn encode_self_outlives(
     Ok(elems)
 }
 
+/// What stands for `Self` in `&'a Self` (`Context::self_outlives`) for an entry of a `pub` item's
+/// own `Self` (`SelfRequirement::Public`), whose call has no host: the tuple of the lifetime and
+/// type arguments of the item's type `item`, `&'l ()` for `'l` and `T` (`*const T` if `params` have
+/// `T: ?Sized`). A const holds no lifetime. `item: 'a` holds when each argument outlives `'a`, so
+/// `&'a (..)` requires and implies what `&'a item` does, without naming it.
+pub(crate) fn public_self_tuple(item: &Type, params: &[GenericParam]) -> Type {
+    let mut elems = Vec::new();
+    let arguments = match unwrap_type_group(item) {
+        Type::Path(TypePath { qself: None, path }) => path.segments.last().map(|s| &s.arguments),
+        _ => None,
+    };
+    if let Some(PathArguments::AngleBracketed(arguments)) = arguments {
+        for argument in &arguments.args {
+            match argument {
+                GenericArgument::Lifetime(lifetime) => elems.push(parse_quote!(& #lifetime ())),
+                GenericArgument::Type(ty) => {
+                    // The parameter that the argument names: `N` is a const, though a type here.
+                    let name = match unwrap_type_group(ty) {
+                        Type::Path(TypePath { qself: None, path }) => path.get_ident(),
+                        _ => None,
+                    };
+                    let param = params.iter().find(|param| match (param, name) {
+                        (GenericParam::Type(param), Some(name)) => same_name(name, &param.ident),
+                        (GenericParam::Const(param), Some(name)) => same_name(name, &param.ident),
+                        _ => false,
+                    });
+                    match param {
+                        Some(GenericParam::Const(_)) => (),
+                        Some(GenericParam::Type(param)) if is_maybe_unsized(param) => {
+                            elems.push(unsized_element(&param.ident))
+                        }
+                        _ => elems.push(ty.clone()),
+                    }
+                }
+                _ => (),
+            }
+        }
+    }
+    Type::Tuple(TypeTuple {
+        paren_token: Default::default(),
+        elems: with_trailing_comma(elems),
+    })
+}
+
+/// The elements for the outlives bounds `implied` that rustc infers for the type of a `pub` item
+/// (`Context::implied`), after the others: `&'a T` for `T: 'a` and `&'a &'b ()` for `'b: 'a`,
+/// unless the bounds of `params` have it already. The impl of an entry is for any type, so these
+/// elements, not its header, imply them.
+pub(crate) fn encode_implied(implied: &[WherePredicate], params: &[GenericParam]) -> Vec<Type> {
+    // Whether the parameter that `named` finds has the bound `lifetime` written.
+    fn written(
+        params: &[GenericParam],
+        named: impl Fn(&GenericParam) -> bool,
+        lifetime: &Lifetime,
+    ) -> bool {
+        params.iter().any(|param| {
+            named(param)
+                && lifetime_bounds(param)
+                    .iter()
+                    .any(|bound| same_lifetime(bound, lifetime))
+        })
+    }
+    let mut elems = Vec::new();
+    for predicate in implied {
+        match predicate {
+            WherePredicate::Type(PredicateType {
+                bounded_ty, bounds, ..
+            }) => {
+                for bound in bounds {
+                    if let TypeParamBound::Lifetime(lifetime) = bound {
+                        let named = |param: &GenericParam| match (param, bounded_ty) {
+                            (GenericParam::Type(param), Type::Path(TypePath { path, .. })) => path
+                                .get_ident()
+                                .map_or(false, |i| same_name(i, &param.ident)),
+                            _ => false,
+                        };
+                        if !written(params, named, lifetime) {
+                            elems.push(reference(lifetime, bounded_ty.clone()));
+                        }
+                    }
+                }
+            }
+            WherePredicate::Lifetime(predicate) => {
+                let outlived = &predicate.lifetime;
+                for lifetime in &predicate.bounds {
+                    let named = |param: &GenericParam| match param {
+                        GenericParam::Lifetime(param) => same_lifetime(&param.lifetime, outlived),
+                        _ => false,
+                    };
+                    if !written(params, named, lifetime) {
+                        elems.push(reference(lifetime, parse_quote!(& #outlived ())));
+                    }
+                }
+            }
+            _ => (),
+        }
+    }
+    elems
+}
+
 /// The reference type `&'lifetime referent`.
 fn reference(lifetime: &Lifetime, referent: Type) -> Type {
     Type::Reference(TypeReference {

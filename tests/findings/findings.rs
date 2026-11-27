@@ -6722,8 +6722,8 @@ fn f38_the_relative_types_and_the_other_items_are_unchanged() {
         assert_eq!(s(&copy), s(&expected), "{}", what);
     }
 
-    // The item analyzed as itself: `Self` is the Leaker's type in the copy (`with_self()`), so the
-    // optional entry that names it is as before.
+    // The item analyzed as itself: `Self` is the Leaker's type, which the impl of a `pub` struct
+    // writes (`SelfRequirement::Public`), so the optional entry that names it is as before.
     let node: ItemStruct = parse_quote!(
         pub struct Node {
             next: ::std::boxed::Box<Self>,
@@ -6735,7 +6735,7 @@ fn f38_the_relative_types_and_the_other_items_are_unchanged() {
     assert_eq!(entries_text(&referrer, false), ["::std::boxed::Box<Self>"]);
     assert!(matches!(
         common::entry(&referrer, 0).self_ty.as_ref(),
-        Some(SelfRequirement::Type(_))
+        Some(SelfRequirement::Public(_))
     ));
 
     // A nested trait: `Self` is the implementor, for which the macro writes a type: the optional

@@ -12,6 +12,7 @@ mod external_crates;
 mod fast_path;
 mod leaker;
 mod outer_self;
+mod public_self;
 mod requirements;
 mod scopes;
 mod shadowed_names;

@@ -261,7 +261,8 @@
 //!   types first (a scope for the generics of a method nested in the view), or nested in `enter_generics`
 //!   by `View::enter_type`; a trait by `enter_trait` with the parts or the checks; a trait impl by
 //!   `enter_impl` with the path of its trait, and an impl by `enter_impl` and the walk of syn. The
-//!   analysis must equal that of the plain scope (`VIA DIFFERS`), `check()` must record nothing and
+//!   analysis must equal that of the plain scope (`VIA DIFFERS`; but for the `Self` of a `pub` item,
+//!   `SelfRequirement::Public`, which only `intern_*` sees), `check()` must record nothing and
 //!   say what the copy does (`CHECK DISAGREES`), and the copy is compared as the others are.
 //! - **Use sites with arguments** (`inst(N)`, `prop.rs: Instance`): the item is also used at an
 //!   instantiation of its generics (lifetimes `'static` or named by the use site, types `(u8, u16)`,

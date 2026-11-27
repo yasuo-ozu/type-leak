@@ -2,9 +2,7 @@
 
 use crate::analysis::{drop_optional, names_self, Analysis, Effect, PartList};
 use crate::analyze::{AnalyzeVisitor, Finished, ScopeSpec, Scopes};
-#[cfg(doc)]
-use crate::context::SelfRequirement;
-use crate::context::{Context, ContextId, Contexts, Gat};
+use crate::context::{Context, ContextId, Contexts, Gat, SelfRequirement};
 use crate::error::ErrorItem;
 #[cfg(doc)]
 use crate::error::Reason;
@@ -223,6 +221,9 @@ pub struct Leaker<A = ()> {
     /// The number of errors that the calls found, also those that a rule dropped: the ids of the
     /// errors of the next call count from it (`Link::id`).
     found: usize,
+    /// The outlives bounds that rustc infers for the type of each [`SelfRequirement::Public`],
+    /// which `result()` gives the contexts of the type (`Context::implied`).
+    implied: Vec<(SelfRequirement, Vec<WherePredicate>)>,
 }
 
 impl Leaker {
@@ -254,6 +255,7 @@ impl<A: Allow> Leaker<A> {
             parts: PartList::default(),
             errors: Vec::new(),
             found: 0,
+            implied: Vec::new(),
         }
     }
 
@@ -284,25 +286,55 @@ impl<A: Allow> Leaker<A> {
     }
 
     /// Analyzes a struct, and returns its top-level context. `Self` is the struct
-    /// ([`SelfRequirement::Type`]).
+    /// ([`SelfRequirement::Type`]), or for a `pub` one [`SelfRequirement::Public`], whose copy
+    /// needs no host.
     ///
     /// A type that names `Self` is one entry for the struct. `Self::A` cannot be leaked (E0220):
     /// write `<Self as ::path::Trait>::A`.
+    ///
+    /// The visibility counts as written: exactly `pub`, also in a private module (a `pub(crate)`
+    /// struct is not `pub`). A `pub` struct still has [`SelfRequirement::Type`] where its impls
+    /// cannot write its type for `Self` (a field `Iter<'a, T>`, `fn(Iter<u8>, Self) -> &u8` in
+    /// `S<'a>`; see [`SelfRequirement::Public`]).
     pub fn intern_struct(&mut self, item: &ItemStruct) -> ContextId {
-        let spec = ScopeSpec::of_type(&item.ident, &item.generics);
+        let fields = item.fields.iter().map(|field| &field.ty);
+        let spec = self.adt_spec(&item.vis, &item.ident, &item.generics, fields);
         self.intern_spec(spec, Fast::Struct(item), |view| view.walk_item_struct(item))
     }
 
     /// Analyzes an enum like [`intern_struct()`](Leaker::intern_struct).
     pub fn intern_enum(&mut self, item: &ItemEnum) -> ContextId {
-        let spec = ScopeSpec::of_type(&item.ident, &item.generics);
+        let fields =
+            (item.variants.iter()).flat_map(|variant| variant.fields.iter().map(|field| &field.ty));
+        let spec = self.adt_spec(&item.vis, &item.ident, &item.generics, fields);
         self.intern_spec(spec, Fast::Enum(item), |view| view.walk_item_enum(item))
     }
 
     /// Analyzes a union like [`intern_struct()`](Leaker::intern_struct).
     pub fn intern_union(&mut self, item: &ItemUnion) -> ContextId {
-        let spec = ScopeSpec::of_type(&item.ident, &item.generics);
+        let fields = item.fields.named.iter().map(|field| &field.ty);
+        let spec = self.adt_spec(&item.vis, &item.ident, &item.generics, fields);
         self.intern_spec(spec, Fast::Union(item), |view| view.walk_item_union(item))
+    }
+
+    /// The scope of a struct, enum or union with the field types `fields`. A `pub` one gets
+    /// [`SelfRequirement::Public`] if the outlives bounds that rustc infers for it are known, which
+    /// the Leaker keeps for the contexts of the type (`Context::implied`).
+    fn adt_spec<'a>(
+        &mut self,
+        vis: &Visibility,
+        ident: &Ident,
+        generics: &Generics,
+        fields: impl IntoIterator<Item = &'a Type>,
+    ) -> ScopeSpec {
+        let (requirement, implied) =
+            SelfRequirement::of_analyzed_item(vis, ident, generics, fields);
+        if matches!(requirement, SelfRequirement::Public(_))
+            && !self.implied.iter().any(|(known, _)| *known == requirement)
+        {
+            self.implied.push((requirement.clone(), implied));
+        }
+        ScopeSpec::of_analyzed_type(generics, requirement)
     }
 
     /// Analyzes an impl, and returns its top-level context. `Self` is the self type
@@ -447,7 +479,17 @@ impl<A: Allow> Leaker<A> {
         };
         self.resolve_links(errors, required.iter().chain(&optional));
         let contexts = self.contexts;
-        let context_of = |id: ContextId| contexts.get(id).clone();
+        let implied = self.implied;
+        // A context of a `pub` item's own `Self` carries what rustc infers for the type.
+        let context_of = |id: ContextId| {
+            let mut context = contexts.get(id).clone();
+            if let Some(found) = (context.self_ty.as_ref())
+                .and_then(|self_ty| implied.iter().find(|(known, _)| known == self_ty))
+            {
+                context.implied = found.1.clone();
+            }
+            context
+        };
         let mut context_map: BTreeMap<ContextId, Context> = self
             .top_levels
             .iter()
