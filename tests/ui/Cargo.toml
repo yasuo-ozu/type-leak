@@ -1,0 +1,29 @@
+[package]
+name = "type-leak-ui"
+version = "0.0.0"
+edition = "2018"
+publish = false
+description = "UI tests of the errors that rustc reports in what type-leak writes: `#[subcrate]` modules checked when this package is built"
+# Runs `subcrate::build::compile()`: the checks of the UI tests are made at build time.
+build = "build.rs"
+
+# A member and a default member of the workspace of type-leak, so that a plain `cargo build` or `cargo
+# test` at the root makes the checks. The lib has one test and no docs to build. `cargo test` builds
+# the lib only if its test is on (`test = false` would leave the checks unmade).
+[lib]
+path = "lib.rs"
+doctest = false
+doc = false
+
+[dependencies]
+# Only the attribute: the build helper (`build::compile`, the default feature) enables
+# `proc-macro2/span-locations`, which the other crates of the workspace must not get (workspace
+# resolver "2" keeps the features of the build-dependency to the build script).
+subcrate = { version = "0.2", default-features = false }
+# The gates of the cases that depend on the version of rustc (`#[rustversion::..]` above `#[subcrate]`).
+rustversion = "1"
+# The test macro crate as an ordinary library (see its docs), for `#[subcrate(::type_leak_ui_shim)]`.
+type-leak-ui-shim = { path = "shim" }
+
+[build-dependencies]
+subcrate = "0.2"

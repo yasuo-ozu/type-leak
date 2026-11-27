@@ -1,0 +1,17 @@
+[package]
+name = "type-leak-ui-shim"
+version = "0.0.0"
+edition = "2018"
+publish = false
+description = "An ordinary library that re-exports the test macro crate, for the subcrates of tests/ui"
+
+# A member of the workspace of type-leak, as `tests/ui`, which depends on it. The macro crate stays
+# outside the workspace (it keeps its own lockfile): this package reaches it by path.
+[lib]
+path = "lib.rs"
+test = false
+doctest = false
+doc = false
+
+[dependencies]
+type-leak-test-macro = { path = "../../crates/macro" }

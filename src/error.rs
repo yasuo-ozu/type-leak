@@ -348,6 +348,9 @@ impl Key {
 /// ```
 #[derive(Clone, Debug)]
 #[non_exhaustive]
+// `syn::Type` is large, and larger with proc-macro2's `span-locations` (which subcrate, a build
+// dependency of tests/ui, turns on for the host). An error holds few assumptions.
+#[allow(clippy::large_enum_variant)]
 pub enum Assumption {
     /// The path, written as written, names the same item in crate B as where the Leaker read it.
     /// It has no generic arguments: they are analyzed on their own.

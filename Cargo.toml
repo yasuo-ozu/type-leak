@@ -15,7 +15,8 @@ categories = [
 license = "MIT"
 # The property tests and the tests that build a crate with a nested `cargo` (tests/diagnostic.rs)
 # depend on the test crates under tests/crates (with the cross-crate tests), which are not
-# published, and on the two-macro example in examples/.
+# published, and on the two-macro example in examples/. The UI tests (tests/ui, whose build script
+# checks them) depend on the macro crate there too.
 exclude = [
   "examples",
   "tests/crates",
@@ -57,10 +58,18 @@ quote = "1"
 
 # The cross-crate tests are in the Referrer's crate (tests/crates/referrer/tests/cross_crate.rs), a
 # default member: `cargo test` runs them, and the tests of type-leak do not wait for the test crates.
-# Its path dependencies stay out (no clippy on them; the macro crate keeps its own lockfile). Name
-# the package of type-leak where only it is meant: `cargo publish -p type-leak`, `cargo build --lib
-# -p type-leak`.
+# The UI tests are in tests/ui, also a default member: its build script checks them (`subcrate`), so
+# a plain `cargo build` or `cargo test` makes the checks. tests/ui/shim is a library that re-exports
+# the macro crate for them: it is below the root, so it is a member (it cannot have a `[workspace]` of
+# its own: cargo finds two roots), and the macro crate is excluded, reached by path. The other path
+# dependencies stay out (no clippy on them; the macro crate keeps its own lockfile). Name the package
+# of type-leak where only it is meant: `cargo publish -p type-leak`, `cargo build --lib -p type-leak`.
+#
+# Resolver "2" (the root package is of the 2018 edition, whose default is "1"): `subcrate`'s build
+# helper enables `proc-macro2/span-locations`, which changes the spans that the tests of type-leak
+# print, and resolver "1" would give it to every crate of a build of the workspace.
 [workspace]
-members = ["tests/crates/referrer"]
-default-members = [".", "tests/crates/referrer"]
+resolver = "2"
+members = ["tests/crates/referrer", "tests/ui", "tests/ui/shim"]
+default-members = [".", "tests/crates/referrer", "tests/ui"]
 exclude = ["tests/crates/ext", "tests/crates/leaker", "tests/crates/macro"]
