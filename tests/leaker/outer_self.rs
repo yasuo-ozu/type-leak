@@ -11,7 +11,7 @@ use common::{messages, s, to_syn_error, Recovered};
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::quote;
-use type_leak::{EncodeError, ImplSelf, Leaker, Projection, Reason, Referrer};
+use type_leak::{Leaker, Projection, Reason, Referrer};
 
 /// The entries as `type | generics | Self`.
 fn entries(referrer: &Referrer) -> Vec<String> {
@@ -446,11 +446,10 @@ fn the_items_nested_in_a_struct_scope_use_its_generic() {
 }
 
 #[test]
-fn a_rewritten_bound_needs_no_self_so_a_marker_can_have_the_entry() {
-    // The bound does not mention `Self` once it is rewritten, so a Repeater for a marker can have
-    // it.
+fn a_rewritten_bound_needs_no_self_so_its_entry_has_an_impl_for_any_type() {
+    // The bound does not mention `Self` once it is rewritten, so the impl of the entry is for any
+    // type (`__S`); where `Self` is the struct, the bound keeps it and the impl is for `S`.
     let repeater: Path = parse_quote!(::p::Repeater);
-    let marker: Type = parse_quote!(Marker);
     let mut leaker = Leaker::new();
     leaker.enter_type(&common::ident("S"), &bound(), |v| {
         v.enter_impl(&Generics::default(), &parse_quote!(W), None, |v| {
@@ -460,14 +459,11 @@ fn a_rewritten_bound_needs_no_self_so_a_marker_can_have_the_entry() {
     let result = leaker.result();
     assert!(result.errors().is_empty());
     let impls = result
-        .repeater_impls(&Projection::new(
-            repeater.clone(),
-            7,
-            ImplSelf::Marker(marker.clone()),
-        ))
+        .repeater_impls(&Projection::new(repeater.clone(), 7))
         .unwrap();
     assert_eq!(impls.len(), 1);
-    // Where `Self` is the struct, the bound keeps it, and a marker cannot have the entry.
+    assert_eq!(s(&impls[0].self_ty), "__S");
+    // Where `Self` is the struct, the bound keeps it.
     let mut leaker = Leaker::new();
     leaker.enter_type(&common::ident("S"), &bound(), |v| {
         v.enter_generics(&Generics::default(), |v| {
@@ -476,14 +472,11 @@ fn a_rewritten_bound_needs_no_self_so_a_marker_can_have_the_entry() {
     });
     let result = leaker.result();
     assert!(result.errors().is_empty());
-    let err = result
-        .repeater_impls(&Projection::new(
-            repeater.clone(),
-            7,
-            ImplSelf::Marker(marker.clone()),
-        ))
-        .err();
-    assert!(matches!(err, Some(EncodeError::NeedsSelf(_))));
+    let impls = result
+        .repeater_impls(&Projection::new(repeater, 7))
+        .unwrap();
+    assert_eq!(impls.len(), 1);
+    assert_ne!(s(&impls[0].self_ty), "__S");
 }
 
 // ── the defaults of a nested scope ───────────────────────────────────────────────────────────

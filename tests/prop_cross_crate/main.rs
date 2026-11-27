@@ -455,9 +455,8 @@
 //! and the twin: the `ContextId`, `assertions()` (the tokens and their spans), the `LeakerResult` as
 //! tokens, each error (its text, notes, help, place, paths and the spans of its diagnostic), the
 //! result after `allow()`, `finish()` (the Referrer with `==`, or the errors), `complete_args()`
-//! for the item's own generics, and `repeater_impls()` for a marker, a parameter, a bucket and the
-//! item's marker; then a second call on the same Leaker (the item given again): its context and
-//! the assertions and the result at the end. A difference, a part of the twin that the analysis did
+//! for the item's own generics, and `repeater_impls()`; then a second call on the same Leaker (the
+//! item given again): its context and the assertions and the result at the end. A difference, a part of the twin that the analysis did
 //! not read, or a panic that only one has, panics the macro with `FAST PATH DIFFERS: item <id>
 //! (<kind>), <part> differs` and the item and both outputs, which the harness reports as that class
 //! (`leaker_diag_class()`).

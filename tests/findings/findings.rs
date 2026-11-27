@@ -330,18 +330,24 @@ fn first_note(error: &ErrorItem) -> &str {
 }
 
 /// The generics that the Repeater impl of the entry `ix` declares, for an entry that does not name
-/// `Self`.
+/// `Self`, without the parameter `__S` that the impl of such an entry declares for any type.
 fn impl_generics(result: &LeakerResult, ix: usize) -> Generics {
-    let marker: Type = parse_quote!(crate::Marker);
     let r = result
-        .repeater_impls(&Projection::new(
-            repeater(),
-            7,
-            ImplSelf::Marker(marker.clone()),
-        ))
+        .repeater_impls(&Projection::new(repeater(), 7))
         .unwrap()
         .remove(ix);
-    r.generics
+    let mut generics = r.generics;
+    let params: Vec<GenericParam> = generics
+        .params
+        .into_iter()
+        .filter(|param| !matches!(param, GenericParam::Type(param) if param.ident == "__S"))
+        .collect();
+    generics.params = params.into_iter().collect();
+    if generics.params.is_empty() {
+        generics.lt_token = None;
+        generics.gt_token = None;
+    }
+    generics
 }
 
 // ── F1 ───────────────────────────────────────────────────────────────────────
@@ -359,7 +365,6 @@ fn impl_generics(result: &LeakerResult, ix: usize) -> Generics {
 /// `tests/referrer/encode.rs`.
 #[test]
 fn f01_unsized_type_param_encoding() {
-    let param: Ident = parse_quote!(__S);
     // The item, and the encoding of the arguments of its entry. The bound is on the parameter,
     // wherever it was written (a where predicate is moved there).
     let cases: Vec<(ItemStruct, &str)> = vec![
@@ -403,11 +408,7 @@ fn f01_unsized_type_param_encoding() {
         let referrer = assert_accepted(&item, result.clone().finish());
         assert_eq!(referrer.iter().count(), 1, "`{}`", s(&item));
         let r = result
-            .repeater_impls(&Projection::new(
-                repeater(),
-                7,
-                ImplSelf::Param(param.clone()),
-            ))
+            .repeater_impls(&Projection::new(repeater(), 7))
             .unwrap()
             .remove(0);
         assert_eq!(s(&common::impl_args(&r)), encoded, "`{}`", s(&item));
@@ -544,13 +545,8 @@ fn f03_where_predicate_pulls_param_into_context() {
 #[test]
 fn f05_inferred_outlives_of_self_type() {
     let encode = |result: &LeakerResult, ix: usize| {
-        let param: Ident = parse_quote!(__S);
         let r = result
-            .repeater_impls(&Projection::new(
-                repeater(),
-                7,
-                ImplSelf::Param(param.clone()),
-            ))
+            .repeater_impls(&Projection::new(repeater(), 7))
             .unwrap()
             .remove(ix);
         common::impl_args(&r)
@@ -3316,18 +3312,18 @@ fn f25_supertrait_item_in_bound_of_entry_in_predicate() {
 }
 
 /// The Repeater's impl of the entry `ix`, for the implementor `__S` (what a macro writes), with
-/// the key of `id` and the entry.
+/// the key of `id` and the entry. Its trait is written `crate::Repeater`, as the tables name it:
+/// the trait of the module that the digits of the entry choose is not what they check.
 fn repeater_impl_item(result: &LeakerResult, ix: usize, id: u64) -> ItemImpl {
-    let param: Ident = parse_quote!(__S);
     let r = result
-        .repeater_impls(&Projection::new(
-            repeater(),
-            id,
-            ImplSelf::Param(param.clone()),
-        ))
+        .repeater_impls(&Projection::new(repeater(), id))
         .unwrap_or_else(|e| panic!("{}", e))
         .remove(ix);
-    parse_quote!(#r)
+    common::with_plain_repeater(
+        parse_quote!(#r),
+        &repeater(),
+        &parse_quote!(crate::Repeater),
+    )
 }
 
 /// The Repeater key of the entry `n` of the Leaker `id`, as `result` numbers its entries.
@@ -4523,13 +4519,8 @@ fn f32_parentheses_only_where_rustc_needs_them() {
         assert_eq!(s(&copy), expected, "Self = `{}`", s(&self_ty));
     }
     // The Leaker's encoding of the parameter is the Referrer's of the same argument.
-    let param: Ident = parse_quote!(__S);
     let leaker_impl = unsized_result
-        .repeater_impls(&Projection::new(
-            repeater(),
-            7,
-            ImplSelf::Param(param.clone()),
-        ))
+        .repeater_impls(&Projection::new(repeater(), 7))
         .unwrap()
         .remove(0);
     let leaker_side = common::impl_args(&leaker_impl);
@@ -5971,9 +5962,8 @@ fn nested_analysis(item: &Item) -> LeakerResult {
 }
 
 /// Asserts that `result`, the analysis of `item`, has the entry `ty` for any type
-/// (`SelfRequirement::Any`), whose impl is for the parameter `__S`, which a marker cannot stand for
-/// (`NeedsSelf`), and that the serialized Referrer keeps it. Returns the index of the entry, and
-/// the impl.
+/// (`SelfRequirement::Any`), whose impl is for the parameter `__S`, and that the serialized
+/// Referrer keeps it. Returns the index of the entry, and the impl.
 fn assert_any_entry(item: &Item, result: &LeakerResult, ty: &str) -> (usize, RepeaterImpl) {
     let what = format!("`{}`", s(item));
     let referrer = assert_accepted_as(&what, result.clone().finish());
@@ -5987,22 +5977,11 @@ fn assert_any_entry(item: &Item, result: &LeakerResult, ty: &str) -> (usize, Rep
         )
     };
     assert!(is_any(&referrer), "{}", what);
-    let param: Ident = parse_quote!(__S);
     let r = result
-        .repeater_impls(&Projection::new(repeater(), 7, ImplSelf::Param(param)))
+        .repeater_impls(&Projection::new(repeater(), 7))
         .unwrap()
         .remove(ix);
     assert_eq!(r.self_ty, parse_quote!(__S), "{}", what);
-    // A marker is not what the copy has the bound for: the call fails, as the entry needs `Self`.
-    let marker: Type = parse_quote!(crate::Marker);
-    assert!(
-        matches!(
-            result.repeater_impls(&Projection::new(repeater(), 7, ImplSelf::Marker(marker))),
-            Err(EncodeError::NeedsSelf(_))
-        ),
-        "{}",
-        what
-    );
     // The serialized form keeps it.
     let again: Referrer = parse2(quote!(#referrer)).unwrap();
     assert_eq!(again, referrer, "{}", what);
@@ -6266,7 +6245,6 @@ fn f37_the_impl_is_sized_only_where_the_bounds_need_it() {
                 Self: ::core::marker::Sized;
         ),
     ];
-    let param: Ident = parse_quote!(__S);
     let unsized_param: GenericParam = parse_quote!(__S: ?::core::marker::Sized);
     let sized_param: GenericParam = parse_quote!(__S);
     for (items, expected, what) in [
@@ -6288,11 +6266,7 @@ fn f37_the_impl_is_sized_only_where_the_bounds_need_it() {
                 s(item)
             );
             let r = result
-                .repeater_impls(&Projection::new(
-                    repeater(),
-                    7,
-                    ImplSelf::Param(param.clone()),
-                ))
+                .repeater_impls(&Projection::new(repeater(), 7))
                 .unwrap()
                 .remove(ix);
             assert_eq!(
@@ -6362,24 +6336,24 @@ fn f37_the_copy_passes_its_own_type() {
     let (context, ()) = leaker.enter_generics(&Generics::default(), |view| view.visit_item(&item));
     let referrer = leaker.result().finish().unwrap();
     let copy = macro_copy(&referrer, context, &item, 7);
-    let text = s(&copy.items[0]);
-    assert!(
-        text.contains(&format!(
-            "b : < Self as Repeater < (T ,) , {} > > :: Type",
-            s(&common::key(7, common::entry_id_at(&referrer, 0)))
-        )),
-        "{}",
-        text
-    );
+    let text = common::compact(&copy.items[0]);
+    // `Rel<T>` needs `Self` through the bound of `T`: the host of its call is `Self`. `Wrap<U>`
+    // does not: its host is `()`.
+    let field = |name: &str, entry: usize, host: Type, args: proc_macro2::TokenStream| {
+        let call = common::call(
+            &parse_quote!(Repeater),
+            7,
+            common::entry_id_at(&referrer, entry),
+            &host,
+            args,
+        );
+        format!("{}:{}", name, common::compact(&call))
+    };
+    let b = field("b", 0, parse_quote!(Self), quote!(T,));
+    assert!(text.contains(&b), "{} in {}", b, text);
     let c = entry_index(&referrer, "Wrap < U >");
-    assert!(
-        text.contains(&format!(
-            "c : < Self as Repeater < (U ,) , {} > > :: Type",
-            s(&common::key(7, common::entry_id_at(&referrer, c)))
-        )),
-        "{}",
-        text
-    );
+    let c = field("c", c, parse_quote!(()), quote!(U,));
+    assert!(text.contains(&c), "{} in {}", c, text);
 }
 
 /// F37: a default that names `Self` (`U = Rel2<Self, T>` with `T: AsRef<Self>`) is rejected, also
@@ -6856,7 +6830,7 @@ fn f39_the_default_of_a_nested_trait_that_needs_its_self_is_written_through_the_
         assert_eq!(referrer.iter().count(), 1, "{}", what);
         assert_eq!(entries_of(&referrer, "Rel < T >"), [(0, false)], "{}", what);
         assert!(
-            common::bucket_self(&referrer, 0, common::entry_id_at(&referrer, 0)).is_none(),
+            common::needs_self(&referrer, common::entry_id_at(&referrer, 0)),
             "{}",
             what
         );
@@ -6881,13 +6855,20 @@ fn f39_the_default_of_a_nested_trait_that_needs_its_self_is_written_through_the_
     let (context, ()) = leaker.enter_generics(&Generics::default(), |view| view.visit_item(&item));
     let referrer = leaker.result().finish().unwrap();
     let file = macro_copy(&referrer, context, &item, 7);
-    let key = common::key(7, common::entry_id_at(&referrer, 0));
+    // The default needs `Self` through the bound of `T`: the host of the call is `Self`.
+    let call = common::call(
+        &parse_quote!(Repeater),
+        7,
+        common::entry_id_at(&referrer, 0),
+        &parse_quote!(Self),
+        quote!(T,),
+    );
     let expected: Item = parse_quote!(
-        pub trait Tr<T: ::core::convert::AsRef<Self>, U = <Self as Repeater<(T,), #key>>::Type> {
+        pub trait Tr<T: ::core::convert::AsRef<Self>, U = #call> {
             fn f(&self, u: U);
         }
     );
-    assert_eq!(s(&file.items[0]), s(&expected));
+    assert_eq!(common::compact(&file.items[0]), common::compact(&expected));
     let args = common::repeater_args(common::entry(&referrer, 0), common::identity, None).unwrap();
     assert_eq!(s(&args), "(T ,)");
 
@@ -7347,11 +7328,7 @@ fn f40_a_type_in_the_default_of_an_associated_const_is_carried() {
 
     // The Repeater's impl is written like the one of an entry of a signature.
     let r = result
-        .repeater_impls(&Projection::new(
-            repeater(),
-            7,
-            ImplSelf::Marker(parse_quote!(())),
-        ))
+        .repeater_impls(&Projection::new(repeater(), 7))
         .unwrap()
         .remove(0);
     assert_eq!(s(&r.ty), "inner :: Local");
@@ -7915,8 +7892,6 @@ fn f41_items() -> Vec<(Item, &'static str)> {
 /// Iterator>` with `T: Iterator<Item = Self>`), the generated impl fails with E0277.
 #[test]
 fn f41_a_default_that_needs_self_only_through_a_bound_is_accepted() {
-    let param: Ident = parse_quote!(__S);
-    let marker: Type = parse_quote!(crate::Marker);
     for (item, generics) in &f41_items() {
         let what = format!("`{}`", s(item));
         let result = nested_analysis(item);
@@ -7927,11 +7902,7 @@ fn f41_a_default_that_needs_self_only_through_a_bound_is_accepted() {
         assert_eq!(context_text(&referrer, 0), *generics, "{}", what);
         // Its impl is for any type, with no bound of its own.
         let r = result
-            .repeater_impls(&Projection::new(
-                repeater(),
-                7,
-                ImplSelf::Param(param.clone()),
-            ))
+            .repeater_impls(&Projection::new(repeater(), 7))
             .unwrap()
             .remove(0);
         assert_eq!(r.self_ty, parse_quote!(__S), "{}", what);
@@ -7944,11 +7915,7 @@ fn f41_a_default_that_needs_self_only_through_a_bound_is_accepted() {
         assert!(!s(&r.generics).contains("Self"), "{}", what);
         // A marker will do as well.
         result
-            .repeater_impls(&Projection::new(
-                repeater(),
-                7,
-                ImplSelf::Marker(marker.clone()),
-            ))
+            .repeater_impls(&Projection::new(repeater(), 7))
             .unwrap_or_else(|e| panic!("{}: {}", what, e))
             .remove(0);
         // The serialized form keeps it.
@@ -7973,7 +7940,8 @@ fn f41_a_default_that_needs_self_only_through_a_bound_is_accepted() {
 }
 
 /// F41: the Visitor finds the entry of the default without the bounds that name `Self`; the copy
-/// keeps the bound and writes an ordinary default (`U = <() as Repeater<(T,), KEY>>::Type`).
+/// keeps the bound and writes an ordinary default (`U = Repeater_proj!([..]; (); KEY; T,)`, which
+/// was `<() as Repeater<(T,), KEY>>::Type` before format 17).
 #[test]
 fn f41_the_copy_writes_an_ordinary_default() {
     for (item, _) in &f41_items() {
@@ -8004,13 +7972,19 @@ fn f41_the_copy_writes_an_ordinary_default() {
     .visit_item_mod_mut(&mut module);
     let copy = module.content.unwrap().1.remove(0);
     // (Parsed from text: a formatter would add a comma after the last generic.)
+    let call = common::call(
+        &repeater,
+        7,
+        common::entry_id_at(&referrer, 0),
+        &parse_quote!(()),
+        quote!(T,),
+    );
     let expected: Item = parse_str(&format!(
-        "pub struct S<T: Clone + ::core::convert::AsRef<Self>, \
-         U = <() as Repeater<(T,), {}>>::Type>(pub T, pub U);",
-        s(&common::key(7, common::entry_id_at(&referrer, 0)))
+        "pub struct S<T: Clone + ::core::convert::AsRef<Self>, U = {}>(pub T, pub U);",
+        s(&call)
     ))
     .unwrap();
-    assert_eq!(s(&copy), s(&expected));
+    assert_eq!(common::compact(&copy), common::compact(&expected));
 }
 
 /// F41: a default and a field of the same type (`Wrap<T>`) are two entries, one without `Self` and
@@ -8221,13 +8195,19 @@ fn f42_the_copy_passes_its_own_type() {
     let (context, ()) = leaker.enter_generics(&Generics::default(), |view| view.visit_item(&item));
     let referrer = accept_nested_self(leaker.result()).finish().unwrap();
     let copy = macro_copy(&referrer, context, &item, 7);
-    let key = common::key(7, common::entry_id_at(&referrer, 0));
+    let call = common::call(
+        &parse_quote!(Repeater),
+        7,
+        common::entry_id_at(&referrer, 0),
+        &parse_quote!(Self),
+        quote!(T,),
+    );
     let expected: Item = parse_quote!(
         pub struct S<T: ::core::convert::AsRef<Self>> {
-            pub b: <Self as Repeater<(T,), #key>>::Type,
+            pub b: #call,
         }
     );
-    assert_eq!(s(&copy.items[0]), s(&expected));
+    assert_eq!(common::compact(&copy.items[0]), common::compact(&expected));
 }
 
 /// F42: the impl of a risk entry is `?Sized` only if every `Self` in the type is directly behind a
@@ -9703,13 +9683,13 @@ fn f52_an_unrelated_error_does_not_make_an_optional_entry_of_the_predicate() {
 // ── F53 ──────────────────────────────────────────────────────────────────────
 
 /// The generics of the Repeater impl of the entry `entry` of `referrer`, and its type, as text.
-fn f53_declared(result: &LeakerResult, entry: &str, target: ImplSelf) -> (String, String) {
+fn f53_declared(result: &LeakerResult, entry: &str) -> (String, String) {
     let referrer = result.clone().finish().unwrap();
     let ix = common::types(&referrer)
         .position(|ty| s(ty) == entry)
         .unwrap();
     let r = result
-        .repeater_impls(&Projection::new(repeater(), 3, target.clone()))
+        .repeater_impls(&Projection::new(repeater(), 3))
         .unwrap()
         .remove(ix);
     (with_where(&r.generics), s(&r.self_ty))
@@ -9724,12 +9704,12 @@ fn f53_declared(result: &LeakerResult, entry: &str, target: ImplSelf) -> (String
 ///
 /// Fix: `repeater_impls()` declares the parameter after the lifetimes and the types, before the
 /// first const parameter.
+///
+/// `ImplSelf` was removed in format 17: the impl of every entry is in a trait of the module, and
+/// declares the parameter `__S` where it is for any type, so the cases of a `Bucket` (an impl for a
+/// primitive type, which declared nothing) are gone.
 #[test]
 fn f53_the_parameter_for_the_implementor_is_declared_before_the_const_parameters() {
-    let param: Ident = parse_quote!(__S);
-    let bucket = ImplSelf::Bucket {
-        param: param.clone(),
-    };
     let analyze =
         |item: Item| assert_accepted(&item, analyze_result_in(common::std_leaker(), &item)).1;
     let declared = |generics: Generics| with_where(&generics);
@@ -9742,56 +9722,45 @@ fn f53_the_parameter_for_the_implementor_is_declared_before_the_const_parameters
     });
     let any = "& 'a Wrap < T , N >";
     let implementor = "Rel < Self :: Out , N >";
-    let (generics, self_ty) = f53_declared(&result, any, ImplSelf::Param(param.clone()));
+    let (generics, self_ty) = f53_declared(&result, any);
     assert_eq!(
         generics,
         declared(parse_quote!(<'a, T, __S: ?::core::marker::Sized, const N: usize>))
     );
     assert_eq!(self_ty, "__S");
-    // A bucket is a primitive type, and declares nothing.
-    let (generics, self_ty) = f53_declared(&result, any, bucket.clone());
-    assert_eq!(generics, declared(parse_quote!(<'a, T, const N: usize>)));
-    assert_ne!(self_ty, "__S");
-    for target in [ImplSelf::Param(param.clone()), bucket.clone()] {
-        let (generics, self_ty) = f53_declared(&result, implementor, target);
-        assert_eq!(
-            generics,
-            declared(parse_quote!(<
-                'a,
-                T,
-                __S: ?::core::marker::Sized + Tr<'a, T, N>,
-                const N: usize
-            >))
-        );
-        assert_eq!(self_ty, "__S");
-    }
+    let (generics, self_ty) = f53_declared(&result, implementor);
+    assert_eq!(
+        generics,
+        declared(parse_quote!(<
+            'a,
+            T,
+            __S: ?::core::marker::Sized + Tr<'a, T, N>,
+            const N: usize
+        >))
+    );
+    assert_eq!(self_ty, "__S");
     // A struct: an entry for any type, and one for the type, which declares no parameter.
     let result = analyze(parse_quote! {
         struct S<'a, T: 'a, const N: usize> { a: &'a Wrap<T, N>, b: Rel<Self, N> }
     });
-    let (generics, _) = f53_declared(&result, any, ImplSelf::Param(param.clone()));
+    let (generics, _) = f53_declared(&result, any);
     assert_eq!(
         generics,
         declared(parse_quote!(<'a, T, __S: ?::core::marker::Sized, const N: usize>))
     );
-    let (generics, _) = f53_declared(&result, any, bucket.clone());
-    assert_eq!(generics, declared(parse_quote!(<'a, T, const N: usize>)));
-    let (generics, self_ty) =
-        f53_declared(&result, "Rel < Self , N >", ImplSelf::Param(param.clone()));
+    let (generics, self_ty) = f53_declared(&result, "Rel < Self , N >");
     assert_eq!(generics, declared(parse_quote!(<'a, T, const N: usize>)));
     assert_eq!(self_ty, "S < 'a , T , N >");
     // A nested struct whose bound names its own `Self`: the impl is for any type that holds it.
     let result = nested_analysis(&parse_quote! {
         pub struct S<T: AsRef<Self>, const N: usize>(T, Wrap<T, N>);
     });
-    for target in [ImplSelf::Param(param.clone()), bucket.clone()] {
-        let (generics, self_ty) = f53_declared(&result, "Wrap < T , N >", target);
-        assert_eq!(
-            generics,
-            declared(parse_quote!(<T: AsRef<__S>, __S: ?::core::marker::Sized, const N: usize>))
-        );
-        assert_eq!(self_ty, "__S");
-    }
+    let (generics, self_ty) = f53_declared(&result, "Wrap < T , N >");
+    assert_eq!(
+        generics,
+        declared(parse_quote!(<T: AsRef<__S>, __S: ?::core::marker::Sized, const N: usize>))
+    );
+    assert_eq!(self_ty, "__S");
 }
 
 // ── F54 ──────────────────────────────────────────────────────────────────────
@@ -10504,13 +10473,17 @@ fn f59_the_arguments_of_a_use_site_are_checked_against_the_parameters() {
 
     // The arguments as written, with a binding: it was `(u8,)` for `Rel<U>`. A binding is no
     // argument, so `U` takes its default, `Rel2<u8>` through the Repeater.
-    let key = common::key(
+    // (`Rel2<T>` needs no `Self`: the host of its call is `()`.)
+    let call = common::call(
+        &common::repeater(),
         0,
         common::entry_id_at(&referrer, entry_index(&referrer, "Rel2 < T >")),
+        &parse_quote!(()),
+        quote!(u8,),
     );
     assert_eq!(
-        written(g, &["'static", "Item = u8", "u8"]).unwrap(),
-        parse_quote!((<Self as Repeater<(u8,), #key>>::Type,))
+        common::compact(&written(g, &["'static", "Item = u8", "u8"]).unwrap()),
+        common::compact(&quote!((#call,)))
     );
     assert_eq!(
         written(h, &["'static", "Item = u8", "u8"]).unwrap(),
@@ -10752,6 +10725,10 @@ fn f60_a_type_is_written_at_the_use_site() {
 ///
 /// Fix: `Projection::of(self_ty, context, entry)` writes `<X as Repeater<args, KEY>>::Type` for
 /// the Repeater path it was given, with `KEY = Projection::key(entry)`.
+///
+/// Format 17 writes a call of the macro of the Repeater module instead,
+/// `MODULE_proj!([D0 D1 D2 D3]; HOST; KEY; ARGS)`, with `HOST` the given type only for an entry that
+/// needs `Self`.
 #[test]
 fn f62_the_repeater_path_and_the_projection_are_what_a_macro_wrote_by_hand() {
     let tr: ItemTrait = parse_quote! {
@@ -10761,7 +10738,6 @@ fn f62_the_repeater_path_and_the_projection_are_what_a_macro_wrote_by_hand() {
     leaker.intern_trait(&tr);
     let referrer = leaker.result().finish().unwrap();
     let entry = common::entry(&referrer, entry_index(&referrer, "& 'a Wrap < T , N >"));
-    let args: Type = parse_quote!((&'a (), T, [(); N], &'a T));
     let host: Type = parse_quote!(Host<T>);
     for repeater in [
         "crate::Repeater",
@@ -10772,31 +10748,51 @@ fn f62_the_repeater_path_and_the_projection_are_what_a_macro_wrote_by_hand() {
         let repeater: Path = parse_str(repeater).unwrap();
         for (id, ix) in [(7u64, 3usize), (0, 0), (u64::MAX, 1000)] {
             let ix: EntryId = parse_quote!(#ix);
-            // As a macro writes it by hand, with the key of `id` and `ix`.
-            let key = common::key(id, ix);
-            let by_hand = quote!(<#host as #repeater<#args, #key>>::Type);
-            assert_eq!(
-                common::projection(repeater.clone(), id)
-                    .of(&host, entry, ix)
-                    .unwrap(),
-                parse2::<Type>(by_hand).unwrap()
+            // As a macro writes it by hand, with the digits and the key of `id` and `ix`. The
+            // entry needs no `Self`, so the host is `()` whatever the given type is.
+            let by_hand = common::call(
+                &repeater,
+                id,
+                ix,
+                &parse_quote!(()),
+                quote!(&'a (), T, [(); N], &'a T,),
             );
+            let written = common::projection(repeater.clone(), id)
+                .of(&host, entry, ix)
+                .unwrap();
+            assert_eq!(common::compact(&written), common::compact(&by_hand));
         }
     }
     // As the tokens a test writes.
     let repeater = common::repeater();
     let three: EntryId = parse_quote!(3);
-    let key = common::key(7, three);
-    assert_eq!(
-        common::projection(repeater.clone(), 7)
-            .of(&parse_quote!(Self), entry, three)
-            .unwrap(),
-        parse_quote!(<Self as crate::Repeater<(&'a (), T, [(); N], &'a T), #key>>::Type)
+    let by_hand = common::call(
+        &repeater,
+        7,
+        three,
+        &parse_quote!(()),
+        quote!(&'a (), T, [(); N], &'a T,),
     );
+    let written = common::projection(repeater.clone(), 7)
+        .of(&parse_quote!(Self), entry, three)
+        .unwrap();
+    assert_eq!(common::compact(&written), common::compact(&by_hand));
+    // An entry that needs `Self` has the given type for its host.
+    let mut leaker = common::std_leaker();
+    leaker.intern_trait(&parse_quote! { trait Tr2<T> { fn f(&self) -> Rel<Self, T>; } });
+    let referrer = leaker.result().finish().unwrap();
+    let (self_entry, _, self_context) = referrer.iter().next().unwrap();
+    let written = common::projection(repeater.clone(), 7)
+        .of(&host, self_context, self_entry)
+        .unwrap();
+    let by_hand = common::call(&repeater, 7, self_entry, &host, quote!(T,));
+    assert_eq!(common::compact(&written), common::compact(&by_hand));
 }
 
 /// F62: the impl that `RepeaterImpl` writes as tokens (with the `KEY`, which `path` lacks) is the
-/// impl a macro writes by hand, for `ImplSelf::Param`, `Marker` and `Bucket`.
+/// impl a macro writes by hand, for several Leakers (the Leaker's id chooses the trait of the
+/// module). (It was checked for `ImplSelf::Param`, `Marker` and `Bucket`; `ImplSelf` was removed
+/// with format 17.)
 #[test]
 fn f62_the_impl_written_through_the_path_is_the_impl_written_by_hand() {
     let traits: [ItemTrait; 2] = [
@@ -10814,48 +10810,37 @@ fn f62_the_impl_written_through_the_path_is_the_impl_written_by_hand() {
         },
     ];
     let repeater = common::repeater();
-    let (param, marker): (Ident, Type) = (parse_quote!(__S), parse_quote!(crate::Marker));
-    let id = 42u64;
     let mut written = 0;
     for tr in &traits {
         let mut leaker = common::std_leaker();
         leaker.intern_trait(tr);
         let result = leaker.result();
         result.clone().finish().unwrap();
-        for target in [
-            ImplSelf::Param(param.clone()),
-            ImplSelf::Marker(marker.clone()),
-            ImplSelf::Bucket {
-                param: param.clone(),
-            },
-        ] {
-            let impls =
-                match result.repeater_impls(&Projection::new(repeater.clone(), id, target.clone()))
-                {
-                    Ok(impls) => impls,
-                    // The entry of `g` names `Self`.
-                    Err(_) => continue,
-                };
+        for id in [42u64, 43, 44] {
+            let impls = result
+                .repeater_impls(&Projection::new(repeater.clone(), id))
+                .unwrap();
             for r in impls {
                 let entry = r.entry;
                 let (impl_generics, _, where_clause) = r.generics.split_for_impl();
                 let (args, self_ty, ty) = (common::impl_args(&r), &r.self_ty, &r.ty);
                 let key = common::key(id, entry);
+                let module_trait = common::repeater_trait(&r);
                 let by_hand: ItemImpl = parse_quote! {
-                    impl #impl_generics crate::Repeater<#args, #key> for #self_ty #where_clause {
+                    impl #impl_generics #module_trait<#args, #key> for #self_ty #where_clause {
                         type Type = #ty;
                     }
                 };
                 // `ToTokens` of the impl writes it too, with the `KEY`, which `path` has not.
                 assert_eq!(
                     r.path,
-                    parse_quote!(crate::Repeater<#args>),
-                    "{} {:?}",
+                    parse_quote!(#module_trait<#args>),
+                    "{} ({})",
                     entry,
-                    target
+                    id
                 );
                 let through_tokens: ItemImpl = parse_quote!(#r);
-                assert_eq!(through_tokens, by_hand, "{} {:?}", entry, target);
+                assert_eq!(through_tokens, by_hand, "{} ({})", entry, id);
                 written += 1;
             }
         }
@@ -11396,7 +11381,7 @@ fn f65_the_default_of_a_nested_trait_is_found() {
             let ix = entry_index(&referrer, "R1 < T >");
             assert!(common::entry(&referrer, ix).self_ty.is_none(), "{}", what);
             assert_eq!(
-                common::bucket_self(&referrer, 0, common::entry_id_at(&referrer, ix)).is_none(),
+                common::needs_self(&referrer, common::entry_id_at(&referrer, ix)),
                 bound != "Clone",
                 "{}",
                 what
@@ -11418,15 +11403,29 @@ fn f65_the_default_of_a_nested_trait_is_found() {
             }
             // The scope of the trait completes the arguments of an impl.
             if let F65Shape::InternTrait = shape {
-                let key = common::key(0, common::entry_id_at(&referrer, ix));
-                let expected: Vec<GenericArgument> = vec![
-                    parse_quote!(u8),
-                    parse_quote!(<Self as Repeater<(u8,), #key>>::Type),
-                ];
+                // The host is `Self` where the bound names it, else `()`.
+                let host: Type = if bound == "Clone" {
+                    parse_quote!(())
+                } else {
+                    parse_quote!(Self)
+                };
+                let call = common::call(
+                    &common::repeater(),
+                    0,
+                    common::entry_id_at(&referrer, ix),
+                    &host,
+                    quote!(u8,),
+                );
+                let expected = [common::compact(&quote!(u8)), common::compact(&call)];
                 let completed =
                     common::completed_args(&referrer, context, &tr.generics, &arguments(&["u8"]))
                         .unwrap();
-                assert_eq!(completed, expected, "{}", what);
+                assert_eq!(
+                    completed.iter().map(common::compact).collect::<Vec<_>>(),
+                    expected,
+                    "{}",
+                    what
+                );
                 // A default that is given is not completed.
                 let given = arguments(&["u8", "u16"]);
                 let completed =
@@ -12066,9 +12065,19 @@ fn f70_copy(item: &ItemStruct, args: &[&str], self_ty: Option<Type>) -> ItemStru
 fn f70_the_elided_lifetime_of_a_signature_is_named_where_the_visitor_writes_lifetimes_into_its_inputs(
 ) {
     // The path through the Repeater, at the site `T := &'static str`, and at `T := u8`.
+    // (Format 17 writes the call of the macro of the module, with `()` as the host of an entry that
+    // needs no `Self`; `<Self as crate::Repeater<(ARGS,), KEY>>::Type` before.)
     let entry: EntryId = parse_quote!(0);
-    let key = s(&common::key(7, entry));
-    let projection = |args: &str| format!("<Self as crate::Repeater<({},), {}>>::Type", args, key);
+    let projection = |args: &str| {
+        let args: proc_macro2::TokenStream = args.parse().unwrap();
+        s(&common::call(
+            &common::repeater(),
+            7,
+            entry,
+            &parse_quote!(()),
+            quote!(#args,),
+        ))
+    };
     let p = &projection("&'static str");
     let p_u8 = &projection("u8");
     let same =
@@ -12081,7 +12090,12 @@ fn f70_the_elided_lifetime_of_a_signature_is_named_where_the_visitor_writes_life
                 generics, expected
             ))
             .unwrap();
-            assert_eq!(s(&copy), s(&expected), "{}", field);
+            assert_eq!(
+                common::compact(&copy),
+                common::compact(&expected),
+                "{}",
+                field
+            );
         };
     let t = "<T>";
     let lt = &["&'static str"];
@@ -12220,10 +12234,11 @@ fn f70_the_elided_lifetime_of_a_signature_is_named_where_the_visitor_writes_life
         )
         .unwrap()
         .iter()
-        .map(s)
+        .map(common::compact)
         .collect()
     };
-    let expected = |texts: &[&str]| -> Vec<String> { arguments(texts).iter().map(s).collect() };
+    let expected =
+        |texts: &[&str]| -> Vec<String> { arguments(texts).iter().map(common::compact).collect() };
     assert_eq!(
         complete("&'static str"),
         expected(&[
@@ -12235,6 +12250,46 @@ fn f70_the_elided_lifetime_of_a_signature_is_named_where_the_visitor_writes_life
         complete("u8"),
         expected(&["u8", &format!("fn(&{}) -> &u8", p_u8)])
     );
+}
+
+/// F70: a const in the path of the entry is read with the types of the call: the arguments that the
+/// site gives (`&'static str` for `T`, `true` for the const `B`) are written into the call, the
+/// lifetime that the first one adds is named, and the value of the const stays one token tree in
+/// its `@const` call. (Added with format 17, where the const is a call of the macro in the call of
+/// the entry.)
+#[test]
+fn f70_a_const_in_the_path_of_an_entry_is_read_like_its_types() {
+    let item: ItemStruct = parse_quote!(
+        pub struct S<T, const B: bool> {
+            pub f: fn(&::std::vec::Vec<T, { B }>) -> &u8,
+        }
+    );
+    let mut leaker = common::std_leaker();
+    let context = leaker.intern_struct(&item);
+    let referrer = leaker.result().finish().unwrap();
+    assert_eq!(referrer.iter().count(), 1);
+    let mut copy = item.clone();
+    common::visitor(&referrer, context, |_, ix, entry| {
+        common::projection(common::repeater(), 7)
+            .of(&parse_quote!(Self), entry, ix)
+            .unwrap()
+    })
+    .visit_item_struct_mut(&mut copy);
+    let given = arguments(&["&'static str", "true"]);
+    let copy = common::Written::new(common::answers(&item.generics.params, &given)).item(copy);
+    let call = common::call(
+        &common::repeater(),
+        7,
+        common::entry_id_at(&referrer, 0),
+        &parse_quote!(()),
+        quote!(&'static str, crate::__repeater_proj!(@const bool true),),
+    );
+    let expected: ItemStruct = parse_quote!(
+        pub struct S<T, const B: bool> {
+            pub f: for<'__tl_s0> fn(&'__tl_s0 #call) -> &'__tl_s0 u8,
+        }
+    );
+    assert_eq!(common::compact(&copy), common::compact(&expected));
 }
 
 // ── F71 ──────────────────────────────────────────────────────────────────────
@@ -12835,18 +12890,14 @@ fn f75_the_generics_of_a_repeater_impl_have_their_angle_brackets() {
     leaker.intern_struct(&item);
     let result = leaker.result();
     let repeater = common::repeater();
-    let param: Ident = parse_quote!(__S);
     let r = result
-        .repeater_impls(&Projection::new(
-            repeater.clone(),
-            5,
-            ImplSelf::Param(param.clone()),
-        ))
+        .repeater_impls(&Projection::new(repeater.clone(), 5))
         .unwrap()
         .remove(0);
     let key = common::key(5, r.entry);
+    let module_trait = common::repeater_trait(&r);
     let expected: ItemImpl = parse_quote!(
-        impl<__S: ?::core::marker::Sized> crate::Repeater<(), #key> for __S {
+        impl<__S: ?::core::marker::Sized> #module_trait<(), #key> for __S {
             type Type = Rel;
         }
     );
@@ -12875,26 +12926,17 @@ fn f75_the_generics_of_a_repeater_impl_have_their_angle_brackets() {
             }
         ),
     ];
-    let marker: Type = parse_quote!(crate::Marker);
     let mut compared = 0;
     for item in items {
         let mut leaker = common::std_leaker();
         common::intern_item(&mut leaker, &item);
         let result = leaker.result();
-        for target in [
-            ImplSelf::Param(param.clone()),
-            ImplSelf::Marker(marker.clone()),
-            ImplSelf::Bucket {
-                param: param.clone(),
-            },
-        ] {
-            let Ok(impls) =
-                result.repeater_impls(&Projection::new(repeater.clone(), 5, target.clone()))
-            else {
-                continue;
-            };
+        for id in [5, 6, 7] {
+            let impls = result
+                .repeater_impls(&Projection::new(repeater.clone(), id))
+                .unwrap();
             for r in impls {
-                let what = format!("{}: {} {:?}", s(&item), r.entry, target);
+                let what = format!("{}: {} ({})", s(&item), r.entry, id);
                 let read: ItemImpl = parse2(quote!(#r)).unwrap();
                 assert_eq!(ItemImpl::from(r), read, "{}", what);
                 compared += 1;
@@ -12984,8 +13026,18 @@ fn f74_complete_args_writes_the_associated_type_of_an_earlier_parameter() {
 
 // ── F76 ──────────────────────────────────────────────────────────────────────
 
+/// The impl with its trait `crate::__repeater::Repeater{N}` written `crate::Repeater`, as the
+/// tables of F76 name it.
+fn plain_repeater(imp: ItemImpl) -> ItemImpl {
+    common::with_plain_repeater(imp, &common::repeater(), &parse_quote!(crate::Repeater))
+}
+
 /// F76 (fixed): the parameter that an impl declares for `Self` (`ImplSelf::Param`, or the `param`
 /// of `ImplSelf::Bucket`) clashed with a generic of the entry that has the same name.
+///
+/// `ImplSelf` was removed in format 17: the parameter is always `__S` and the impl is in a trait of
+/// the module (the tables below name the trait `crate::Repeater`, as `common::with_plain_repeater()`
+/// writes it), and there are no Bucket and Marker impls, so their cases are gone.
 ///
 /// Trigger: `struct S<__S>(Rel<__S>)` with `ImplSelf::Param(__S)`, or a trait `Tr<__S>` whose
 /// method returns `Rel<Self, __S>`: the impl declared `__S` twice (`impl<__S, __S: ?Sized> ..`,
@@ -12998,16 +13050,19 @@ fn f74_complete_args_writes_the_associated_type_of_an_earlier_parameter() {
 #[test]
 fn f76_the_parameter_for_self_does_not_clash_with_a_generic_of_the_entry() {
     let repeater = common::repeater();
-    let param: Ident = parse_quote!(__S);
-    let impls_of = |item: Item, target: ImplSelf| -> Vec<ItemImpl> {
+    let impls_of = |item: Item| -> Vec<ItemImpl> {
         let mut leaker = common::std_leaker();
         common::intern_item(&mut leaker, &item);
         let result = leaker.result();
         assert!(result.errors().is_empty(), "{}", s(&item));
         let impls = result
-            .repeater_impls(&Projection::new(repeater.clone(), 5, target.clone()))
+            .repeater_impls(&Projection::new(repeater.clone(), 5))
             .unwrap();
-        impls.into_iter().map(ItemImpl::from).collect()
+        impls
+            .into_iter()
+            .map(ItemImpl::from)
+            .map(plain_repeater)
+            .collect()
     };
     let key0 = common::key(5, parse_quote!(0));
 
@@ -13020,9 +13075,8 @@ fn f76_the_parameter_for_self_does_not_clash_with_a_generic_of_the_entry() {
             type Type = Rel<__S>;
         }
     );
-    assert_eq!(impls_of(item, ImplSelf::Param(param.clone())), [expected]);
-    // The bucket's parameter is for the entries that need `Self`: the trait's `Self` is `__S0`, and
-    // the bound names the trait's own `__S`.
+    assert_eq!(impls_of(item), [expected]);
+    // The trait's `Self` is `__S0`, and the bound names the trait's own `__S`.
     let item_self: Item = parse_quote!(
         trait Tr<__S> {
             fn f(&self) -> Rel<Self, __S>;
@@ -13033,20 +13087,7 @@ fn f76_the_parameter_for_self_does_not_clash_with_a_generic_of_the_entry() {
             type Type = Rel<__S0, __S>;
         }
     );
-    let expected = std::slice::from_ref(&expected);
-    assert_eq!(
-        impls_of(item_self.clone(), ImplSelf::Param(param.clone())),
-        expected
-    );
-    assert_eq!(
-        impls_of(
-            item_self,
-            ImplSelf::Bucket {
-                param: param.clone()
-            }
-        ),
-        expected
-    );
+    assert_eq!(impls_of(item_self), [expected]);
 
     // The next free name: `__S0` is used too. A const parameter keeps its place after the types.
     let item: Item = parse_quote!(
@@ -13059,7 +13100,7 @@ fn f76_the_parameter_for_self_does_not_clash_with_a_generic_of_the_entry() {
             type Type = Rel<__S, __S0, N>;
         }
     );
-    assert_eq!(impls_of(item, ImplSelf::Param(param.clone())), [expected]);
+    assert_eq!(impls_of(item), [expected]);
 
     // A lifetime named like the parameter is no clash, a type of that name that is not declared is.
     let item: Item = parse_quote!(
@@ -13070,7 +13111,7 @@ fn f76_the_parameter_for_self_does_not_clash_with_a_generic_of_the_entry() {
             type Type = Rel<'__S>;
         }
     );
-    assert_eq!(impls_of(item, ImplSelf::Param(param.clone())), [expected]);
+    assert_eq!(impls_of(item), [expected]);
     let item: Item = parse_quote!(
         struct S<T>(Rel<T, __S>);
     );
@@ -13079,10 +13120,9 @@ fn f76_the_parameter_for_self_does_not_clash_with_a_generic_of_the_entry() {
             type Type = Rel<T, __S>;
         }
     );
-    assert_eq!(impls_of(item, ImplSelf::Param(param.clone())), [expected]);
+    assert_eq!(impls_of(item), [expected]);
 
-    // No clash, no change: the name is the one given. A struct that names `Self` declares none, a
-    // marker neither.
+    // No clash, no change: the name is the one given. A struct that names `Self` declares none.
     let item: Item = parse_quote!(
         struct S<T>(Rel<T>);
     );
@@ -13091,7 +13131,7 @@ fn f76_the_parameter_for_self_does_not_clash_with_a_generic_of_the_entry() {
             type Type = Rel<T>;
         }
     );
-    assert_eq!(impls_of(item, ImplSelf::Param(param.clone())), [expected]);
+    assert_eq!(impls_of(item), [expected]);
     let item: Item = parse_quote!(
         struct S<__S>(Rel<Self, __S>);
     );
@@ -13100,17 +13140,7 @@ fn f76_the_parameter_for_self_does_not_clash_with_a_generic_of_the_entry() {
             type Type = Rel<Self, __S>;
         }
     );
-    assert_eq!(impls_of(item, ImplSelf::Param(param.clone())), [expected]);
-    let marker: Type = parse_quote!(crate::Marker);
-    let item: Item = parse_quote!(
-        struct S<__S>(Rel<__S>);
-    );
-    let expected: ItemImpl = parse_quote!(
-        impl<__S> crate::Repeater<(__S,), #key0> for crate::Marker {
-            type Type = Rel<__S>;
-        }
-    );
-    assert_eq!(impls_of(item, ImplSelf::Marker(marker.clone())), [expected]);
+    assert_eq!(impls_of(item), [expected]);
 }
 
 /// F76: a name that only the tokens of a macro use (`::p::m!(__S)`) is taken too, and the parameter
@@ -13119,17 +13149,16 @@ fn f76_the_parameter_for_self_does_not_clash_with_a_generic_of_the_entry() {
 #[test]
 fn f76_the_name_in_the_tokens_of_a_macro_is_taken_and_so_is_the_one_of_an_any_entry() {
     let repeater = common::repeater();
-    let param: Ident = parse_quote!(__S);
     let impls_of = |result: LeakerResult| -> Vec<ItemImpl> {
         assert!(result.errors().is_empty());
         let impls = result
-            .repeater_impls(&Projection::new(
-                repeater.clone(),
-                5,
-                ImplSelf::Param(param.clone()),
-            ))
+            .repeater_impls(&Projection::new(repeater.clone(), 5))
             .unwrap();
-        impls.into_iter().map(ItemImpl::from).collect()
+        impls
+            .into_iter()
+            .map(ItemImpl::from)
+            .map(plain_repeater)
+            .collect()
     };
     let top_level = |item: Item| -> LeakerResult {
         let mut leaker = common::std_leaker();
@@ -13241,6 +13270,9 @@ fn f76_the_name_in_the_tokens_of_a_macro_is_taken_and_so_is_the_one_of_an_any_en
 /// has any ("the path of the Repeater names the trait without arguments: `..`"). An empty `<>` or
 /// `::<>` counts as none. `Projection::new()` checks the path, and so do `repeater_impls()` and
 /// `Projection::of()` for a path put into the public field afterwards, before any item.
+///
+/// In format 17 the path is that of the module and the panic says "the path of the Repeater module
+/// has no arguments: `..`"; the trait is `MODULE::Repeater{N}`, and `ImplSelf` is gone.
 #[test]
 fn f77_the_path_of_the_repeater_is_checked_before_it_is_used() {
     let item: Item = parse_quote!(
@@ -13249,8 +13281,6 @@ fn f77_the_path_of_the_repeater_is_checked_before_it_is_used() {
     let mut leaker = common::std_leaker();
     common::intern_item(&mut leaker, &item);
     let result = leaker.result();
-    let param: Ident = parse_quote!(__S);
-    let marker: Type = parse_quote!(crate::Marker);
 
     // `<>` is the same as no arguments, for the impls, the projection and the slots (the consts of
     // the item have one each: `u8`, `bool`, `u128` and `usize`). The paths
@@ -13280,23 +13310,25 @@ fn f77_the_path_of_the_repeater_is_checked_before_it_is_used() {
     let (ix, _, context) = referrer.iter().next().unwrap();
     let mut compared = 0;
     for (bare, empties) in &pairs {
-        let impls = |repeater: &Path, target: ImplSelf| -> Vec<RepeaterImpl> {
+        let impls = |repeater: &Path| -> Vec<RepeaterImpl> {
             result
-                .repeater_impls(&Projection::new(repeater.clone(), 5, target.clone()))
+                .repeater_impls(&Projection::new(repeater.clone(), 5))
                 .unwrap()
         };
         for empty in empties {
-            for target in [
-                ImplSelf::Param(param.clone()),
-                ImplSelf::Marker(marker.clone()),
-                ImplSelf::Bucket {
-                    param: param.clone(),
-                },
-            ] {
-                let (without, with) = (impls(bare, target.clone()), impls(empty, target.clone()));
-                assert_eq!(with, without, "{} {:?}", s(empty), target);
-                // The path of the trait has the one argument of the entry, after no other.
+            {
+                let (without, with) = (impls(bare), impls(empty));
+                assert_eq!(with, without, "{}", s(empty));
+                // The path of the trait is a trait of the module (`bare`) with the one argument of
+                // the entry, after no other.
                 let mut expected = bare.clone();
+                expected.segments.push(
+                    common::repeater_trait(&with[0])
+                        .segments
+                        .last()
+                        .unwrap()
+                        .clone(),
+                );
                 let args = common::impl_args(&with[0]);
                 expected.segments.last_mut().unwrap().arguments =
                     PathArguments::AngleBracketed(parse_quote!(<#args>));
@@ -13315,7 +13347,7 @@ fn f77_the_path_of_the_repeater_is_checked_before_it_is_used() {
             );
         }
     }
-    assert_eq!(compared, 3 * 2 * 3);
+    assert_eq!(compared, 3 * 2);
 
     // Arguments are refused, with a message that names the path.
     let empty_result = common::std_leaker().result();
@@ -13333,7 +13365,7 @@ fn f77_the_path_of_the_repeater_is_checked_before_it_is_used() {
     ];
     for (repeater, written) in bad {
         let message = format!(
-            "the path of the Repeater names the trait without arguments: `{}`",
+            "the path of the Repeater module has no arguments: `{}`",
             written
         );
         // `Projection::new()` refuses it.
@@ -13347,32 +13379,25 @@ fn f77_the_path_of_the_repeater_is_checked_before_it_is_used() {
         );
         // The path is a public field: one put there afterwards is refused by each method, before
         // any item, though the item has const parameters, and also with no entry.
-        let with_path = |impl_self: ImplSelf| {
-            let mut projection = Projection::new(parse_quote!(Repeater), 5, impl_self);
+        let with_path = || {
+            let mut projection = Projection::new(parse_quote!(Repeater), 5);
             projection.path = repeater.clone();
             projection
         };
         for (what, result) in [("entries", &result), ("no entry", &empty_result)] {
-            for target in [
-                ImplSelf::Param(param.clone()),
-                ImplSelf::Marker(marker.clone()),
-            ] {
-                assert_eq!(
-                    common::panic_message(|| {
-                        let _ = result.repeater_impls(&with_path(target.clone()));
-                    }),
-                    message,
-                    "repeater_impls of {} with {} for {:?}",
-                    what,
-                    written,
-                    target
-                );
-            }
+            assert_eq!(
+                common::panic_message(|| {
+                    let _ = result.repeater_impls(&with_path());
+                }),
+                message,
+                "repeater_impls of {} with {}",
+                what,
+                written
+            );
         }
         assert_eq!(
             common::panic_message(|| {
-                let _ =
-                    with_path(ImplSelf::Param(param.clone())).of(&parse_quote!(Self), context, ix);
+                let _ = with_path().of(&parse_quote!(Self), context, ix);
             }),
             message,
             "Projection::of with {}",
@@ -15105,20 +15130,18 @@ fn f94_with_self_checks_only_the_entries_of_the_visited_self() {
     let plain_id = leaker.intern_trait(&plain);
     let referrer = leaker.result().finish().unwrap();
     assert!(has_outlives(&referrer, "Ref < 'a , Self >"));
-    let key = projection.key(common::entry_id_at(
-        &referrer,
-        entry_index(&referrer, "Name < Self >"),
-    ));
+    let name_entry = common::entry_id_at(&referrer, entry_index(&referrer, "Name < Self >"));
     for host in [&bare, &bounded] {
         assert_eq!(refused(&referrer, plain_id, host), None, "{}", s(host));
+        let call = common::call(&parse_quote!(Repeater), 7, name_entry, host, quote!());
         let expected: ItemTrait = parse_quote!(
             pub trait Plain {
-                fn name(&self) -> <#host as Repeater<(), #key>>::Type;
+                fn name(&self) -> #call;
             }
         );
         assert_eq!(
-            written(&referrer, plain_id, host, Item::Trait(plain.clone())),
-            s(&expected),
+            written(&referrer, plain_id, host, Item::Trait(plain.clone())).replace(' ', ""),
+            common::compact(&expected),
             "{}",
             s(host)
         );
@@ -15184,15 +15207,13 @@ fn f94_with_self_checks_only_the_entries_of_the_visited_self() {
     });
     let referrer = leaker.result().finish().unwrap();
     assert!(has_outlives(&referrer, "Rel < 'a , Self >"));
-    let key = projection.key(common::entry_id_at(
-        &referrer,
-        entry_index(&referrer, "Name < Self >"),
-    ));
+    let name_entry = common::entry_id_at(&referrer, entry_index(&referrer, "Name < Self >"));
     for host in [&bare, &bounded] {
         assert_eq!(refused(&referrer, outer_id, host), None, "{}", s(host));
+        let call = common::call(&parse_quote!(Repeater), 7, name_entry, host, quote!());
         let expected: ItemTrait = parse_quote!(
             pub trait Outer {
-                fn name(&self) -> <#host as Repeater<(), #key>>::Type;
+                fn name(&self) -> #call;
                 fn make(&self) {
                     trait Inner<'a>
                     where
@@ -15217,8 +15238,8 @@ fn f94_with_self_checks_only_the_entries_of_the_visited_self() {
             }
         );
         assert_eq!(
-            written(&referrer, outer_id, host, Item::Trait(outer)),
-            s(&expected),
+            written(&referrer, outer_id, host, Item::Trait(outer)).replace(' ', ""),
+            common::compact(&expected),
             "{}",
             s(host)
         );
@@ -15854,13 +15875,14 @@ fn f99_the_self_that_ties_the_entry_is_the_one_in_the_outlives_predicate() {
 /// names `Self`; its context has `Self: 'a`, which is why the impl cannot be for a marker.
 ///
 /// Fix: "(it names it, or its context does)", also in the docs of `ImplSelf` and `has_self()`.
+///
+/// Removed with `ImplSelf` in format 17: `EncodeError::NeedsSelf` and its text are gone. What is
+/// left is the rule behind it, that an entry whose context has `Self: 'a` needs `Self` as much as
+/// one that names it: the host of its call is `Self`, where it is `()` for an entry that does not.
 #[test]
-fn f100_the_error_for_an_entry_that_needs_self_names_its_context() {
-    let marker = Projection::new(
-        parse_quote!(Repeater),
-        7,
-        ImplSelf::Marker(parse_quote!(crate::Marker)),
-    );
+fn f100_an_entry_whose_context_has_self_outlives_needs_self_as_one_that_names_it() {
+    let projection = Projection::new(parse_quote!(Repeater), 7);
+    let host: Type = parse_quote!(Host);
     for (what, item, ty) in [
         (
             "the context has `Self: 'a`",
@@ -15886,21 +15908,12 @@ fn f100_the_error_for_an_entry_that_needs_self_names_its_context() {
     ] {
         let mut leaker = Leaker::new();
         leaker.intern_trait(&item);
-        let error = match leaker.result().repeater_impls(&marker) {
-            Err(error) => error,
-            Ok(impls) => panic!("{}: {} impls", what, impls.len()),
-        };
-        assert!(matches!(&error, EncodeError::NeedsSelf(_)), "{}", what);
-        assert_eq!(
-            error.to_string(),
-            format!(
-                "the type '{}' needs `Self` (it names it, or its context does), so its Repeater \
-                 impl cannot be for a marker type; use `ImplSelf::Param`",
-                ty
-            ),
-            "{}",
-            what
-        );
+        let referrer = leaker.result().finish().unwrap();
+        let (entry, found, context) = referrer.iter().next().unwrap();
+        assert_eq!(s(found), ty, "{}", what);
+        let written = projection.of(&host, context, entry).unwrap();
+        assert_eq!(common::projection_self(&written), host, "{}", what);
+        assert!(referrer.has_self(), "{}", what);
     }
 }
 
@@ -17296,11 +17309,7 @@ fn f112_the_impls_and_the_assertions_keep_the_spelling() {
     );
     let impls = leaker
         .result()
-        .repeater_impls(&Projection::new(
-            repeater(),
-            7,
-            ImplSelf::Param(parse_quote!(__S)),
-        ))
+        .repeater_impls(&Projection::new(repeater(), 7))
         .unwrap();
     let written: Vec<String> = impls.iter().map(|r| s(&r.ty)).collect();
     assert_eq!(written, ["r#try < r#async >"]);
@@ -17321,7 +17330,7 @@ fn f112_the_arguments_of_a_site_replace_a_raw_name_and_its_plain_one() {
     let context = leaker.intern_trait(&item);
     let referrer = leaker.result().recovered();
     let given = arguments(&["'static", "u8"]);
-    let projection = Projection::new(repeater(), 1, ImplSelf::Param(parse_quote!(__S)));
+    let projection = Projection::new(repeater(), 1);
     let mut substitute = referrer
         .complete_args(context, &given, &projection)
         .unwrap();
@@ -18702,6 +18711,10 @@ fn f120_the_attributes_in_a_const_argument_of_a_bound_are_read() {
 /// __S::Repeater<(T,), KEY> for __S`, and rustc reads `__S::Repeater` through the parameter
 /// (E0405, "cannot find trait `Repeater` in `__S`"). Fixture 9278.
 ///
+/// `ImplSelf` was removed in format 17, and the path is that of the module: the trait is
+/// `__S::Repeater::Repeater{N}` (the tables write it as the module, as they wrote the trait), and
+/// the parameter is `__S` or the first free name, whatever the entry.
+///
 /// Cause: F76 renamed the parameter when the entry, its generics or the bound used the name, but
 /// did not look at the path of the Repeater.
 ///
@@ -18711,16 +18724,21 @@ fn f120_the_attributes_in_a_const_argument_of_a_bound_are_read() {
 /// module.
 #[test]
 fn f117_the_parameter_for_self_does_not_hide_the_module_of_the_repeater_path() {
-    let param: Ident = parse_quote!(__S);
-    let impls_of = |repeater: Path, item: Item, target: ImplSelf| -> Vec<ItemImpl> {
+    // The impls, with the trait of the module written as the module (`MODULE::Repeater{N}` is
+    // `MODULE`, so the tables name the module as they named the trait).
+    let impls_of = |repeater: Path, item: Item| -> Vec<ItemImpl> {
         let mut leaker = common::std_leaker();
         common::intern_item(&mut leaker, &item);
         let result = leaker.result();
         assert!(result.errors().is_empty(), "{}", s(&item));
         let impls = result
-            .repeater_impls(&Projection::new(repeater, 5, target))
+            .repeater_impls(&Projection::new(repeater.clone(), 5))
             .unwrap();
-        impls.into_iter().map(ItemImpl::from).collect()
+        impls
+            .into_iter()
+            .map(ItemImpl::from)
+            .map(|imp| common::with_plain_repeater(imp, &repeater, &repeater))
+            .collect()
     };
     let key0 = common::key(5, parse_quote!(0));
 
@@ -18734,11 +18752,7 @@ fn f117_the_parameter_for_self_does_not_hide_the_module_of_the_repeater_path() {
         }
     );
     assert_eq!(
-        impls_of(
-            parse_quote!(__S::Repeater),
-            item.clone(),
-            ImplSelf::Param(param.clone())
-        ),
+        impls_of(parse_quote!(__S::Repeater), item.clone()),
         [expected]
     );
     // A raw identifier is the same name.
@@ -18748,14 +18762,10 @@ fn f117_the_parameter_for_self_does_not_hide_the_module_of_the_repeater_path() {
         }
     );
     assert_eq!(
-        impls_of(
-            parse_quote!(r#__S::Repeater),
-            item.clone(),
-            ImplSelf::Param(param.clone())
-        ),
+        impls_of(parse_quote!(r#__S::Repeater), item.clone()),
         [expected]
     );
-    // An entry that needs `Self`, with the parameter for the bucket as well.
+    // An entry that needs `Self`.
     let item_self: Item = parse_quote!(
         trait Tr {
             fn f(&self) -> Rel<Self>;
@@ -18766,37 +18776,19 @@ fn f117_the_parameter_for_self_does_not_hide_the_module_of_the_repeater_path() {
             type Type = Rel<__S0>;
         }
     );
-    let expected = std::slice::from_ref(&expected);
-    for target in [
-        ImplSelf::Param(param.clone()),
-        ImplSelf::Bucket {
-            param: param.clone(),
-        },
-    ] {
-        assert_eq!(
-            impls_of(parse_quote!(__S::Repeater), item_self.clone(), target),
-            expected
-        );
-    }
+    assert_eq!(impls_of(parse_quote!(__S::Repeater), item_self), [expected]);
     // The slot of a `u128` const names the Repeater again, in the arguments.
     let item_u128: Item = parse_quote!(
         struct S<const N: u128>(Rel<N>);
     );
     let expected: ItemImpl = parse_quote!(
         impl<__S0: ?::core::marker::Sized, const N: u128>
-            __S::Repeater<(*const dyn __S::Repeater<(), N, Type = ()>,), #key0> for __S0
+            __S::Repeater<(*const dyn __S::Repeater::Repeater0<(), N, Type = ()>,), #key0> for __S0
         {
             type Type = Rel<N>;
         }
     );
-    assert_eq!(
-        impls_of(
-            parse_quote!(__S::Repeater),
-            item_u128,
-            ImplSelf::Param(param.clone())
-        ),
-        [expected]
-    );
+    assert_eq!(impls_of(parse_quote!(__S::Repeater), item_u128), [expected]);
 
     // The name that the path takes is skipped by the next free one: `__S1` beside the generic
     // `__S0`.
@@ -18808,14 +18800,7 @@ fn f117_the_parameter_for_self_does_not_hide_the_module_of_the_repeater_path() {
             type Type = Rel<__S0>;
         }
     );
-    assert_eq!(
-        impls_of(
-            parse_quote!(__S::Repeater),
-            item,
-            ImplSelf::Param(param.clone())
-        ),
-        [expected]
-    );
+    assert_eq!(impls_of(parse_quote!(__S::Repeater), item), [expected]);
 
     // No clash, no change: the path of another crate (`::__S::Repeater`, a leading `::`), a
     // crate-relative path, a later segment, another first segment.
@@ -18835,12 +18820,7 @@ fn f117_the_parameter_for_self_does_not_hide_the_module_of_the_repeater_path() {
                 type Type = Rel<T>;
             }
         );
-        assert_eq!(
-            impls_of(path.clone(), item, ImplSelf::Param(param.clone())),
-            [expected],
-            "{}",
-            s(&path)
-        );
+        assert_eq!(impls_of(path.clone(), item), [expected], "{}", s(&path));
     }
 }
 
@@ -19123,9 +19103,9 @@ fn f119_the_context_of_an_entry_has_the_predicates_of_the_scopes_inside() {
 // ── F121 ─────────────────────────────────────────────────────────────────────
 
 /// What the Leaker finds in an item: the errors (reason, cause without spaces, message), the
-/// entries without spaces, and what `repeater_impls()` gives for `ImplSelf::Marker`, `Param` and
-/// `Bucket` (the number of impls, or `NeedsSelf`).
-type F121Found = (Vec<(Reason, String, String)>, Vec<String>, [String; 3]);
+/// entries without spaces, and what `repeater_impls()` gives (the number of impls: `ok N`; it was
+/// also `NeedsSelf` for `ImplSelf::Marker`, which format 17 removed).
+type F121Found = (Vec<(Reason, String, String)>, Vec<String>, String);
 
 /// What the Leaker finds in `item` with `Rules::new().crate_paths().external_crates().prelude()`,
 /// and `primitive()` if asked.
@@ -19149,20 +19129,10 @@ fn f121_report(result: LeakerResult) -> F121Found {
         })
         .collect();
     let entries = entries_text(&result.clone().recovered(), false);
-    let impls = [
-        ImplSelf::Marker(parse_quote!(())),
-        ImplSelf::Param(parse_quote!(__S)),
-        ImplSelf::Bucket {
-            param: parse_quote!(__S),
-        },
-    ]
-    .map(|target| {
-        match result.repeater_impls(&Projection::new(parse_quote!(crate::R), 1, target)) {
-            Ok(impls) => format!("ok {}", impls.len()),
-            Err(EncodeError::NeedsSelf(_)) => "NeedsSelf".to_string(),
-            Err(other) => panic!("{:?}", other),
-        }
-    });
+    let impls = match result.repeater_impls(&Projection::new(parse_quote!(crate::R), 1)) {
+        Ok(impls) => format!("ok {}", impls.len()),
+        Err(other) => panic!("{:?}", other),
+    };
     (errors, entries, impls)
 }
 
@@ -19179,7 +19149,8 @@ fn f121_report(result: LeakerResult) -> F121Found {
 /// and `where Self: Into<inner::G<T>>`, for a const generic, for an enum, a union and an impl,
 /// and for the where clause of a method of an impl. The result depended on another bound of `T`:
 /// if one named a leaked type (`T: From<Local>`) the predicate was an `UnprovableBound` error,
-/// else the entry made `ImplSelf::Marker` fail for the whole item (`NeedsSelf`).
+/// else the entry made `ImplSelf::Marker` fail for the whole item (`NeedsSelf`; both were removed
+/// in format 17, and the test checks the impls that remain).
 ///
 /// Cause: `env_cycle()` looks at the bounds of the generics in the context of the entry, and
 /// skips a where predicate that does not bound a generic (an impl may prove it), and
@@ -19208,22 +19179,13 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
             ty
         )
     };
-    let fine = ["ok 1".to_string(), "ok 1".to_string(), "ok 1".to_string()];
-    let none = ["ok 0".to_string(), "ok 0".to_string(), "ok 0".to_string()];
-    let needs =
-        |marker: &str, others: &str| [marker.to_string(), others.to_string(), others.to_string()];
+    let (fine, none) = ("ok 1", "ok 0");
     let from_u8 = "::core::convert::From<u8>";
     let from_local = "::core::convert::From<Local>";
     let (copy, into) = ("::core::marker::Copy", "::core::convert::Into");
     // (item, primitive, errors, entries, impls)
     #[allow(clippy::type_complexity)]
-    let rows: Vec<(
-        String,
-        bool,
-        Vec<(Reason, &str, String)>,
-        Vec<&str>,
-        [String; 3],
-    )> = vec![
+    let rows: Vec<(String, bool, Vec<(Reason, &str, String)>, Vec<&str>, &str)> = vec![
         // The table of announce issue 19: the first row was no error, and `NeedsSelf` for the marker.
         (
             format!("pub struct S<T: {from_u8}>(pub T) where inner::G<Self>: {copy};"),
@@ -19234,7 +19196,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
                 new("inner::G<Self>"),
             )],
             vec![],
-            none.clone(),
+            none,
         ),
         (
             format!("pub struct S<T: {from_u8}>(pub T) where inner::G<Self>: {copy};"),
@@ -19245,7 +19207,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
                 old("inner::G<Self>"),
             )],
             vec!["u8"],
-            fine.clone(),
+            fine,
         ),
         (
             format!("pub struct S<T: {from_local}>(pub T) where inner::G<Self>: {copy};"),
@@ -19256,7 +19218,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
                 old("inner::G<Self>"),
             )],
             vec!["Local"],
-            fine.clone(),
+            fine,
         ),
         (
             format!("pub struct S<T: {from_local}>(pub T) where inner::G<Self>: {copy};"),
@@ -19267,7 +19229,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
                 old("inner::G<Self>"),
             )],
             vec!["Local"],
-            fine.clone(),
+            fine,
         ),
         // The type is in the bound of the predicate, and the predicate names `Self` only there or
         // in the bounded type.
@@ -19276,21 +19238,21 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
             true,
             vec![(Reason::UnprovableBound, "inner::G<T>", new("inner::G<T>"))],
             vec![],
-            none.clone(),
+            none,
         ),
         (
             format!("pub struct S<T: {from_u8}>(pub T) where Self: {into}<inner::G<T>>;"),
             true,
             vec![(Reason::UnprovableBound, "inner::G<T>", new("inner::G<T>"))],
             vec![],
-            none.clone(),
+            none,
         ),
         (
             format!("pub struct S<T: {from_u8}>(pub T) where inner::G<T>: {into}<Self>;"),
             false,
             vec![(Reason::UnprovableBound, "inner::G<T>", old("inner::G<T>"))],
             vec!["u8"],
-            fine.clone(),
+            fine,
         ),
         // A bound of a generic that names the type is an error that has always been one.
         (
@@ -19302,7 +19264,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
                 old("inner::G<Self>"),
             )],
             vec![],
-            none.clone(),
+            none,
         ),
         (
             format!("pub struct S<T: {from_u8}>(pub T) where T: {into}<inner::G<Self>>;"),
@@ -19313,7 +19275,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
                 old("inner::G<Self>"),
             )],
             vec![],
-            none.clone(),
+            none,
         ),
         // Two predicates, and a binder.
         (
@@ -19335,7 +19297,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
                 ),
             ],
             vec![],
-            none.clone(),
+            none,
         ),
         (
             format!("pub struct S<T: {from_u8}>(pub T) where for<'a> inner::G<&'a Self>: {copy};"),
@@ -19346,7 +19308,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
                 new("inner::G<&'a Self>"),
             )],
             vec![],
-            none.clone(),
+            none,
         ),
         // A const generic, an enum, a union.
         (
@@ -19358,7 +19320,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
                 new("inner::G<Self>"),
             )],
             vec![],
-            none.clone(),
+            none,
         ),
         (
             format!("pub enum E<T: {from_u8}> where inner::G<Self>: {copy} {{ A(T) }}"),
@@ -19369,7 +19331,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
                 new("inner::G<Self>"),
             )],
             vec![],
-            none.clone(),
+            none,
         ),
         (
             format!("pub union U<T: Copy> where inner::G<Self>: {copy} {{ a: T }}"),
@@ -19380,7 +19342,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
                 new("inner::G<Self>"),
             )],
             vec![],
-            none.clone(),
+            none,
         ),
         // An impl: the self type is an entry that names no `Self`, which the marker can encode.
         (
@@ -19392,7 +19354,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
                 new("inner::G<Self>"),
             )],
             vec!["S<T>"],
-            fine.clone(),
+            fine,
         ),
         (
             format!("impl<T: {from_u8}> S<T> where Self: {into}<inner::G<T>> {{}}"),
@@ -19408,7 +19370,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
                 ),
             ],
             vec![],
-            none.clone(),
+            none,
         ),
         (
             format!("impl<T: {from_u8}> {into}<T> for S<T> where inner::G<Self>: {copy} {{}}"),
@@ -19419,7 +19381,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
                 new("inner::G<Self>"),
             )],
             vec!["S<T>"],
-            fine.clone(),
+            fine,
         ),
         // The where clause of a method, with a generic of the impl and with one of the method.
         (
@@ -19431,7 +19393,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
                 new("inner::G<Self>"),
             )],
             vec!["S<T>"],
-            fine.clone(),
+            fine,
         ),
         (
             format!("impl S {{ fn m<U>(&self) where inner::G<(Self, U)>: {copy} {{}} }}"),
@@ -19442,7 +19404,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
                 new("inner::G<(Self, U)>"),
             )],
             vec!["S"],
-            fine.clone(),
+            fine,
         ),
         // The same type in an argument is an entry: its impl carries the predicate, which the copy
         // writes as it is (see below). The marker cannot encode it, as for any type that names
@@ -19459,7 +19421,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
                 new("inner::G<Self>"),
             )],
             vec!["S<T>", "inner::G<Self>"],
-            needs("NeedsSelf", "ok 2"),
+            "ok 2",
         ),
         // Controls, as they were. No generics: crate A proves the predicate, and the copy proves it
         // by the impl, as there is nothing to constrain.
@@ -19468,21 +19430,21 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
             true,
             vec![],
             vec!["inner::G<Self>"],
-            needs("NeedsSelf", "ok 1"),
+            "ok 1",
         ),
         (
             format!("pub struct S(pub u8) where inner::G<Self>: {copy};"),
             false,
             vec![],
             vec!["inner::G<Self>", "u8"],
-            needs("NeedsSelf", "ok 2"),
+            "ok 2",
         ),
         (
             format!("impl S {{ fn m(&self) where inner::G<Self>: {copy} {{}} }}"),
             true,
             vec![],
             vec!["S", "inner::G<Self>"],
-            needs("NeedsSelf", "ok 2"),
+            "ok 2",
         ),
         // Only lifetimes: the Repeater's impl has no type to constrain (the copy compiles).
         (
@@ -19490,7 +19452,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
             true,
             vec![],
             vec!["inner::G<Self>"],
-            needs("NeedsSelf", "ok 1"),
+            "ok 1",
         ),
         // The type is in a bound of an `impl Trait` argument, which no predicate of the item
         // carries: the impl of the entry has no predicate to prove.
@@ -19499,7 +19461,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
             true,
             vec![],
             vec!["S<T>", "inner::G<Self>"],
-            needs("NeedsSelf", "ok 2"),
+            "ok 2",
         ),
         // A predicate that names no `Self` is not one, though a bound of `T` brings `Self` into the
         // context (the limit of F71, in "Bounds that name leaked types").
@@ -19508,7 +19470,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
             true,
             vec![],
             vec!["Rel<T>"],
-            needs("NeedsSelf", "ok 1"),
+            "ok 1",
         ),
         // A trait has its own error.
         (
@@ -19521,7 +19483,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
                     .to_string(),
             )],
             vec![],
-            none.clone(),
+            none,
         ),
     ];
     for (source, primitive, errors, entries, impls) in rows {
@@ -19533,7 +19495,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
         let entries: Vec<String> = entries.into_iter().map(str::to_string).collect();
         assert_eq!(
             f121_found(&item, primitive),
-            (errors, entries, impls),
+            (errors, entries, impls.to_string()),
             "{}, primitive {}",
             source,
             primitive
@@ -19620,7 +19582,7 @@ fn f121_the_error_tells_why_and_the_predicate_is_written_as_it_is() {
     leaker.intern_struct(&item);
     assert_eq!(
         f121_report(leaker.result()),
-        (vec![], vec![], ["ok 0", "ok 0", "ok 0"].map(str::to_string))
+        (vec![], vec![], "ok 0".to_string())
     );
 }
 
@@ -19646,7 +19608,7 @@ fn f121_the_scopes_give_the_error_and_a_nested_struct_is_left_as_it_was() {
                 ),
             )],
             vec![],
-            ["ok 0", "ok 0", "ok 0"].map(str::to_string),
+            "ok 0".to_string(),
         )
     };
     let item: ItemStruct = parse_quote!(
@@ -19660,7 +19622,7 @@ fn f121_the_scopes_give_the_error_and_a_nested_struct_is_left_as_it_was() {
         view.visit_where_clause(where_clause)
     });
     assert_eq!(f121_report(leaker.result()), expected("inner::G<Self>"));
-    // An impl: the self type is an entry that the marker can encode.
+    // An impl.
     let item: ItemImpl = parse_quote!(
         impl<T: ::core::convert::From<u8>> S<T> where inner::G<T>: ::core::convert::Into<Self> {}
     );

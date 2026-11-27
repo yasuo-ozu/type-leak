@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 use syn::*;
 use template_quote::quote;
 use type_leak::{
-    Allow, Cause, Context, EntryId, ImplSelf, Leaker, Place, Projection, Reason, Referrer, Rules,
+    Allow, Cause, Context, EntryId, Leaker, Place, Projection, Reason, Referrer, Rules,
     SelfRequirement, View,
 };
 
@@ -543,20 +543,16 @@ fn a_nested_type_that_names_self_with_a_self_bound_is_an_entry_with_an_error() {
     let (_, _, context) = referrer.iter().next().unwrap();
     assert!(matches!(context.self_ty, Some(SelfRequirement::Any)));
     let repeater: Path = parse_quote!(Repeater);
-    let param: Ident = parse_quote!(__S);
     let r = result
-        .repeater_impls(&Projection::new(
-            repeater.clone(),
-            7,
-            ImplSelf::Param(param.clone()),
-        ))
+        .repeater_impls(&Projection::new(repeater, 7))
         .unwrap()
         .remove(0);
     // `r.path` has no `KEY`, and `ToTokens` writes the one of the id 7.
     let key = common::key(7, r.entry);
     let imp: ItemImpl = parse_quote!(#r);
+    let tr = common::repeater_trait(&r);
     let expected: ItemImpl = parse_quote! {
-        impl<T: ::core::convert::AsRef<__S>, __S> Repeater<(T,), #key> for __S {
+        impl<T: ::core::convert::AsRef<__S>, __S> #tr<(T,), #key> for __S {
             type Type = Rel2<__S, T>;
         }
     };

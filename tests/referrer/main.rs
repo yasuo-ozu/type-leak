@@ -6,4 +6,5 @@ mod common;
 
 mod encode;
 mod helpers;
+mod partition;
 mod referrer;

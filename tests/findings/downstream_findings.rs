@@ -81,18 +81,15 @@ fn key_of_first(result: &LeakerResult) -> u128 {
 /// first.
 fn impl_of(result: &LeakerResult, ix: usize) -> ItemImpl {
     let first = common::entry_id_at(&result.clone().finish().unwrap(), 0);
-    let param: Ident = parse_quote!(__S);
     let repeater = common::repeater();
     let mut r = result
-        .repeater_impls(&Projection::new(
-            repeater.clone(),
-            7,
-            ImplSelf::Param(param.clone()),
-        ))
+        .repeater_impls(&Projection::new(repeater.clone(), 7))
         .unwrap()
         .remove(ix);
     r.entry = first;
-    parse_quote!(#r)
+    // The tables name the trait `crate::Repeater`: the module's trait is the one that the digits of
+    // the entry choose.
+    common::with_plain_repeater(parse_quote!(#r), &repeater, &parse_quote!(crate::Repeater))
 }
 
 /// The impl of the entry `ty`, and the arguments that a use site in the scope of the analysis
@@ -100,18 +97,16 @@ fn impl_of(result: &LeakerResult, ix: usize) -> ItemImpl {
 fn impl_and_args(result: &LeakerResult, ty: Type) -> ItemImpl {
     let referrer = result.clone().finish().unwrap();
     let ix = index(&referrer, ty);
-    let param: Ident = parse_quote!(__S);
     let repeater = common::repeater();
     let r = result
-        .repeater_impls(&Projection::new(
-            repeater.clone(),
-            7,
-            ImplSelf::Param(param.clone()),
-        ))
+        .repeater_impls(&Projection::new(repeater.clone(), 7))
         .unwrap()
         .remove(ix);
+    // (A const is a call of the macro at a site, which expands to the slot that the impl names.)
+    let at_site =
+        common::repeater_args(common::entry(&referrer, ix), common::identity, None).unwrap();
     assert_eq!(
-        common::repeater_args(common::entry(&referrer, ix), common::identity, None).unwrap(),
+        common::expand_const_args(&at_site, &common::repeater()),
         common::impl_args(&r),
         "the arguments at an identity site are those of the impl"
     );

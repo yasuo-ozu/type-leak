@@ -32,10 +32,14 @@
 //! 'a`) where the definition of the path makes it `'static`: E0308 on stable (E0478 on nightly) in
 //! the return type of the copy of a method, see `ObjectDefaults`.
 
+// The copies in this crate call the projection macro that `define_repeater!` wrote, by an absolute path.
+// rustc reads only the crate-level allow for this lint: an item-level one is ignored.
+#![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)]
+
 #[doc(hidden)]
 pub use type_leak_test_macro as __macro;
 
-type_leak_test_macro::define_repeater!(pub Repeater);
+type_leak_test_macro::define_repeater!(pub crate::Repeater);
 
 // So that the crate can name itself with an absolute path (`::type_leak_test_outlives::Gat`).
 extern crate self as type_leak_test_outlives;

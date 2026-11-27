@@ -12,16 +12,17 @@
 //!
 //! whose trait and self type are resolved by name, so only their arguments are leaked:
 //! `Leaker::enter_impl(&generics, &self_ty, None, |view| { view.visit_path_arguments(..) .. })`.
-//! It emits the marker type, the Repeater's implementation of each entry (`ImplSelf::Marker(marker)`
-//! if no entry names `Self`, nor do the generics of its context, and else `ImplSelf::Param(ident)`
-//! for all of them), a witness for each type argument,
+//! It emits the marker type (a host type for the `Self` of the copy of the self type; it chooses no
+//! impl's self type any more), the Repeater's implementation of each entry (a blanket impl, or for
+//! the self type or for the implementor of a trait where an entry names `Self`), a witness for
+//! each type argument,
 //! and the exported `macro_rules! __scope_apply_7001`, which carries the Referrer and the top-level
 //! context.
 //!
 //! In the Referrer's crate, `leaker::__scope_apply_7001!(path = ::leaker::m)` expands
 //! `__scope_apply!`: it rewrites the self type, the trait path and the type arguments with
-//! `Referrer::visitor(context, ..)`, whose closure writes the path through the Repeater with
-//! `Projection::of()` on the entry's context, and emits
+//! `Referrer::visitor(context, ..)`, which writes each entry as a call of the projection macro
+//! with `Projection::of()` on the entry's context, and emits
 //!
 //! - `fn __tl_chk_<id>_<j>() -> PhantomData<rewritten>`, which compiles only if the rewritten type
 //!   is the original one (the witness of the Leaker's crate returns the original),
@@ -218,30 +219,14 @@ pub(crate) fn leak(input: TokenStream) -> Result<TokenStream> {
     let ScopeInput {
         id, marker, item, ..
     } = &input;
-    let marker_ty: Type = parse_quote!(#marker);
     let repeater: Path = parse_quote!(crate::Repeater);
-    let with = |impl_self| Projection::new(repeater.clone(), *id, impl_self);
+    let projection = Projection::new(repeater, *id);
 
     // The Repeater's implementation of each entry, as `coinduction` writes them.
     let mut impls = TokenStream::new();
     // The head of each impl, as text, for the tests.
     let mut heads: Vec<String> = Vec::new();
-    let check_marker: Type = parse_quote!(__Marker);
-    // The impls are for the marker if no entry needs `Self`. Else the call for a marker fails, and
-    // they are all for a parameter, which the marker is accepted for: the one of an entry that names
-    // `Self` is for the self type, or for a parameter bounded by the trait.
-    let some_need_self = referrer.has_self();
-    crate::check_bucket_self(
-        &referrer,
-        *id,
-        result.repeater_impls(&with(ImplSelf::Marker(check_marker))),
-    )?;
-    let targets = if some_need_self {
-        result.repeater_impls(&with(ImplSelf::Param(ident("__S"))))
-    } else {
-        result.repeater_impls(&with(ImplSelf::Marker(marker_ty)))
-    }
-    .map_err(Error::from)?;
+    let targets = result.repeater_impls(&projection).map_err(Error::from)?;
     for r in targets {
         let tokens = r.to_token_stream();
         // The head is the impl without its body, the last token.
@@ -415,13 +400,7 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
         qself: None,
         path: marker_path,
     });
-    // The impls are for what `leak` wrote: the marker if no entry needs `Self`, else a parameter.
-    let impl_self = if referrer.has_self() {
-        ImplSelf::Param(ident("__S"))
-    } else {
-        ImplSelf::Marker(marker_ty.clone())
-    };
-    let projection = Projection::new(repeater, id, impl_self);
+    let projection = Projection::new(repeater, id);
 
     let mut absolutize = Absolutize(&krate);
     let mut self_ty: Type = (*item.self_ty).clone();
@@ -433,8 +412,8 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
         absolutize.visit_type_mut(ty);
     }
 
-    // The path of an entry through the Repeater. `Self` is the self type, which a parameter's impl is
-    // for; the marker is the one of a blanket impl when the self type is not written yet.
+    // The call of the projection macro of an entry. `Self` is the self type; the marker is its host
+    // when the self type is not written yet.
     //
     // The self type first, as `Self` of an entry is written with it. It cannot name `Self`.
     referrer
@@ -443,7 +422,7 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
         .visit_type_mut(&mut self_ty);
     if let Some((_, ix, _)) = crate::entries_in(&self_ty)
         .into_iter()
-        .find(|(_, ix, _)| crate::bucket_self(&referrer, id, *ix).is_none())
+        .find(|(_, ix, _)| crate::needs_self(&referrer, id, *ix))
     {
         return Err(Error::new(
             Span::call_site(),

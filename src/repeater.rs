@@ -1,9 +1,14 @@
-//! The Repeater trait ([`repeater_definition()`], its const slots) and both ends of a path through
-//! it: the [`Projection`] that a copy writes for an entry, and the entry's impl ([`RepeaterImpl`],
-//! [`ImplSelf`]).
+//! The Repeater module ([`repeater_definition()`]: 17 traits and a projection macro) and both
+//! ends of a path through it: the macro call that a copy writes for an entry ([`Projection`]), and
+//! the entry's impl ([`RepeaterImpl`]).
+//!
+//! The protocol between the crates: an entry's impl is in the trait `Repeater{class}`, where the
+//! class comes from the base-6 digits of a hash of the Leaker's id and the entry
+//! ([`digit_class()`]). Crate B writes the digits into the call, and the macro of crate A has one
+//! arm per digit pattern, so crate B never knows the number of traits or the partition.
 
 use crate::context::{Context, SelfRequirement};
-use crate::encode::{encode_entry_args, without_encoded_bounds, EncodeError};
+use crate::encode::{encode_entry_args, with_trailing_comma, without_encoded_bounds, EncodeError};
 use crate::referrer::EntryId;
 #[cfg(doc)]
 use crate::referrer::Referrer;
@@ -11,9 +16,12 @@ use crate::util::{
     ident_name, is_named, names_in, parenthesize_leading_qualified_path, same_name, tidy,
     unwrap_type_group, ReplaceSelf,
 };
-use proc_macro2::{Span, TokenStream};
-use std::borrow::Cow;
+use proc_macro2::{Literal, Span, TokenStream, TokenTree};
 use syn::fold::Fold;
+use syn::parse::ParseStream;
+use syn::punctuated::Punctuated;
+use syn::visit::Visit;
+use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::{quote, ToTokens};
 
@@ -32,6 +40,15 @@ const REPEATER_SLOTS: &[(&str, &str, &str)] = &[
     ("i128", "I128", "0"),
     ("isize", "ISIZE", "0"),
 ];
+
+/// The number of Repeater traits in the module (`Repeater0` .. `Repeater16`).
+const TRAITS: usize = 17;
+
+/// The number of base-6 digits of the hash that a call passes.
+const DIGITS: usize = 4;
+
+/// What the name of the projection macro adds to the name of the module.
+const MACRO_SUFFIX: &str = "_proj";
 
 /// A primitive that can type a const parameter, so it is context-free.
 pub(crate) fn is_const_param_ty(ty: &Type) -> bool {
@@ -67,14 +84,89 @@ fn const_param_primitive(ty: &Type) -> Option<&'static str> {
     }
 }
 
-/// How both crates name the Repeater of one Leaker: its path, the Leaker's id, and the type of the
-/// impls.
+/// The finalizer of splitmix64 of the id and the entry: the hash whose digits choose the trait.
+fn mix64(id: u64, entry: usize) -> u64 {
+    let mut z = id
+        .wrapping_add((entry as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+        .wrapping_add(0x9E37_79B9_7F4A_7C15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// The base-6 digits of the hash of `id` and `entry`, the least significant first: what a call
+/// passes in its brackets.
+fn hash_digits(id: u64, entry: EntryId) -> [u8; DIGITS] {
+    let mut hash = mix64(id, entry.index());
+    let mut digits = [0; DIGITS];
+    for digit in &mut digits {
+        *digit = (hash % 6) as u8;
+        hash /= 6;
+    }
+    digits
+}
+
+/// The patterns of the digits, in the order of the arms of the macro: the fixed leading digits and
+/// the class (the trait `Repeater{class}`). They split the strings of `DIGITS` digits into `TRAITS`
+/// classes of `6^k / TRAITS` strings, rounded (the first classes get one more), with `k` the
+/// fewest digits that `TRAITS` divides `6^k` of, else `DIGITS`. Each class gets, for each base-6
+/// digit `a_j` of its size, `a_j` blocks of `6^j` strings; the blocks are laid out over the strings
+/// in lexicographic order (the first digit first), the largest blocks first, and the blocks of one
+/// size are dealt out in class order. So each block is one pattern of `k - j` fixed digits.
+fn digit_patterns() -> Vec<(Vec<u8>, usize)> {
+    let power = |n: usize| 6usize.pow(n as u32);
+    let k = (1..=DIGITS)
+        .find(|&k| power(k) % TRAITS == 0)
+        .unwrap_or(DIGITS);
+    let total = power(k);
+    let sizes: Vec<usize> = (0..TRAITS)
+        .map(|class| total / TRAITS + usize::from(class < total % TRAITS))
+        .collect();
+    let mut patterns = Vec::new();
+    let mut start = 0;
+    for j in (0..k).rev() {
+        for (class, size) in sizes.iter().enumerate() {
+            for _ in 0..(size / power(j)) % 6 {
+                let prefix = (0..k - j)
+                    .map(|i| ((start / power(k - 1 - i)) % 6) as u8)
+                    .collect();
+                patterns.push((prefix, class));
+                start += power(j);
+            }
+        }
+    }
+    patterns
+}
+
+/// The class of `digits`: that of the first pattern they match, as the macro's arms choose.
+fn digit_class(digits: &[u8; DIGITS]) -> usize {
+    digit_patterns()
+        .into_iter()
+        .find(|(prefix, _)| digits.starts_with(prefix))
+        .map(|(_, class)| class)
+        .expect("the patterns cover every string of digits")
+}
+
+/// The name of the trait `Repeater{class}`.
+fn repeater_trait(class: usize) -> Ident {
+    Ident::new(&format!("Repeater{}", class), Span::call_site())
+}
+
+/// The name of the projection macro of the module `module`: `module_proj`.
+fn macro_name(module: &Ident) -> Ident {
+    Ident::new(
+        &format!("{}{}", ident_name(module), MACRO_SUFFIX),
+        module.span(),
+    )
+}
+
+/// How both crates reach the Repeater module of one Leaker: the module's path and the Leaker's id.
 ///
 /// The macro of crate A gives it to
-/// [`LeakerResult::repeater_impls()`](crate::LeakerResult::repeater_impls). The macro of crate B
-/// gives it to [`Referrer::visitor()`] and [`Referrer::complete_args()`]. Both must use the same
-/// `id` and `impl_self`, and a `path` that names the same trait. The `path` must have no
-/// arguments: the methods panic otherwise.
+/// [`LeakerResult::repeater_impls()`](crate::LeakerResult::repeater_impls), with the path that it
+/// gave [`repeater_definition()`]. The macro of crate B gives it to [`Referrer::visitor()`] and
+/// [`Referrer::complete_args()`]. Both must use the same `id`, and a `path` that names the same
+/// module, as each crate names it. The `path` must have no arguments: the methods panic otherwise.
 ///
 /// ```
 /// # use type_leak::*;
@@ -82,37 +174,41 @@ fn const_param_primitive(ty: &Type) -> Option<&'static str> {
 /// let mut leaker = Leaker::new();
 /// leaker.intern_trait(&parse_quote!(trait Tr { fn f(&self) -> Rel; }));
 /// let result = leaker.result();
-/// let projection = Projection::new(
-///     parse_quote!(crate::Repeater),
-///     7,
-///     ImplSelf::Param(parse_quote!(__S)),
-/// );
 ///
 /// // Crate A writes one impl for each entry...
+/// let projection = Projection::new(parse_quote!(crate::__repeater), 7);
 /// let impls = result.repeater_impls(&projection).unwrap();
-/// // ...and crate B the type that stands for it.
+/// let key = projection.key(impls[0].entry);
+/// assert_eq!(ItemImpl::from(impls[0].clone()), parse_quote! {
+///     impl<__S: ?::core::marker::Sized> crate::__repeater::Repeater9<(), #key> for __S {
+///         type Type = Rel;
+///     }
+/// });
+///
+/// // ...and crate B a call of the macro of crate A that stands for it.
+/// let projection = Projection::new(parse_quote!(::a::__repeater), 7);
 /// let referrer = result.finish().unwrap();
 /// let (entry, _, context) = referrer.iter().next().unwrap();
 /// let written = projection.of(&parse_quote!(Self), context, entry).unwrap();
-///
-/// let key = projection.key(entry);
-/// assert_eq!(written, parse_quote!(<Self as crate::Repeater<(), #key>>::Type));
-/// assert_eq!(ItemImpl::from(impls[0].clone()), parse_quote! {
-///     impl<__S: ?::core::marker::Sized> crate::Repeater<(), #key> for __S { type Type = Rel; }
-/// });
+/// assert_eq!(written, parse_quote!(::a::__repeater_proj!([3 0 5 4]; (); #key;)));
 /// ```
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct Projection {
-    /// The path of the Repeater trait ([`repeater_definition()`]), without arguments.
+    /// The path of the Repeater module ([`repeater_definition()`]), without arguments.
+    ///
+    /// The module can be anywhere in crate A that crate B can reach by the path. Give each crate
+    /// the path as it names it: `crate` for crate A, the name of crate A for crate B. The
+    /// projection macro is at the root of crate A, so crate B calls
+    /// `::a::__repeater_proj!`, whatever the path.
     ///
     /// ```ignore
-    /// // In crate a, at its root:
-    /// pub trait Repeater<T: ?Sized, const KEY: u128, ..> { type Type: ?Sized; }
+    /// // In crate a, in `pub mod detail`:
+    /// pub mod __repeater { pub trait Repeater0<..> { .. } .. macro_rules! __repeater_proj { .. } }
     ///
     /// // `path` in the macro of crate a, and in the macro of crate b:
-    /// crate::Repeater
-    /// ::a::Repeater
+    /// crate::detail::__repeater
+    /// ::a::detail::__repeater
     /// ```
     pub path: Path,
     /// The id of the Leaker: the high 64 bits of each `KEY`.
@@ -122,16 +218,6 @@ pub struct Projection {
     /// 7
     /// ```
     pub id: u64,
-    /// The type that the Repeater impls are for ([`ImplSelf`]).
-    ///
-    /// ```ignore
-    /// // The impls are for any type:
-    /// impl<__S: ?Sized> crate::Repeater<(), KEY> for __S { type Type = Rel; }
-    ///
-    /// // `impl_self`:
-    /// ImplSelf::Param(__S)
-    /// ```
-    pub impl_self: ImplSelf,
     // Set by `Projection::unused()`: it writes no entry, so a Referrer with entries refuses it.
     unused: bool,
 }
@@ -141,15 +227,14 @@ impl Projection {
     ///
     /// # Panics
     ///
-    /// If the last segment of `path` has arguments (`crate::Repeater<u8>`). An empty `<>` is
+    /// If the last segment of `path` has arguments (`crate::__repeater<u8>`). An empty `<>` is
     /// accepted.
     #[must_use]
-    pub fn new(path: Path, id: u64, impl_self: ImplSelf) -> Self {
+    pub fn new(path: Path, id: u64) -> Self {
         check_repeater_path(&path);
         Projection {
             path,
             id,
-            impl_self,
             unused: false,
         }
     }
@@ -158,7 +243,7 @@ impl Projection {
     ///
     /// Use it when crate A writes no Repeater impls, for example to call
     /// [`Referrer::complete_args()`] for an item with no entries. The fields are placeholders: the
-    /// path `Repeater`, the id `0` and `ImplSelf::Marker(())`.
+    /// path `__repeater` and the id `0`.
     ///
     /// With this projection, [`Referrer::visitor()`], [`Referrer::complete_args()`] and
     /// [`LeakerResult::repeater_impls()`](crate::LeakerResult::repeater_impls) panic if the
@@ -197,9 +282,8 @@ impl Projection {
     #[must_use]
     pub fn unused() -> Self {
         Projection {
-            path: parse_quote!(Repeater),
+            path: parse_quote!(__repeater),
             id: 0,
-            impl_self: ImplSelf::Marker(parse_quote!(())),
             unused: true,
         }
     }
@@ -236,11 +320,7 @@ impl Projection {
     /// ```
     /// # use type_leak::*;
     /// # use syn::*;
-    /// let projection = Projection::new(
-    ///     parse_quote!(crate::Repeater),
-    ///     7,
-    ///     ImplSelf::Param(parse_quote!(__S)),
-    /// );
+    /// let projection = Projection::new(parse_quote!(crate::__repeater), 7);
     /// // `3` is an `EntryId`, as a macro gets one from `Referrer::iter()`.
     /// assert_eq!(projection.key(parse_quote!(3)), (7u128 << 64) | 3);
     /// ```
@@ -250,30 +330,36 @@ impl Projection {
         key_of(self.id, entry)
     }
 
-    /// Returns the type that stands for `entry` in the copy: `<S as Repeater<ARGS, KEY>>::Type`.
+    /// Returns the type that stands for `entry` in the copy: a call of the macro of the module,
+    /// `CRATE::MODULE_proj!([D0 D1 D2 D3]; HOST; KEY; ARGS)`.
     ///
     /// - `self_ty` is what `Self` means in the copy: `Self` in an impl, or a host type.
     /// - `context` is the [`Context`] of the entry ([`Referrer::iter()`] gives it).
-    /// - `S` is the type that the impl of the entry is for. It is `self_ty`, except for an entry
-    ///   that does not need `Self`: then it is the bucket type of [`ImplSelf::Bucket`], or the type
-    ///   of [`ImplSelf::Marker`].
+    /// - `CRATE::MODULE_proj` is the macro of the module. It is at the root of crate A: `CRATE` is
+    ///   the first name of [`path`](Projection::path), and `MODULE` is its last name. For example,
+    ///   `::a::detail::__repeater` has the macro `::a::__repeater_proj`. A `path` of one name has
+    ///   the macro beside it (`__repeater_proj`).
+    /// - `D0 D1 D2 D3` are digits from the [`id`](Projection::id) and the entry. The macro takes
+    ///   the trait of the entry's impl from them.
+    /// - `HOST` is `self_ty` for an entry that needs `Self` (its type or its context names it),
+    ///   else `()`.
     /// - `KEY` is [`key(entry)`](Projection::key).
-    /// - `ARGS` is a tuple of the generics of the context, each by its own name: `'a` is `&'a ()`,
-    ///   and `T` is `T` (`*const T` if `T: ?Sized`). A const uses the const slots of the Repeater
-    ///   ([`repeater_definition()`]). Each bound `T: 'a`, `'b: 'a` or `Self: 'a` adds `&'a T`,
-    ///   `&'a &'b ()` or `&'a S`.
+    /// - `ARGS` are the generics of the context, each by its own name and with a comma after it:
+    ///   `'a` is `&'a ()`, and `T` is `T` (`*const T` if `T: ?Sized`). A const of a primitive type
+    ///   is `CRATE::MODULE_proj!(@const bool B)` (`[(); N]` for a `usize`). Each bound `T: 'a`,
+    ///   `'b: 'a` or `Self: 'a` adds `&'a T`, `&'a &'b ()` or `&'a HOST`.
     ///
-    /// [`Referrer::visitor()`] calls it for each entry. At a use site,
-    /// [`Substitute`](crate::Substitute) then writes the arguments of the site into `ARGS`.
+    /// The macro expands the call to `<HOST as CRATE::MODULE::Repeater{N}<(ARGS), KEY>>::Type`.
+    /// [`Referrer::visitor()`] calls this method for each entry. At a use site,
+    /// [`Substitute`](crate::Substitute) then writes the arguments of the site into `HOST` and
+    /// `ARGS`.
     ///
     /// # Errors
     ///
     /// - [`EncodeError::UnsupportedConstType`]: the type of a const parameter is not a primitive
     ///   type. A type alias is refused too: its const slot cannot be known.
-    /// - [`EncodeError::UnboundedTraitObject`]: `S` is a trait object with no lifetime bound
+    /// - [`EncodeError::UnboundedTraitObject`]: `self_ty` is a trait object with no lifetime bound
     ///   (`dyn Tr`), and the entry needs `Self: 'a`.
-    /// - [`EncodeError::NeedsSelf`]: `impl_self` is [`ImplSelf::Marker`], and the entry needs
-    ///   `Self`. The error holds the type written for `self_ty`.
     ///
     /// # Panics
     ///
@@ -284,27 +370,34 @@ impl Projection {
     /// # use syn::*;
     /// let mut leaker = Leaker::new();
     /// leaker.intern_trait(&parse_quote! {
-    ///     trait Tr<T, const B: bool> { fn f(&self) -> Wrap<T, B>; }
+    ///     trait Tr<T, const B: bool> { fn f(&self) -> Wrap<T, B>; fn g(&self) -> Rel<Self>; }
     /// });
     /// let referrer = leaker.result().finish().unwrap();
+    /// let projection = Projection::new(parse_quote!(::a::__repeater), 42);
+    /// let mut entries = referrer.iter();
     ///
-    /// // The entry `Wrap<T, B>`, written with its own generics: `B` is in the slot of `bool`.
-    /// let (entry, _, context) = referrer.iter().next().unwrap();
-    /// let projection = Projection::new(
-    ///     parse_quote!(crate::Repeater),
-    ///     42,
-    ///     ImplSelf::Param(parse_quote!(__S)),
-    /// );
+    /// // `Wrap<T, B>` does not need `Self`. `B` is in the slot of `bool`.
+    /// let (entry, _, context) = entries.next().unwrap();
     /// let ty = projection.of(&parse_quote!(Self), context, entry).unwrap();
     /// let key = projection.key(entry);
-    /// let args: Type = parse_quote!((T, *const dyn crate::Repeater<(), 0, B, Type = ()>));
-    /// assert_eq!(ty, parse_quote!(<Self as crate::Repeater<#args, #key>>::Type));
+    /// assert_eq!(ty, parse_quote! {
+    ///     ::a::__repeater_proj!([1 0 5 2]; (); #key; T, ::a::__repeater_proj!(@const bool B),)
+    /// });
     ///
-    /// // The entry does not need `Self`: for a marker, the impl is for the marker.
-    /// let marker = ImplSelf::Marker(parse_quote!(crate::Marker));
-    /// let projection = Projection::new(parse_quote!(crate::Repeater), 42, marker);
+    /// // `Rel<Self>` does: the host is `Self`. `Self: Tr<T, B>` names `T` and `B`.
+    /// let (entry, _, context) = entries.next().unwrap();
     /// let ty = projection.of(&parse_quote!(Self), context, entry).unwrap();
-    /// assert_eq!(ty, parse_quote!(<crate::Marker as crate::Repeater<#args, #key>>::Type));
+    /// let key = projection.key(entry);
+    /// assert_eq!(ty, parse_quote! {
+    ///     ::a::__repeater_proj!([1 3 0 2]; Self; #key; T, ::a::__repeater_proj!(@const bool B),)
+    /// });
+    ///
+    /// // The module is in `detail` of crate a: the macro is still at its root.
+    /// let projection = Projection::new(parse_quote!(::a::detail::__repeater), 42);
+    /// let ty = projection.of(&parse_quote!(Self), context, entry).unwrap();
+    /// assert_eq!(ty, parse_quote! {
+    ///     ::a::__repeater_proj!([1 3 0 2]; Self; #key; T, ::a::__repeater_proj!(@const bool B),)
+    /// });
     /// ```
     pub fn of(
         &self,
@@ -314,27 +407,58 @@ impl Projection {
     ) -> std::result::Result<Type, EncodeError> {
         self.check_used();
         check_repeater_path(&self.path);
-        // The impl of an entry that needs `Self` is for what `Self` is in the copy, whatever the
-        // Leaker chose; the others for a bucket or the marker.
-        let needs_self = context.needs_self();
-        let target = self.impl_self.for_entry(self.id, entry, needs_self);
-        let impl_for = match &*target {
-            ImplSelf::Marker(marker) if !needs_self => marker,
-            _ => self_ty,
+        let mac = self.macro_path();
+        // The impl of an entry that needs `Self` is for what `Self` is in the copy, the others for
+        // any type.
+        let host = if context.needs_self() {
+            self_ty.clone()
+        } else {
+            parse_quote!(())
         };
         let args = encode_entry_args(
             &context.generics.params,
-            impl_for,
+            &host,
             &context.self_outlives,
-            &self.path,
+            Slots::Call(&mac),
         )?;
-        let key = key_of(self.id, entry);
-        let path = repeater_path(&self.path, quote!(#args, #key));
-        let written: Type = parse_quote!(<#impl_for as #path>::Type);
-        match &self.impl_self {
-            ImplSelf::Marker(_) if needs_self => Err(EncodeError::NeedsSelf(Box::new(written))),
-            _ => Ok(written),
+        let call = Call::Entry {
+            digits: hash_digits(self.id, entry)
+                .iter()
+                .map(|digit| LitInt::from(Literal::u8_unsuffixed(*digit)))
+                .collect(),
+            host,
+            key: LitInt::from(Literal::u128_suffixed(key_of(self.id, entry))),
+            args,
+        };
+        Ok(call.into_type(mac))
+    }
+
+    /// The path of the projection macro: the macro is at the root of crate A, so it is the first
+    /// name of `path` (the crate), then `NAME_proj` with `NAME` the last name of `path`. A path of
+    /// one name has the macro beside it.
+    fn macro_path(&self) -> Path {
+        let module = &self.path.segments.last().expect("a path has a name").ident;
+        let mut path = Path {
+            leading_colon: self.path.leading_colon,
+            segments: Punctuated::new(),
+        };
+        if self.path.segments.len() > 1 {
+            let mut root = self.path.segments[0].clone();
+            root.arguments = PathArguments::None;
+            path.segments.push(root);
         }
+        path.segments.push(PathSegment::from(macro_name(module)));
+        path
+    }
+
+    /// The path of the trait `Repeater{class}` in the module.
+    fn trait_path(&self, class: usize) -> Path {
+        let mut path = self.path.clone();
+        if let Some(segment) = path.segments.last_mut() {
+            segment.arguments = PathArguments::None;
+        }
+        path.segments.push(PathSegment::from(repeater_trait(class)));
+        path
     }
 }
 
@@ -343,108 +467,262 @@ fn key_of(id: u64, entry: EntryId) -> u128 {
     (u128::from(id) << 64) | entry.index() as u128
 }
 
-/// The primitive type of the entry `entry` for `id`: 17 of them, chosen by a hash so that ids and
-/// indices that are close spread. `ImplSelf::Bucket` of the Leaker's macro and the paths of the
-/// Referrer's must agree on it, so it is part of [`Referrer::FORMAT_VERSION`].
-fn bucket_type(id: u64, entry: usize) -> Type {
-    const BUCKETS: [&str; 17] = [
-        "bool", "char", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64",
-        "i128", "isize", "f32", "f64", "str",
-    ];
-    // The finalizer of splitmix64.
-    let mut z = id
-        .wrapping_add((entry as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
-        .wrapping_add(0x9E37_79B9_7F4A_7C15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^= z >> 31;
-    let name = Ident::new(
-        BUCKETS[(z % BUCKETS.len() as u64) as usize],
-        Span::call_site(),
-    );
-    parse_quote!(::core::primitive::#name)
-}
-
-/// Returns the definition of the Repeater trait, named `ident`, with the visibility `vis`.
+/// Returns the Repeater module, at `path` in crate A.
 ///
-/// Define it once, at the root of crate A (the crate that defines the item and has the impls).
-/// Do not define it in the proc-macro crate: the impls are for any `Self`, which Rust allows only
-/// for a local trait. Crate B names it through crate A.
+/// `path` is where crate A puts the module, with `crate` for its root: `crate::__repeater`, or
+/// `crate::detail::__repeater`. Its last name is the name of the module. A `macro_rules!` that
+/// calls your macro may give `$crate::detail::__repeater`. Write the module once, at that place in
+/// crate A (the crate that defines the item and has the impls), and give the same path to
+/// [`Projection::new()`] in both crates, as each crate names it: `crate::detail::__repeater` in
+/// crate A, `::a::detail::__repeater` in crate B.
 ///
-/// - `T` holds the generics of an entry ([`Projection::of()`]).
-/// - `KEY` is [`Projection::key()`] of the entry.
+/// Do not put the module in the proc-macro crate: the impls are for any type, which Rust allows
+/// only for a local trait. The module can be anywhere in crate A, if crate B can reach it by the
+/// path (each module on the way must be `pub`).
+///
+/// The module has 17 traits, `Repeater0` .. `Repeater16`, and the macro `NAME_proj` (`NAME` is the
+/// name of the module), which crate B calls ([`Projection::of()`]). `#[macro_export]` puts the
+/// macro at the root of crate A, whatever the path: crate B calls `::a::NAME_proj!`, also when the
+/// module comes from a macro. The macro reaches the traits by `path`, with `$crate` in place of its
+/// leading `crate`.
+///
+/// - `T` of a trait holds the generics of an entry, and `KEY` is [`Projection::key()`] of the
+///   entry.
 /// - The other parameters are const slots with defaults, one for each primitive type except
 ///   `usize` and `u128` (`BOOL`, `CHAR`, `U8`, .., `ISIZE`). They carry the const generics of
-///   their types. A `usize` is `[(); N]` in `T`, and a `u128` uses the `KEY` slot.
+///   their types (through `Repeater0`). A `usize` is `[(); N]` in `T`, and a `u128` uses the `KEY`
+///   slot.
 ///
-/// If every const generic is a `usize` or a `u128`, the short form is enough:
-/// `pub trait Repeater<T: ?Sized, const KEY: u128> { type Type: ?Sized; }`.
+/// The defaults of the slots need Rust 1.59. `type-leak` itself supports 1.56: there, remove the
+/// slots from the traits. Then only the const generics of the types `usize` and `u128` work.
 ///
-/// The generated trait needs Rust 1.59 and the 2018 edition. `type-leak` itself supports 1.56.
+/// If a macro writes the module (a proc macro that returns this `ItemMod`), and the same crate
+/// writes copies into itself, that crate needs this at its root:
+/// `#![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)]`. The copies call
+/// `NAME_proj!` by an absolute path. An `#[allow]` on an item does not work.
+///
+/// # Panics
+///
+/// If `path` has a leading `::`, does not start with `crate` or `$crate`, is only `crate`, or has
+/// arguments.
 ///
 /// ```
 /// # use type_leak::*;
 /// # use syn::*;
-/// let def = repeater_definition(&parse_quote!(pub), &parse_quote!(Repeater));
-/// assert_eq!(def.ident, "Repeater");
-/// // `T`, `KEY` and a slot for each primitive const type but `usize` and `u128`.
-/// assert_eq!(def.generics.params.len(), 2 + 12);
+/// // In crate a: `pub mod detail { <the module> }`.
+/// let module = repeater_definition(&parse_quote!(crate::detail::__repeater));
+/// assert_eq!(module.ident, "__repeater");
+/// let items = module.content.unwrap().1;
+/// // 17 traits and the macro `__repeater_proj`, at the root of crate a.
+/// assert_eq!(items.len(), 17 + 1);
+/// let first: ItemTrait = parse_quote! {
+///     pub trait Repeater0<
+///         T: ?::core::marker::Sized,
+///         const KEY: ::core::primitive::u128,
+///         const BOOL: ::core::primitive::bool = false,
+///         const CHAR: ::core::primitive::char = '\0',
+///         const U8: ::core::primitive::u8 = 0,
+///         const U16: ::core::primitive::u16 = 0,
+///         const U32: ::core::primitive::u32 = 0,
+///         const U64: ::core::primitive::u64 = 0,
+///         const I8: ::core::primitive::i8 = 0,
+///         const I16: ::core::primitive::i16 = 0,
+///         const I32: ::core::primitive::i32 = 0,
+///         const I64: ::core::primitive::i64 = 0,
+///         const I128: ::core::primitive::i128 = 0,
+///         const ISIZE: ::core::primitive::isize = 0
+///     > {
+///         type Type: ?::core::marker::Sized;
+///     }
+/// };
+/// assert_eq!(items[0], Item::Trait(first));
+/// let mac = match &items[17] {
+///     Item::Macro(mac) => mac.ident.as_ref().unwrap(),
+///     _ => unreachable!(),
+/// };
+/// assert_eq!(mac, "__repeater_proj");
 /// ```
 #[must_use]
-pub fn repeater_definition(vis: &Visibility, ident: &Ident) -> ItemTrait {
-    let slots = REPEATER_SLOTS
+pub fn repeater_definition(path: &Path) -> ItemMod {
+    let module = &check_definition_path(path).ident;
+    let slots: Vec<GenericParam> = REPEATER_SLOTS
         .iter()
         .map(|(ty, name, default)| -> GenericParam {
             let ty = Ident::new(ty, Span::call_site());
             let name = Ident::new(name, Span::call_site());
             let default: Expr = parse_str(default).unwrap();
             parse_quote!(const #name: ::core::primitive::#ty = #default)
-        });
+        })
+        .collect();
+    let traits = (0..TRAITS).map(|class| -> ItemTrait {
+        let ident = repeater_trait(class);
+        parse_quote! {
+            pub trait #ident<
+                T: ?::core::marker::Sized,
+                const KEY: ::core::primitive::u128,
+                #(#slots),*
+            > {
+                type Type: ?::core::marker::Sized;
+            }
+        }
+    });
+    let mac = projection_macro(path);
     parse_quote! {
-        #vis trait #ident<
-            T: ?::core::marker::Sized,
-            const KEY: ::core::primitive::u128,
-            #(#slots),*
-        > {
-            type Type: ?::core::marker::Sized;
+        pub mod #module {
+            #(#traits)*
+            #mac
         }
     }
 }
 
-/// Panics unless `repeater` names the trait without arguments: `Repeater`, or `Repeater<>`.
-pub(crate) fn check_repeater_path(repeater: &Path) {
-    let bare = repeater
+/// The path of the Repeater module for the bodies of the macro, as text: `path` with a leading
+/// `crate` replaced by `$crate` (a leading `$crate` stays).
+fn dollar_crate_path(path: &Path) -> String {
+    let names: Vec<String> = path
+        .segments
+        .iter()
+        .enumerate()
+        .map(|(at, segment)| match at {
+            0 => "$crate".to_owned(),
+            _ => segment.ident.to_string(),
+        })
+        .collect();
+    names.join("::")
+}
+
+/// The projection macro of the module at `path`: an arm for each pattern of the digits
+/// ([`digit_patterns()`]), in order, then an arm for the const slot of each primitive type.
+fn projection_macro(path: &Path) -> ItemMacro {
+    let module = dollar_crate_path(path);
+    let mut arms = String::new();
+    for (prefix, class) in digit_patterns() {
+        let digits: Vec<String> = prefix.iter().map(u8::to_string).collect();
+        arms.push_str(&format!(
+            "([{} $($d:tt)*]; $h:ty; $k:literal; $($a:tt)*) => {{ \
+             <$h as {}::{}<($($a)*), $k>>::Type }};",
+            digits.join(" "),
+            module,
+            repeater_trait(class)
+        ));
+    }
+    let arms: TokenStream = arms.parse().expect("the arms are tokens");
+    let slot_trait: TokenStream = format!("{}::{}", module, repeater_trait(0))
+        .parse()
+        .expect("a path");
+    let value: TokenStream = "$v".parse().expect("a metavariable");
+    let slot_arms = REPEATER_SLOTS
+        .iter()
+        .map(|(prim, _, _)| *prim)
+        .chain(Some("u128"))
+        .map(|prim| {
+            let matcher: TokenStream = format!("@const {} $v:tt", prim).parse().expect("a matcher");
+            let body = slot_type(&slot_trait, prim, &value);
+            quote!((#matcher) => { #body };)
+        });
+    let name = macro_name(&path.segments.last().expect("a path has a name").ident);
+    parse_quote! {
+        #[doc(hidden)]
+        #[macro_export]
+        macro_rules! #name {
+            #arms
+            #(#slot_arms)*
+        }
+    }
+}
+
+/// The type that holds the const `value` of the primitive type `prim` (not `usize`) in a slot of
+/// the trait `slot_trait` (`Repeater0`): the impls of crate A write it with the path of the trait,
+/// and the macro writes it with `$crate` for a call of crate B, so both name the same type.
+fn slot_type(slot_trait: &TokenStream, prim: &str, value: &TokenStream) -> TokenStream {
+    if prim == "u128" {
+        return quote!(*const dyn #slot_trait<(), #value, Type = ()>);
+    }
+    let position = REPEATER_SLOTS
+        .iter()
+        .position(|(ty, _, _)| *ty == prim)
+        .expect("a primitive type with a slot");
+    let defaults = REPEATER_SLOTS[..position]
+        .iter()
+        .map(|(_, _, default)| -> Expr { parse_str(default).unwrap() });
+    quote!(*const dyn #slot_trait<(), 0, #(#defaults,)* #value, Type = ()>)
+}
+
+/// Whether `arguments` has arguments: an empty `<>` has none.
+fn has_arguments(arguments: &PathArguments) -> bool {
+    match arguments {
+        PathArguments::None => false,
+        PathArguments::AngleBracketed(arguments) => !arguments.args.is_empty(),
+        PathArguments::Parenthesized(_) => true,
+    }
+}
+
+/// Panics unless `module` names the Repeater module without arguments: `__repeater`, or
+/// `__repeater<>`.
+pub(crate) fn check_repeater_path(module: &Path) {
+    let bare = module
         .segments
         .last()
-        .map_or(false, |segment| match &segment.arguments {
-            PathArguments::None => true,
-            PathArguments::AngleBracketed(arguments) => arguments.args.is_empty(),
-            PathArguments::Parenthesized(_) => false,
-        });
+        .map_or(false, |segment| !has_arguments(&segment.arguments));
     if !bare {
         panic!(
-            "the path of the Repeater names the trait without arguments: `{}`",
-            tidy(&repeater.to_token_stream())
+            "the path of the Repeater module has no arguments: `{}`",
+            tidy(&module.to_token_stream())
         );
     }
 }
 
-/// The path of the Repeater with `args` as the arguments of its last segment (`Repeater<args>`).
-/// Panics as `check_repeater_path()` does.
-fn repeater_path(repeater: &Path, args: impl ToTokens) -> Path {
-    check_repeater_path(repeater);
-    let mut path = repeater.clone();
-    if let Some(last) = path.segments.last_mut() {
-        last.arguments = PathArguments::None;
+/// Panics unless `path` is the path of a Repeater module in crate A, as `repeater_definition()`
+/// takes it: `crate` or `$crate`, then the names of the modules, the last one the module's own, no
+/// leading `::`, no arguments. Returns the last segment, which names the module.
+fn check_definition_path(path: &Path) -> &PathSegment {
+    let shown = || tidy(&path.to_token_stream());
+    if path.leading_colon.is_some() {
+        panic!(
+            "the path of the Repeater module has no leading `::`: `{}`",
+            shown()
+        );
     }
-    parse_quote!(#path<#args>)
+    let first = path.segments.first().expect("a path has a name");
+    if first.ident != "crate" && first.ident != "$crate" {
+        panic!(
+            "the path of the Repeater module starts with `crate` or `$crate`: `{}`",
+            shown()
+        );
+    }
+    if path.segments.len() < 2 {
+        panic!(
+            "the path of the Repeater module ends with the name of the module: `{}`",
+            shown()
+        );
+    }
+    if path
+        .segments
+        .iter()
+        .any(|segment| has_arguments(&segment.arguments))
+    {
+        panic!(
+            "the path of the Repeater module has no arguments: `{}`",
+            shown()
+        );
+    }
+    path.segments.last().expect("a path has a name")
 }
 
-/// Encodes the const parameter `value` of type `ty` for the Repeater at `repeater`: `[(); N]` for a
-/// `usize`, `KEY` for a `u128`, else a trait object of the Repeater with the slot of `ty` filled.
-/// Fails with [`EncodeError::UnsupportedConstType`] for a type that is no primitive, an alias too.
-pub(crate) fn encode_slot_const(
-    repeater: &Path,
+/// Where a const generic of an entry is written: crate A's impls name the trait of its slot, and
+/// crate B's calls call the macro (`@const`), which expands to the same type.
+#[derive(Clone, Copy)]
+pub(crate) enum Slots<'a> {
+    /// The path of `Repeater0` in the module, which has the slots.
+    Trait(&'a Path),
+    /// The path of the projection macro.
+    Call(&'a Path),
+}
+
+/// Encodes the const parameter `value` of type `ty`: `[(); N]` for a `usize`, else the type that
+/// holds it in a slot (`slot_type()`), as `slots` says. Fails with
+/// [`EncodeError::UnsupportedConstType`] for a type that is no primitive, an alias too.
+pub(crate) fn slot_const(
+    slots: Slots,
     value: &Ident,
     ty: &Type,
 ) -> std::result::Result<Type, EncodeError> {
@@ -453,67 +731,196 @@ pub(crate) fn encode_slot_const(
     if prim == "usize" {
         return Ok(parse_quote!([(); #value]));
     }
-    if prim == "u128" {
-        let path = repeater_path(repeater, quote!((), #value, Type = ()));
-        return Ok(parse_quote!(*const dyn #path));
-    }
-    // `const_param_primitive()` takes the other names from `REPEATER_SLOTS`.
-    let position = REPEATER_SLOTS
-        .iter()
-        .position(|(ty, _, _)| *ty == prim)
-        .unwrap();
-    let defaults = REPEATER_SLOTS[..position]
-        .iter()
-        .map(|(_, _, default)| -> Expr { parse_str(default).unwrap() });
-    let path = repeater_path(repeater, quote!((), 0, #(#defaults,)* #value, Type = ()));
-    Ok(parse_quote!(*const dyn #path))
+    Ok(match slots {
+        Slots::Trait(slot_trait) => {
+            let tokens = slot_type(&quote!(#slot_trait), prim, &quote!(#value));
+            parse2(tokens).expect("a type")
+        }
+        Slots::Call(mac) => Call::Const {
+            prim: Ident::new(prim, Span::call_site()),
+            value: parse_quote!(#value),
+        }
+        .into_type(mac.clone()),
+    })
 }
 
-/// The type that the Repeater impls are for ([`Projection::impl_self`]).
-///
-/// The impl of an entry that needs `Self` (the entry or its context names `Self`) is always for
-/// what `Self` means. So the choice matters only for the other entries.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum ImplSelf {
-    /// A type parameter that each impl declares.
-    ///
-    /// `ImplSelf::Param(__S)` gives `impl<__S: ?Sized> Repeater<(), KEY> for __S { .. }` for the
-    /// entry `Rel`. The parameter takes the place of `Self`. For [`SelfRequirement::Bound`] it has
-    /// the trait as its bound. For [`SelfRequirement::Type`] the impl is for that type, with no
-    /// parameter. If the impl already uses the name, the parameter is the first free one of
-    /// `__S0`, `__S1`, .. ([`RepeaterImpl::self_ty`] has the name).
-    Param(Ident),
-    /// A type of your crate, usually a marker. The impls declare no parameter.
-    ///
-    /// `ImplSelf::Marker(crate::Marker)` gives `impl Repeater<(), KEY> for crate::Marker { .. }`
-    /// for the entry `Rel`. If an entry needs `Self`,
-    /// [`repeater_impls()`](crate::LeakerResult::repeater_impls) fails with
-    /// [`EncodeError::NeedsSelf`], and so does [`Projection::of()`] for that entry.
-    Marker(Type),
-    /// One of 17 primitive types, chosen from the [`id`](Projection::id) and the entry.
-    ///
-    /// `ImplSelf::Bucket { param: __S }` gives, for example,
-    /// `impl Repeater<(), KEY> for ::core::primitive::bool { .. }` for the entry `Rel`. An entry
-    /// that needs `Self` gets [`ImplSelf::Param`] with `param`. With many entries, rustc checks
-    /// these impls faster than impls for a parameter. [`Projection::of()`] writes the same
-    /// primitive type, so the copy and the impl agree.
-    Bucket {
-        /// The parameter for the entries that need `Self`, as in [`ImplSelf::Param`].
-        param: Ident,
+/// A call of the projection macro, as [`Projection::of()`] writes it, in parts. Every visit of the
+/// library that looks into the types of a copy sees a call through it ([`visit_call()`],
+/// [`visit_call_mut()`], [`fold_call()`]), as it saw the type the call expands to: the host, then
+/// the arguments; the digits, the `KEY` and the path are not types.
+pub(crate) enum Call {
+    /// `[D0 D1 D2 D3]; HOST; KEY; ARGS`: an entry.
+    Entry {
+        digits: Vec<LitInt>,
+        host: Type,
+        key: LitInt,
+        args: Vec<Type>,
     },
+    /// `@const PRIM VALUE`: a const generic in the slot of `PRIM`. The value is the generic
+    /// argument it was in the slot: a name is a type (`B`), a literal or a block a const.
+    Const { prim: Ident, value: GenericArgument },
 }
 
-impl ImplSelf {
-    /// What the impl of the entry `entry` of the Leaker `id` is for: [`ImplSelf::Bucket`] is the
-    /// bucket type as a marker, or [`ImplSelf::Param`] with `param` for an entry that `needs_self`.
-    fn for_entry(&self, id: u64, entry: EntryId, needs_self: bool) -> Cow<'_, Self> {
+impl Call {
+    /// The call that `mac` is: a macro whose last name ends in `_proj`, with tokens of the grammar
+    /// of a call. `None` for any other macro.
+    fn parse(mac: &Macro) -> Option<Self> {
+        let last = mac.path.segments.last()?;
+        if !last.arguments.is_none() || !ident_name(&last.ident).ends_with(MACRO_SUFFIX) {
+            return None;
+        }
+        mac.parse_body_with(Self::parse_tokens).ok()
+    }
+
+    fn parse_tokens(input: ParseStream) -> Result<Self> {
+        if input.peek(Token![@]) {
+            input.parse::<Token![@]>()?;
+            input.parse::<Token![const]>()?;
+            let prim: Ident = input.parse()?;
+            let value: TokenTree = input.parse()?;
+            if !input.is_empty() {
+                return Err(input.error("expected the end of the call"));
+            }
+            let value = parse2(value.into_token_stream())?;
+            return Ok(Call::Const { prim, value });
+        }
+        let content;
+        bracketed!(content in input);
+        let mut digits = Vec::new();
+        while !content.is_empty() {
+            digits.push(content.parse::<LitInt>()?);
+        }
+        if digits.len() != DIGITS {
+            return Err(content.error("expected the digits of the hash"));
+        }
+        input.parse::<Token![;]>()?;
+        let host: Type = input.parse()?;
+        input.parse::<Token![;]>()?;
+        let key: LitInt = input.parse()?;
+        input.parse::<Token![;]>()?;
+        let args = Punctuated::<Type, Token![,]>::parse_terminated(input)?;
+        Ok(Call::Entry {
+            digits,
+            host,
+            key,
+            args: args.into_iter().collect(),
+        })
+    }
+
+    /// The tokens of the call: each argument with a comma after it, and the value of a const as
+    /// one token tree (braced unless it is a name, a literal or a block).
+    fn tokens(&self) -> TokenStream {
         match self {
-            ImplSelf::Bucket { param } if needs_self => Cow::Owned(ImplSelf::Param(param.clone())),
-            ImplSelf::Bucket { .. } => Cow::Owned(ImplSelf::Marker(bucket_type(id, entry.index()))),
-            target => Cow::Borrowed(target),
+            Call::Entry {
+                digits,
+                host,
+                key,
+                args,
+            } => quote!([#(#digits)*]; #host; #key; #(for arg in args) { #arg, }),
+            Call::Const { prim, value } => {
+                let one_tree = match value {
+                    GenericArgument::Type(Type::Path(TypePath { qself: None, path })) => {
+                        path.get_ident().is_some()
+                    }
+                    // A negative literal (`-5`, which syn reads as one literal) is not one tree: rustc
+                    // splits the literal that a proc macro writes into `-` and the number.
+                    GenericArgument::Const(Expr::Lit(ExprLit { lit, .. })) => {
+                        !lit.to_token_stream().to_string().starts_with('-')
+                    }
+                    GenericArgument::Const(Expr::Block(_)) => true,
+                    GenericArgument::Const(Expr::Path(ExprPath {
+                        qself: None, path, ..
+                    })) => path.get_ident().is_some(),
+                    _ => false,
+                };
+                match value {
+                    GenericArgument::Const(expr) if !one_tree => quote!(@const #prim { #expr }),
+                    value => quote!(@const #prim #value),
+                }
+            }
         }
     }
+
+    /// The call as a type, with the macro at `mac`.
+    fn into_type(self, mac: Path) -> Type {
+        Type::Macro(TypeMacro {
+            mac: Macro {
+                path: mac,
+                bang_token: Default::default(),
+                delimiter: MacroDelimiter::Paren(Default::default()),
+                tokens: self.tokens(),
+            },
+        })
+    }
+}
+
+/// Visits the types of the call `mac` (the host, then the arguments, or the value of a const) and
+/// returns `true`; `false` if `mac` is no call.
+pub(crate) fn visit_call<V>(mac: &Macro, visitor: &mut V) -> bool
+where
+    V: for<'ast> Visit<'ast>,
+{
+    match Call::parse(mac) {
+        Some(Call::Entry { host, args, .. }) => {
+            visitor.visit_type(&host);
+            for arg in &args {
+                visitor.visit_type(arg);
+            }
+            true
+        }
+        Some(Call::Const { value, .. }) => {
+            visitor.visit_generic_argument(&value);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Visits the types of the call `mac` as [`visit_call()`] does, writes them back, and returns
+/// `true`; `false` if `mac` is no call.
+pub(crate) fn visit_call_mut(mac: &mut Macro, visitor: &mut impl VisitMut) -> bool {
+    let mut call = match Call::parse(mac) {
+        Some(call) => call,
+        None => return false,
+    };
+    match &mut call {
+        Call::Entry { host, args, .. } => {
+            visitor.visit_type_mut(host);
+            for arg in args {
+                visitor.visit_type_mut(arg);
+            }
+        }
+        Call::Const { value, .. } => visitor.visit_generic_argument_mut(value),
+    }
+    mac.tokens = call.tokens();
+    true
+}
+
+/// Folds the types of the call `mac` as [`visit_call()`] visits them, or returns `mac` as `Err` if
+/// it is no call.
+pub(crate) fn fold_call<F: Fold>(mac: Macro, folder: &mut F) -> std::result::Result<Macro, Macro> {
+    let call = match Call::parse(&mac) {
+        Some(Call::Entry {
+            digits,
+            host,
+            key,
+            args,
+        }) => Call::Entry {
+            digits,
+            host: folder.fold_type(host),
+            key,
+            args: args.into_iter().map(|arg| folder.fold_type(arg)).collect(),
+        },
+        Some(Call::Const { prim, value }) => Call::Const {
+            prim,
+            value: folder.fold_generic_argument(value),
+        },
+        None => return Err(mac),
+    };
+    Ok(Macro {
+        tokens: call.tokens(),
+        ..mac
+    })
 }
 
 /// The Repeater impl of one entry, in parts.
@@ -531,11 +938,7 @@ impl ImplSelf {
 /// leaker.intern_struct(&parse_quote!(struct S(Rel);));
 /// let result = leaker.result();
 ///
-/// let projection = Projection::new(
-///     parse_quote!(crate::Repeater),
-///     7,
-///     ImplSelf::Param(parse_quote!(__S)),
-/// );
+/// let projection = Projection::new(parse_quote!(crate::__repeater), 7);
 /// let r = result
 ///     .repeater_impls(&projection)
 ///     .unwrap()
@@ -545,7 +948,9 @@ impl ImplSelf {
 /// let key = projection.key(r.entry);
 /// let imp: ItemImpl = parse_quote!(#r);
 /// assert_eq!(imp, parse_quote! {
-///     impl<__S: ?::core::marker::Sized> crate::Repeater<(), #key> for __S { type Type = Rel; }
+///     impl<__S: ?::core::marker::Sized> crate::__repeater::Repeater9<(), #key> for __S {
+///         type Type = Rel;
+///     }
 /// });
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -566,19 +971,21 @@ pub struct RepeaterImpl {
     /// Lifetimes come first, then types (the parameter for `Self` last), then consts, as rustc
     /// before 1.59 requires.
     pub generics: Generics,
-    /// The type that the impl is for.
+    /// The type that the impl is for: the type of a [`SelfRequirement::Type`], else the parameter
+    /// `__S` (`__S0`, .. if the impl uses the name), which the generics declare.
     pub self_ty: Type,
-    /// The path of the Repeater with the first argument (`ARGS` of [`Projection::of()`]), without
-    /// the `KEY`.
+    /// The path of the trait of the entry in the Repeater module, with the first argument (the
+    /// tuple of `ARGS` of [`Projection::of()`]), without the `KEY`.
     ///
-    /// In the argument, `Self` is the self type of the impl (`&'a __S` for `Self: 'a`).
+    /// In the argument, `Self` is the self type of the impl (`&'a __S` for `Self: 'a`). A const
+    /// generic names the slot of its type in `Repeater0`.
     ///
     /// ```ignore
-    /// // In crate a, with the Repeater at `crate::Repeater`: the entry `Wrap<T>`.
+    /// // In crate a, with the module at `crate::__repeater`: the entry `Wrap<T>`.
     /// pub struct S<T> { a: Wrap<T> }
     ///
-    /// // `path` of its impl:
-    /// crate::Repeater<(T,)>
+    /// // `path` of its impl, in the trait that the entry's digits choose:
+    /// crate::__repeater::Repeater9<(T,)>
     /// ```
     pub path: Path,
     /// The leaked type: the `Type` of the impl.
@@ -618,20 +1025,18 @@ impl RepeaterImpl {
 /// # use type_leak::*;
 /// # use syn::*;
 /// let mut leaker = Leaker::new();
-/// leaker.intern_struct(&parse_quote!(struct S(Rel);));
+/// leaker.intern_struct(&parse_quote!(struct S(Wrap<Self>);));
 /// let result = leaker.result();
-/// let projection = Projection::new(
-///     parse_quote!(crate::Repeater),
-///     7,
-///     ImplSelf::Marker(parse_quote!(Marker)),
-/// );
+/// let projection = Projection::new(parse_quote!(crate::__repeater), 7);
 /// let r = result
 ///     .repeater_impls(&projection)
 ///     .unwrap()
 ///     .remove(0);
 /// let key = projection.key(r.entry);
-/// let expected: ItemImpl =
-///     parse_quote!(impl crate::Repeater<(), #key> for Marker { type Type = Rel; });
+/// // `Self` is `S`: the impl is for it.
+/// let expected: ItemImpl = parse_quote! {
+///     impl crate::__repeater::Repeater9<(), #key> for S { type Type = Wrap<Self>; }
+/// };
 /// assert_eq!(ItemImpl::from(r), expected);
 /// ```
 impl From<RepeaterImpl> for ItemImpl {
@@ -654,30 +1059,27 @@ impl From<RepeaterImpl> for ItemImpl {
 
 impl Projection {
     /// The Repeater impl of `entry`, whose type is `entry_ty` and whose context is `context`:
-    /// `Referrer::repeater_impls()` makes one for each entry, after `check_marker()`.
+    /// `Referrer::repeater_impls()` makes one for each entry. It is in the trait that the digits of
+    /// the entry choose ([`digit_class()`]).
     pub(crate) fn impl_of(
         &self,
         entry: EntryId,
         entry_ty: &Type,
         context: &Context,
     ) -> std::result::Result<RepeaterImpl, EncodeError> {
-        // A bucket is the type that `Projection::of()` writes for an entry that does not need
-        // `Self`.
-        let target = self
-            .impl_self
-            .for_entry(self.id, entry, context.needs_self());
         // The type the impl is for, `Self` as the impl writes it, and the parameter to declare with
         // its bound.
         let (self_ty, self_in_impl, param): (Type, Type, Option<(Ident, Option<&Path>)>) =
-            match (context.self_ty.as_ref(), &*target) {
+            match context.self_ty.as_ref() {
                 // The impl of a struct, an enum or a union declares no parameter.
-                (Some(SelfRequirement::Type(ty)), ImplSelf::Param(_)) => {
-                    (ty.clone(), parse_quote!(Self), None)
-                }
-                (Some(_), ImplSelf::Marker(_)) => unreachable!("rejected by check_marker()"),
-                (None, ImplSelf::Marker(marker)) => (marker.clone(), marker.clone(), None),
-                (requirement, ImplSelf::Param(ident)) => {
-                    let ident = self_param(entry_ty, context, ident, &self.path);
+                Some(SelfRequirement::Type(ty)) => (ty.clone(), parse_quote!(Self), None),
+                requirement => {
+                    let ident = self_param(
+                        entry_ty,
+                        context,
+                        &Ident::new("__S", Span::call_site()),
+                        &self.path,
+                    );
                     // Any type that the bounds hold for (`SelfRequirement::Any`), or any type at
                     // all: the parameter has no bound of its own.
                     let bound = match requirement {
@@ -690,7 +1092,6 @@ impl Projection {
                         Some((ident, bound)),
                     )
                 }
-                (_, ImplSelf::Bucket { .. }) => unreachable!("resolved above"),
             };
         // The implementor is a parameter, where `Self` of the trait is not available: the type and
         // the generics of the context have `self_in_impl` for it before the bounds are encoded.
@@ -704,12 +1105,16 @@ impl Projection {
             }
             _ => (entry_ty.clone(), context.generics.clone()),
         };
-        let args = encode_entry_args(
+        let elems = encode_entry_args(
             &generics.params,
             &self_in_impl,
             &context.self_outlives,
-            &self.path,
+            Slots::Trait(&self.trait_path(0)),
         )?;
+        let args = Type::Tuple(TypeTuple {
+            paren_token: Default::default(),
+            elems: with_trailing_comma(elems),
+        });
         let mut declared = without_encoded_bounds(&generics);
         if let Some((ident, bound)) = param {
             // The `Self` of a struct, an enum or a union is a `Sized` type, and the bounds may need
@@ -739,11 +1144,15 @@ impl Projection {
         if let Some(clause) = &mut declared.where_clause {
             parenthesize_leading_qualified_path(clause);
         }
+        let mut path = self.trait_path(digit_class(&hash_digits(self.id, entry)));
+        if let Some(last) = path.segments.last_mut() {
+            last.arguments = PathArguments::AngleBracketed(parse_quote!(<#args>));
+        }
         Ok(RepeaterImpl {
             entry,
             generics: declared,
             self_ty,
-            path: repeater_path(&self.path, &args),
+            path,
             ty,
             id: self.id,
         })
@@ -752,8 +1161,8 @@ impl Projection {
 
 /// The parameter that stands for `Self` in the impl of an entry of the type `ty` and the context
 /// `context`: `ident`, unless the type, the generics of the context, its bound or the start of the
-/// path `repeater` use that name (E0403, or taken for that generic), else the first of `ident0`,
-/// `ident1`, .. that they do not.
+/// path `repeater` (of the module) use that name (E0403, or taken for that generic), else the first
+/// of `ident0`, `ident1`, .. that they do not.
 fn self_param(ty: &Type, context: &Context, ident: &Ident, repeater: &Path) -> Ident {
     let generics = &context.generics;
     let where_clause = &generics.where_clause;
@@ -764,8 +1173,8 @@ fn self_param(ty: &Type, context: &Context, ident: &Ident, repeater: &Path) -> I
     // Every identifier counts, those of the tokens of a macro too. A lifetime has its own
     // names, as `'__S`.
     let mut used = names_in(quote!(#ty #generics #where_clause #bound));
-    // The parameter hides a module that the path of the Repeater starts with. A path that starts
-    // with `::` names a crate, which a parameter does not hide.
+    // The parameter hides a module that the path of the Repeater module starts with. A path that
+    // starts with `::` names a crate, which a parameter does not hide.
     if repeater.leading_colon.is_none() {
         used.extend(
             repeater
@@ -789,7 +1198,6 @@ fn self_param(ty: &Type, context: &Context, ident: &Ident, repeater: &Path) -> I
 /// it errs on the side of `Sized`. `declared` are the generics of the impl without `param`, which
 /// replaced `Self` in them, and `ty` is the type of the impl.
 fn needs_sized(declared: &Generics, ty: &Type, param: &Ident) -> bool {
-    use syn::visit::Visit;
     struct Uses<'a> {
         param: &'a Ident,
         needs_sized: bool,

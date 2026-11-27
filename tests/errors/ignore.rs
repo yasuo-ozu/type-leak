@@ -85,18 +85,11 @@ fn live(result: &LeakerResult) -> Vec<(usize, Type)> {
     found
 }
 
-/// The Repeater impls of the result, for the bucket types of the id 1.
+/// The Repeater impls of the result, for the Leaker 1.
 fn impls(result: &LeakerResult) -> Vec<RepeaterImpl> {
     let repeater: Path = parse_quote!(Repeater);
-    let param: Ident = parse_quote!(__S);
     result
-        .repeater_impls(&Projection::new(
-            repeater.clone(),
-            1,
-            ImplSelf::Bucket {
-                param: param.clone(),
-            },
-        ))
+        .repeater_impls(&Projection::new(repeater, 1))
         .unwrap()
 }
 
@@ -1088,18 +1081,21 @@ fn a_removed_entry_keeps_its_place_and_the_others_keep_theirs() {
         [(1, parse_quote!(Other)), (2, parse_quote!(Third))]
     );
     let (before, after) = (result.clone().recovered(), removed.clone().recovered());
-    // The others keep the primitive type of their impls, the KEY of their impls and their impls.
+    // The others keep the call that writes them (the digits and the KEY) and their impls.
     let id = 1;
-    let bucket = |referrer: &Referrer, n: usize| {
-        common::bucket_self(referrer, id, common::entry_id_at(referrer, n))
+    let call = |referrer: &Referrer, n: usize| {
+        let (entry, _, context) = referrer
+            .iter()
+            .find(|(entry, _, _)| entry.index() == n)
+            .unwrap();
+        common::projection(parse_quote!(::a::Repeater), id)
+            .of(&parse_quote!(Self), context, entry)
+            .unwrap()
     };
-    assert_eq!(bucket(&before, 1), bucket(&after, 0));
-    assert_eq!(bucket(&before, 2), bucket(&after, 1));
-    // The index of the removed entry is still one of the Referrer: the bucket helper has none.
-    assert_eq!(
-        common::bucket_self(&after, id, common::entry_id_at(&before, 0)),
-        None
-    );
+    assert_eq!(common::s(&call(&before, 1)), common::s(&call(&after, 1)));
+    assert_eq!(common::s(&call(&before, 2)), common::s(&call(&after, 2)));
+    // The removed entry is no entry of the Referrer any more.
+    assert!(after.iter().all(|(entry, _, _)| entry.index() != 0));
     let kept: Vec<String> = impls(&result)[1..]
         .iter()
         .map(|r| r.to_token_stream().to_string())
@@ -1116,21 +1112,10 @@ fn a_removed_entry_keeps_its_place_and_the_others_keep_theirs() {
             .collect::<Vec<_>>(),
         [1, 2]
     );
-    // The removed entry names `Self`: with it, a marker fails, and without it, it does not.
+    // The removed entry names `Self`, so it is the only one that needs it.
     assert!(before.has_self() && !after.has_self());
-    let marker: Type = parse_quote!(Marker);
-    let repeater: Path = parse_quote!(Repeater);
-    let with = |result: &LeakerResult| {
-        result
-            .repeater_impls(&Projection::new(
-                repeater.clone(),
-                1,
-                ImplSelf::Marker(marker.clone()),
-            ))
-            .map(|impls| impls.len())
-    };
-    assert!(matches!(with(&result), Err(EncodeError::NeedsSelf(_))));
-    assert_eq!(with(&removed).ok(), Some(2));
+    assert_eq!(impls(&result).len(), 3);
+    assert_eq!(impls(&removed).len(), 2);
     // The type is written as it is, with `Other` in it as written, though `Other` is an entry.
     let expected: Item = parse_quote!(
         mod m {
@@ -1191,7 +1176,7 @@ fn a_removed_entry_is_written_with_a_dash_and_read_back() {
     assert_eq!(tokens(&again), text);
     assert_eq!(live(&again), live(&after));
     // A hand-written Referrer with a dash among the entries.
-    let referrer: Referrer = parse_quote!("type-leak-format-16"(A, -B, C));
+    let referrer: Referrer = parse_quote!("type-leak-format-17"(A, -B, C));
     assert_eq!(
         referrer
             .iter()
@@ -1201,7 +1186,7 @@ fn a_removed_entry_is_written_with_a_dash_and_read_back() {
     );
     assert_eq!(
         referrer.to_token_stream().to_string(),
-        "\"type-leak-format-16\" (A , - B , C)"
+        "\"type-leak-format-17\" (A , - B , C)"
     );
 }
 

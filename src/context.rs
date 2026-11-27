@@ -199,7 +199,8 @@ impl Scope {
 
 /// What `Self` means for an entry ([`Context::self_ty`]).
 ///
-/// The Repeater impl of an entry that needs `Self` must be for the type that `Self` means.
+/// The Repeater impl of an entry that needs `Self` must be for the type that `Self` means, and the
+/// copy writes that type as the host of the call ([`Projection::of()`](crate::Projection::of)).
 ///
 /// ```
 /// # use type_leak::*;
@@ -222,10 +223,10 @@ pub enum SelfRequirement {
     /// ```ignore
     /// // In crate a: the entry `Rel<Self::A>` of a trait.
     /// pub trait Tr { type A; fn f(&self) -> Rel<Self::A>; }
-    /// impl<__S: ?Sized + Tr> Repeater<(), KEY> for __S { type Type = Rel<<__S>::A>; }
+    /// impl<__S: ?Sized + Tr> __repeater::Repeater9<(), KEY> for __S { type Type = Rel<<__S>::A>; }
     ///
-    /// // In crate b: `Self` implements `a::Tr`.
-    /// fn f(&self) -> <Self as ::a::Repeater<(), KEY>>::Type;
+    /// // In crate b: `Self` implements `a::Tr`, and is the host.
+    /// fn f(&self) -> ::a::__repeater_proj!([3 0 5 4]; Self; KEY;);
     /// ```
     Bound(Path),
     /// `Self` is one type: a struct, an enum, a union, or the self type of an impl.
@@ -241,10 +242,10 @@ pub enum SelfRequirement {
     /// ```ignore
     /// // In crate a: the entry `Rel<Self>` of a struct.
     /// pub struct S { a: Rel<Self> }
-    /// impl Repeater<(), KEY> for S { type Type = Rel<Self>; }
+    /// impl __repeater::Repeater9<(), KEY> for S { type Type = Rel<Self>; }
     ///
-    /// // In crate b: `Self` is the copy's own type, so write `a`'s `S` by its path.
-    /// pub struct S { a: <::a::S as ::a::Repeater<(), KEY>>::Type }
+    /// // In crate b: `Self` is the copy's own type, so the host is `a`'s `S` by its path.
+    /// pub struct S { a: ::a::__repeater_proj!([3 0 5 4]; ::a::S; KEY;) }
     /// ```
     ///
     /// The impl is for this type. In crate B, `Self` is the copy's own type, so the copy must
@@ -264,18 +265,18 @@ pub enum SelfRequirement {
     /// ```ignore
     /// // In crate a: a struct nested in the analyzed code, with `Self` in the bound of `T`.
     /// struct N<T: AsRef<Self>>(Rel<T>);
-    /// impl<T: AsRef<__S>, __S: ?Sized> Repeater<(T,), KEY> for __S { type Type = Rel<T>; }
+    /// impl<T: AsRef<__S>, __S: ?Sized> __repeater::Repeater9<(T,), KEY> for __S {
+    ///     type Type = Rel<T>;
+    /// }
     ///
-    /// // In crate b: the copy has the same bound on its own `Self`.
-    /// struct N<T: AsRef<Self>>(<Self as ::a::Repeater<(T,), KEY>>::Type);
+    /// // In crate b: the copy has the same bound on its own `Self`, the host.
+    /// struct N<T: AsRef<Self>>(::a::__repeater_proj!([3 0 5 4]; Self; KEY; T,));
     /// ```
     ///
     /// Only the entries of a struct, enum or union nested in the analyzed code have it
     /// ([`View::visit_item()`](crate::View::visit_item)). The visitor writes them with the copy's
     /// own `Self`. In the impl, `__S` takes the place of `Self` and has no bound of its own. It is
     /// `?Sized` unless a bound or the type may need `Sized`.
-    /// [`ImplSelf::Marker`](crate::ImplSelf::Marker) cannot be used
-    /// ([`EncodeError::NeedsSelf`](crate::EncodeError::NeedsSelf)).
     ///
     /// The entry may name `Self` too (`Rel2<Self, T>`). Then it has the error
     /// [`Reason::NestedSelfInBounds`](crate::Reason::NestedSelfInBounds), which
@@ -800,8 +801,8 @@ impl Context {
     }
 
     /// Returns `true` if an entry of this context needs what `Self` stands for: the context has a
-    /// self type, or its generics name `Self`, even only in `Self: 'a`. The Referrer,
-    /// `Projection::of()` and the impls of `repeater_impls()` all decide it here.
+    /// self type, or its generics name `Self`, even only in `Self: 'a`. The Referrer and
+    /// `Projection::of()` (the host of the call) decide it here.
     pub(crate) fn needs_self(&self) -> bool {
         self.self_ty.is_some() || first_self_in_generics(&self.generics).is_some()
     }

@@ -1,16 +1,18 @@
 //! The elided lifetime of a signature ([`Elision`]): what the Leaker keeps of it, and how a copy
 //! names it where what it writes in the inputs adds lifetimes (E0106).
 //!
-//! A copy writes the host for `Self`, an argument for a type parameter and a path through the
-//! Repeater for an entry: with the host `::p::S<'a>`, `fn(&Self) -> &u8` becomes
-//! `for<'e> fn(&'e ::p::S<'a>) -> &'e u8`. Only a signature whose inputs show their one lifetime
-//! is named, as the Leaker expects ([`AnalyzeVisitor::self_elision_broken()`]). See
+//! A copy writes the host for `Self`, an argument for a type parameter and a call of the projection
+//! macro for an entry (whose host and arguments the visits here see as types): with the host
+//! `::p::S<'a>`, `fn(&Self) -> &u8` becomes `for<'e> fn(&'e ::p::S<'a>) -> &'e u8`. Only a
+//! signature whose inputs show their one lifetime is named, as the Leaker expects
+//! ([`AnalyzeVisitor::self_elision_broken()`]). See
 //! [Elided lifetimes](crate::Leaker#elided-lifetimes).
 
 #[cfg(doc)]
 use crate::analyze::AnalyzeVisitor;
 use crate::context::{Context, Scope};
 use crate::error::Cause;
+use crate::repeater::{visit_call, visit_call_mut};
 use crate::util::{
     binder_declares, binder_lifetimes, has_lifetime, ident_name, is_bare_self, lifetime_name,
     names_in, same_lifetime, token_names, type_mentions_self, unwrap_type_group, ReplaceSelf,
@@ -498,7 +500,8 @@ impl Elision {
 
 /// The lifetimes of the inputs of a signature as elision counts them: each elided one is its own,
 /// the named ones count once. A function pointer or `Fn(..)` inside has its own, and so has a
-/// bound with a `for<..>` binder for the lifetimes it declares.
+/// bound with a `for<..>` binder for the lifetimes it declares. A call of the projection macro has
+/// those of its host and arguments, as the type it expands to.
 #[derive(Default)]
 struct InputLifetimes {
     elided: usize,
@@ -543,6 +546,11 @@ impl<'ast> Visit<'ast> for InputLifetimes {
         syn::visit::visit_trait_bound(self, i);
         self.declared.truncate(outer);
     }
+    fn visit_macro(&mut self, i: &'ast Macro) {
+        if !visit_call(i, self) {
+            syn::visit::visit_macro(self, i)
+        }
+    }
     fn visit_type_bare_fn(&mut self, _: &'ast TypeBareFn) {}
     fn visit_parenthesized_generic_arguments(&mut self, _: &'ast ParenthesizedGenericArguments) {}
 }
@@ -561,7 +569,8 @@ impl<'ast> Visit<'ast> for RefersToSelf {
 }
 
 /// Replaces the elided lifetimes that elision counts for the signature around (`&` with none,
-/// `'_`) with a name. A function pointer or `Fn(..)` inside has its own.
+/// `'_`) with a name, also in the host and the arguments of a call of the projection macro. A
+/// function pointer or `Fn(..)` inside has its own.
 struct Name<'a>(&'a Lifetime);
 
 impl<'a> VisitMut for Name<'a> {
@@ -575,6 +584,9 @@ impl<'a> VisitMut for Name<'a> {
         if i.ident == "_" {
             *i = self.0.clone();
         }
+    }
+    fn visit_macro_mut(&mut self, i: &mut Macro) {
+        visit_call_mut(i, self);
     }
     fn visit_type_bare_fn_mut(&mut self, _: &mut TypeBareFn) {}
     fn visit_parenthesized_generic_arguments_mut(&mut self, _: &mut ParenthesizedGenericArguments) {

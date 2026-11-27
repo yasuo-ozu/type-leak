@@ -8,7 +8,7 @@ use crate::error::Cause;
 use crate::graph::TypeKey;
 #[cfg(doc)]
 use crate::repeater::repeater_definition;
-use crate::repeater::{check_repeater_path, ImplSelf, Projection, RepeaterImpl};
+use crate::repeater::{check_repeater_path, Projection, RepeaterImpl};
 use crate::util::{
     bound_cause, declared_names, generic_param_name, has_lifetime, ident_name, mentions_idents,
     parenthesize_bounded, parenthesize_leading_qualified_path, path_type, type_mentions_self,
@@ -33,7 +33,8 @@ use template_quote::{quote, ToTokens};
 /// - Crate A writes one Repeater impl for each entry
 ///   ([`LeakerResult::repeater_impls()`](crate::LeakerResult::repeater_impls)).
 /// - Crate B rewrites its copy of the item with [`visitor()`](Referrer::visitor): each entry
-///   becomes its path through the Repeater ([`Projection::of()`](crate::Projection::of)).
+///   becomes a call of the projection macro of crate A
+///   ([`Projection::of()`](crate::Projection::of)).
 ///
 /// The macro of crate A passes the Referrer and the [`ContextId`] of the item to the macro of
 /// crate B as tokens ([`ToTokens`], [`Parse`]). Both macros must use the same
@@ -419,11 +420,7 @@ impl Referrer {
     /// let mut leaker = Leaker::new();
     /// let top_level = leaker.intern_trait(&item);
     /// let referrer = leaker.result().finish().unwrap();
-    /// let projection = Projection::new(
-    ///     parse_quote!(Repeater),
-    ///     7,
-    ///     ImplSelf::Param(parse_quote!(__S)),
-    /// );
+    /// let projection = Projection::new(parse_quote!(::a::__repeater), 7);
     ///
     /// // `impl Tr<u8> for W`: write the entries, then the arguments of the impl.
     /// let mut imp: ItemImpl = parse_quote! {
@@ -437,7 +434,7 @@ impl Referrer {
     /// let key = projection.key(parse_quote!(0));
     /// assert_eq!(imp, parse_quote! {
     ///     impl Tr<u8> for W {
-    ///         fn f(&self, t: u8) -> <Self as Repeater<(u8,), #key>>::Type { todo!() }
+    ///         fn f(&self, t: u8) -> ::a::__repeater_proj!([3 0 5 4]; (); #key; u8,) { todo!() }
     ///     }
     /// });
     /// ```
@@ -477,8 +474,9 @@ impl Referrer {
     /// - Lifetimes go to the lifetime parameters, and the other arguments to the type and const
     ///   parameters, each in the declared order. Bindings (`Item = u8`) are skipped.
     /// - A parameter with no argument takes its default, with the earlier arguments written in.
-    /// - A leaked type in a default is written through the Repeater for `Self`
-    ///   (`<Self as Repeater<(u8,), KEY>>::Type`). A default that names `Self` stays as written.
+    /// - A leaked type in a default is written as a call of the projection macro
+    ///   (`::a::__repeater_proj!([..]; (); KEY; u8,)`), with the host `Self` if it needs `Self`. A
+    ///   default that names `Self` stays as written.
     /// - `T::A` in a default is `<V>::A` if the argument `V` of `T` is one identifier. Otherwise it
     ///   is `<V as Trait>::A`, where `Trait` is the one trait bound of `T` (inline or in the where
     ///   clause).
@@ -511,11 +509,7 @@ impl Referrer {
     /// let referrer = leaker.result().finish().unwrap();
     ///
     /// // `impl Tr<u8> for Host`: `D` is `Wrap<u8>`, which the copy writes through the Repeater.
-    /// let projection = Projection::new(
-    ///     parse_quote!(Repeater),
-    ///     7,
-    ///     ImplSelf::Param(parse_quote!(__S)),
-    /// );
+    /// let projection = Projection::new(parse_quote!(::a::__repeater), 7);
     /// let given: Vec<GenericArgument> = vec![parse_quote!(u8)];
     /// let mut substitute = referrer
     ///     .complete_args(top_level, &given, &projection)
@@ -526,7 +520,7 @@ impl Referrer {
     /// let key = projection.key(entry);
     /// assert_eq!(
     ///     sig,
-    ///     parse_quote!(fn get(&self, key: u8) -> <Self as Repeater<(u8,), #key>>::Type)
+    ///     parse_quote!(fn get(&self, key: u8) -> ::a::__repeater_proj!([3 0 5 4]; (); #key; u8,))
     /// );
     ///
     /// // `K` has no default.
@@ -817,36 +811,21 @@ impl Referrer {
 
 // The Repeater impls of the entries.
 impl Referrer {
-    /// The Repeater impls of the entries, in order (`LeakerResult::repeater_impls()`). The path is
-    /// checked first, then `check_marker()`, so `NeedsSelf` goes before an error of a const.
+    /// The Repeater impls of the entries, in order (`LeakerResult::repeater_impls()`), after the
+    /// check of the path. `Projection::impl_of()` fails only with `UnsupportedConstType`: its
+    /// `Self` is a parameter or the type of the item.
     pub(crate) fn repeater_impls(
         &self,
         projection: &Projection,
     ) -> std::result::Result<Vec<RepeaterImpl>, EncodeError> {
         projection.check_entries(!self.is_empty());
         check_repeater_path(&projection.path);
-        self.check_marker(&projection.impl_self)?;
         self.live()
             .map(|ix| {
                 let (ty, context) = self.entry(ix);
                 projection.impl_of(EntryId::new(ix), ty, context)
             })
             .collect()
-    }
-
-    /// `NeedsSelf` for a marker, before `repeater_impls()` builds any impl. `Projection::impl_of()`
-    /// then fails only with `UnsupportedConstType`: its `Self` is a parameter, `Self` or a bucket
-    /// type, and a marker meets no `self_outlives`, which only a context with a self type has.
-    fn check_marker(&self, target: &ImplSelf) -> std::result::Result<(), EncodeError> {
-        if !matches!(target, ImplSelf::Marker(_)) {
-            return Ok(());
-        }
-        // An entry that needs `Self` has none for a marker, even if `self_ty` is `None`: the
-        // `Self` of its generics would be the marker.
-        match self.live().find(|&ix| self.needs_self(ix)) {
-            Some(ix) => Err(EncodeError::NeedsSelf(Box::new(self.entry(ix).0.clone()))),
-            None => Ok(()),
-        }
     }
 }
 
@@ -1086,7 +1065,8 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> Fold for EntryFolder<'a
     }
 }
 
-/// Rewrites a copy of an analyzed item: each entry becomes its path through the Repeater.
+/// Rewrites a copy of an analyzed item: each entry becomes a call of the projection macro of the
+/// Repeater module ([`Projection::of()`]).
 ///
 /// Get it with [`Referrer::visitor()`], and visit the copy with its `VisitMut` methods.
 ///
@@ -1110,7 +1090,8 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> Fold for EntryFolder<'a
 ///   ([`Leaker::check_values`](crate::Leaker::check_values),
 ///   [`Leaker::check_bodies`](crate::Leaker::check_bodies)).
 /// - Where the written types add lifetimes to the inputs of a `fn(..)` or `Fn(..)`, its elided
-///   output lifetime gets a fresh binder: `for<'__tl_e0> fn(&'__tl_e0 ..) -> &'__tl_e0 u8`.
+///   output lifetime gets a fresh binder: `for<'__tl_e0> fn(&'__tl_e0 ..) -> &'__tl_e0 u8`. The
+///   lifetimes in the host and the arguments of a call count.
 ///
 /// `N` is the type of the closure of [`with_nested_self()`](Visitor::with_nested_self).
 ///
@@ -1118,21 +1099,17 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> Fold for EntryFolder<'a
 /// # use type_leak::*;
 /// # use syn::*;
 /// use syn::visit_mut::VisitMut;
-/// let mut item: ItemTrait = parse_quote!(trait Tr { fn f(&self) -> Rel; });
+/// let mut item: ItemTrait = parse_quote!(trait Tr { fn f(&self) -> Rel<Self>; });
 /// let mut leaker = Leaker::new();
 /// let top_level = leaker.intern_trait(&item);
 /// let referrer = leaker.result().finish().unwrap();
-/// let projection = Projection::new(
-///     parse_quote!(Repeater),
-///     7,
-///     ImplSelf::Param(parse_quote!(__S)),
-/// );
+/// let projection = Projection::new(parse_quote!(::a::__repeater), 7);
 ///
 /// // Rewrite the whole trait, with the `ContextId` that the Leaker returned for it.
 /// referrer.visitor(top_level, &projection).visit_item_trait_mut(&mut item);
 /// let key = projection.key(parse_quote!(0));
 /// assert_eq!(item, parse_quote! {
-///     trait Tr { fn f(&self) -> <Self as Repeater<(), #key>>::Type; }
+///     trait Tr { fn f(&self) -> ::a::__repeater_proj!([3 0 5 4]; Self; #key;); }
 /// });
 /// ```
 #[must_use]
@@ -1285,11 +1262,7 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
     /// let mut leaker = Leaker::new();
     /// let top_level = leaker.intern_trait(&item);
     /// let referrer = leaker.result().finish().unwrap();
-    /// let projection = Projection::new(
-    ///     parse_quote!(Repeater),
-    ///     7,
-    ///     ImplSelf::Param(parse_quote!(__S)),
-    /// );
+    /// let projection = Projection::new(parse_quote!(::a::__repeater), 7);
     ///
     /// // `dyn Shape` has no lifetime bound, which `Self: 'a` needs.
     /// let visitor = referrer.visitor(top_level, &projection);
@@ -1319,8 +1292,8 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
     /// impl of an entry that names it ([`SelfRequirement::Type`], [`SelfRequirement::Bound`]) is
     /// for the item in crate A, not for the copy's `Self`. For each nested item with such entries,
     /// the visitor calls `self_ty` once with the item's requirement. If it returns `Some(ty)`, the
-    /// visitor writes each of these entries as `projection.of(&ty, ..)`. If it returns `None`, or
-    /// without this method, these entries stay as written.
+    /// visitor writes each of these entries as `projection.of(&ty, ..)`, with `ty` as the host. If
+    /// it returns `None`, or without this method, these entries stay as written.
     ///
     /// An entry for any type ([`SelfRequirement::Any`]) needs no closure: the visitor always
     /// writes it with `Self`.
@@ -1336,19 +1309,15 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
     /// let (scope, ()) =
     ///     leaker.enter_generics(&Generics::default(), |view| view.visit_item(&nested));
     /// let referrer = leaker.result().finish().unwrap();
-    /// let projection = Projection::new(
-    ///     parse_quote!(Repeater),
-    ///     7,
-    ///     ImplSelf::Param(parse_quote!(__S)),
-    /// );
+    /// let projection = Projection::new(parse_quote!(::a::__repeater), 7);
     ///
     /// // The copy nests it in a module. The impl of `Wrap<Self>` is for crate A's `N<T>`, which is
-    /// // `::leaker::N<T>` here.
+    /// // `::a::N<T>` here.
     /// let mut item: ItemMod = parse_quote!(mod m { struct N<T>(Wrap<Self>, Rel<T>); });
     /// referrer
     ///     .visitor(scope, &projection)
     ///     .with_nested_self(|requirement| match requirement {
-    ///         SelfRequirement::Type(ty) => Some(parse_quote!(::leaker::#ty)),
+    ///         SelfRequirement::Type(ty) => Some(parse_quote!(::a::#ty)),
     ///         _ => None,
     ///     })
     ///     .visit_item_mod_mut(&mut item);
@@ -1356,8 +1325,8 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
     /// assert_eq!(item, parse_quote! {
     ///     mod m {
     ///         struct N<T>(
-    ///             <::leaker::N<T> as Repeater<(T,), #wrap>>::Type,
-    ///             <Self as Repeater<(T,), #rel>>::Type
+    ///             ::a::__repeater_proj!([3 0 5 4]; ::a::N<T>; #wrap; T,),
+    ///             ::a::__repeater_proj!([0 4 3 5]; (); #rel; T,)
     ///         );
     ///     }
     /// });
@@ -1944,12 +1913,27 @@ impl Referrer {
     //    - Not serialized: the Repeater has one `KEY: u128` (`Projection::key()`) instead of
     //      `ID: u64, NTH: usize`, and a `U64` slot instead of the `U128` one (a `u128` const goes
     //      in `KEY`), so the impls and projections of 15 do not match.
+    // 17: Not serialized (the tokens are those of 16), but the copies of 16 do not match the impls:
+    //    - The Repeater is a module of 17 traits and a projection macro (`repeater_definition()`).
+    //      The copy writes each entry as a call of the macro,
+    //      `CRATE::MODULE_proj!([D0 D1 D2 D3]; HOST; KEY; ARGS)` (the macro is at the root of
+    //      crate A: `CRATE` is the first name of the module's path, `MODULE` its last one, so a
+    //      module in `crate::detail` has `crate::MODULE_proj`): the digits are the base-6 digits
+    //      (the least significant first) of the finalizer of splitmix64 of the id and the entry,
+    //      which the arms of the macro map to a trait; HOST is what `Self` is for an entry that
+    //      needs it, else `()`; ARGS are the elements of the tuple of 16, each with a comma.
+    //    - A const of a type with a slot is `CRATE::MODULE_proj!(@const PRIM VALUE)` in ARGS, which
+    //      the macro writes in the slot of `Repeater0`, as the impls do.
+    //    - `ImplSelf` is gone: an entry that needs no `Self` has an impl for any type (`__S`),
+    //      in the trait of its digits; a bucket type or a marker is never the self type.
     //
-    // Not serialized, but both macros must agree on it: the primitive type that `ImplSelf::Bucket`
-    // and `Projection::of()` choose from the id and the index of an entry, the layout of
-    // `Projection::key()`, and the slots of `repeater_definition()` and `encode_slot_const()`
-    // (which const type goes where) must not change without a bump.
-    pub const FORMAT_VERSION: u32 = 16;
+    // Not serialized, but both macros must agree on it: the hash and its digits, the grammar of
+    // the call, the layout of `Projection::key()`, and the slots of `repeater_definition()` and
+    // `slot_const()` (which const type goes where) must not change without a bump. The number of
+    // traits and the partition of the digits are crate A's alone (its impls and its macro come
+    // from `digit_patterns()`), but a change still needs a bump: a Referrer does not say which
+    // module wrote it.
+    pub const FORMAT_VERSION: u32 = 17;
 }
 
 /// Reads a [`Referrer`] that [`ToTokens`] wrote. The entries keep their [`EntryId`]s.

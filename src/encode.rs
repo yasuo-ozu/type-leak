@@ -1,7 +1,7 @@
 //! Encoding generic parameters and arguments into types, and the arguments of a use site.
 
 use crate::elided::{fold_bare_fn, fold_bound, FreshLifetimes, Site};
-use crate::repeater::encode_slot_const;
+use crate::repeater::{fold_call, slot_const, Slots};
 use crate::util::{
     after_head, has_lifetime_bound, is_named, lifetime_name, parenthesize_bounded,
     parenthesize_leading_qualified_path, parenthesize_pointee, projection, projection_head,
@@ -34,7 +34,7 @@ use template_quote::quote;
 /// let (entry, _, context) = referrer.iter().next().unwrap();
 ///
 /// // `Alias` may be an alias of any primitive type, so its const slot cannot be known.
-/// let projection = Projection::new(parse_quote!(Repeater), 1, ImplSelf::Param(parse_quote!(__S)));
+/// let projection = Projection::new(parse_quote!(__repeater), 1);
 /// let err = projection.of(&parse_quote!(Self), context, entry).unwrap_err();
 /// let alias: Type = parse_quote!(::my_crate::Alias);
 /// assert!(matches!(&err, EncodeError::UnsupportedConstType(ty) if **ty == alias));
@@ -55,13 +55,6 @@ pub enum EncodeError {
     /// `Self` is a trait object with no lifetime bound (`dyn Tr`), and an entry needs `Self: 'a`.
     /// Write a bound: `dyn Tr + 'static`.
     UnboundedTraitObject(Box<Type>),
-    /// [`ImplSelf::Marker`](crate::ImplSelf::Marker) is used, but an entry needs `Self` (the entry
-    /// or its context names `Self`). Use [`ImplSelf::Param`](crate::ImplSelf::Param) or
-    /// [`ImplSelf::Bucket`](crate::ImplSelf::Bucket).
-    ///
-    /// The type is the leaked type of the entry. From [`Projection::of()`](crate::Projection::of),
-    /// it is the type that `of()` would write.
-    NeedsSelf(Box<Type>),
     /// `T::A`, where the argument of `T` is not one identifier (`T` is `IntoIter<u8>`).
     ///
     /// rustc reads `<IntoIter<u8>>::Item` only for a type parameter (E0223). It needs the trait:
@@ -91,12 +84,6 @@ impl std::fmt::Display for EncodeError {
                  in the encoding of a type with a lifetime bound; write it (e.g. `+ 'static`)",
                 quote!(#ty)
             ),
-            EncodeError::NeedsSelf(ty) => write!(
-                f,
-                "the type '{}' needs `Self` (it names it, or its context does), so its Repeater \
-                 impl cannot be for a marker type; use `ImplSelf::Param`",
-                quote!(#ty)
-            ),
             EncodeError::AmbiguousAssociatedType(ty) => write!(
                 f,
                 "the associated type '{}' needs its trait: rustc resolves `<Type>::Item` only for a \
@@ -115,7 +102,6 @@ impl EncodeError {
         match self {
             EncodeError::UnsupportedConstType(ty)
             | EncodeError::UnboundedTraitObject(ty)
-            | EncodeError::NeedsSelf(ty)
             | EncodeError::AmbiguousAssociatedType(ty) => ty.span(),
             EncodeError::UnexpectedArgument(arg) => arg.span(),
             EncodeError::MissingArgument(param) => param.span(),
@@ -129,27 +115,26 @@ impl From<EncodeError> for syn::Error {
     }
 }
 
-/// The first argument of the Repeater for an entry: a tuple type made from the generics `iter` of
-/// the entry, each by its own name. It is the argument of `RepeaterImpl::path` for the generics an
-/// impl declares and what `Projection::of()` writes for the copy. The tuple has an element for
-/// each parameter, then the encoded lifetime bounds:
+/// The elements of the first argument of the Repeater for an entry, a tuple, made from the generics
+/// `iter` of the entry, each by its own name. Their tuple is the argument of `RepeaterImpl::path`
+/// for the generics an impl declares, and they are the `ARGS` that `Projection::of()` writes for
+/// the copy. An element for each parameter, then the encoded lifetime bounds:
 ///
 /// - a lifetime `'a` is `&'a ()`, and a type `T` is `T` (`*const T` with a `?Sized` bound, since a
 ///   tuple needs `Sized` elements but the last);
-/// - a const is encoded into the slots of the Repeater (`encode_slot_const()`);
+/// - a const is encoded into the slots of the Repeater, as `slots` says (`slot_const()`);
 /// - each bound of a generic on a lifetime is `&'a T` for `T: 'a` and `&'a &'b ()` for `'b: 'a`,
 ///   and each lifetime `'a` of `lifetimes` (`Context::self_outlives`) adds `&'a Self`, with `Self`
 ///   the type `self_ty` that stands for it.
 ///
 /// Fails with `UnboundedTraitObject` if `self_ty` is a trait object without the lifetime bound that
 /// `Self: 'a` needs, and with `UnsupportedConstType` for a const of a type that has no slot.
-/// `repeater` is the path of the Repeater.
 pub(crate) fn encode_entry_args<'a>(
     iter: impl IntoIterator<Item = &'a GenericParam>,
     self_ty: &Type,
     lifetimes: &[Lifetime],
-    repeater: &Path,
-) -> std::result::Result<Type, EncodeError> {
+    slots: Slots,
+) -> std::result::Result<Vec<Type>, EncodeError> {
     let params: Vec<&'a GenericParam> = iter.into_iter().collect();
     let mut elems = params
         .iter()
@@ -158,20 +143,15 @@ pub(crate) fn encode_entry_args<'a>(
                 GenericParam::Lifetime(LifetimeParam { lifetime, .. }) => {
                     parse_quote!(& #lifetime ())
                 }
-                GenericParam::Const(ConstParam { ident, ty, .. }) => {
-                    encode_slot_const(repeater, ident, ty)?
-                }
+                GenericParam::Const(ConstParam { ident, ty, .. }) => slot_const(slots, ident, ty)?,
                 GenericParam::Type(tp) if is_maybe_unsized(tp) => unsized_element(&tp.ident),
                 GenericParam::Type(TypeParam { ident, .. }) => parse_quote!(#ident),
             })
         })
-        .collect::<std::result::Result<Punctuated<Type, Token![,]>, _>>()?;
+        .collect::<std::result::Result<Vec<Type>, _>>()?;
     elems.extend(encode_outlives_bounds(&params));
     elems.extend(encode_self_outlives(&params, self_ty, lifetimes)?);
-    Ok(Type::Tuple(TypeTuple {
-        paren_token: Default::default(),
-        elems: with_trailing_comma(elems),
-    }))
+    Ok(elems)
 }
 
 /// The lifetime bounds written on `param`, in order. A where predicate is not one.
@@ -328,8 +308,10 @@ fn referent_of_reference(ty: &Type) -> std::result::Result<Type, EncodeError> {
     }
 }
 
-/// Adds a trailing comma to a single-element tuple, so that `(T,)` is not parsed as `(T)`.
-fn with_trailing_comma(mut elems: Punctuated<Type, Token![,]>) -> Punctuated<Type, Token![,]> {
+/// The elements of a tuple, with a trailing comma for a single element, so that `(T,)` is not
+/// parsed as `(T)`.
+pub(crate) fn with_trailing_comma(elems: Vec<Type>) -> Punctuated<Type, Token![,]> {
+    let mut elems: Punctuated<Type, Token![,]> = elems.into_iter().collect();
     if elems.len() == 1 && !elems.trailing_punct() {
         elems.push_punct(Default::default());
     }
@@ -743,6 +725,11 @@ impl syn::fold::Fold for ParamFold {
     fn fold_lifetime(&mut self, lifetime: Lifetime) -> Lifetime {
         self.lifetime(lifetime)
     }
+    // A default that the visitor wrote has calls of the projection macro: their host and
+    // arguments are types.
+    fn fold_macro(&mut self, mac: Macro) -> Macro {
+        fold_call(mac, self).unwrap_or_else(|mac| syn::fold::fold_macro(self, mac))
+    }
     // The elided lifetime of a signature is named where an argument adds lifetimes to its inputs.
     fn fold_type_bare_fn(&mut self, i: TypeBareFn) -> TypeBareFn {
         fold_bare_fn(self, i)
@@ -777,6 +764,10 @@ fn braced_const(value: &Expr) -> Expr {
 /// - a lifetime `'a`, as `a` (never `'static` or `'_`);
 /// - `Self` in a type, as the first segment in an expression (`Self::A`), and in the tokens of a
 ///   macro. `Self` alone in an expression is a value, and is not asked.
+///
+/// In a call of the projection macro ([`Projection::of()`](crate::Projection::of)), the host and
+/// the arguments are types, and the value of a `@const` is a const: names are asked there as in
+/// the type the call expands to. The digits and the `KEY` are not names.
 ///
 /// `f` is also asked for names that are not parameters: a type of one identifier (`u8`,
 /// `String`) and the first segment of a longer path (`std` in `std::vec::Vec`, `crate`). Return
@@ -908,9 +899,10 @@ fn substitute_in<F: FnMut(&Ident, Kind) -> Option<GenericArgument>>(
 /// supertraits), which declares the generics itself. It also leaves an item nested in a body,
 /// which has its own scope. A signature or a type can be visited alone.
 ///
-/// It writes the types (also the arguments of the paths through the Repeater: `(T,)` becomes
-/// `(u8,)`) and the lifetimes outside types (`&'a self`, `T: 'a`, `where Self: 'a`). It finds a
-/// parameter by name and kind, so `'T` and `T` are two parameters. `Self` and other names stay.
+/// It writes the types (also the host and the arguments of a call of the projection macro, which
+/// the visitor wrote: `T,` becomes `u8,`) and the lifetimes outside types (`&'a self`, `T: 'a`,
+/// `where Self: 'a`). It finds a parameter by name and kind, so `'T` and `T` are two parameters.
+/// `Self` and other names stay.
 ///
 /// `T::A`, for an argument `V` that is not one identifier, becomes `<V as Trait>::A` with the one
 /// trait bound of `T` (inline or in the where clause). Without exactly one bound, it is `<V>::A`,
@@ -930,7 +922,7 @@ fn substitute_in<F: FnMut(&Ident, Kind) -> Option<GenericArgument>>(
 ///
 /// // `impl Tr<'static, u8> for Host`: the lifetime outside a type is written too.
 /// let given: Vec<GenericArgument> = vec![parse_quote!('static), parse_quote!(u8)];
-/// let projection = Projection::new(parse_quote!(Repeater), 1, ImplSelf::Param(parse_quote!(__S)));
+/// let projection = Projection::new(parse_quote!(__repeater), 1);
 /// let mut substitute = referrer
 ///     .complete_args(top_level, &given, &projection)
 ///     .unwrap();
@@ -1394,11 +1386,13 @@ impl<F: FnMut(&Ident, Kind) -> Option<GenericArgument>> syn::fold::Fold for Site
             None => lifetime,
         }
     }
+    // The host and the arguments of a call of the projection macro are types; the tokens of another
+    // macro have only `Self` replaced.
     fn fold_macro(&mut self, mac: Macro) -> Macro {
-        Macro {
+        fold_call(mac, self).unwrap_or_else(|mac| Macro {
             tokens: self.tokens(mac.tokens),
             ..mac
-        }
+        })
     }
     // The elided lifetime of a signature is named where a value adds lifetimes to its inputs.
     fn fold_type_bare_fn(&mut self, i: TypeBareFn) -> TypeBareFn {

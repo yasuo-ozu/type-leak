@@ -1,5 +1,5 @@
 //! Tests for the helpers for macro authors: the description of the Repeater impl of an entry
-//! (`LeakerResult::repeater_impls()`) and the path of an entry through the Repeater
+//! (`LeakerResult::repeater_impls()`) and the call that writes an entry through the Repeater module
 //! (`Projection::of()`).
 //!
 //! The pieces of the impl and the arguments of an entry are compared with the entry, its context
@@ -14,10 +14,11 @@ use syn::*;
 use template_quote::{quote, ToTokens};
 use type_leak::*;
 
-/// The Repeater impl of the `ix`-th entry for the Leaker 7 and the Repeater `crate::Repeater`.
-fn impl_of(result: &LeakerResult, target: ImplSelf, ix: usize) -> RepeaterImpl {
+/// The Repeater impl of the `ix`-th entry for the Leaker 7 and the Repeater module
+/// `crate::__repeater`.
+fn impl_of(result: &LeakerResult, ix: usize) -> RepeaterImpl {
     result
-        .repeater_impls(&Projection::new(repeater(), 7, target))
+        .repeater_impls(&Projection::new(repeater(), 7))
         .unwrap()
         .remove(ix)
 }
@@ -104,24 +105,22 @@ fn samples() -> Vec<Item> {
 
 // ── entries ──────────────────────────────────────────────────────────────────────────────────
 
-/// The impl of an entry for a marker declares nothing: no generics or where clause, and `()` as its
-/// arguments.
-fn assert_declares_nothing(r: &RepeaterImpl) {
-    assert!(r.generics.params.is_empty());
-    assert!(r
-        .generics
-        .where_clause
-        .as_ref()
-        .map_or(true, |clause| clause.predicates.is_empty()));
+/// The impl of an entry with no generics and no `Self` declares only the parameter for any type:
+/// no other generics or where clause, and `()` as its arguments.
+fn assert_declares_only_the_parameter(r: &RepeaterImpl) {
+    assert_eq!(
+        with_where(&r.generics),
+        with_where(&parse_quote!(<__S: ?::core::marker::Sized>))
+    );
     assert_eq!(s(&common::impl_args(r)), "()");
 }
 
 /// The sumtype shape: `Leaker::new()` (no allowed path) and `intern_trait(..)` on a trait
-/// whose only entries are the absolute types of external crates. `iter()` counts them, and an impl
-/// of the Repeater for a marker declares nothing (no generics, no `Self`), with the
-/// entry as the type.
+/// whose only entries are the absolute types of external crates. `iter()` counts them, and the impl
+/// of the Repeater for each is for any type and declares nothing else (no generics, no `Self`),
+/// with the entry as the type.
 #[test]
-fn a_trait_with_only_external_types_has_entries_that_declare_nothing_for_a_marker() {
+fn a_trait_with_only_external_types_has_entries_that_declare_only_the_parameter() {
     let item: ItemTrait = parse_quote! {
         pub trait Reader {
             fn read(&mut self, buf: &mut [::core::primitive::u8])
@@ -141,14 +140,13 @@ fn a_trait_with_only_external_types_has_entries_that_declare_nothing_for_a_marke
             "dyn :: std :: error :: Error + 'static"
         ]
     );
-    let marker: Type = parse_quote!(__Marker);
     for (ix, ty) in common::types(&referrer).enumerate() {
         assert!(common::entry(&referrer, ix).self_ty.is_none());
         assert!(common::entry(&referrer, ix).generics.params.is_empty());
-        // The impl for the marker, which is what the macro emits (`type Type = #ty`).
-        let r = impl_of(&result, ImplSelf::Marker(marker.clone()), ix);
-        assert_declares_nothing(&r);
-        assert_eq!(s(&r.self_ty), "__Marker");
+        // The impl, which is what the macro emits (`type Type = #ty`).
+        let r = impl_of(&result, ix);
+        assert_declares_only_the_parameter(&r);
+        assert_eq!(s(&r.self_ty), "__S");
         assert_eq!(s(&r.ty), s(ty));
     }
 }
@@ -163,13 +161,12 @@ fn repeater_impl_for_an_entry_that_does_not_name_self() {
         }
     });
     let referrer = result.clone().finish().unwrap();
-    let param: Ident = parse_quote!(__S);
     let wrap = common::types(&referrer)
         .position(|ty| s(ty) == "& 'a Wrap < T , U >")
         .unwrap();
     // Any type implements it: the parameter is declared last, and `T: 'a` is encoded, not
     // declared.
-    let r = impl_of(&result, ImplSelf::Param(param.clone()), wrap);
+    let r = impl_of(&result, wrap);
     assert_eq!(
         with_where(&r.generics),
         with_where(&parse_quote!(
@@ -182,24 +179,13 @@ fn repeater_impl_for_an_entry_that_does_not_name_self() {
         t(parse_quote!((&'a (), T, U, &'a T, &'a U)))
     );
     assert_eq!(s(&r.ty), "& 'a Wrap < T , U >");
-    // For a marker, nothing else is declared.
-    let marker: Type = parse_quote!(crate::Marker);
-    let r = impl_of(&result, ImplSelf::Marker(marker.clone()), wrap);
-    assert_eq!(
-        with_where(&r.generics),
-        with_where(&parse_quote!(<'a, T: Clone, U: Into<T>>))
-    );
-    assert_eq!(s(&r.self_ty), "crate :: Marker");
-    assert_eq!(
-        s(&common::impl_args(&r)),
-        t(parse_quote!((&'a (), T, U, &'a T, &'a U)))
-    );
-    // An entry of a context with no generics: nothing is declared.
+    // An entry of a context with no generics: only the parameter is declared.
     let rel = common::types(&referrer)
         .position(|ty| s(ty) == "Rel")
         .unwrap();
-    let r = impl_of(&result, ImplSelf::Marker(marker.clone()), rel);
-    assert_declares_nothing(&r);
+    let r = impl_of(&result, rel);
+    assert_declares_only_the_parameter(&r);
+    assert_eq!(s(&r.self_ty), "__S");
     assert_eq!(s(&r.ty), "Rel");
 }
 
@@ -212,45 +198,29 @@ fn repeater_impl_for_the_implementor_of_a_trait() {
         }
     });
     let referrer = result.clone().finish().unwrap();
-    let param: Ident = parse_quote!(__Impl);
     let wrap = common::types(&referrer)
         .position(|ty| s(ty) == "Wrap < T , Self >")
         .unwrap();
     // The parameter has the bound of the trait with its arguments, and replaces `Self`.
-    let r = impl_of(&result, ImplSelf::Param(param.clone()), wrap);
+    let r = impl_of(&result, wrap);
     assert_eq!(
         with_where(&r.generics),
-        with_where(&parse_quote!(<'a, T, __Impl: ?::core::marker::Sized + Tr<'a, T>>))
+        with_where(&parse_quote!(<'a, T, __S: ?::core::marker::Sized + Tr<'a, T>>))
     );
-    assert_eq!(s(&r.self_ty), "__Impl");
-    assert_eq!(s(&r.ty), "Wrap < T , __Impl >");
-    // There is no `Self` to replace in a marker's impl: the call fails, for the first of the entries
-    // that name `Self` (`Wrap<T, Self>` and `&'a Rel<Self::A>`).
+    assert_eq!(s(&r.self_ty), "__S");
+    assert_eq!(s(&r.ty), "Wrap < T , __S >");
+    // `&'a Rel<Self::A>` is under a reference: the predicate of `Self::A` is in its where clause,
+    // and as the first predicate it is parenthesized, or rustc takes `where <__S>` for generics.
     let rel = common::types(&referrer)
         .position(|ty| s(ty) == "& 'a Rel < Self :: A >")
         .unwrap();
-    let marker: Type = parse_quote!(crate::Marker);
-    match result.repeater_impls(&Projection::new(
-        repeater(),
-        7,
-        ImplSelf::Marker(marker.clone()),
-    )) {
-        Err(EncodeError::NeedsSelf(ty)) => {
-            let first = common::types(&referrer).nth(wrap.min(rel)).unwrap();
-            assert_eq!(s(&*ty), s(first));
-        }
-        Err(other) => panic!("{:?}", other),
-        Ok(_) => panic!("no error"),
-    }
-    // `&'a Rel<Self::A>` is under a reference: the predicate of `Self::A` is in its where clause,
-    // and as the first predicate it is parenthesized, or rustc takes `where <__Impl>` for generics.
-    let r = impl_of(&result, ImplSelf::Param(param.clone()), rel);
+    let r = impl_of(&result, rel);
     let clause = r.generics.where_clause.as_ref().unwrap();
     assert_eq!(
         s(&clause.predicates.first().unwrap()),
-        "(< __Impl > :: A) : 'a"
+        "(< __S > :: A) : 'a"
     );
-    assert_eq!(s(&r.ty), "& 'a Rel < < __Impl > :: A >");
+    assert_eq!(s(&r.ty), "& 'a Rel < < __S > :: A >");
 }
 
 /// `repeater_impls()` for every entry of a trait: `Rel` uses no generics, so any type implements
@@ -269,37 +239,42 @@ fn repeater_impl_for_each_entry_of_a_trait() {
     let result = leaker.result();
     let referrer = result.clone().finish().unwrap();
 
-    let self_param: Ident = parse_quote!(__S);
-    let repeater = common::repeater();
-    let impls: Vec<ItemImpl> = result
-        .repeater_impls(&Projection::new(
-            repeater.clone(),
-            7,
-            ImplSelf::Param(self_param.clone()),
-        ))
-        .unwrap()
-        .into_iter()
-        .map(|r| parse_quote!(#r))
-        .collect();
+    let impls = result
+        .repeater_impls(&Projection::new(common::repeater(), 7))
+        .unwrap();
     let (rel_ix, wrap2_ix) = (
         common::entry_id_at(&referrer, 1),
         common::entry_id_at(&referrer, 2),
     );
     let (key1, key2) = (common::key(7, rel_ix), common::key(7, wrap2_ix));
+    // The trait of each impl is one of the module, which the digits of its entry choose.
+    let impl_of_entry = |entry: EntryId| impls.iter().find(|r| r.entry == entry).unwrap();
+    let (tr1, tr2) = (
+        common::repeater_trait(impl_of_entry(rel_ix)),
+        common::repeater_trait(impl_of_entry(wrap2_ix)),
+    );
     let rel: ItemImpl = parse_quote! {
-        impl<__S: ?::core::marker::Sized> crate::Repeater<(), #key1> for __S {
+        impl<__S: ?::core::marker::Sized> #tr1<(), #key1> for __S {
             type Type = Rel;
         }
     };
     let wrap2: ItemImpl = parse_quote! {
         impl<'a, T, __S: ?::core::marker::Sized + Tr<'a, T>>
-            crate::Repeater<(&'a (), T, &'a T), #key2> for __S
+            #tr2<(&'a (), T, &'a T), #key2> for __S
         {
             type Type = Wrap2<<__S>::Out>;
         }
     };
-    assert!(impls.contains(&rel));
-    assert!(impls.contains(&wrap2));
+    assert_eq!(ItemImpl::from(impl_of_entry(rel_ix).clone()), rel);
+    assert_eq!(ItemImpl::from(impl_of_entry(wrap2_ix).clone()), wrap2);
+    // Both are in the module `crate::__repeater`.
+    for tr in [&tr1, &tr2] {
+        assert!(
+            s(tr).starts_with("crate :: __repeater :: Repeater"),
+            "{}",
+            s(tr)
+        );
+    }
 }
 
 #[test]
@@ -308,12 +283,11 @@ fn repeater_impl_for_a_type_is_for_the_type() {
         struct S<'a, T: 'a> { f: &'a Rel<Self>, g: Wrap<T> }
     });
     let referrer = result.clone().finish().unwrap();
-    let param: Ident = parse_quote!(__S);
     let rel = common::types(&referrer)
         .position(|ty| s(ty) == "& 'a Rel < Self >")
         .unwrap();
     // The impl is for the struct, with `Self` as written and as the argument of `Self: 'a`.
-    let r = impl_of(&result, ImplSelf::Param(param.clone()), rel);
+    let r = impl_of(&result, rel);
     assert_eq!(s(&r.self_ty), "S < 'a , T >");
     assert_eq!(with_where(&r.generics), with_where(&parse_quote!(<'a, T>)));
     assert_eq!(
@@ -325,7 +299,7 @@ fn repeater_impl_for_a_type_is_for_the_type() {
     let wrap = common::types(&referrer)
         .position(|ty| s(ty) == "Wrap < T >")
         .unwrap();
-    let r = impl_of(&result, ImplSelf::Param(param.clone()), wrap);
+    let r = impl_of(&result, wrap);
     assert_eq!(s(&r.self_ty), "__S");
 }
 
@@ -360,30 +334,6 @@ fn repeater_impls_fails_with_the_first_const_that_has_no_slot() {
     assert_eq!(s(&impls[2].ty), "Wrap3 < K >");
 }
 
-/// The error for a marker comes first: the call fails for `Self` before it looks at the consts.
-#[test]
-fn repeater_impls_checks_a_marker_before_the_const_parameters() {
-    let (result, _) = analyze_result(&parse_quote! {
-        trait Tr<const N: ::my_crate::Alias> {
-            fn f(&self) -> Wrap<N>;
-            fn g(&self) -> Wrap2<Self>;
-        }
-    });
-    let marker: Type = parse_quote!(crate::Marker);
-    let at = |impl_self| Projection::new(repeater(), 3, impl_self);
-    let error = result
-        .repeater_impls(&at(ImplSelf::Marker(marker)))
-        .err()
-        .unwrap();
-    assert!(matches!(&error, EncodeError::NeedsSelf(ty) if s(&**ty) == "Wrap2 < Self >"));
-    // A parameter or a bucket does not fail for `Self`, only for the const.
-    let param: Ident = parse_quote!(__S);
-    for impl_self in [ImplSelf::Param(param.clone()), ImplSelf::Bucket { param }] {
-        let error = result.repeater_impls(&at(impl_self)).err().unwrap();
-        assert!(matches!(error, EncodeError::UnsupportedConstType(_)));
-    }
-}
-
 /// Asserts that `generics` are declared in the order that every rustc accepts: the lifetimes, then
 /// the types, then the consts (before 1.59 a type after a const is an error).
 fn assert_declared_in_order(generics: &Generics, what: &str) {
@@ -401,38 +351,27 @@ fn assert_declared_in_order(generics: &Generics, what: &str) {
     );
 }
 
-/// Every entry of every sample, in every mode, is declared in the order of every rustc (F53 in
-/// `tests/findings/findings.rs`: the parameter for the implementor came after the const
-/// parameters).
+/// Every entry of every sample, for several Leakers (so for several traits of the module), is
+/// declared in the order of every rustc (F53 in `tests/findings/findings.rs`: the parameter for the
+/// implementor came after the const parameters).
 #[test]
 fn the_generics_of_every_impl_are_declared_in_the_order_of_every_rustc() {
-    let param: Ident = parse_quote!(__S);
-    let marker: Type = parse_quote!(crate::Marker);
     let mut with_consts = 0;
-    for item in bucket_samples() {
+    for item in host_samples() {
         let (result, _) = analyze_result(&item);
-        let repeater = repeater();
-        for target in [
-            ImplSelf::Param(param.clone()),
-            ImplSelf::Marker(marker.clone()),
-            ImplSelf::Bucket {
-                param: param.clone(),
-            },
-        ] {
-            // The call for a marker fails if an entry names `Self`: only the others are compared.
-            if let Ok(impls) =
-                result.repeater_impls(&Projection::new(repeater.clone(), 5, target.clone()))
-            {
-                for r in impls {
-                    let what = format!("{}: {} {:?}", s(&item), r.entry, target);
-                    assert_declared_in_order(&r.generics, &what);
-                    with_consts += r
-                        .generics
-                        .params
-                        .iter()
-                        .any(|param| matches!(param, GenericParam::Const(_)))
-                        as usize;
-                }
+        for id in [5, 6, 77] {
+            let impls = result
+                .repeater_impls(&Projection::new(repeater(), id))
+                .unwrap_or_else(|e| panic!("{}: {}", s(&item), e));
+            for r in impls {
+                let what = format!("{}: {} ({})", s(&item), r.entry, id);
+                assert_declared_in_order(&r.generics, &what);
+                with_consts += r
+                    .generics
+                    .params
+                    .iter()
+                    .any(|param| matches!(param, GenericParam::Const(_)))
+                    as usize;
             }
         }
     }
@@ -440,44 +379,35 @@ fn the_generics_of_every_impl_are_declared_in_the_order_of_every_rustc() {
 }
 
 /// `ToTokens` (and `ItemImpl::from(r)`, which it writes) is the impl written by hand from the
-/// pieces, with the path `Repeater<args, KEY>`, token for token, for every target.
+/// pieces, with the path `Repeater{N}<args, KEY>`, token for token, for every Leaker.
 #[test]
 fn the_tokens_of_a_repeater_impl_are_the_impl_written_by_hand() {
-    let param: Ident = parse_quote!(__S);
-    let marker: Type = parse_quote!(crate::Marker);
     let mut compared = 0;
-    for item in samples().into_iter().chain(bucket_samples()) {
+    for item in samples().into_iter().chain(host_samples()) {
         let (result, _) = analyze_result(&item);
-        let repeater = repeater();
-        for target in [
-            ImplSelf::Param(param.clone()),
-            ImplSelf::Marker(marker.clone()),
-            ImplSelf::Bucket {
-                param: param.clone(),
-            },
-        ] {
-            if let Ok(impls) =
-                result.repeater_impls(&Projection::new(repeater.clone(), 5, target.clone()))
-            {
-                for r in impls {
-                    let what = format!("{}: {} {:?}", s(&item), r.entry, target);
-                    let (impl_generics, _, where_clause) = r.generics.split_for_impl();
-                    let (args, key) = (common::impl_args(&r), common::key(5, r.entry));
-                    let path: Path = parse_quote!(#repeater<#args, #key>);
-                    let (self_ty, ty) = (&r.self_ty, &r.ty);
-                    let by_hand = quote! {
-                        impl #impl_generics #path for #self_ty #where_clause {
-                            type Type = #ty;
-                        }
-                    };
-                    assert_eq!(
-                        r.to_token_stream().to_string(),
-                        by_hand.to_string(),
-                        "{}",
-                        what
-                    );
-                    compared += 1;
-                }
+        for id in [5, 6, 77] {
+            let impls = result
+                .repeater_impls(&Projection::new(repeater(), id))
+                .unwrap_or_else(|e| panic!("{}: {}", s(&item), e));
+            for r in impls {
+                let what = format!("{}: {} ({})", s(&item), r.entry, id);
+                let (impl_generics, _, where_clause) = r.generics.split_for_impl();
+                let (args, key) = (common::impl_args(&r), common::key(id, r.entry));
+                let tr = common::repeater_trait(&r);
+                let path: Path = parse_quote!(#tr<#args, #key>);
+                let (self_ty, ty) = (&r.self_ty, &r.ty);
+                let by_hand = quote! {
+                    impl #impl_generics #path for #self_ty #where_clause {
+                        type Type = #ty;
+                    }
+                };
+                assert_eq!(
+                    r.to_token_stream().to_string(),
+                    by_hand.to_string(),
+                    "{}",
+                    what
+                );
+                compared += 1;
             }
         }
     }
@@ -569,11 +499,20 @@ fn declared(generics: &Generics) -> String {
 /// The first argument of the Repeater that `Projection::of()` writes for an entry, with
 /// `self_ty` for `Self` (the entry's own generics, by their names).
 fn projected(context: &Context, entry: EntryId, self_ty: &Type) -> Type {
-    let repeater = repeater();
-    let projection = common::projection(repeater.clone(), 7)
+    let projection = common::projection(repeater(), 7)
         .of(self_ty, context, entry)
         .unwrap();
-    common::projection_args(&projection)
+    // The call writes a const as a call of the macro, which expands to the slot that the impl
+    // names.
+    match common::projection_args(&projection) {
+        Type::Tuple(mut tuple) => {
+            for elem in tuple.elems.iter_mut() {
+                *elem = common::expand_const_call(elem, &common::repeater());
+            }
+            Type::Tuple(tuple)
+        }
+        other => panic!("not a tuple: {}", s(&other)),
+    }
 }
 
 /// An impl of an entry that needs `Self: 'a`, implied by the reference or written, declares the
@@ -615,8 +554,7 @@ fn the_impl_of_an_entry_that_needs_self_outlives_encodes_the_bound_and_never_dec
             what
         );
         // The impl: neither `T: 'a` nor `Self: 'a` is declared, and `Self` is the parameter.
-        let param: Ident = parse_quote!(__S);
-        let r = impl_of(&result, ImplSelf::Param(param.clone()), 0);
+        let r = impl_of(&result, 0);
         assert_eq!(
             declared(&r.generics),
             "< 'a , T , __S : ? :: core :: marker :: Sized + Tr > where __S : :: core :: marker :: Sized",
@@ -649,20 +587,20 @@ fn the_impl_declares_the_generics_but_the_bounds_that_the_argument_encodes() {
                     fn f(&self) -> All<'a, 'b, T, U, V, W, N>;
                 }
             },
-            "< 'a , 'b , T : :: core :: clone :: Clone , U : 'static , V : 'c , W : ? Sized , const N : usize >",
+            "< 'a , 'b , T : :: core :: clone :: Clone , U : 'static , V : 'c , W : ? Sized , __S : ? :: core :: marker :: Sized , const N : usize >",
         ),
         // Only the lifetime parameters of the generics count.
         (
             parse_quote!(trait Tr<'b: 'b> { fn f(&self) -> All<'b>; }),
-            "< 'b >",
+            "< 'b , __S : ? :: core :: marker :: Sized >",
         ),
         (
             parse_quote!(trait Tr<T: 'a> { fn f(&self) -> All<T>; }),
-            "< T : 'a >",
+            "< T : 'a , __S : ? :: core :: marker :: Sized >",
         ),
         (
             parse_quote!(trait Tr<'a, 'b: 'a + 'c, T: 'a> { fn f(&self) -> All<'a, 'b, T>; }),
-            "< 'a , 'b : 'c , T >",
+            "< 'a , 'b : 'c , T , __S : ? :: core :: marker :: Sized >",
         ),
         (
             parse_quote! {
@@ -670,10 +608,16 @@ fn the_impl_declares_the_generics_but_the_bounds_that_the_argument_encodes() {
                     fn f(&self) -> All<'a, T, U>;
                 }
             },
-            "< 'a , T : :: core :: clone :: Clone , U : 'static >",
+            "< 'a , T : :: core :: clone :: Clone , U : 'static , __S : ? :: core :: marker :: Sized >",
         ),
-        (parse_quote!(trait Tr<'a, T> { fn f(&self) -> All<'a, T>; }), "< 'a , T >"),
-        (parse_quote!(trait Tr { fn f(&self) -> All; }), ""),
+        (
+            parse_quote!(trait Tr<'a, T> { fn f(&self) -> All<'a, T>; }),
+            "< 'a , T , __S : ? :: core :: marker :: Sized >",
+        ),
+        (
+            parse_quote!(trait Tr { fn f(&self) -> All; }),
+            "< __S : ? :: core :: marker :: Sized >",
+        ),
         // A where predicate on a parameter is moved to it, so it is encoded as a bound is; one
         // on another type is not, and is declared.
         (
@@ -682,22 +626,21 @@ fn the_impl_declares_the_generics_but_the_bounds_that_the_argument_encodes() {
                     fn f(&self) -> All<'a, T>;
                 }
             },
-            "< 'a , T > where :: std :: vec :: Vec < T > : :: core :: clone :: Clone",
+            "< 'a , T , __S : ? :: core :: marker :: Sized > where :: std :: vec :: Vec < T > : :: core :: clone :: Clone",
         ),
         (
             parse_quote! {
                 trait Tr<'a, T> where ::std::vec::Vec<T>: 'a { fn f(&self) -> All<'a, T>; }
             },
-            "< 'a , T > where :: std :: vec :: Vec < T > : 'a",
+            "< 'a , T , __S : ? :: core :: marker :: Sized > where :: std :: vec :: Vec < T > : 'a",
         ),
     ];
-    let marker: Type = parse_quote!(crate::Marker);
     for (item, expected) in rows {
         let what = s(&item);
         let (result, _) = analyze_result(&Item::Trait(item));
         let referrer = result.clone().finish().unwrap();
         let (entry, _, context) = referrer.iter().next().unwrap();
-        let r = impl_of(&result, ImplSelf::Marker(marker.clone()), 0);
+        let r = impl_of(&result, 0);
         assert_eq!(declared(&r.generics), expected, "{}", what);
         // The argument has an element for each parameter, then one for each bound dropped.
         let extra = elements(&common::impl_args(&r)) - context.generics.params.len();
@@ -707,7 +650,7 @@ fn the_impl_declares_the_generics_but_the_bounds_that_the_argument_encodes() {
         // encodes the parameters only.
         let mut context = context.clone();
         context.generics = r.generics.clone();
-        let args = projected(&context, entry, &marker);
+        let args = projected(&context, entry, &parse_quote!(Self));
         assert_eq!(elements(&args), r.generics.params.len(), "{}", what);
     }
 }
@@ -774,11 +717,11 @@ fn replace_self(text: &str) -> String {
 }
 
 /// The pieces of the impl of every entry of every sample, for a parameter that stands for the
-/// implementor: the entry, the argument of the Repeater (the one that
-/// `Projection::of()` writes with the same `Self`), the type (`Self` is the parameter where
-/// the implementor is one), the type it is for, and the generics it declares: the generics of the
-/// context with the parameter for the implementor before the consts, no bound that the argument
-/// encodes, and no `Self` left where it is a parameter
+/// implementor: the entry, the trait and its argument (the one that `Projection::of()` writes with
+/// the same `Self`), the type (`Self` is the parameter where the implementor is one), the type it
+/// is for, and the generics it declares: the generics of the context with the parameter for the
+/// implementor before the consts, no bound that the argument encodes, and no `Self` left where it
+/// is a parameter
 #[test]
 fn the_pieces_of_every_repeater_impl_agree_with_the_entry_and_its_projection() {
     let self_param: Ident = parse_quote!(__S);
@@ -786,13 +729,8 @@ fn the_pieces_of_every_repeater_impl_agree_with_the_entry_and_its_projection() {
     for item in samples() {
         let (result, _) = analyze_result(&item);
         let referrer = result.clone().finish().unwrap();
-        let repeater = repeater();
         let impls = result
-            .repeater_impls(&Projection::new(
-                repeater.clone(),
-                7,
-                ImplSelf::Param(self_param.clone()),
-            ))
+            .repeater_impls(&Projection::new(repeater(), 7))
             .unwrap_or_else(|e| panic!("{}: {}", s(&item), e));
         for (n, r) in impls.into_iter().enumerate() {
             let (entry, ty, context) = referrer.iter().nth(n).unwrap();
@@ -807,9 +745,10 @@ fn the_pieces_of_every_repeater_impl_agree_with_the_entry_and_its_projection() {
             };
             assert_eq!(s(&r.self_ty), self_ty, "{}", what);
 
-            // The path has the argument of the projection and no key.
+            // The path is the trait of the module, with the argument of the projection and no key.
             let args = projected(context, entry, &self_in_impl);
-            let path: Path = parse_quote!(#repeater<#args>);
+            let tr = common::repeater_trait(&r);
+            let path: Path = parse_quote!(#tr<#args>);
             assert_eq!(s(&r.path), s(&path), "{}", what);
 
             // The leaked type, with the parameter for `Self` where `Self` is the implementor.
@@ -902,7 +841,7 @@ fn the_arguments_at_a_site_are_the_projection_with_the_names_of_the_site_replace
                 struct S<T: ?Sized, const N: u8>(Wrap<T, N>);
             ),
             "Wrap < T , N >",
-            "(*const T, *const dyn crate::Repeater<(), 0, false, '\\0', N, Type = ()>)",
+            "(*const T, crate::__repeater_proj!(@const u8 N))",
         ),
         (
             parse_quote!(
@@ -911,7 +850,7 @@ fn the_arguments_at_a_site_are_the_projection_with_the_names_of_the_site_replace
                 }
             ),
             "Wrap < B >",
-            "(*const dyn crate::Repeater<(), 0, B, Type = ()>,)",
+            "(crate::__repeater_proj!(@const bool B),)",
         ),
         (
             parse_quote!(
@@ -1006,12 +945,12 @@ fn the_arguments_at_a_site_are_the_projection_with_the_names_of_the_site_replace
     }
 }
 
-// ── bucket_self and ImplSelf::Bucket ─────────────────────────────────────────────────────────
+// ── The host of a call, and the impl of an entry that names Self ─────────────────────────────
 
-/// The samples, and the shapes that bucketing tells apart: a trait whose generics name `Self` and
-/// whose default does not, a struct whose bound names its own `Self` (`SelfRequirement::Any`), an
-/// impl and nested items with a trait.
-fn bucket_samples() -> Vec<Item> {
+/// The samples, and the shapes that tell the entries that need `Self` apart: a trait whose generics
+/// name `Self` and whose default does not, a struct whose bound names its own `Self`
+/// (`SelfRequirement::Any`), an impl and nested items with a trait.
+fn host_samples() -> Vec<Item> {
     let mut items = samples();
     items.extend([
         parse_quote! {
@@ -1033,14 +972,6 @@ fn bucket_samples() -> Vec<Item> {
     items
 }
 
-/// The last segment of the primitive type of a bucket: `f32`.
-fn bucket_name(ty: &Type) -> String {
-    let text = t(ty.clone());
-    let name = text.strip_prefix(":: core :: primitive :: ");
-    name.unwrap_or_else(|| panic!("not a primitive: {}", text))
-        .to_string()
-}
-
 fn names_self(generics: &Generics) -> bool {
     fn has_self(tokens: proc_macro2::TokenStream) -> bool {
         tokens.into_iter().any(|tree| match tree {
@@ -1053,199 +984,128 @@ fn names_self(generics: &Generics) -> bool {
     has_self(quote!(#generics #where_clause))
 }
 
-/// `Projection::of()` and `repeater_impls(ImplSelf::Bucket)` agree for every entry (`common::bucket_self()`
-/// reads the bucket from the first): the
-/// impl of an entry that has a bucket is the one for it as for a marker, any other is the one for a
-/// parameter, an entry has a bucket exactly if neither its type nor its generics name `Self`, and
-/// the call for `ImplSelf::Marker` fails exactly if some entry has none (for the first of them).
-///
-/// The impl for a marker is made only where no entry names `Self`: where one does, the impl of an
-/// entry that has a bucket is compared with the impl for the parameter, without the parameter and
-/// for the bucket.
+/// `Projection::of()` and `repeater_impls()` agree for every entry: the host of the call is `Self`
+/// exactly if the entry needs it, that is, its context has a self type or its generics name `Self`
+/// (`common::needs_self()` reads it from the call), and the impl of an entry that does not is for
+/// any type (`__S`), whatever the Leaker's id, in a trait that depends on the id only. The impl of
+/// an entry that needs `Self` is for the self type, or a parameter that the bound of the context
+/// holds for.
 #[test]
-fn bucket_self_agrees_with_the_impl_of_every_entry() {
-    let param: Ident = parse_quote!(__S);
-    let (mut bucketed, mut other, mut generic_self) = (0, 0, 0);
-    let (mut marked_ok, mut marked_err) = (0, 0);
-    for item in bucket_samples() {
+fn the_host_of_a_call_is_self_exactly_for_an_entry_that_needs_it() {
+    let (mut hosted, mut other, mut generic_self) = (0, 0, 0);
+    let mut traits = std::collections::BTreeSet::new();
+    for item in host_samples() {
         let (result, _) = analyze_result(&item);
         let referrer = result.clone().finish().unwrap();
         for id in [0, 1, 7, 12345, u64::MAX] {
-            let what = format!("{}: ({})", s(&item), id);
-            // The call for a marker fails exactly if some entry has no bucket.
-            let repeater = repeater();
-            let marker: Type = parse_quote!(crate::Marker);
-            let first_without = referrer
-                .iter()
-                .find(|(entry, _, _)| common::bucket_self(&referrer, id, *entry).is_none());
-            let as_marker = result.repeater_impls(&Projection::new(
-                repeater.clone(),
-                id,
-                ImplSelf::Marker(marker.clone()),
-            ));
-            match (&as_marker, first_without) {
-                (Err(EncodeError::NeedsSelf(ty)), Some((_, first, _))) => {
-                    assert_eq!(s(&**ty), s(first), "{}", what);
-                    marked_err += 1;
-                }
-                (Ok(_), None) => marked_ok += 1,
-                _ => panic!(
-                    "{}: the call for a marker, and the entries without a bucket",
-                    what
-                ),
-            }
-            for ix in 0..referrer.iter().count() {
+            let impls = result
+                .repeater_impls(&Projection::new(repeater(), id))
+                .unwrap_or_else(|e| panic!("{}: {}", s(&item), e));
+            for (ix, r) in impls.iter().enumerate() {
                 let what = format!("{}: {} ({})", s(&item), ix, id);
                 let entry = common::entry_id_at(&referrer, ix);
-                let bucket = common::bucket_self(&referrer, id, entry);
-                let r = result
-                    .repeater_impls(&Projection::new(
-                        repeater.clone(),
-                        id,
-                        ImplSelf::Bucket {
-                            param: param.clone(),
-                        },
-                    ))
-                    .unwrap_or_else(|e| panic!("{}: {}", what, e))
-                    .remove(ix);
+                assert_eq!(r.entry, entry, "{}", what);
                 let own_self = common::entry(&referrer, ix).self_ty.is_some();
                 let generics_self = names_self(&common::entry(&referrer, ix).generics);
-                assert_eq!(bucket.is_some(), !own_self && !generics_self, "{}", what);
-                let for_param = result
-                    .repeater_impls(&Projection::new(
-                        repeater.clone(),
-                        id,
-                        ImplSelf::Param(param.clone()),
-                    ))
-                    .unwrap()
-                    .remove(ix);
-                match bucket {
-                    Some(ty) => {
-                        bucketed += 1;
-                        bucket_name(&ty);
-                        assert_eq!(r.self_ty, ty, "{}", what);
-                        // The impl for a marker, where there is one.
-                        if let Ok(mut impls) = result.repeater_impls(&Projection::new(
-                            repeater.clone(),
-                            id,
-                            ImplSelf::Marker(ty.clone()),
-                        )) {
-                            assert_eq!(r, impls.remove(ix), "{}", what);
-                        }
-                        // The impl for the parameter, for the type and without the parameter.
-                        let mut expected = for_param;
-                        expected.self_ty = ty.clone();
-                        expected.generics.params = expected
-                            .generics
-                            .params
-                            .iter()
-                            .filter(|p| !matches!(p, GenericParam::Type(t) if t.ident == param))
-                            .cloned()
-                            .collect();
-                        // No parameter left, no angle brackets (F75).
-                        if expected.generics.params.is_empty() {
-                            expected.generics.lt_token = None;
-                            expected.generics.gt_token = None;
-                        }
-                        assert_eq!(r, expected, "{}", what);
-                        // No `__S`.
-                        assert!(!with_where(&r.generics).contains("__S"), "{}", what);
-                        // It does not depend on how often it is asked.
-                        assert_eq!(
-                            common::bucket_self(&referrer, id, entry),
-                            Some(ty),
-                            "{}",
-                            what
-                        );
-                    }
-                    None => {
-                        other += 1;
-                        generic_self += (!own_self) as usize;
-                        assert_eq!(r, for_param, "{}", what);
-                    }
+                let needs_self = common::needs_self(&referrer, entry);
+                assert_eq!(needs_self, own_self || generics_self, "{}", what);
+                // The path is in a trait of the module, which no other part of the impl depends on.
+                traits.insert(s(&common::repeater_trait(r)));
+                if needs_self {
+                    hosted += 1;
+                    generic_self += (!own_self) as usize;
+                } else {
+                    other += 1;
+                    assert_eq!(s(&r.self_ty), "__S", "{}", what);
+                    // The same impl for every id, but for its trait and key.
+                    let first = result
+                        .repeater_impls(&Projection::new(repeater(), 1))
+                        .unwrap()
+                        .remove(ix);
+                    assert_eq!(r.generics, first.generics, "{}", what);
+                    assert_eq!(r.ty, first.ty, "{}", what);
+                    assert_eq!(
+                        s(&common::impl_args(r)),
+                        s(&common::impl_args(&first)),
+                        "{}",
+                        what
+                    );
                 }
             }
         }
     }
-    assert!(bucketed > 50 && other > 50, "{} {}", bucketed, other);
-    // Both outcomes of the call for a marker were met.
-    assert!(
-        marked_ok > 5 && marked_err > 5,
-        "{} {}",
-        marked_ok,
-        marked_err
-    );
+    assert!(hosted > 50 && other > 50, "{} {}", hosted, other);
     // The entries of a default whose generics name `Self` while it does not: they were looked for.
     assert!(generic_self > 0);
+    // The digits of the ids and entries reach several traits.
+    assert!(traits.len() > 5, "{:?}", traits);
 }
 
-/// `Projection::of()` writes the self type of the impl of every entry, for every target: `Self` as
-/// given where the impl is for it (`Param`, and `Bucket` for an entry that needs `Self`), the
-/// marker for `Marker`, and the bucket type for the other entries of `Bucket`.
-/// With the self type of the impl given for `Self`, it is the trait path of the impl, `KEY` and
-/// arguments included.
+/// `Projection::of()` writes the host of the call for every entry: `Self` as given where the entry
+/// needs it, `()` for the others. With the self type of the impl given for `Self`, the call is the
+/// impl's trait path: the arguments and the `KEY` agree, and the host is the self type of the impl
+/// (`Self` for the impl of a type) or `()`.
 #[test]
-fn projection_of_writes_the_self_type_of_the_impl_of_every_entry() {
-    let param: Ident = parse_quote!(__S);
-    let marker: Type = parse_quote!(crate::Marker);
+fn projection_of_writes_the_host_of_the_impl_of_every_entry() {
     let host: Type = parse_quote!(Host);
-    // The entries written for the host, for the marker, for a bucket, refused, and compared with
-    // an impl.
-    let mut counts = [0; 5];
-    for item in bucket_samples() {
+    // The entries that need the host, and those that do not.
+    let mut counts = [0; 2];
+    for item in host_samples() {
         let (result, _) = analyze_result(&item);
         let referrer = result.clone().finish().unwrap();
         for id in [0, 7, 12345] {
-            for target in [
-                ImplSelf::Param(param.clone()),
-                ImplSelf::Marker(marker.clone()),
-                ImplSelf::Bucket {
-                    param: param.clone(),
-                },
-            ] {
-                let projection = Projection::new(repeater(), id, target.clone());
-                // The call for a marker fails if an entry needs `Self`.
-                let impls = result.repeater_impls(&projection).ok();
-                for (entry, _, context) in referrer.iter() {
-                    let what = format!("{}: {} ({}) {:?}", s(&item), entry, id, target);
-                    let bucket = common::bucket_self(&referrer, id, entry);
-                    let written = projection.of(&host, context, entry);
-                    let (expected, count) = match (&target, bucket) {
-                        (ImplSelf::Marker(_), None) => {
-                            let error = written.err().unwrap_or_else(|| panic!("{}", what));
-                            assert!(matches!(error, EncodeError::NeedsSelf(_)), "{}", what);
-                            counts[3] += 1;
-                            continue;
-                        }
-                        (ImplSelf::Marker(marker), Some(_)) => (marker.clone(), 1),
-                        (ImplSelf::Bucket { .. }, Some(bucket)) => (bucket, 2),
-                        _ => (host.clone(), 0),
-                    };
-                    let written = written.unwrap_or_else(|e| panic!("{}: {}", what, e));
-                    assert_eq!(common::projection_self(&written), expected, "{}", what);
-                    counts[count] += 1;
+            let projection = Projection::new(repeater(), id);
+            let impls = result.repeater_impls(&projection).unwrap();
+            for (entry, _, context) in referrer.iter() {
+                let what = format!("{}: {} ({})", s(&item), entry, id);
+                let written = projection
+                    .of(&host, context, entry)
+                    .unwrap_or_else(|e| panic!("{}: {}", what, e));
+                let needs_self = common::needs_self(&referrer, entry);
+                let expected: Type = if needs_self {
+                    host.clone()
+                } else {
+                    parse_quote!(())
+                };
+                assert_eq!(common::projection_self(&written), expected, "{}", what);
+                counts[needs_self as usize] += 1;
 
-                    // The impl is for that type, or for `Self` as the impl writes it: with that in
-                    // place of `Self`, the path is the one of the impl.
-                    if let Some(impls) = &impls {
-                        let r = impls.iter().find(|r| r.entry == entry).unwrap();
-                        let self_in_impl: Type = match context.self_ty {
-                            Some(SelfRequirement::Type(_)) => parse_quote!(Self),
-                            _ => r.self_ty.clone(),
-                        };
-                        let in_impl = projection.of(&self_in_impl, context, entry).unwrap();
-                        let path = ItemImpl::from(r.clone()).trait_.unwrap().1;
+                // The impl is for that type, or for `Self` as the impl writes it: with that in
+                // place of `Self`, the call has the arguments and the `KEY` of the impl.
+                let r = impls.iter().find(|r| r.entry == entry).unwrap();
+                let self_in_impl: Type = match context.self_ty {
+                    Some(SelfRequirement::Type(_)) => parse_quote!(Self),
+                    _ => r.self_ty.clone(),
+                };
+                let in_impl = projection.of(&self_in_impl, context, entry).unwrap();
+                match common::call_of(&in_impl) {
+                    Some(common::Call::Entry {
+                        key, host, args, ..
+                    }) => {
+                        assert_eq!(key, common::key(id, entry), "{}", what);
                         assert_eq!(
-                            in_impl,
-                            parse_quote!(<#self_in_impl as #path>::Type),
+                            s(&host),
+                            if needs_self {
+                                s(&self_in_impl)
+                            } else {
+                                "()".to_string()
+                            },
                             "{}",
                             what
                         );
-                        if count != 0 {
-                            assert_eq!(r.self_ty, expected, "{}", what);
-                        }
-                        counts[4] += 1;
+                        // The arguments of the impl, where the macro expands a const to its slot.
+                        let in_call: Vec<String> = args
+                            .iter()
+                            .map(|arg| common::expand_const_call(arg, &common::repeater()))
+                            .map(|arg| s(&arg))
+                            .collect();
+                        let in_path: Vec<String> = match common::impl_args(r) {
+                            Type::Tuple(tuple) => tuple.elems.iter().map(s).collect(),
+                            other => panic!("{}: not a tuple: {}", what, s(&other)),
+                        };
+                        assert_eq!(in_call, in_path, "{}", what);
                     }
+                    other => panic!("{}: not a call: {}", what, other.is_some()),
                 }
             }
         }
@@ -1253,12 +1113,12 @@ fn projection_of_writes_the_self_type_of_the_impl_of_every_entry() {
     assert!(counts.iter().all(|count| *count > 30), "{:?}", counts);
 }
 
-/// `Projection::of()` with a marker refuses an entry that needs `Self` (the type of the entry, or
-/// the generics of its context, name it), as `repeater_impls()` does, and writes the marker for the
-/// others. The error has the type that would be written for the host.
+/// `Projection::of()` writes `Self` as the host for an entry that needs it, whatever the reason:
+/// the type of the entry names it, only the generics of its context do, or only `Self: 'a` does.
+/// The others get `()`, so the call does not mention the host that they do not need.
 #[test]
-fn projection_of_with_a_marker_refuses_an_entry_that_needs_self() {
-    let items: [(ItemTrait, &str); 3] = [
+fn projection_of_writes_the_host_only_for_an_entry_that_needs_self() {
+    let items: [(ItemTrait, &[(&str, bool)]); 3] = [
         // The type names it.
         (
             parse_quote!(
@@ -1267,7 +1127,7 @@ fn projection_of_with_a_marker_refuses_an_entry_that_needs_self() {
                     fn g(&self) -> Wrap2<Self>;
                 }
             ),
-            "Wrap2 < Self >",
+            &[("Wrap < T >", false), ("Wrap2 < Self >", true)],
         ),
         // Only the generics of the context do.
         (
@@ -1276,7 +1136,8 @@ fn projection_of_with_a_marker_refuses_an_entry_that_needs_self() {
                     fn f(&self, t: T) -> Rel<T>;
                 }
             ),
-            "Rel < T >",
+            // The default of `U` and the return type of `f`.
+            &[("Rel < T >", true), ("Rel < T >", true)],
         ),
         // Only `Self: 'a` does.
         (
@@ -1289,62 +1150,81 @@ fn projection_of_with_a_marker_refuses_an_entry_that_needs_self() {
                     fn g(&self) -> Wrap<'a, u8>;
                 }
             ),
-            "Rel < 'a >",
+            &[("Rel < 'a >", true), ("Wrap < 'a , u8 >", true)],
         ),
     ];
-    let marker: Type = parse_quote!(crate::Marker);
     let host: Type = parse_quote!(Host);
-    let projection = Projection::new(repeater(), 7, ImplSelf::Marker(marker.clone()));
-    let mut refused = 0;
-    for (item, first) in items {
+    let projection = Projection::new(repeater(), 7);
+    let mut hosted = 0;
+    for (item, expected) in items {
         let what = s(&item);
         let (result, _) = analyze_result(&Item::Trait(item));
         let referrer = result.clone().finish().unwrap();
-        // `repeater_impls()` fails for the first entry that needs `Self`.
-        match result.repeater_impls(&projection) {
-            Err(EncodeError::NeedsSelf(ty)) => assert_eq!(s(&*ty), first, "{}", what),
-            other => panic!("{}: {:?}", what, other.map(|impls| impls.len())),
-        }
-        for (entry, ty, context) in referrer.iter() {
-            let written = projection.of(&host, context, entry);
-            if common::bucket_self(&referrer, 7, entry).is_some() {
-                let written = written.unwrap_or_else(|e| panic!("{}: {}", what, e));
-                assert_eq!(common::projection_self(&written), marker, "{}", what);
-                continue;
-            }
-            // `of()` does not know the entry's type: the error has the path written for the host.
-            let key = projection.key(entry);
-            let args = common::projection_args(
-                &common::projection(repeater(), 7)
-                    .of(&host, context, entry)
-                    .unwrap(),
+        assert_eq!(referrer.iter().count(), expected.len(), "{}", what);
+        for ((entry, ty, context), (text, needs_self)) in referrer.iter().zip(expected) {
+            assert_eq!(&s(ty), text, "{}", what);
+            let written = projection.of(&host, context, entry).unwrap();
+            let expected: Type = if *needs_self {
+                hosted += 1;
+                host.clone()
+            } else {
+                parse_quote!(())
+            };
+            assert_eq!(
+                common::projection_self(&written),
+                expected,
+                "{}: {}",
+                what,
+                text
             );
-            match written {
-                Err(EncodeError::NeedsSelf(error)) => {
-                    assert_eq!(
-                        *error,
-                        parse_quote!(<Host as crate::Repeater<#args, #key>>::Type),
-                        "{}: {}",
-                        what,
-                        s(ty)
-                    );
-                    refused += 1;
-                }
-                other => panic!("{}: {}: {:?}", what, s(ty), other),
-            }
+            // The host is `Self` of the trait in an impl of the copy, and any type works for the
+            // entries that need none: it is not written for them.
+            let other: Type = parse_quote!(Other<u8>);
+            let again = projection.of(&other, context, entry).unwrap();
+            assert_eq!(
+                s(&common::projection_self(&again)) == s(&other),
+                *needs_self,
+                "{}: {}",
+                what,
+                text
+            );
         }
     }
-    assert!(refused >= 5, "{}", refused);
+    assert_eq!(hosted, 5);
 }
 
-/// The entries of one item do not all share a bucket, and the same entry of other ids does not
-/// either: the type is `splitmix64(id + ix * 0x9E3779B97F4A7C15)` modulo 17 of the list.
+// ── The digits of a call ─────────────────────────────────────────────────────────────────────
+
+/// The digits that a call `CRATE::MODULE_proj!([D0 D1 D2 D3]; ..)` of the entry `ix` of the Leaker
+/// `id` has.
+fn call_digits(referrer: &Referrer, id: u64, ix: EntryId) -> Vec<u8> {
+    let (_, _, context) = referrer.iter().find(|(entry, _, _)| *entry == ix).unwrap();
+    let call = Projection::new(parse_quote!(::a::__repeater), id)
+        .of(&parse_quote!(Self), context, ix)
+        .unwrap();
+    match call_tokens(&call).next() {
+        Some(proc_macro2::TokenTree::Group(group)) => group
+            .stream()
+            .into_iter()
+            .map(|tree| tree.to_string().parse().unwrap())
+            .collect(),
+        _ => panic!("the call starts with its digits"),
+    }
+}
+
+/// The tokens inside the call `ty`.
+fn call_tokens(ty: &Type) -> proc_macro2::token_stream::IntoIter {
+    match ty {
+        Type::Macro(TypeMacro { mac }) => mac.tokens.clone().into_iter(),
+        other => panic!("not a call: {}", s(other)),
+    }
+}
+
+/// The digits are the base-6 digits of `splitmix64(id + ix * 0x9E3779B97F4A7C15)`, the least
+/// significant first. The mapping is part of the format: the pinned values must not change without
+/// a bump of `Referrer::FORMAT_VERSION`.
 #[test]
-fn bucket_types_follow_the_documented_hash() {
-    const BUCKETS: [&str; 17] = [
-        "bool", "char", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64",
-        "i128", "isize", "f32", "f64", "str",
-    ];
+fn the_digits_of_a_call_follow_the_documented_hash() {
     fn splitmix64(x: u64) -> u64 {
         let mut z = x.wrapping_add(0x9E3779B97F4A7C15);
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
@@ -1356,13 +1236,16 @@ fn bucket_types_follow_the_documented_hash() {
     });
     for id in [0u64, 1, 7, 255, 1 << 40, u64::MAX] {
         for ix in 0..referrer.iter().count() {
-            let h = splitmix64(id.wrapping_add((ix as u64).wrapping_mul(0x9E3779B97F4A7C15)));
-            let expected = BUCKETS[(h % 17) as usize];
+            let mut h = splitmix64(id.wrapping_add((ix as u64).wrapping_mul(0x9E3779B97F4A7C15)));
+            let expected: Vec<u8> = (0..4)
+                .map(|_| {
+                    let digit = (h % 6) as u8;
+                    h /= 6;
+                    digit
+                })
+                .collect();
             assert_eq!(
-                bucket_name(
-                    &common::bucket_self(&referrer, id, common::entry_id_at(&referrer, ix))
-                        .unwrap()
-                ),
+                call_digits(&referrer, id, common::entry_id_at(&referrer, ix)),
                 expected,
                 "{} {}",
                 id,
@@ -1370,22 +1253,18 @@ fn bucket_types_follow_the_documented_hash() {
             );
         }
     }
-    // The mapping is part of the format: these values must not change without a bump of
-    // `Referrer::FORMAT_VERSION`.
     for (id, ix, expected) in [
-        (0, 0, "i128"),
-        (1, 0, "i32"),
-        (7, 0, "bool"),
-        (7, 1, "usize"),
-        (0, 1, "i128"),
-        (0, 2, "i16"),
-        (u64::MAX, 0, "f32"),
-        (u64::MAX, 3, "f64"),
+        (0, 0, [1, 1, 0, 3]),
+        (1, 0, [5, 0, 3, 0]),
+        (7, 0, [3, 0, 5, 4]),
+        (7, 1, [0, 4, 3, 5]),
+        (0, 1, [0, 0, 3, 3]),
+        (0, 2, [1, 3, 5, 5]),
+        (u64::MAX, 0, [2, 1, 2, 2]),
+        (u64::MAX, 3, [0, 3, 4, 2]),
     ] {
         assert_eq!(
-            bucket_name(
-                &common::bucket_self(&referrer, id, common::entry_id_at(&referrer, ix)).unwrap()
-            ),
+            call_digits(&referrer, id, common::entry_id_at(&referrer, ix)),
             expected,
             "{} {}",
             id,
@@ -1394,7 +1273,7 @@ fn bucket_types_follow_the_documented_hash() {
     }
 }
 
-/// How many entries each of the 17 buckets gets: every one is used, and none gets more than twice
+/// How many entries each of the 17 traits gets: every one is used, and none gets more than twice
 /// its share.
 fn assert_spread(names: impl Iterator<Item = String>, what: &str) {
     let mut counts = std::collections::BTreeMap::new();
@@ -1418,17 +1297,24 @@ fn assert_spread(names: impl Iterator<Item = String>, what: &str) {
     }
 }
 
-/// 15 entries a bucket on average, for ids and for the entries of one item.
+/// 15 entries a trait on average, for ids and for the entries of one item.
 #[test]
-fn bucket_types_spread_over_ids_and_entries() {
-    let (referrer, _) = analyze(&parse_quote! { struct S { a: Rel } });
-    let first = common::entry_id_at(&referrer, 0);
-    let bucket = |id: u64| bucket_name(&common::bucket_self(&referrer, id, first).unwrap());
-    assert_spread((0..255u64).map(bucket), "ids 0..255");
-    assert_spread((0..255u64).map(|k| k << 8).map(bucket), "k << 8");
-    assert_spread((0..255u64).map(|k| k << 16).map(bucket), "k << 16");
-    assert_spread((0..255u64).map(|k| k << 32).map(bucket), "k << 32");
-    assert_spread((0..255u64).map(|k| k * 17).map(bucket), "k * 17");
+fn the_traits_of_the_impls_spread_over_ids_and_entries() {
+    let mut leaker = Leaker::new();
+    leaker.intern_struct(&parse_quote! { struct S { a: Rel } });
+    let result = leaker.result();
+    let trait_of = |id: u64| {
+        let r = result
+            .repeater_impls(&Projection::new(repeater(), id))
+            .unwrap()
+            .remove(0);
+        s(&common::repeater_trait(&r))
+    };
+    assert_spread((0..255u64).map(trait_of), "ids 0..255");
+    assert_spread((0..255u64).map(|k| k << 8).map(trait_of), "k << 8");
+    assert_spread((0..255u64).map(|k| k << 16).map(trait_of), "k << 16");
+    assert_spread((0..255u64).map(|k| k << 32).map(trait_of), "k << 32");
+    assert_spread((0..255u64).map(|k| k * 17).map(trait_of), "k * 17");
     // The entries of one item, with one id.
     let fields: Vec<_> = (0..255)
         .map(|n| {
@@ -1439,43 +1325,31 @@ fn bucket_types_spread_over_ids_and_entries() {
             quote!(#name: #ty,)
         })
         .collect();
-    let (referrer, _) = analyze(&parse_quote! { struct Big { #(#fields)* } });
-    assert_eq!(referrer.iter().count(), 255);
+    let mut leaker = Leaker::new();
+    leaker.intern_struct(&parse_quote! { struct Big { #(#fields)* } });
+    let result = leaker.result();
     for id in [0u64, 7, u64::MAX] {
+        let impls = result
+            .repeater_impls(&Projection::new(repeater(), id))
+            .unwrap();
+        assert_eq!(impls.len(), 255);
         assert_spread(
-            referrer
-                .iter()
-                .map(|(ix, _, _)| bucket_name(&common::bucket_self(&referrer, id, ix).unwrap())),
+            impls.iter().map(|r| s(&common::repeater_trait(r))),
             "the entries of one item",
         );
     }
-}
-
-/// `ImplSelf` owns its data, and is `Clone`, `Debug` and `Eq`.
-#[test]
-fn impl_self_is_clone_debug_and_eq() {
-    let param: Ident = parse_quote!(__S);
-    let target = ImplSelf::Bucket {
-        param: param.clone(),
-    };
-    let copy = target.clone();
-    assert_eq!(format!("{:?}", target), format!("{:?}", copy));
-    assert!(format!("{:?}", target).contains("Bucket"));
-    assert_eq!(target, copy);
-    assert_ne!(target, ImplSelf::Param(param));
-    fn is_owned<T: Clone + Eq + 'static>() {}
-    is_owned::<ImplSelf>();
 }
 
 // ── An entry whose generics name Self ────────────────────────────────────────────────────────
 
 /// The entry of `trait Tr<T: AsRef<Self>, U = Rel<T>>`: the default `Rel<T>` does not name `Self`,
 /// but the generics of its context do (like the entry `Wrap<Self>`). With a concrete type that
-/// `Self` would be that type, so there is no bucket and `Marker` is refused: `impl<T: AsRef<Self>>
-/// Repeater<..> for Marker` bounds `T: AsRef<Marker>`, where the copy has `T: AsRef<Host>`, so an
-/// impl of the copy that instantiates the default (`impl Tr<String> for Host`) fails with E0277
-/// (`String: AsRef<Marker>`). The impl is for a parameter, which is the implementor of the trait in
-/// the copy. (`bucket_self_agrees_with_the_impl_of_every_entry` checks the bucket and the targets.)
+/// `Self` would be that type, so the impl is not for any type: `impl<T: AsRef<Self>> Repeater<..>
+/// for Marker` would bound `T: AsRef<Marker>`, where the copy has `T: AsRef<Host>`, so an impl of
+/// the copy that instantiates the default (`impl Tr<String> for Host`) fails with E0277 (`String:
+/// AsRef<Marker>`). The impl is for a parameter, which is the implementor of the trait in the copy,
+/// and the call has `Self` as its host. (`the_host_of_a_call_is_self_exactly_for_an_entry_that_needs_it`
+/// checks the host for every entry.)
 #[test]
 fn the_entry_of_a_default_whose_generics_name_self_is_for_a_parameter() {
     let (result, _) = analyze_result(&parse_quote! {
@@ -1485,9 +1359,8 @@ fn the_entry_of_a_default_whose_generics_name_self_is_for_a_parameter() {
     let rel = common::types(&referrer)
         .position(|ty| s(ty) == "Rel < T >")
         .unwrap();
-    // A bucket falls back to a parameter, for which `Self` of the generics is the parameter.
-    let param: Ident = parse_quote!(__S);
-    let r = impl_of(&result, ImplSelf::Bucket { param }, rel);
+    // The parameter is the implementor, and `Self` of the generics is the parameter.
+    let r = impl_of(&result, rel);
     assert_eq!(s(&r.self_ty), "__S");
     assert_eq!(
         with_where(&r.generics),

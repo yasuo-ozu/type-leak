@@ -6,17 +6,17 @@
 /// the crates that implement the trait need no dependency on the crate of the macros.
 #[doc(hidden)]
 pub use repo_macros as __macros;
-pub use repo_macros::{export_trait, forward};
+pub use repo_macros::{define_repeater, export_trait, forward};
 
-/// The one trait that both crates see. `#[export_trait]` implements it, in this crate, for the
-/// types the signatures of an exported trait name; the copy in another crate names them through
-/// it. It must be at the root of this crate, and local to it (the impls are for any type).
-///
-/// `T` encodes the generics the type uses, and `KEY` is `Projection::key(ENTRY)`: its high half is
-/// the Leaker's id (here one for each trait), and its low half the entry of that trait.
-pub trait Repeater<T: ?Sized, const KEY: u128> {
-    type Type: ?Sized;
-}
+// The one module that both crates see: the 17 traits `__repeater::Repeater0` .. `Repeater16`
+// and the macro `__repeater_proj!`. `#[export_trait]` implements the traits, in this crate, for the types the
+// signatures of an exported trait name; the copy in another crate names them through a call of the
+// macro. Here it is at the root of this crate, and it is local to it (impls for any type).
+// Write it once for all the traits that this crate exports.
+//
+// `T` of a trait encodes the generics the type uses, and `KEY` is `Projection::key(ENTRY)`: its
+// high half is the Leaker's id (here one for each trait), and its low half the entry of that trait.
+define_repeater!(__repeater);
 
 /// A type in a sibling module: a relative path (`model::Record`) in the trait below.
 pub mod model {

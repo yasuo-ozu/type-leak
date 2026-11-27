@@ -141,11 +141,7 @@ pub(crate) fn leak(input: TokenStream) -> Result<TokenStream> {
         return Err(Error::new(Span::call_site(), &error.message));
     }
     let id = nested.id;
-    let projection = Projection::new(
-        parse_quote!(crate::Repeater),
-        id,
-        ImplSelf::Param(ident("__S")),
-    );
+    let projection = Projection::new(parse_quote!(crate::Repeater), id);
     let mut impls = TokenStream::new();
     for r in result.repeater_impls(&projection).map_err(Error::from)? {
         impls.extend(r.to_token_stream());
@@ -251,11 +247,7 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
         .first()
         .map(|seg| seg.ident.clone())
         .ok_or_else(|| Error::new(Span::call_site(), "expected a path"))?;
-    let projection = Projection::new(
-        parse_quote!(::#krate::Repeater),
-        id,
-        ImplSelf::Param(ident("__S")),
-    );
+    let projection = Projection::new(parse_quote!(::#krate::Repeater), id);
 
     // The copy nests the impl in the body of a method of the trait, as the Leaker nested the scopes.
     let (trait_generics, impl_generics, self_ty) = (

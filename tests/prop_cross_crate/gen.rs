@@ -6169,7 +6169,7 @@ pub fn generate_with(
     lib += &crate_header(flags);
     lib += &format!("extern crate self as {};\n", krate);
     lib += "#[doc(hidden)]\npub use type_leak_test_macro as __macro;\n";
-    lib += "type_leak_test_macro::define_repeater!(pub Repeater);\n";
+    lib += "type_leak_test_macro::define_repeater!(pub crate::Repeater);\n";
     // A macro that expands to a length, which an array may write by an absolute path (`::krate::two!()`:
     // a macro of another crate, written as it is) or bare (`two!()`: a macro that the Referrer's
     // crate cannot name, an error of the cause `Cause::Macro`).

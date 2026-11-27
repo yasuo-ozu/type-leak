@@ -1716,7 +1716,7 @@ mod self_outlives {
     use syn::*;
     use template_quote::{quote, ToTokens};
     use type_leak::{
-        Context, ContextId, ImplSelf, Leaker, LeakerResult, Projection, Referrer, SelfRequirement,
+        Context, ContextId, Leaker, LeakerResult, Projection, Referrer, SelfRequirement,
     };
 
     fn of_trait(item: ItemTrait) -> Referrer {
@@ -1931,14 +1931,8 @@ mod self_outlives {
         );
         // The encoding in the implementation `impl<'a, T> Repeater<(&'a (), T, &'a Self), ..> for
         // MyStruct<'a, T>`; and `T: 'a` follows from it (`MyStruct<'a, T>: 'a`).
-        let param: Ident = parse_quote!(__S);
-        let repeater = common::repeater();
         let encoded_impl = result
-            .repeater_impls(&Projection::new(
-                repeater.clone(),
-                7,
-                ImplSelf::Param(param.clone()),
-            ))
+            .repeater_impls(&Projection::new(common::repeater(), 7))
             .unwrap()
             .remove(0);
         let encoded = common::impl_args(&encoded_impl);
@@ -2509,7 +2503,10 @@ mod self_outlives {
             common::entry(&referrer, 0).self_outlives.as_slice(),
             lifetimes(&["'a"])
         );
-        assert!(common::bucket_self(&referrer, 7, common::entry_id_at(&referrer, 0)).is_none());
+        assert!(common::needs_self(
+            &referrer,
+            common::entry_id_at(&referrer, 0)
+        ));
         // Without it, or with a bound which the type does not mention, nothing in the context
         // mentions `Self`.
         for items in [
@@ -2518,7 +2515,7 @@ mod self_outlives {
         ] {
             let referrer = leak(items.clone());
             assert!(
-                common::bucket_self(&referrer, 7, common::entry_id_at(&referrer, 0)).is_some(),
+                !common::needs_self(&referrer, common::entry_id_at(&referrer, 0)),
                 "{}",
                 items
             );

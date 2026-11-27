@@ -11,9 +11,7 @@ use std::collections::BTreeSet;
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::{quote, ToTokens};
-use type_leak::{
-    Cause, ContextId, ImplSelf, Leaker, LeakerResult, Projection, Referrer, SelfRequirement,
-};
+use type_leak::{Cause, ContextId, Leaker, LeakerResult, Projection, Referrer, SelfRequirement};
 
 fn ids(referrer: &Referrer) -> Vec<usize> {
     common::context_ids(referrer)
@@ -678,17 +676,16 @@ fn the_top_level_generics_do_not_have_the_bounds_the_entries_imply() {
         s(&common::entry(&referrer, all).generics),
         "< 'a , T , const N : usize >"
     );
-    let marker: Type = parse_quote!(crate::Marker);
     let repeater = common::repeater();
     let r = result
-        .repeater_impls(&Projection::new(
-            repeater.clone(),
-            7,
-            ImplSelf::Marker(marker.clone()),
-        ))
+        .repeater_impls(&Projection::new(repeater.clone(), 7))
         .unwrap()
         .remove(ix);
-    assert_eq!(s(&r.generics), "< 'a , T >");
+    // The impl of an entry without `Self` is for any type, a parameter that the generics declare.
+    assert_eq!(
+        s(&r.generics),
+        "< 'a , T , __S : ? :: core :: marker :: Sized >"
+    );
 }
 
 /// What `common::context_ids()` and `common::entry_id()` read from the serialized form agrees with

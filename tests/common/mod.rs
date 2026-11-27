@@ -6,7 +6,7 @@ use syn::*;
 use template_quote::{quote, ToTokens};
 use type_leak::{
     substitute_args, Allow, Cause, CheckResult, Context, ContextId, EncodeError, EntryId,
-    ErrorItem, ImplSelf, Leaker, LeakerResult, Place, Projection, Referrer, RepeaterImpl, Rules,
+    ErrorItem, Leaker, LeakerResult, Place, Projection, Referrer, RepeaterImpl, Rules,
     SelfRequirement, Substitute, View, Visitor,
 };
 
@@ -105,10 +105,72 @@ pub fn format_tag() -> String {
     format!("type-leak-format-{}", Referrer::FORMAT_VERSION)
 }
 
-/// The path of the Repeater of the tests that write an impl.
+/// The path of the Repeater module of the tests that write an impl.
 #[allow(dead_code)]
 pub fn repeater() -> Path {
-    parse_quote!(crate::Repeater)
+    parse_quote!(crate::__repeater)
+}
+
+/// The path of the trait that the impl `r` is in (`MODULE::Repeater{N}`): `r.path` without its
+/// arguments. The class `N` comes from the digits of the hash of the id and the entry, so a test
+/// reads it from the impl and never computes it.
+#[allow(dead_code)]
+pub fn repeater_trait(r: &RepeaterImpl) -> Path {
+    let mut path = r.path.clone();
+    let last = path.segments.last_mut().expect("the path has a segment");
+    assert!(
+        last.ident.to_string().starts_with("Repeater"),
+        "{}",
+        s(&r.path)
+    );
+    last.arguments = PathArguments::None;
+    path
+}
+
+/// The tuple type `args` (`projection_args()`, or the arguments at a site) with each const call
+/// expanded to the slot that the impl of crate A names ([`expand_const_call()`]), so that it
+/// compares with the arguments of an impl.
+#[allow(dead_code)]
+pub fn expand_const_args(args: &Type, module: &Path) -> Type {
+    match args {
+        Type::Tuple(tuple) => {
+            let mut tuple = tuple.clone();
+            for elem in tuple.elems.iter_mut() {
+                *elem = expand_const_call(elem, module);
+            }
+            Type::Tuple(tuple)
+        }
+        other => panic!("not a tuple: {}", s(other)),
+    }
+}
+
+/// The impl `imp` with its trait `MODULE::Repeater{N}` written as `plain` (with the arguments of
+/// the trait): `MODULE::Repeater{N}` is the trait that the digits of the entry choose, so a table of
+/// impls names it by the one name. Panics if the trait is not one of the module `module`.
+#[allow(dead_code)]
+pub fn with_plain_repeater(mut imp: ItemImpl, module: &Path, plain: &Path) -> ItemImpl {
+    let (_, path, _) = imp.trait_.as_mut().expect("an impl of a trait");
+    let last = path
+        .segments
+        .pop()
+        .expect("the path has a segment")
+        .into_value();
+    assert!(
+        last.ident.to_string().starts_with("Repeater")
+            && path.leading_colon == module.leading_colon
+            && path.segments.len() == module.segments.len()
+            && path
+                .segments
+                .iter()
+                .zip(&module.segments)
+                .all(|(a, b)| a.ident == b.ident),
+        "{} is no trait of the module {}",
+        s(&path),
+        s(module)
+    );
+    *path = plain.clone();
+    path.segments.last_mut().expect("a name").arguments = last.arguments;
+    imp
 }
 
 /// A type written as it is printed, to compare with an encoding.
@@ -305,59 +367,112 @@ fn param_ident(param: &GenericParam) -> &Ident {
     }
 }
 
-/// The projection through the Repeater at `path` for the Leaker `id`, with the impls for a
-/// parameter `__S`: for the tests where only the path, the id and the key matter.
+/// The projection through the Repeater module at `path` for the Leaker `id`: for the tests where
+/// only the path, the id and the key matter.
 #[allow(dead_code)]
 pub fn projection(path: Path, id: u64) -> Projection {
-    Projection::new(path, id, ImplSelf::Param(parse_quote!(__S)))
+    Projection::new(path, id)
 }
 
 /// The `KEY` of the Repeater for `entry` of the Leaker `id`.
 #[allow(dead_code)]
 pub fn key(id: u64, entry: EntryId) -> u128 {
-    projection(parse_quote!(Repeater), id).key(entry)
+    projection(parse_quote!(__repeater), id).key(entry)
 }
 
 thread_local! {
     static PROJECTION: &'static Projection =
-        Box::leak(Box::new(projection(parse_quote!(Repeater), 0)));
+        Box::leak(Box::new(projection(parse_quote!(crate::__repeater), 0)));
 }
 
-/// The projection that the tests give to `Referrer::visitor()`: the Repeater at `Repeater`, the
-/// id 0, impls for a parameter `__S`. It is leaked (one for each thread), so a visitor may borrow it
-/// as long as a test needs.
+/// The projection that the tests give to `Referrer::visitor()`: the Repeater module at
+/// `crate::__repeater`, the id 0. It is leaked (one for each thread), so a visitor may borrow it as
+/// long as a test needs.
 #[allow(dead_code)]
 pub fn test_projection() -> &'static Projection {
     PROJECTION.with(|projection| *projection)
 }
 
-/// The entry of a path through the Repeater that the visitor wrote,
-/// `<S as Repeater<ARGS, KEY>>::Type` (the entry is in the low half of the `KEY`,
-/// `Projection::key()`). `None` for another type.
+/// A call of the projection macro that a copy writes for an entry (`Projection::of()`), in parts.
+#[allow(dead_code, clippy::large_enum_variant)]
+pub enum Call {
+    /// `[D0 D1 D2 D3]; HOST; KEY; ARGS`
+    Entry {
+        digits: Vec<u8>,
+        host: Type,
+        key: u128,
+        args: Vec<Type>,
+    },
+    /// `@const PRIM VALUE`: a const generic in the slot of `PRIM`.
+    Const { prim: Ident, value: TokenStream },
+}
+
+fn parse_call(input: ParseStream) -> syn::Result<Call> {
+    if input.peek(Token![@]) {
+        input.parse::<Token![@]>()?;
+        input.parse::<Token![const]>()?;
+        let prim: Ident = input.parse()?;
+        let value: TokenTree = input.parse()?;
+        if !input.is_empty() {
+            return Err(input.error("the end of the call"));
+        }
+        return Ok(Call::Const {
+            prim,
+            value: value.into(),
+        });
+    }
+    let content;
+    bracketed!(content in input);
+    let mut digits = Vec::new();
+    while !content.is_empty() {
+        digits.push(content.parse::<LitInt>()?.base10_parse()?);
+    }
+    input.parse::<Token![;]>()?;
+    let host: Type = input.parse()?;
+    input.parse::<Token![;]>()?;
+    let key: u128 = input.parse::<LitInt>()?.base10_parse()?;
+    input.parse::<Token![;]>()?;
+    let args = Punctuated::<Type, Token![,]>::parse_terminated(input)?;
+    Ok(Call::Entry {
+        digits,
+        host,
+        key,
+        args: args.into_iter().collect(),
+    })
+}
+
+/// The call of the projection macro that `ty` is (a macro whose last name ends in `_proj`), else
+/// `None`.
 #[allow(dead_code)]
-pub fn written_entry(ty: &Type) -> Option<EntryId> {
-    let Type::Path(TypePath {
-        qself: Some(qself),
-        path,
-    }) = ty
-    else {
+pub fn call_of(ty: &Type) -> Option<Call> {
+    let Type::Macro(TypeMacro { mac }) = ty else {
         return None;
     };
-    let repeater = path.segments.iter().nth(qself.position.checked_sub(1)?)?;
-    let PathArguments::AngleBracketed(args) = &repeater.arguments else {
-        return None;
-    };
-    if repeater.ident != "Repeater" || args.args.len() != 2 {
+    if !mac
+        .path
+        .segments
+        .last()?
+        .ident
+        .to_string()
+        .ends_with("_proj")
+    {
         return None;
     }
-    let key: u128 = match args.args.last()? {
-        GenericArgument::Const(Expr::Lit(ExprLit {
-            lit: Lit::Int(key), ..
-        })) => key.base10_parse().ok()?,
-        _ => return None,
-    };
-    let low = (key as u64) as usize;
-    Some(parse_quote!(#low))
+    mac.parse_body_with(parse_call).ok()
+}
+
+/// The entry of a call of the projection macro that the visitor wrote,
+/// `CRATE::MODULE_proj!([D0 D1 D2 D3]; HOST; KEY; ARGS)` (the entry is in the low half of the
+/// `KEY`, `Projection::key()`). `None` for another type, a const slot too.
+#[allow(dead_code)]
+pub fn written_entry(ty: &Type) -> Option<EntryId> {
+    match call_of(ty)? {
+        Call::Entry { key, .. } => {
+            let low = (key as u64) as usize;
+            Some(parse_quote!(#low))
+        }
+        Call::Const { .. } => None,
+    }
 }
 
 /// Turns each path through the Repeater that the visitor wrote back into what `replace` makes of
@@ -509,26 +624,138 @@ impl<F: FnMut(Type, EntryId, &Context) -> Type, N: FnMut(&SelfRequirement) -> Op
     }
 }
 
-/// The primitive type that `ImplSelf::Bucket` is for as the self type of the impl of the entry
-/// `ix` for the Leaker `id`, or `None` if the entry needs `Self`: what `Projection::of()` writes the
-/// entry for, which is the type it is given for an entry that needs `Self`.
+/// What the projection macro of the module at `module` (a path with `crate`, the one that
+/// `repeater_definition()` gets) expands the const call `call` (`CRATE::MODULE_proj!(@const PRIM
+/// VALUE)`) to: the body of the arm for `PRIM`, with the value for `$v` and `crate` for `$crate`,
+/// so that its trait is `module::Repeater0`. Any other type is returned as it is.
 #[allow(dead_code)]
-pub fn bucket_self(referrer: &Referrer, id: u64, ix: EntryId) -> Option<Type> {
-    let projection = Projection::new(
-        parse_quote!(Repeater),
-        id,
-        ImplSelf::Bucket {
-            param: parse_quote!(__S),
-        },
-    );
-    let probe: Type = parse_quote!(__Probe);
-    let (_, _, context) = referrer.iter().find(|(entry, _, _)| *entry == ix)?;
-    match projection.of(&probe, context, ix) {
-        Ok(Type::Path(TypePath {
-            qself: Some(qself), ..
-        })) if *qself.ty != probe => Some(*qself.ty),
-        _ => None,
+pub fn expand_const_call(call: &Type, module: &Path) -> Type {
+    let (prim, value) = match call_of(call) {
+        Some(Call::Const { prim, value }) => (prim, value),
+        _ => return call.clone(),
+    };
+    let items = type_leak::repeater_definition(module)
+        .content
+        .expect("the module has items")
+        .1;
+    let name = format!("{}_proj", module.segments.last().expect("a name").ident);
+    let mac = items
+        .iter()
+        .find_map(|item| match item {
+            Item::Macro(mac) if mac.ident.as_ref().map_or(false, |i| *i == name) => Some(mac),
+            _ => None,
+        })
+        .expect("the projection macro");
+    // `(matcher) => { body };` is five trees, the arrow being two.
+    let trees: Vec<TokenTree> = mac.mac.tokens.clone().into_iter().collect();
+    let body = trees
+        .chunks(5)
+        .find_map(|arm| match (&arm[0], &arm[3]) {
+            (TokenTree::Group(matcher), TokenTree::Group(body)) => {
+                let words: Vec<String> = matcher
+                    .stream()
+                    .into_iter()
+                    .map(|t| t.to_string())
+                    .collect();
+                (words.len() > 3 && words[0] == "@" && words[1] == "const" && prim == words[2])
+                    .then(|| body.stream())
+            }
+            _ => None,
+        })
+        .expect("an arm for the primitive");
+    fn replace(tokens: TokenStream, value: &TokenStream) -> TokenStream {
+        let mut out = TokenStream::new();
+        let mut trees = tokens.into_iter().peekable();
+        while let Some(tree) = trees.next() {
+            match tree {
+                TokenTree::Punct(dollar) if dollar.as_char() == '$' => match trees.next() {
+                    Some(TokenTree::Ident(ident)) if ident == "crate" => {
+                        out.extend(Some(TokenTree::Ident(ident)))
+                    }
+                    Some(TokenTree::Ident(ident)) if ident == "v" => out.extend(value.clone()),
+                    other => panic!("an unknown metavariable: {:?}", other),
+                },
+                TokenTree::Group(group) => {
+                    let mut inner =
+                        proc_macro2::Group::new(group.delimiter(), replace(group.stream(), value));
+                    inner.set_span(group.span());
+                    out.extend(Some(TokenTree::Group(inner)))
+                }
+                tree => out.extend(Some(tree)),
+            }
+        }
+        out
     }
+    parse2(replace(body, &value)).expect("the arm is a type")
+}
+
+/// The base-6 digits of the hash of the Leaker `id` and the entry, the least significant first: the
+/// splitmix64 of `id + entry * 0x9E3779B97F4A7C15`, written here from the format (the call of
+/// `Projection::of()` has them in its brackets).
+#[allow(dead_code)]
+pub fn digits(id: u64, entry: EntryId) -> [u8; 4] {
+    const GOLDEN: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut z = id
+        .wrapping_add((entry.index() as u64).wrapping_mul(GOLDEN))
+        .wrapping_add(GOLDEN);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    let mut hash = z ^ (z >> 31);
+    let mut digits = [0; 4];
+    for digit in &mut digits {
+        *digit = (hash % 6) as u8;
+        hash /= 6;
+    }
+    digits
+}
+
+/// The path of the projection macro of the module at `module`, written from the format: the macro is
+/// at the root of crate A, so it is the first name of `module` (if it has more than one) and
+/// `NAME_proj`, with `NAME` the last name of `module`.
+#[allow(dead_code)]
+pub fn macro_path(module: &Path) -> Path {
+    let last = module.segments.last().expect("a path has a name");
+    let name = Ident::new(&format!("{}_proj", last.ident), last.ident.span());
+    let mut mac = module.clone();
+    mac.segments.clear();
+    if module.segments.len() > 1 {
+        mac.segments.push(module.segments[0].clone());
+    }
+    mac.segments.push(PathSegment::from(name));
+    mac
+}
+
+/// The call that `Projection::of()` writes for `entry` of the Leaker `id` in the Repeater module
+/// `module`, written by hand from the format: `MACRO!([D0 D1 D2 D3]; HOST; KEY; ARGS)`, with `MACRO`
+/// from [`macro_path()`]. `args` are the elements of `ARGS`, each with a comma after it, as the call
+/// has them.
+#[allow(dead_code)]
+pub fn call(module: &Path, id: u64, entry: EntryId, host: &Type, args: TokenStream) -> Type {
+    let mac = macro_path(module);
+    let digits = digits(id, entry).map(proc_macro2::Literal::u8_unsuffixed);
+    let key = key(id, entry);
+    parse_quote!(#mac!([#(#digits)*]; #host; #key; #args))
+}
+
+/// The tokens of `x` as text without whitespace: calls and what they hold compare equal whatever
+/// the spacing of their tokens (`> >` or `>>`).
+#[allow(dead_code)]
+pub fn compact(x: &impl ToTokens) -> String {
+    s(x).replace(' ', "")
+}
+
+/// Whether the entry `ix` needs `Self`: the call that `Projection::of()` writes for it has `Self`
+/// as its host, where the others have `()`.
+#[allow(dead_code)]
+pub fn needs_self(referrer: &Referrer, ix: EntryId) -> bool {
+    let (_, _, context) = referrer
+        .iter()
+        .find(|(entry, _, _)| *entry == ix)
+        .expect("no such entry");
+    let call = projection(parse_quote!(crate::__repeater), 0)
+        .of(&parse_quote!(Self), context, ix)
+        .expect("the entry can be written");
+    s(&projection_self(&call)) == "Self"
 }
 
 /// What the Repeater at `repeater` makes of a const `value` of the type `ty`: the slot of the
@@ -627,33 +854,31 @@ pub fn substitute_type(
     }
 }
 
-/// The first argument of the Repeater, `ARGS` of `<S as Repeater<ARGS, KEY>>::Type` (the Repeater
-/// may be a path of several segments: it is the one before `Type`).
+/// `ARGS` of the call `CRATE::MODULE_proj!([..]; HOST; KEY; ARGS)` as the tuple type `(ARGS)`, the
+/// argument of the Repeater (a single element has a comma after it).
 #[allow(dead_code)]
 pub fn projection_args(projection: &Type) -> Type {
-    match projection {
-        Type::Path(TypePath {
-            qself: Some(_),
-            path,
-        }) => match &path.segments[path.segments.len() - 2].arguments {
-            PathArguments::AngleBracketed(args) => match &args.args[0] {
-                GenericArgument::Type(ty) => ty.clone(),
-                other => panic!("not a type: {}", quote!(#other)),
-            },
-            other => panic!("not the arguments of a trait: {}", quote!(#other)),
-        },
-        other => panic!("not a projection: {}", quote!(#other)),
+    match call_of(projection) {
+        Some(Call::Entry { args, .. }) => {
+            let mut elems: Punctuated<Type, Token![,]> = args.into_iter().collect();
+            if elems.len() == 1 {
+                elems.push_punct(Default::default());
+            }
+            Type::Tuple(TypeTuple {
+                paren_token: Default::default(),
+                elems,
+            })
+        }
+        _ => panic!("not a call: {}", quote!(#projection)),
     }
 }
 
-/// The self type that a projection `<S as Repeater<..>>::Type` is written for: `S`.
+/// The host that a call `CRATE::MODULE_proj!([..]; HOST; KEY; ARGS)` is written for: `HOST`.
 #[allow(dead_code)]
 pub fn projection_self(projection: &Type) -> Type {
-    match projection {
-        Type::Path(TypePath {
-            qself: Some(qself), ..
-        }) => (*qself.ty).clone(),
-        other => panic!("not a projection: {}", quote!(#other)),
+    match call_of(projection) {
+        Some(Call::Entry { host, .. }) => host,
+        _ => panic!("not a call: {}", quote!(#projection)),
     }
 }
 
@@ -696,7 +921,7 @@ pub fn repeater_args(
     f: impl FnMut(&Ident) -> Option<GenericArgument>,
     self_ty: Option<&Type>,
 ) -> std::result::Result<Type, EncodeError> {
-    repeater_args_at(&parse_quote!(Repeater), context, f, self_ty)
+    repeater_args_at(&parse_quote!(crate::__repeater), context, f, self_ty)
 }
 
 /// Like [`repeater_args()`], for the Repeater at the path `repeater`.
@@ -772,7 +997,7 @@ pub fn completed_args<'a>(
         context,
         generics,
         given,
-        &projection(parse_quote!(Repeater), 0),
+        &projection(parse_quote!(crate::__repeater), 0),
     )
 }
 
@@ -809,7 +1034,11 @@ pub fn substitute_for(
     let mut leaker = Leaker::with_rule(|_: &Cause, _: Place| true);
     let (context, ()) = leaker.enter_generics(generics, |_| ());
     let referrer = leaker.result().finish().unwrap();
-    referrer.complete_args(context, given, &projection(parse_quote!(Repeater), 0))
+    referrer.complete_args(
+        context,
+        given,
+        &projection(parse_quote!(crate::__repeater), 0),
+    )
 }
 
 /// The arguments for the generics `generics` as an impl of an item that declares them has them:

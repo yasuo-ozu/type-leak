@@ -20,15 +20,17 @@
 //!
 //! What a macro of this kind has to decide, and where this example decides it:
 //!
-//! - The Repeater is a trait of crate A (`repo::Repeater`, at its root). It cannot be in the
-//!   proc-macro crate (which exports only macros), and it cannot be in a third crate: crate A
-//!   implements it for any `Self` (`impl<S: ?Sized> Repeater<..> for S`), which the orphan rule
-//!   allows only for a local trait. The macros write the Repeater impls with `ToTokens` of
-//!   `RepeaterImpl` (which writes the `KEY` itself) and the projection with
-//!   `Projection::of()`, not by hand.
+//! - The Repeater is a module of crate A (`repo::__repeater`, here at its root), which
+//!   `define_repeater!` writes with `repeater_definition()`: 17 traits and the macro
+//!   `__repeater_proj!`. It cannot be in the proc-macro crate (which exports only macros), and it
+//!   cannot be in a third crate: crate A implements the traits for any `Self`
+//!   (`impl<S: ?Sized> __repeater::Repeater9<..> for S`), which the orphan rule allows only for a
+//!   local trait. The macros write the Repeater impls with `ToTokens` of `RepeaterImpl` (which
+//!   writes the `KEY` itself) and the projection with `Projection::of()`, a call of that macro,
+//!   not by hand. Crate B needs only the path of the module.
 //! - Crate B cannot be given the Referrer by crate A directly, because crate A does not know the
 //!   input of B's macro. So crate A defines a `macro_rules!` which B calls; it adds what only A
-//!   knows (`$crate::Repeater`, the id, the Referrer, the top-level `ContextId`, the trait) to the
+//!   knows (`$crate::__repeater`, the id, the Referrer, the top-level `ContextId`, the trait) to the
 //!   input and calls the proc macro of crate B's side. `repo` re-exports this crate, so that B
 //!   needs `repo` alone.
 //! - The id of a trait (the high half of the `KEY` of the Repeater, `Projection::key()`) is a
@@ -42,19 +44,29 @@
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
-use quote::{format_ident, quote};
+use quote::{format_ident, quote, ToTokens};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use syn::parse::{Parse, ParseStream};
 use syn::visit_mut::VisitMut;
 use syn::{
-    parse_macro_input, parse_quote, GenericArgument, GenericParam, ImplItem, ItemStruct, ItemTrait,
-    Path, PathArguments, Token, TraitItem, Type,
+    parse_macro_input, parse_quote, GenericArgument, GenericParam, Ident, ImplItem, ItemStruct,
+    ItemTrait, Path, PathArguments, Token, TraitItem,
 };
-use type_leak::{ContextId, ErrorItem, ImplSelf, Leaker, Projection, Referrer};
+use type_leak::{repeater_definition, ContextId, ErrorItem, Leaker, Projection, Referrer};
 
 // ---------------------------------------------------------------------------------------------
-// Crate A: `#[export_trait]`
+// Crate A: `define_repeater!` and `#[export_trait]`
+
+/// Writes the Repeater module of crate A: `define_repeater!(__repeater);`. This example puts it at
+/// the root of the crate, `crate::__repeater` (see `repeater_definition()`).
+#[proc_macro]
+pub fn define_repeater(input: TokenStream) -> TokenStream {
+    let module = parse_macro_input!(input as Ident);
+    repeater_definition(&parse_quote!(crate::#module))
+        .into_token_stream()
+        .into()
+}
 
 /// Analyzes the trait, and writes it back with the Repeater impls for its leaked types and the
 /// macro `__tl_<Trait>!` that crate B calls (see the documentation of the crate).
@@ -83,11 +95,7 @@ pub fn export_trait(_attr: TokenStream, item: TokenStream) -> TokenStream {
     // 2. One Repeater impl for each entry, written next to the trait, where the relative paths of
     //    the entries mean what they mean in the trait. `ToTokens` of each writes its `KEY`.
     let id = id_of(&item_trait);
-    let projection = Projection::new(
-        parse_quote!(crate::Repeater),
-        id,
-        ImplSelf::Param(parse_quote!(__S)),
-    );
+    let projection = Projection::new(parse_quote!(crate::__repeater), id);
     let impls = match result.repeater_impls(&projection) {
         Ok(impls) => impls,
         Err(error) => return syn::Error::from(error).to_compile_error().into(),
@@ -103,7 +111,7 @@ pub fn export_trait(_attr: TokenStream, item: TokenStream) -> TokenStream {
         macro_rules! #macro_name {
             ($($input:tt)*) => {
                 $crate::__macros::__forward_finish! {
-                    $crate::Repeater, #id, #referrer, #top_level, #item_trait ; $($input)*
+                    $crate::__repeater, #id, #referrer, #top_level, #item_trait ; $($input)*
                 }
             };
         }
@@ -144,7 +152,7 @@ pub fn forward(attr: TokenStream, item: TokenStream) -> TokenStream {
 
 /// The input that `repo::__tl_<Trait>!` gives, then the arguments of `#[forward(..)]` and the item.
 struct Finish {
-    /// The Repeater as crate B names it. Crate A wrote its impls for a parameter.
+    /// The Repeater module as crate B names it: its path and the id of the Leaker.
     projection: Projection,
     referrer: Referrer,
     top_level: ContextId,
@@ -159,7 +167,7 @@ impl Parse for Finish {
         input.parse::<Token![,]>()?;
         let id = input.parse::<syn::LitInt>()?.base10_parse()?;
         input.parse::<Token![,]>()?;
-        let projection = Projection::new(repeater, id, ImplSelf::Param(parse_quote!(__S)));
+        let projection = Projection::new(repeater, id);
         // `Referrer` and `ContextId` read what `ToTokens` wrote.
         let referrer = input.parse()?;
         input.parse::<Token![,]>()?;

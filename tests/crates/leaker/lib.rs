@@ -12,13 +12,23 @@ pub use type_leak_test_macro as __macro;
 extern crate self as type_leak_test_leaker;
 
 // The Repeater, with const slots to encode const generics of any primitive type.
-type_leak_test_macro::define_repeater!(pub Repeater);
+type_leak_test_macro::define_repeater!(pub crate::Repeater);
 
-/// A second Repeater, in a module named like the parameter that the Repeater's impls declare for
-/// the implementor (`s::Shadow9278`, fixture 9278).
-#[allow(non_snake_case)]
-pub mod __S {
-    type_leak_test_macro::define_repeater!(pub Repeater);
+// A second Repeater module, named like the parameter that the Repeater's impls declare for the
+// implementor (`s::Shadow9278`, fixture 9278). The module is at the root of the crate, so that `s`
+// names it by its bare name.
+type_leak_test_macro::define_repeater!(pub crate::__S);
+
+/// The Repeater module of fixture 9282, `crate::detail::__repeater`: not at the root, and made by a
+/// macro that gives its path with `$crate` (the module is written inside this `mod`; its projection
+/// macro `__repeater_proj` is at the root of the crate whatever the path).
+pub mod detail {
+    macro_rules! define_nested_repeater {
+        () => {
+            type_leak_test_macro::define_repeater!(pub $crate::detail::__repeater);
+        };
+    }
+    define_nested_repeater!();
 }
 
 /// A type of the root of the crate named like a generic (`crate::U`, `kinds::PathsLikeGeneric`).
@@ -452,13 +462,13 @@ pub mod s {
         }
     }
 
-    /// 9278 (F117): the Repeater is `__S::Repeater` (the module of the crate's root, brought in
-    /// here and by the Referrer's crate), and the impls of its entries declare the parameter for
-    /// the implementor: `impl<__S: ?Sized> __S::Repeater<..> for __S` hid the module (E0405); the
-    /// parameter is now `__S0`. `Wrap<(Self::Item, u8)>` needs `Self`, `Wrap<u16>` does not.
+    /// 9278 (F117): the Repeater module is `__S` (at the root of the crate, brought in here and its
+    /// macro `__S_proj` by the Referrer's crate), and the impls of its entries declare the parameter
+    /// for the implementor: `impl<__S: ?Sized> __S::Repeater3<..> for __S` hid the module (E0405);
+    /// the parameter is now `__S0`. `Wrap<(Self::Item, u8)>` needs `Self`, `Wrap<u16>` does not.
     #[leak(
         helper = crate::__macro,
-        repeater = __S::Repeater,
+        repeater = __S,
         module = crate::s,
     )]
     pub trait Shadow9278 {
@@ -474,6 +484,77 @@ pub mod s {
         }
         fn g(&self) -> Wrap<u16> {
             Wrap(3)
+        }
+    }
+
+    /// A type with a const parameter of type `i32` (fixture 9282).
+    pub struct Signed9282<const S: i32>;
+
+    /// A type with a lifetime (fixture 9282).
+    pub struct Borrowed9282<'a>(pub &'a u8);
+
+    /// 9282: the Repeater module is `crate::detail::__repeater`, made by a macro (`define_repeater!`
+    /// expands to it, with `$crate::detail::__repeater` from a `macro_rules!`), and the Referrer's
+    /// crate calls its projection macro, which is at the root of the crate:
+    /// `$crate::__repeater_proj!`.
+    /// `Wrap<Self>` needs `Self` (the host of its call is the implementor), `Wrap<u16>` does not
+    /// (the host is `()`), `Signed9282<S>` has a const of type `i32`, which the use site gives a
+    /// negative literal (a call of the macro with `-5` as two token trees did not match), and
+    /// `Borrowed9282<'a>` and `Wrap<(T, &'a u8)>` have the lifetime and the type of the trait.
+    #[leak(
+        helper = crate::__macro,
+        repeater = crate::detail::__repeater,
+        module = crate::s,
+    )]
+    pub trait Mixed9282<'a, T, const S: i32> {
+        fn me(&self) -> Wrap<Self>
+        where
+            Self: Sized;
+        fn plain(&self) -> Wrap<u16>;
+        fn signed(&self) -> Signed9282<S>;
+        fn borrowed(&self, b: Borrowed9282<'a>, t: T) -> Wrap<(T, &'a u8)>;
+    }
+
+    impl<'a, T, const S: i32> Mixed9282<'a, T, S> for Inner {
+        fn me(&self) -> Wrap<Self> {
+            Wrap(Inner)
+        }
+        fn plain(&self) -> Wrap<u16> {
+            Wrap(4)
+        }
+        fn signed(&self) -> Signed9282<S> {
+            Signed9282
+        }
+        fn borrowed(&self, b: Borrowed9282<'a>, t: T) -> Wrap<(T, &'a u8)> {
+            Wrap((t, b.0))
+        }
+    }
+
+    /// 9282: a trait whose entry needs `Self`, copied for a self type that has a lifetime
+    /// (`Holder<'h>`, through `Visitor::with_self()`): the host adds `'h` to the inputs of a
+    /// function with an elided output lifetime, which the copy must name.
+    #[leak(
+        helper = crate::__macro,
+        repeater = crate::detail::__repeater,
+        module = crate::s,
+    )]
+    pub trait Hosted9282 {
+        fn me(&self) -> Wrap<Self>
+        where
+            Self: Sized;
+    }
+
+    impl Hosted9282 for Inner {
+        fn me(&self) -> Wrap<Self> {
+            Wrap(Inner)
+        }
+    }
+
+    // The self type that the Referrer's crate copies for: the impl of the entry is for any type that
+    // implements the trait.
+    impl<'h> Hosted9282 for crate::m::Holder<'h> {
+        fn me(&self) -> Wrap<Self> {
+            Wrap(crate::m::Holder(self.0))
         }
     }
 
@@ -938,8 +1019,8 @@ pub mod x {
 }
 
 /// Fragments of impls, analyzed with the scope API: `scope_leak!` is the shape of `coinduction`
-/// (`Leaker::enter_impl(..)` with `visit_path_arguments()`, `ImplSelf::Marker`) and, with `Self` in
-/// an argument, of `newer-type` (`ImplSelf::Param`).
+/// (`Leaker::enter_impl(..)` with `visit_path_arguments()`, no `Self` in the entries) and, with `Self`
+/// in an argument, of `newer-type` (the impl of an entry that names it is for the self type).
 pub mod scoped {
     use core::marker::PhantomData;
     use type_leak_test_macro::{scope_errors, scope_leak};
@@ -958,7 +1039,7 @@ pub mod scoped {
     impl Tr<Rel2, Rel3> for Holder<Rel2, Rel3> {}
 
     // `coinduction`: the trait and the self type are resolved by name, so only their arguments are
-    // leaked. Three required entries: `Rel3` (no generics, so the marker's impl is
+    // leaked. Three required entries: `Rel3` (no generics, so its blanket impl is
     // plain), `Rel<T>` and `&'a Rel2`.
     scope_leak! {
         id = 7001, marker = M7001,
@@ -967,15 +1048,15 @@ pub mod scoped {
     }
 
     // `newer-type`: `Self` is the self type, and `Wrap<Self>` is an entry of it (the Repeater's impl
-    // is for the self type, `ImplSelf::Param`), next to `Rel<T>`. A marker is refused then, so the
-    // impl of `Rel<T>` is for a parameter, and the copy writes the marker as its owner.
+    // is for the self type), next to `Rel<T>`, whose impl is a blanket one: the copy writes the
+    // self type as the host of the first and `()` for the other.
     scope_leak! {
         id = 7002, marker = M7002,
         impl<T: ::core::clone::Clone> crate::scoped::Tr<Wrap<Self>, Rel<T>>
             for crate::scoped::Holder<T, u8> {}
     }
 
-    // Only entries which need no generics: the plain case of the marker.
+    // Only entries which need no generics: the plain case.
     scope_leak! {
         id = 7003, marker = M7003,
         impl crate::scoped::Tr<Rel2, Rel3> for crate::scoped::Holder<Rel2, Rel3> {}
@@ -1443,29 +1524,27 @@ pub mod kinds {
     pub struct Defd2<A, B>(pub A, pub B);
 
     /// The impls of the entries that do not name `Self` (`Rel`, `Defd2<Rel, u8>`, `Defd<V>`) are
-    /// for a primitive type that the id and the index choose (`ImplSelf::Bucket`), and those that
-    /// do (`Wrap<Self>`) are for the implementor. The default `Defd<T>` is one of the first.
+    /// blanket impls, for any type, and those that do (`Wrap<Self>`) are for the implementor. The
+    /// default `Defd<T>` is one of the first.
     #[prop_leak(id = 9209, scope = "nested", prelude = true, redeclare = true)]
-    pub trait BucketMix<T, U = Defd<T>> {
+    pub trait BlanketMix<T, U = Defd<T>> {
         fn plain(&self) -> Rel;
         fn plain_pair(&self) -> Defd2<Rel, u8>;
         fn own(&self) -> Wrap<Self>;
         fn generic<V>(&self, v: V) -> Defd<V>;
     }
 
-    /// The marker type of `MarkerDefault`.
+    /// A type of this crate that a test uses as the host of a call (`marker = ..` of the attribute
+    /// chose the self type of the impls until the projection became a call, and is no longer read).
     pub struct Marker9210;
 
-    /// The impls of the entries that name no `Self`, nor do their generics, are for a marker type of
-    /// this crate (`ImplSelf::Marker`; `marker = ..`), not a primitive type, if no entry needs
-    /// `Self`. One does here, though no type of the trait names `Self`: the trait is the item
-    /// itself (not nested in a module), so its default `Defd<T>` does not name `Self` while the
-    /// bound of `T` does (`Context::self_ty` is `None`), and that entry is for the implementor of
-    /// the trait, which is the host in the copy. The call for a marker fails (`NeedsSelf`), so
-    /// every impl is for a parameter, which accepts the marker as the owner in the copy. For the
-    /// marker the impl would bound `T: AsRef<Marker9210>`, which the types that the Referrer's
-    /// crate uses for `T` do not satisfy (`impl MarkerDefaultCopy<Owner9210> for Host9210`,
-    /// E0277).
+    /// The impls of the entries that name no `Self`, nor do their generics, are blanket impls: the
+    /// host of their calls is `()`. One entry needs `Self` here, though no type of the trait names
+    /// it: the trait is the item itself (not nested in a module), so its default `Defd<T>` does not
+    /// name `Self` while the bound of `T` does (`Context::self_ty` is `None`), and that entry is
+    /// for the implementor of the trait, which is the host in the copy. A host other than the
+    /// trait's would bound `T: AsRef<Marker9210>`, which the types that the Referrer's crate uses
+    /// for `T` do not satisfy (`impl MarkerDefaultCopy<Owner9210> for Host9210`, E0277).
     #[prop_leak(
         id = 9210,
         prelude = true,
@@ -3099,7 +3178,7 @@ pub mod kinds {
     /// other goes.
     pub struct Keyed<const N: u64, const M: u128>;
 
-    /// The marker type of 9236.
+    /// A type of this crate that `marker = ..` of 9236 names (no longer read).
     pub struct Marker9236;
 
     /// 9236: const generics of type `u64` and `u128` in the arguments of the Repeater.

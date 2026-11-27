@@ -10,8 +10,6 @@ use crate::leaker::Leaker;
 #[cfg(doc)]
 use crate::referrer::EntryId;
 use crate::referrer::Referrer;
-#[cfg(doc)]
-use crate::repeater::ImplSelf;
 use crate::repeater::{Projection, RepeaterImpl};
 use crate::util::{is_std_crate_path, known_head, self_head, without_arguments, Known};
 use proc_macro2::{Span, TokenStream};
@@ -732,11 +730,7 @@ impl LeakerResult {
     /// assert!(result.errors().is_empty());
     /// let referrer = result.finish().unwrap();
     ///
-    /// let projection = Projection::new(
-    ///     parse_quote!(Repeater),
-    ///     7,
-    ///     ImplSelf::Param(parse_quote!(__S)),
-    /// );
+    /// let projection = Projection::new(parse_quote!(::a::__repeater), 7);
     /// let mut copy = item.clone();
     /// referrer.visitor(top_level, &projection).visit_item_struct_mut(&mut copy);
     /// // `Rel` is replaced in the second field only.
@@ -744,8 +738,8 @@ impl LeakerResult {
     /// assert_eq!(copy, parse_quote! {
     ///     struct S<'a>(
     ///         MyType<'_, Inner<'_>, Rel>,
-    ///         <Self as Repeater<(), #e0>>::Type,
-    ///         <Self as Repeater<(&'a (),), #e1>>::Type
+    ///         ::a::__repeater_proj!([3 0 5 4]; (); #e0;),
+    ///         ::a::__repeater_proj!([0 4 3 5]; (); #e1; &'a (),)
     ///     );
     /// });
     /// ```
@@ -837,21 +831,21 @@ impl LeakerResult {
     /// [`Referrer::iter()`], so without the entries that [`ignore()`](LeakerResult::ignore)
     /// removed. Each has its [`EntryId`] in [`RepeaterImpl::entry`].
     ///
-    /// Give the same `projection` that crate B gives to [`Projection::of()`]. Its
-    /// [`path`](Projection::path) and [`id`](Projection::id) give the trait path and the `KEY` of
-    /// each impl ([`RepeaterImpl`]), and its [`impl_self`](Projection::impl_self) says what type
-    /// each impl is for ([`ImplSelf`]).
+    /// Give the `projection` of the same id that crate B gives to [`Projection::of()`], with the
+    /// path of the Repeater module in crate A (`crate::__repeater`, the path that
+    /// [`repeater_definition()`](crate::repeater_definition) got). Its
+    /// [`path`](Projection::path) and [`id`](Projection::id) give the trait and the `KEY` of each
+    /// impl ([`RepeaterImpl`]). Each impl is for the item's type if its `Self` is a struct, an enum
+    /// or a union ([`SelfRequirement::Type`](crate::SelfRequirement::Type)), else for a parameter
+    /// `__S`, which has the trait as its bound for the `Self` of a trait.
     ///
-    /// Fails with the first of these errors, and returns no impl:
-    ///
-    /// - [`EncodeError::NeedsSelf`] for [`ImplSelf::Marker`], if an entry or its context names
-    ///   `Self`. The error holds the first such entry.
-    /// - [`EncodeError::UnsupportedConstType`] for the first const parameter whose type is not a
-    ///   primitive type, in the order of the entries and of their parameters.
+    /// Fails with [`EncodeError::UnsupportedConstType`] for the first const parameter whose type is
+    /// not a primitive type, in the order of the entries and of their parameters, and returns no
+    /// impl.
     ///
     /// # Panics
     ///
-    /// If the path of `projection` has arguments (`crate::Repeater<u8>`): it must name the trait
+    /// If the path of `projection` has arguments (`crate::__repeater<u8>`): it must name the module
     /// alone, or with an empty `<>`. Also if `projection` is [`Projection::unused()`] and there is
     /// an entry.
     ///
@@ -862,35 +856,15 @@ impl LeakerResult {
     /// leaker.intern_struct(&parse_quote!(struct S<T>(Wrap<T>);));
     /// let result = leaker.result();
     ///
-    /// let projection = Projection::new(
-    ///     parse_quote!(crate::Repeater),
-    ///     7,
-    ///     ImplSelf::Param(parse_quote!(__S)),
-    /// );
+    /// let projection = Projection::new(parse_quote!(crate::__repeater), 7);
     /// let impls = result
     ///     .repeater_impls(&projection)
     ///     .unwrap();
     /// assert_eq!(impls[0].ty, parse_quote!(Wrap<T>));
-    /// // `path` has no `KEY`, and `ToTokens` writes the one of the id 7.
-    /// assert_eq!(impls[0].path, parse_quote!(crate::Repeater<(T,)>));
-    /// ```
-    ///
-    /// An entry that names `Self` has no impl for a marker, so the call fails:
-    ///
-    /// ```
-    /// # use type_leak::*;
-    /// # use syn::*;
-    /// let mut leaker = Leaker::new();
-    /// leaker.intern_struct(&parse_quote!(struct S(Wrap<Self>);));
-    /// let result = leaker.result();
-    ///
-    /// let projection = Projection::new(
-    ///     parse_quote!(Repeater),
-    ///     7,
-    ///     ImplSelf::Marker(parse_quote!(Marker)),
-    /// );
-    /// let err = result.repeater_impls(&projection).err();
-    /// assert!(matches!(err, Some(EncodeError::NeedsSelf(_))));
+    /// assert_eq!(impls[0].self_ty, parse_quote!(__S));
+    /// // `path` names the trait of the entry, without the `KEY`: `ToTokens` writes the one of the
+    /// // id 7.
+    /// assert_eq!(impls[0].path, parse_quote!(crate::__repeater::Repeater9<(T,)>));
     /// ```
     pub fn repeater_impls(
         &self,

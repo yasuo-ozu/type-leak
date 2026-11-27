@@ -72,10 +72,78 @@ type_leak_test_leaker::s::Assoc!(impl Assoc for Concrete => 0 {
 type_leak_test_leaker::s::Clash9248!(impl<T> Clash9248<T> for Concrete => 0 {
     type Item = u8;
 });
-// The Repeater of the trait is at `__S::Repeater`, which the macro names from here (F117).
-use type_leak_test_leaker::__S;
+// The Repeater module of the trait is `__S`, whose projection macro `__S_proj` the macro calls by
+// that name from here (F117).
+use type_leak_test_leaker::__S_proj;
 type_leak_test_leaker::s::Shadow9278!(impl Shadow9278 for Concrete => 0 {
     type Item = u32;
+});
+// 9282: the Repeater module of the Leaker's crate is `crate::detail::__repeater`, made by a macro,
+// and this crate calls its projection macro (at the root of the Leaker's crate): an entry with `Self` (the implementor), one without, a lifetime, and a const of
+// type `i32` that the use site gives a negative literal. The literal comes from a `$s:literal` of
+// a `macro_rules!`, which a proc macro reads as one token (`-5`): the library writes it into the
+// call of the projection macro, which reads two (`-` and `5`).
+macro_rules! mixed9282 {
+    ($name:ident, $s:literal) => {
+        pub struct $name(pub Inner);
+        type_leak_test_leaker::s::Mixed9282!(
+            impl<'x> Mixed9282<'x, u8, $s> for $name => 0 {
+                fn me(&self) -> type_leak_test_leaker::s::Wrap<Self>
+                where
+                    Self: ::core::marker::Sized,
+                {
+                    type_leak_test_leaker::s::Wrap($name(Inner))
+                }
+            }
+        );
+    };
+}
+mixed9282!(Concrete9282, -5);
+// The same trait with the const given as a braced expression, and a generic one.
+pub struct Generic9282<const S: i32>(pub Inner);
+type_leak_test_leaker::s::Mixed9282!(
+    impl<'x, const S: i32> Mixed9282<'x, u16, { S }> for Generic9282<S> => 0 {
+        fn me(&self) -> type_leak_test_leaker::s::Wrap<Self>
+        where
+            Self: ::core::marker::Sized,
+        {
+            type_leak_test_leaker::s::Wrap(Generic9282(Inner))
+        }
+    }
+);
+// An entry with `Self` copied for a self type that has a lifetime (`with_self()`): the host `Holder<'h>`
+// is the host of its call, and adds the lifetime `'h` to the inputs of a function pointer and of
+// `Fn(..)` whose output lifetime is elided, which the copy names with a binder (`Self` is written as
+// the host in the struct, and the call has it as its host in the function). `Wrap` is the type of the
+// Leaker's module, which this crate cannot name: the call replaces it.
+type_leak_test_leaker::s::Hosted9282!(copy [::type_leak_test_leaker::m::Holder<'h>] {
+    pub fn pick<'h>(
+        w: Wrap<Self>,
+        f: fn(&Wrap<Self>) -> &u8,
+    ) -> u8 {
+        let _ = (w, f);
+        0
+    }
+    #[allow(clippy::type_complexity)]
+    pub struct Held9282<'h> {
+        pub p: fn(&Self) -> &u8,
+        pub f: ::std::boxed::Box<dyn Fn(&Self, u8) -> &u8>,
+    }
+});
+// The text of the same copy.
+type_leak_test_leaker::s::Hosted9282!(show HELD_9282 [::type_leak_test_leaker::m::Holder<'h>] {
+    pub fn pick<'h>(
+        w: Wrap<Self>,
+        f: fn(&Wrap<Self>) -> &u8,
+    ) -> u8 {
+        let _ = (w, f);
+        0
+    }
+    #[allow(clippy::type_complexity)]
+    pub struct Held9282<'h> {
+        pub p: fn(&Self) -> &u8,
+        pub f: ::std::boxed::Box<dyn Fn(&Self, u8) -> &u8>,
+    }
 });
 type_leak_test_leaker::s::Out!(impl<'x, T> Out<'x, T> for Concrete => 0);
 type_leak_test_leaker::s::DynRoot!(impl<'x> DynRoot<'x> for Concrete => 0);
@@ -138,9 +206,9 @@ type_leak_test_leaker::x::ExtDep!(impl ExtDep for NoDependency => 0);
 /// each is checked against the original with a witness, and by finding the impl of the Leaker's
 /// crate for the rewritten types.
 pub mod scoped {
-    // `coinduction`'s shape: `ImplSelf::Marker`.
+    // `coinduction`'s shape: no entry names `Self`.
     type_leak_test_leaker::__scope_apply_7001!(path = ::type_leak_test_leaker::scoped);
-    // `newer-type`'s shape: `ImplSelf::Param`, `Self` is the self type.
+    // `newer-type`'s shape: `Self` is the self type.
     type_leak_test_leaker::__scope_apply_7002!(path = ::type_leak_test_leaker::scoped);
     type_leak_test_leaker::__scope_apply_7003!(path = ::type_leak_test_leaker::scoped);
     // A where clause of the impl, which the Repeater's impl has too.
@@ -270,11 +338,11 @@ pub mod kinds {
     // declared here, with the defaults written through the host.
     type_leak_test_leaker::__tl_prop_9131!(path = ::type_leak_test_leaker::kinds);
     type_leak_test_leaker::__tl_prop_9132!(path = ::type_leak_test_leaker::kinds);
-    // The entries that do not name `Self` are for a primitive type, the others for the host.
+    // The entries that do not name `Self` have blanket impls, the others are for the host.
     type_leak_test_leaker::__tl_prop_9209!(path = ::type_leak_test_leaker::kinds);
-    // The entries that do not need `Self` are for a marker type, the others for the host. The
+    // The entries that do not need `Self` have blanket impls, the others are for the host. The
     // default of `MarkerDefaultCopy` is written through the host: an impl that takes it needs
-    // `Owner9210: AsRef<Host9210>` (and would need `AsRef<Marker9210>` if it were the marker).
+    // `Owner9210: AsRef<Host9210>` (and would need `AsRef<Marker9210>` if it were another type).
     type_leak_test_leaker::__tl_prop_9210!(path = ::type_leak_test_leaker::kinds);
     pub struct Owner9210;
     impl AsRef<Host9210> for Owner9210 {
