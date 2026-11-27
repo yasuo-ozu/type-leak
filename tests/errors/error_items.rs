@@ -412,6 +412,67 @@ fn reason_self_in_impl_self_type() {
     assert_item(&items[1], Reason::UnprovableBound, "type", "Self");
 }
 
+/// A const parameter whose type is an alias, which a type that would be an entry uses.
+fn unsupported_const_type() -> LeakerResult {
+    let item: ItemTrait = parse_quote!(
+        trait Tr<const N: ::my_crate::Size> {
+            fn f(&self) -> Rel<N, Local>;
+        }
+    );
+    run(leaker_from(common::p_config()), |leaker| {
+        leaker.intern_trait(&item)
+    })
+}
+
+#[test]
+fn reason_unsupported_const_type() {
+    let items = errors(unsupported_const_type);
+    assert_eq!(items.len(), 2);
+    // `Rel` is written as written, the only path of its error; `Local` is an entry.
+    assert_item(&items[0], Reason::RelativePath, "type", "Rel < N , Local >");
+    assert_eq!(items[0].paths, [Cause::Type(parse_quote!(Rel))]);
+    assert_eq!(
+        note_texts(&items[0]),
+        ["it cannot be leaked as a whole because of `const N : ::my_crate::Size`"]
+    );
+    // The error of the parameter is at its type, which is its only path.
+    let item = &items[1];
+    assert_item(
+        item,
+        Reason::UnsupportedConstType,
+        "type",
+        ":: my_crate :: Size",
+    );
+    assert_eq!(item.paths, [Cause::Type(parse_quote!(::my_crate::Size))]);
+    assert_eq!(
+        item.message,
+        "the type `::my_crate::Size` of the const parameter `N` is not a primitive type"
+    );
+    assert_eq!(
+        notes_of(item),
+        [(
+            ":: my_crate :: Size".to_string(),
+            "the copy can pass `N` through the Repeater only as a value of a primitive type, \
+             which `::my_crate::Size` does not show: a type that uses `N` is written as written, \
+             not leaked (`Rel<N, Local>`)"
+                .to_string()
+        )]
+    );
+    assert_eq!(
+        help_of(item),
+        Some((
+            ":: my_crate :: Size".to_string(),
+            "write the primitive type that `::my_crate::Size` stands for (e.g. `const N: usize`)"
+                .to_string()
+        ))
+    );
+    assert!(!item.place.in_value && !item.place.in_default);
+    // `Local` is the one entry.
+    let referrer = unsupported_const_type().recovered();
+    let types: Vec<String> = referrer.iter().map(|(_, ty, _)| s(ty)).collect();
+    assert_eq!(types, ["Local"]);
+}
+
 // ── the other kinds of cause ─────────────────────────────────────────────────────────────────
 
 /// A path in a const expression (the default of a const parameter) and a path in a value.
@@ -792,6 +853,7 @@ fn every_trigger() -> Vec<(&'static str, Trigger)> {
         ("unprovable_bound", unprovable_bound),
         ("self_in_trait_predicate", self_in_trait_predicate),
         ("self_in_impl_self_type", self_in_impl_self_type),
+        ("unsupported_const_type", unsupported_const_type),
         ("values", values),
         ("macros", macros_and_qualified_traits),
         ("lifetime", lifetime),
@@ -838,6 +900,7 @@ fn the_triggers_have_every_reason_and_every_kind_of_cause() {
         Reason::UnprovableBound,
         Reason::SelfInTraitPredicate,
         Reason::SelfInImplSelfType,
+        Reason::UnsupportedConstType,
     ] {
         assert!(
             items.iter().any(|item| item.reason == reason),
@@ -1329,10 +1392,17 @@ fn a_path_rule_leaves_the_errors_that_have_a_path_it_does_not_allow() {
     for (name, trigger) in every_trigger() {
         for error in trigger().errors() {
             let paths: Vec<String> = error.paths.iter().map(s).collect();
-            // A path is relative: no leading `::`, no `Self`, no `$crate`.
+            // A path is relative: no leading `::`, no `Self`, no `$crate`. The path of a const
+            // parameter's type is that type, which may be absolute.
             for entry in &error.paths {
                 let path = entry.path().expect("a path");
-                assert!(path.leading_colon.is_none(), "{}: {:?}", name, paths);
+                let absolute = error.reason == Reason::UnsupportedConstType;
+                assert!(
+                    absolute || path.leading_colon.is_none(),
+                    "{}: {:?}",
+                    name,
+                    paths
+                );
                 assert!(path.segments.iter().all(|seg| seg.arguments.is_empty()));
                 assert_ne!(s(entry), "Self", "{}: {:?}", name, paths);
             }

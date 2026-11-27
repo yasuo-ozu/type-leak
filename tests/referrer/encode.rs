@@ -263,7 +263,7 @@ fn the_call_names_the_macro_at_the_root_of_crate_a_whatever_the_path_of_the_modu
         // The call is what the format says: the helper of the tests writes it from the path.
         assert_eq!(common::macro_path(&path), mac, "{}", s(&path));
         // The impl is in the trait `path::Repeater{N}`, as the path is given.
-        let impls = result.repeater_impls(&projection).unwrap();
+        let impls = result.repeater_impls(&projection);
         assert_eq!(impls.len(), 1);
         let mut expected = path.clone();
         expected.segments.push(
@@ -1631,7 +1631,6 @@ fn repeater_slots_encode_the_consts_of_the_impl_and_of_the_use_site() {
     // The impl encodes the parameters themselves, in the slots of `Repeater0`...
     let r = result
         .repeater_impls(&Projection::new(repeater.clone(), 7))
-        .unwrap()
         .remove(0);
     let in_impl: Type = parse_quote!((
         *const dyn crate::__repeater::Repeater0<(), 0, B, Type = ()>,
@@ -2630,7 +2629,7 @@ fn a_default_is_written_for_the_self_type_of_the_impl_of_its_entry() {
     let given: Vec<GenericArgument> = vec![parse_quote!('static), parse_quote!(u8)];
     let projection = Projection::new(repeater(), 7);
     // The impl of `Page<K>`, in crate A: for any type.
-    let impls = result.repeater_impls(&projection).unwrap();
+    let impls = result.repeater_impls(&projection);
     let imp = impls.iter().find(|r| r.entry == page).unwrap();
     assert_eq!(s(&imp.self_ty), "__S");
     // The omitted `D` of `impl Store<'static, u8> for ..`, in crate B.
@@ -2668,7 +2667,7 @@ fn a_default_is_written_for_the_self_type_of_the_impl_of_its_entry() {
     let rel = entry_of(&referrer, "Rel < T >");
     assert!(common::needs_self(&referrer, rel));
     let projection = Projection::new(repeater(), 7);
-    let impls = result.repeater_impls(&projection).unwrap();
+    let impls = result.repeater_impls(&projection);
     let completed = common::completed_args_for(
         &referrer,
         context,
@@ -2793,7 +2792,7 @@ fn an_unused_projection_completes_the_arguments_of_a_use_site() {
 #[test]
 fn an_unused_projection_writes_no_impl_for_a_result_without_entries() {
     let (_, _, result) = without_entries();
-    let impls = result.repeater_impls(&Projection::unused()).unwrap();
+    let impls = result.repeater_impls(&Projection::unused());
     assert!(impls.is_empty());
 }
 

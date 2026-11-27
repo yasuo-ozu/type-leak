@@ -1933,7 +1933,6 @@ mod self_outlives {
         // MyStruct<'a, T>`; and `T: 'a` follows from it (`MyStruct<'a, T>: 'a`).
         let encoded_impl = result
             .repeater_impls(&Projection::new(common::repeater(), 7))
-            .unwrap()
             .remove(0);
         let encoded = common::impl_args(&encoded_impl);
         let expected: Type = parse_quote!((&'a (), T, &'a Self));

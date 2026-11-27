@@ -98,7 +98,6 @@ let result = leaker.result();
 let projection = Projection::new(parse_quote!(crate::__repeater), 42);
 let impls: Vec<ItemImpl> = result
     .repeater_impls(&projection)
-    .unwrap()
     .into_iter()
     .map(|r| parse_quote!(#r))
     .collect();

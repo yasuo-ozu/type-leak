@@ -810,7 +810,7 @@ fn leak_impl(args: LeakArgs, item_trait: ItemTrait) -> Result<TokenStream> {
     // encoded by the slots.
     let mut repeater_impls = TokenStream::new();
     let projection = Projection::new(repeater.clone(), id);
-    let impls = result.repeater_impls(&projection).map_err(Error::from)?;
+    let impls = result.repeater_impls(&projection);
     for r in impls {
         repeater_impls.extend(r.to_token_stream());
     }
@@ -1242,7 +1242,7 @@ fn leak_type_impl(args: LeakArgs, item: Item) -> Result<TokenStream> {
     let referrer = result.clone().finish().map_err(syn::Error::from)?;
     let id = trait_id(&args.module, ident);
     let projection = Projection::new(args.repeater.clone(), id);
-    let impls = result.repeater_impls(&projection).map_err(Error::from)?;
+    let impls = result.repeater_impls(&projection);
     let mac_name = Ident::new(&format!("__tl_type_{}", ident), Span::call_site());
     let dollar = Punct::new('$', Spacing::Alone);
     let helper = dollar_crate(&args.helper);

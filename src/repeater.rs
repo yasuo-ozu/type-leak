@@ -181,7 +181,7 @@ fn macro_name(module: &Ident) -> Ident {
 ///
 /// // Crate A writes one impl for each entry...
 /// let projection = Projection::new(parse_quote!(crate::__repeater), 7);
-/// let impls = result.repeater_impls(&projection).unwrap();
+/// let impls = result.repeater_impls(&projection);
 /// let key = projection.key(impls[0].entry);
 /// assert_eq!(ItemImpl::from(impls[0].clone()), parse_quote! {
 ///     impl<__S: ?::core::marker::Sized> crate::__repeater::Repeater9<(), #key> for __S {
@@ -266,7 +266,7 @@ impl Projection {
     /// let referrer = result.clone().finish().unwrap();
     /// assert!(referrer.is_empty());
     /// let projection = Projection::unused();
-    /// assert!(result.repeater_impls(&projection).unwrap().is_empty());
+    /// assert!(result.repeater_impls(&projection).is_empty());
     ///
     /// // `impl Tr<char> for W`: the default `D` is `u8`.
     /// let given: Vec<GenericArgument> = vec![parse_quote!(char)];
@@ -367,8 +367,10 @@ impl Projection {
     ///
     /// # Errors
     ///
-    /// - [`EncodeError::UnsupportedConstType`]: the type of a const parameter is not a primitive
-    ///   type. A type alias is refused too: its const slot cannot be known.
+    /// - [`EncodeError::UnsupportedConstType`]: the type of a const parameter of `context` is not a
+    ///   primitive type. No entry of a [`Referrer`] has such a context
+    ///   ([`Reason::UnsupportedConstType`](crate::Reason::UnsupportedConstType)), so only a changed
+    ///   copy of one can.
     /// - [`EncodeError::UnboundedTraitObject`]: `self_ty` is a trait object with no lifetime bound
     ///   (`dyn Tr`), and the entry needs `Self: 'a`.
     ///
@@ -1031,10 +1033,7 @@ pub(crate) fn fold_call<F: Fold>(mac: Macro, folder: &mut F) -> std::result::Res
 /// let result = leaker.result();
 ///
 /// let projection = Projection::new(parse_quote!(crate::__repeater), 7);
-/// let r = result
-///     .repeater_impls(&projection)
-///     .unwrap()
-///     .remove(0);
+/// let r = result.repeater_impls(&projection).remove(0);
 ///
 /// // `ToTokens` writes the `KEY` of the entry 0 of the id 7.
 /// let key = projection.key(r.entry);
@@ -1123,10 +1122,7 @@ impl RepeaterImpl {
 /// leaker.intern_struct(&parse_quote!(struct S(Wrap<Self>);));
 /// let result = leaker.result();
 /// let projection = Projection::new(parse_quote!(crate::__repeater), 7);
-/// let r = result
-///     .repeater_impls(&projection)
-///     .unwrap()
-///     .remove(0);
+/// let r = result.repeater_impls(&projection).remove(0);
 /// let key = projection.key(r.entry);
 /// // `Self` is `S`: the impl is for it.
 /// let expected: ItemImpl = parse_quote! {
@@ -1176,7 +1172,7 @@ impl Projection {
         entry: EntryId,
         entry_ty: &Type,
         context: &Context,
-    ) -> std::result::Result<RepeaterImpl, EncodeError> {
+    ) -> RepeaterImpl {
         // The type the impl is for, `Self` as the impl writes it, and the parameter to declare with
         // its bound. The impl of an entry of a `pub` item's own `Self` writes the item's type for
         // `Self`, and is for any type.
@@ -1221,12 +1217,23 @@ impl Projection {
             Some(SelfRequirement::Public(item)) => public_self_tuple(item, &params),
             _ => self_in_impl.clone(),
         };
+        // It cannot fail: what `Self: 'a` names is a parameter, `Self` or the tuple of the arguments
+        // of a `pub` item's type, never a trait object (`UnboundedTraitObject`), and no context of
+        // an entry has a const without a slot (`UnsupportedConstType`): the analysis leaves such a
+        // type unleaked, and the parser refuses one.
         let mut elems = encode_entry_args(
             &params,
             &outlived,
             &context.self_outlives,
             Slots::Trait(&self.trait_path(0)),
-        )?;
+        )
+        .unwrap_or_else(|error| {
+            unreachable!(
+                "the impl of an entry has `Self` as a parameter, a type or a tuple, and every \
+                 const of its context has a slot: {}",
+                error
+            )
+        });
         elems.extend(encode_implied(&context.implied, &params));
         let args = Type::Tuple(TypeTuple {
             paren_token: Default::default(),
@@ -1265,14 +1272,14 @@ impl Projection {
         if let Some(last) = path.segments.last_mut() {
             last.arguments = PathArguments::AngleBracketed(parse_quote!(<#args>));
         }
-        Ok(RepeaterImpl {
+        RepeaterImpl {
             entry,
             generics: declared,
             self_ty,
             path,
             ty,
             id: self.id,
-        })
+        }
     }
 }
 

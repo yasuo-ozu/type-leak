@@ -764,14 +764,16 @@ pub fn needs_self(referrer: &Referrer, ix: EntryId) -> bool {
 /// `value`.
 #[allow(dead_code)]
 pub fn slot(repeater: &Path, value: &Expr, ty: &Type) -> std::result::Result<Type, EncodeError> {
-    let generics: Generics = parse_quote!(<const N: #ty>);
     let mut leaker = Leaker::new();
-    leaker.enter_generics(&generics, |view| {
+    leaker.enter_generics(&parse_quote!(<const N: u8>), |view| {
         view.visit_type(&parse_quote!(Wrap<{ N }>))
     });
     let referrer = leaker.result().finish().unwrap();
     let (entry, _, context) = referrer.iter().next().expect("the entry Wrap<{ N }>");
-    let own = projection(repeater.clone(), 0).of(&parse_quote!(Self), context, entry)?;
+    // The analysis gives no entry a const without a slot: the context is changed for one.
+    let mut context = context.clone();
+    context.generics = parse_quote!(<const N: #ty>);
+    let own = projection(repeater.clone(), 0).of(&parse_quote!(Self), &context, entry)?;
     let site = |name: &Ident| (name == "N").then(|| GenericArgument::Const(value.clone()));
     match projection_args(&own) {
         Type::Tuple(tuple) => {

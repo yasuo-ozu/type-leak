@@ -926,6 +926,10 @@ fn every_item_kind_is_leaked_across_crates() {
                 "`Guard9281<Self>`isinawherepredicatethatnames`Self`,inanitemwithgenerics",
             ),
         ),
+        // `Reason::UnsupportedConstType`: `N` has an alias for its type, so `Rel9284<N, Local9284>`
+        // is no entry; `Local9284` in it and `Other9284` are (the Repeater's impl of the whole
+        // failed, and the Leaker's crate did not build).
+        (9284, __tl_report_9284!(), ok("trait", 2, 2, 2)),
         // F102: the `Self` of a struct in a block in the default of a type parameter is its own: the
         // Leaker rejected the default (`SelfInDefault`).
         (9265, __tl_report_9265!(), ok("struct", 1, 2, 2)),

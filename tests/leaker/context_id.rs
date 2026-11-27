@@ -679,7 +679,6 @@ fn the_top_level_generics_do_not_have_the_bounds_the_entries_imply() {
     let repeater = common::repeater();
     let r = result
         .repeater_impls(&Projection::new(repeater.clone(), 7))
-        .unwrap()
         .remove(ix);
     // The impl of an entry without `Self` is for any type, a parameter that the generics declare.
     assert_eq!(

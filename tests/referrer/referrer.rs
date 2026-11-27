@@ -9,8 +9,8 @@ use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::{quote, ToTokens};
 use type_leak::{
-    Cause, ContextId, EncodeError, EntryId, Leaker, LeakerResult, Place, Projection, Referrer,
-    Rules, SelfRequirement,
+    Cause, ContextId, EncodeError, EntryId, Leaker, LeakerResult, Place, Projection, Reason,
+    Referrer, Rules, SelfRequirement,
 };
 
 /// Rewrites `item` with the Referrer of the leaked types `types` (in its serialized form, without
@@ -529,7 +529,6 @@ fn test_repeater_impl_replaces_self() {
     let repeater = common::repeater();
     let items: Vec<(String, String)> = result
         .repeater_impls(&Projection::new(repeater.clone(), 7))
-        .unwrap()
         .into_iter()
         .map(|r| {
             // The implementor, `__S`, is the last parameter of the impl.
@@ -856,29 +855,37 @@ fn with_self_refuses_an_unbounded_trait_object_only_where_an_entry_needs_a_bound
         .is_ok());
 }
 
-/// A projection that `Projection::of()` refuses for an entry leaves its type as written, for rustc to
-/// report: the visitor has no error to give. The const parameter `N` has an alias for its type,
-/// which has no slot (`EncodeError::UnsupportedConstType`), so the entry that has it in its context
-/// is left; the others are written. (`EncodeError::UnboundedTraitObject` cannot happen during a
-/// visit: `with_self()` refuses the host before it.)
+/// The const parameter `N` has an alias for its type, which has no slot: `Wrap<N>` is no entry, so
+/// the copy writes it as written, and the others through the Repeater. `Projection::of()` refuses
+/// a context with such a const (`EncodeError::UnsupportedConstType`), which only a changed copy of
+/// a context can have. (`EncodeError::UnboundedTraitObject` cannot happen during a visit either:
+/// `with_self()` refuses the host before it.)
 #[test]
-fn a_projection_that_fails_leaves_the_type_as_written() {
-    let (referrer, context) = referrer_of(parse_quote! {
+fn a_type_that_uses_a_const_without_a_slot_is_written_as_written() {
+    let tr: ItemTrait = parse_quote! {
         trait Tr<const N: ::my_crate::Alias> { fn f(&self, a: Wrap<N>, b: Other) -> Rel2; }
-    });
+    };
+    let mut leaker = type_leak::Leaker::new();
+    let context = leaker.intern_trait(&tr);
+    let result = leaker.result();
+    let reasons: Vec<Reason> = result.errors().iter().map(|error| error.reason).collect();
+    assert_eq!(
+        reasons,
+        [Reason::RelativePath, Reason::UnsupportedConstType]
+    );
+    let referrer = result.recovered();
     let repeater: Path = parse_quote!(Repeater);
     let projection = Projection::new(repeater.clone(), 7);
-    let (wrap, other, rel2) = (
+    let (other, rel2) = (
         common::entry_id_at(&referrer, 0),
         common::entry_id_at(&referrer, 1),
-        common::entry_id_at(&referrer, 2),
     );
-    let (_, _, wrap_context) = referrer
-        .iter()
-        .find(|(entry, _, _)| *entry == wrap)
-        .unwrap();
+    assert_eq!(referrer.iter().count(), 2);
+    let (_, _, other_context) = referrer.iter().next().unwrap();
+    let mut changed = other_context.clone();
+    changed.generics = parse_quote!(<const N: ::my_crate::Alias>);
     assert!(matches!(
-        projection.of(&parse_quote!(Self), wrap_context, wrap),
+        projection.of(&parse_quote!(Self), &changed, other),
         Err(EncodeError::UnsupportedConstType(_))
     ));
     let mut copy: ItemTrait = parse_quote!(
@@ -1096,7 +1103,6 @@ fn nested_self_passes_the_copys_own_self_for_a_bound_naming_self() {
     let repeater: Path = parse_quote!(Repeater);
     let r = result
         .repeater_impls(&Projection::new(repeater.clone(), 7))
-        .unwrap()
         .remove(0);
     // `r.path` has no `KEY`, and `ToTokens` writes the one of the id 7.
     let key = common::key(7, r.entry);
@@ -1430,6 +1436,63 @@ fn malformed_serialized_referrers_are_errors() {
     for text in [
         "Self : Tr ; type G < 'b > where Self : 'b ; (Rel)",
         "Self : Tr ; type G < 'b > where Self : 'b ; type H where Self : 'static ; (Rel)",
+    ] {
+        let parsed = parse(text);
+        assert!(parsed.is_ok(), "{}: {:?}", text, parsed.err());
+    }
+}
+
+/// A context whose const parameter has a type without a slot (an alias) has no entry: the parser
+/// refuses one, in any group of the context and with or without its declared generics, so that no
+/// Repeater impl or call is asked for it. The top-level context of a scope may have such a const,
+/// with no entries.
+#[test]
+fn a_context_with_a_const_without_a_slot_has_no_entries() {
+    let tag = common::format_tag();
+    let parse = |text: &str| parse_str::<Referrer>(&format!("\"{}\" {}", tag, text));
+    let refused = |context: usize, param: &str| {
+        format!(
+            "the context {} has entries, but its const parameter `{}` has a type without a slot: \
+             the Leaker gives such a context no entry",
+            context, param
+        )
+    };
+    for (text, message) in [
+        (
+            "< const N : Size > ; (Rel < N >)",
+            refused(0, "const N : Size"),
+        ),
+        (
+            "declared < T , const N : ::p::Size > ; (Rel < T >)",
+            refused(0, "const N : ::p::Size"),
+        ),
+        (
+            "2 (Rel) < const N : u8 , const M : Size > ; (Rel2 < M >)",
+            refused(1, "const M : Size"),
+        ),
+        // A later group of the context, with an entry.
+        (
+            "3 < const N : Size > ; () (Other) # 0 (Rel < N >)",
+            refused(0, "const N : Size"),
+        ),
+        // Through the result too.
+        (
+            "< const N : crate :: Size > ; (Rel < N >) @ [ ]",
+            refused(0, "const N : crate::Size"),
+        ),
+    ] {
+        let err = parse(text)
+            .err()
+            .unwrap_or_else(|| panic!("accepted: {}", text));
+        assert_eq!(err.to_string(), message, "{}", text);
+        let err = parse_str::<LeakerResult>(&format!("\"{}\" {}", tag, text)).err();
+        assert_eq!(err.map(|err| err.to_string()), Some(message), "{}", text);
+    }
+    // No entries, or a const with a slot: fine.
+    for text in [
+        "< const N : Size > ; ()",
+        "2 declared < const N : Size > ; () (Other)",
+        "< const N : u8 , const B : ::core::primitive::bool > ; (Rel < N , B >)",
     ] {
         let parsed = parse(text);
         assert!(parsed.is_ok(), "{}: {:?}", text, parsed.err());

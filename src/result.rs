@@ -1,7 +1,6 @@
 //! What a [`Leaker`] found, the [`LeakerResult`], and what it may write as it is:
 //! the [`Allow`] trait, the [`Rules`] that build one, and the filter that applies it to errors.
 
-use crate::encode::EncodeError;
 #[cfg(doc)]
 use crate::error::Reason;
 use crate::error::{Cause, ErrorItem};
@@ -841,9 +840,8 @@ impl LeakerResult {
     /// one's `Self` ([`SelfRequirement::Public`](crate::SelfRequirement::Public)) writes its type
     /// for `Self` and is for `__S`.
     ///
-    /// Fails with [`EncodeError::UnsupportedConstType`] for the first const parameter whose type is
-    /// not a primitive type, in the order of the entries and of their parameters, and returns no
-    /// impl.
+    /// It cannot fail: the analysis finds what an impl cannot have, as an error of the result
+    /// ([`errors()`](LeakerResult::errors)).
     ///
     /// # Panics
     ///
@@ -859,19 +857,15 @@ impl LeakerResult {
     /// let result = leaker.result();
     ///
     /// let projection = Projection::new(parse_quote!(crate::__repeater), 7);
-    /// let impls = result
-    ///     .repeater_impls(&projection)
-    ///     .unwrap();
+    /// let impls = result.repeater_impls(&projection);
     /// assert_eq!(impls[0].ty, parse_quote!(Wrap<T>));
     /// assert_eq!(impls[0].self_ty, parse_quote!(__S));
     /// // `path` names the trait of the entry, without the `KEY`: `ToTokens` writes the one of the
     /// // id 7.
     /// assert_eq!(impls[0].path, parse_quote!(crate::__repeater::Repeater9<(T,)>));
     /// ```
-    pub fn repeater_impls(
-        &self,
-        projection: &Projection,
-    ) -> std::result::Result<Vec<RepeaterImpl>, EncodeError> {
+    #[must_use]
+    pub fn repeater_impls(&self, projection: &Projection) -> Vec<RepeaterImpl> {
         self.referrer.repeater_impls(projection)
     }
 }

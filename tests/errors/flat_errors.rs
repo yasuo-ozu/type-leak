@@ -509,6 +509,391 @@ fn the_arguments_of_a_value_path_are_analyzed_on_their_own() {
     );
 }
 
+// ── a const parameter without a slot ────────────────────────────────────────────────────────
+
+/// The item of the design: `N` has an alias for its type, which the Repeater cannot pass.
+fn sized() -> Item {
+    parse_quote!(
+        pub trait Tr<const N: Size> {
+            fn f(&self) -> Rel<N, Local>;
+            fn g(&self) -> Other;
+        }
+    )
+}
+
+/// What the analysis of an item gives: the shape of the errors, the entries, the copy with every
+/// error allowed (`E<ix>` for the entry `ix`) and the number of Repeater impls.
+type SlotOutcome = (String, Vec<String>, String, usize);
+
+/// The [`SlotOutcome`] of `item` analyzed by `leaker`.
+fn slot_outcome<A: Allow>(mut leaker: Leaker<A>, item: &Item) -> SlotOutcome {
+    use syn::visit_mut::VisitMut;
+    let top = common::intern_item(&mut leaker, item);
+    let result = leaker.result();
+    let impls = result.repeater_impls(common::test_projection()).len();
+    let referrer = result.clone().recovered();
+    let mut copy = item.clone();
+    common::visitor(&referrer, top, |_, ix, _| {
+        parse_str(&format!("E{}", ix.index())).unwrap()
+    })
+    .visit_item_mut(&mut copy);
+    let entries = common::type_texts(&referrer);
+    (shape(result.errors()), entries, s(&copy), impls)
+}
+
+/// A type that would be an entry, but whose context has a const without a slot, is written as
+/// written, and what is in it is leaked on its own: `Rel` is written, `Local` is an entry. The
+/// const has an error of its own, which a rule that allows its type drops.
+#[test]
+fn a_type_that_uses_a_const_without_a_slot_is_written_as_written() {
+    let item = sized();
+    let copy: Item = parse_quote!(
+        pub trait Tr<const N: Size> {
+            fn f(&self) -> Rel<N, E0>;
+            fn g(&self) -> E1;
+        }
+    );
+    let entries = ["Local", "Other"];
+    let cases: Vec<(&str, SlotOutcome, &str)> = vec![
+        (
+            "nothing allowed",
+            slot_outcome(Leaker::new(), &item),
+            "Size [RelativePath], Rel < N , Local > [RelativePath], Size [UnsupportedConstType]",
+        ),
+        (
+            "Size allowed",
+            slot_outcome(common::leaker_with(&[parse_quote!(Size)]), &item),
+            "Rel < N , Local > [RelativePath]",
+        ),
+        (
+            "Size and Rel allowed",
+            slot_outcome(
+                common::leaker_with(&[parse_quote!(Size), parse_quote!(Rel)]),
+                &item,
+            ),
+            "",
+        ),
+    ];
+    for (name, (errors, found, written, impls), expected) in cases {
+        assert_eq!(errors, expected, "{}", name);
+        assert_eq!(found, entries, "{}", name);
+        assert_eq!(written, s(&copy), "{}", name);
+        assert_eq!(impls, 2, "{}", name);
+    }
+}
+
+/// A const without a slot is no error where no type that would be an entry uses it: one that has
+/// no path of its own (`[Local; N]`), or whose path the rule allows (`Wrap<N, L1, L2>`), leaves
+/// its parts to be entries, and a type that does not use it is an entry as usual.
+#[test]
+fn a_const_without_a_slot_that_no_entry_needs_is_no_error() {
+    let leaker = || common::leaker_with(&[parse_quote!(Size), parse_quote!(Wrap)]);
+    let cases: Vec<(Item, Vec<&str>, Item)> = vec![
+        (
+            parse_quote!(
+                pub trait Tr<const N: Size> {
+                    fn g(&self) -> Other;
+                }
+            ),
+            vec!["Other"],
+            parse_quote!(
+                pub trait Tr<const N: Size> {
+                    fn g(&self) -> E0;
+                }
+            ),
+        ),
+        (
+            parse_quote!(
+                pub trait Tr<const N: Size> {
+                    fn h(&self) -> [Local; N];
+                }
+            ),
+            vec!["Local"],
+            parse_quote!(
+                pub trait Tr<const N: Size> {
+                    fn h(&self) -> [E0; N];
+                }
+            ),
+        ),
+        // The graph would take the whole for its two parts: they are the entries instead.
+        (
+            parse_quote!(
+                pub struct S<const N: Size>(Wrap<N, L1, L2>, Wrap<N, L1, L2>);
+            ),
+            vec!["L1", "L2"],
+            parse_quote!(
+                pub struct S<const N: Size>(Wrap<N, E0, E1>, Wrap<N, E0, E1>);
+            ),
+        ),
+    ];
+    for (item, entries, copy) in cases {
+        let (errors, found, written, impls) = slot_outcome(leaker(), &item);
+        assert_eq!(errors, "", "{}", s(&item));
+        assert_eq!(found, entries, "{}", s(&item));
+        assert_eq!(written, s(&copy), "{}", s(&item));
+        assert_eq!(impls, entries.len(), "{}", s(&item));
+    }
+}
+
+/// Each const without a slot has one error, at its type, whatever the number of types that it
+/// keeps from being entries: two in one item have two, and so do two methods that declare the same
+/// name. A default of the item and its fields share the parameter. A const of a primitive type,
+/// written in any of its forms, is no error. (A relative type of a const is an error of its own
+/// too, before the others: the copy writes the declaration as it is.)
+#[test]
+fn each_const_without_a_slot_has_one_error() {
+    let cases: Vec<(Item, &str, Vec<&str>)> = vec![
+        (
+            parse_quote!(
+                pub struct S<const N: Size, const M: Size2>(Rel<N>, Rel2<M>, Rel3<N, M>);
+            ),
+            "Size [RelativePath], Size2 [RelativePath], Rel < N > [RelativePath], \
+             Rel2 < M > [RelativePath], Rel3 < N , M > [RelativePath], \
+             Size [UnsupportedConstType], Size2 [UnsupportedConstType]",
+            vec![],
+        ),
+        (
+            parse_quote!(
+                pub trait Tr {
+                    fn f<const M: Size>(&self) -> Rel<M>;
+                    fn g<const M: Size>(&self) -> Rel<M>;
+                }
+            ),
+            "Size [RelativePath], Rel < M > [RelativePath], Size [RelativePath], \
+             Rel < M > [RelativePath], Size [UnsupportedConstType], Size [UnsupportedConstType]",
+            vec![],
+        ),
+        (
+            parse_quote!(
+                pub struct S<const N: Size, T = Rel<N>>(Rel2<N>, T);
+            ),
+            "Size [RelativePath], Rel2 < N > [RelativePath], Rel < N > [RelativePath], \
+             Size [UnsupportedConstType]",
+            vec![],
+        ),
+        // The type may be any path, absolute too.
+        (
+            parse_quote!(
+                pub struct S<const N: crate::Size>(Rel<N>, Local);
+            ),
+            "crate :: Size [RelativePath], Rel < N > [RelativePath], \
+             crate :: Size [UnsupportedConstType]",
+            vec!["Local"],
+        ),
+        (
+            parse_quote!(
+                pub struct S<const N: ::other::Size>(Rel<N>, Local);
+            ),
+            "Rel < N > [RelativePath], :: other :: Size [UnsupportedConstType]",
+            vec!["Local"],
+        ),
+        // A primitive, by any of its paths.
+        (
+            parse_quote!(
+                pub struct S<const N: core::primitive::usize, const B: ::core::primitive::bool>(
+                    Rel<N>,
+                    Rel2<B>,
+                );
+            ),
+            "",
+            vec!["Rel < N >", "Rel2 < B >"],
+        ),
+    ];
+    for (item, errors, entries) in cases {
+        let (found, types, _, impls) = slot_outcome(common::leaker_with(&[]), &item);
+        assert_eq!(found, errors, "{}", s(&item));
+        assert_eq!(types, entries, "{}", s(&item));
+        assert_eq!(impls, entries.len(), "{}", s(&item));
+    }
+}
+
+/// Every kind of item and scope: the const of a struct, an enum, a union, an impl (its self type
+/// too), a method and a generic associated type.
+#[test]
+fn a_const_without_a_slot_in_every_kind_of_item() {
+    let cases: Vec<(Item, &str, Vec<&str>)> = vec![
+        (
+            parse_quote!(
+                pub enum E<const N: Size> {
+                    A(Rel<N>),
+                    B(Local),
+                }
+            ),
+            "Rel < N > [RelativePath], Size [UnsupportedConstType]",
+            vec!["Local"],
+        ),
+        (
+            parse_quote!(
+                pub union U<const N: Size> {
+                    a: ::core::mem::ManuallyDrop<Rel<N>>,
+                    b: Local,
+                }
+            ),
+            "Rel < N > [RelativePath], Size [UnsupportedConstType]",
+            vec!["Local"],
+        ),
+        (
+            parse_quote!(
+                impl<const N: Size> S<N> {
+                    pub fn f(&self) -> Rel<N> {
+                        todo!()
+                    }
+                    pub fn g(&self) -> Local {
+                        todo!()
+                    }
+                }
+            ),
+            "S < N > [RelativePath], Rel < N > [RelativePath], Size [UnsupportedConstType]",
+            vec!["Local"],
+        ),
+        (
+            parse_quote!(
+                pub trait Tr {
+                    fn f<const M: Size>(&self) -> (Rel<M>, Local);
+                }
+            ),
+            "Rel < M > [RelativePath], Size [UnsupportedConstType]",
+            vec!["Local"],
+        ),
+        (
+            parse_quote!(
+                pub trait Tr {
+                    type A<const M: Size>: ::core::convert::Into<Rel<M>>;
+                    fn f(&self) -> Local;
+                }
+            ),
+            "Rel < M > [RelativePath], Size [UnsupportedConstType]",
+            vec!["Local"],
+        ),
+        // `Self` of a trait names its const.
+        (
+            parse_quote!(
+                pub trait Tr<const N: Size> {
+                    fn f(&self) -> Rel<Self>;
+                    fn g(&self) -> Local;
+                }
+            ),
+            "Rel < Self > [RelativePath], Size [UnsupportedConstType]",
+            vec!["Local"],
+        ),
+    ];
+    for (item, errors, entries) in cases {
+        let (found, types, _, impls) =
+            slot_outcome(common::leaker_with(&[parse_quote!(Size)]), &item);
+        // The rule allows `Size`: the analysis of the call drops its error. Without the rule it is
+        // there, after the others.
+        let expected: Vec<&str> = errors
+            .split(", ")
+            .filter(|error| !error.ends_with("[UnsupportedConstType]"))
+            .collect();
+        assert_eq!(found, expected.join(", "), "{}", s(&item));
+        assert_eq!(types, entries, "{}", s(&item));
+        assert_eq!(impls, entries.len(), "{}", s(&item));
+        let (found, _, _, _) = slot_outcome(common::leaker_with(&[]), &item);
+        assert_eq!(
+            found,
+            format!("Size [RelativePath], {}", errors),
+            "{}",
+            s(&item)
+        );
+    }
+}
+
+/// A type that is no entry for its own path stays as written too: an optional entry (`::ext::W`)
+/// is written as it is, and a reference, which its parts cannot stand for, is written whole with
+/// the relative paths in it. A bare identifier in a type that the const keeps from being an entry
+/// is leaked as a type, as under an elided lifetime.
+#[test]
+fn an_optional_entry_a_reference_and_a_bare_identifier() {
+    // The item, the errors after that of the declaration, their paths and the entries.
+    type Case<'a> = (Item, &'a str, Vec<Vec<&'a str>>, Vec<&'a str>);
+    let cases: Vec<Case> = vec![
+        (
+            parse_quote!(
+                pub struct S<const N: Size>(::ext::W<N>, ::ext::X);
+            ),
+            "Size [UnsupportedConstType]",
+            vec![vec!["type(Size)"]],
+            vec![":: ext :: X"],
+        ),
+        (
+            parse_quote!(
+                pub struct S<'a, const N: Size>(&'a [Local; N], Local);
+            ),
+            "& 'a [Local ; N] [RelativePath], Size [UnsupportedConstType]",
+            vec![vec!["type(Local)"], vec!["type(Size)"]],
+            vec!["Local"],
+        ),
+        (
+            parse_quote!(
+                pub struct S<const N: Size>(Rel<N, X>);
+            ),
+            "Rel < N , X > [RelativePath], Size [UnsupportedConstType]",
+            vec![vec!["type(Rel)"], vec!["type(Size)"]],
+            vec!["X"],
+        ),
+    ];
+    for (item, errors, paths, entries) in cases {
+        let mut leaker = Leaker::with_rule(common::std_config());
+        common::intern_item(&mut leaker, &item);
+        let result = leaker.result();
+        // The declaration of `N` is an error too: `Size` is relative.
+        let mut found = paths_of(&result);
+        assert_eq!(found.remove(0), ["type(Size)"], "{}", s(&item));
+        let shown = shape(&result.errors()[1..]);
+        assert_eq!(shown, errors, "{}", s(&item));
+        assert_eq!(found, paths, "{}", s(&item));
+        let referrer = result.recovered();
+        assert_eq!(common::type_texts(&referrer), entries, "{}", s(&item));
+    }
+}
+
+/// The error of the const has no part and no entry: `allow()` of its type drops it, and so does
+/// `ignore()`, with nothing else changed. It is written and read back with the result.
+#[test]
+fn the_error_of_a_const_without_a_slot_is_allowed_ignored_and_read_back() {
+    let mut leaker = Leaker::new();
+    common::intern_item(&mut leaker, &sized());
+    let result = leaker.result();
+    let error = result.errors()[2].clone();
+    assert_eq!(error.reason, Reason::UnsupportedConstType);
+    assert_eq!(common::kinded(&error.cause), "type(Size)");
+    assert_eq!(error.paths, [Cause::Type(parse_quote!(Size))]);
+    let others = shape(&result.errors()[..2]);
+    // The tokens have no link: no part, no entry.
+    let tokens = error.to_token_stream().to_string();
+    assert!(tokens.ends_with("paths [type (Size)] }"), "{}", tokens);
+    let entries = common::type_texts(&result.clone().recovered());
+    for (name, after) in [
+        (
+            "allow()",
+            result.clone().allow(starts_with(parse_quote!(Size))),
+        ),
+        ("ignore()", result.clone().ignore(&error)),
+    ] {
+        // The error of the declaration is also about `Size`: `allow()` drops it too.
+        let left = match name {
+            "allow()" => "Rel < N , Local > [RelativePath]".to_string(),
+            _ => others.clone(),
+        };
+        assert_eq!(shape(after.errors()), left, "{}", name);
+        assert_eq!(
+            common::type_texts(&after.clone().recovered()),
+            entries,
+            "{}",
+            name
+        );
+    }
+    // Read back, the result is the same.
+    let read: LeakerResult = parse2(result.to_token_stream()).unwrap();
+    assert_eq!(read.errors(), result.errors());
+    assert_eq!(
+        read.to_token_stream().to_string(),
+        result.to_token_stream().to_string()
+    );
+    assert_eq!(common::type_texts(&read.recovered()), entries);
+}
+
 // ── a list of errors, written by hand ───────────────────────────────────────────────────────
 
 /// A result with the errors `errors`, written by hand in the serialization.

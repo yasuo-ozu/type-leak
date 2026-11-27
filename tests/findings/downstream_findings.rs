@@ -84,7 +84,6 @@ fn impl_of(result: &LeakerResult, ix: usize) -> ItemImpl {
     let repeater = common::repeater();
     let mut r = result
         .repeater_impls(&Projection::new(repeater.clone(), 7))
-        .unwrap()
         .remove(ix);
     r.entry = first;
     // The tables name the trait `crate::Repeater`: the module's trait is the one that the digits of
@@ -100,7 +99,6 @@ fn impl_and_args(result: &LeakerResult, ty: Type) -> ItemImpl {
     let repeater = common::repeater();
     let r = result
         .repeater_impls(&Projection::new(repeater.clone(), 7))
-        .unwrap()
         .remove(ix);
     // (A const is a call of the macro at a site, which expands to the slot that the impl names.)
     let at_site =
@@ -1349,7 +1347,7 @@ fn issue_ten_a_referrer_without_entries_takes_an_unused_projection() {
     let context = leaker.intern_struct(&item);
     let result = leaker.result();
     assert_eq!(result.errors().len(), 1, "{}", messages(result.errors()));
-    assert!(result.repeater_impls(&Projection::unused()).is_ok());
+    assert!(result.repeater_impls(&Projection::unused()).is_empty());
     let referrer = result.recovered();
     assert!(referrer.is_empty());
     let unused = Projection::unused();

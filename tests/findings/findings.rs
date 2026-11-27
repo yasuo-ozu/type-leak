@@ -334,7 +334,6 @@ fn first_note(error: &ErrorItem) -> &str {
 fn impl_generics(result: &LeakerResult, ix: usize) -> Generics {
     let r = result
         .repeater_impls(&Projection::new(repeater(), 7))
-        .unwrap()
         .remove(ix);
     let mut generics = r.generics;
     let params: Vec<GenericParam> = generics
@@ -409,7 +408,6 @@ fn f01_unsized_type_param_encoding() {
         assert_eq!(referrer.iter().count(), 1, "`{}`", s(&item));
         let r = result
             .repeater_impls(&Projection::new(repeater(), 7))
-            .unwrap()
             .remove(0);
         assert_eq!(s(&common::impl_args(&r)), encoded, "`{}`", s(&item));
         // The Referrer passes each parameter by its own name: the same encoding.
@@ -547,7 +545,6 @@ fn f05_inferred_outlives_of_self_type() {
     let encode = |result: &LeakerResult, ix: usize| {
         let r = result
             .repeater_impls(&Projection::new(repeater(), 7))
-            .unwrap()
             .remove(ix);
         common::impl_args(&r)
     };
@@ -3317,7 +3314,6 @@ fn f25_supertrait_item_in_bound_of_entry_in_predicate() {
 fn repeater_impl_item(result: &LeakerResult, ix: usize, id: u64) -> ItemImpl {
     let r = result
         .repeater_impls(&Projection::new(repeater(), id))
-        .unwrap_or_else(|e| panic!("{}", e))
         .remove(ix);
     common::with_plain_repeater(
         parse_quote!(#r),
@@ -4521,7 +4517,6 @@ fn f32_parentheses_only_where_rustc_needs_them() {
     // The Leaker's encoding of the parameter is the Referrer's of the same argument.
     let leaker_impl = unsized_result
         .repeater_impls(&Projection::new(repeater(), 7))
-        .unwrap()
         .remove(0);
     let leaker_side = common::impl_args(&leaker_impl);
     assert_eq!(s(&leaker_side), s(&encode(parse_quote!(T))));
@@ -5979,7 +5974,6 @@ fn assert_any_entry(item: &Item, result: &LeakerResult, ty: &str) -> (usize, Rep
     assert!(is_any(&referrer), "{}", what);
     let r = result
         .repeater_impls(&Projection::new(repeater(), 7))
-        .unwrap()
         .remove(ix);
     assert_eq!(r.self_ty, parse_quote!(__S), "{}", what);
     // The serialized form keeps it.
@@ -6267,7 +6261,6 @@ fn f37_the_impl_is_sized_only_where_the_bounds_need_it() {
             );
             let r = result
                 .repeater_impls(&Projection::new(repeater(), 7))
-                .unwrap()
                 .remove(ix);
             assert_eq!(
                 r.generics.params.last().unwrap(),
@@ -7329,7 +7322,6 @@ fn f40_a_type_in_the_default_of_an_associated_const_is_carried() {
     // The Repeater's impl is written like the one of an entry of a signature.
     let r = result
         .repeater_impls(&Projection::new(repeater(), 7))
-        .unwrap()
         .remove(0);
     assert_eq!(s(&r.ty), "inner :: Local");
 
@@ -7903,7 +7895,6 @@ fn f41_a_default_that_needs_self_only_through_a_bound_is_accepted() {
         // Its impl is for any type, with no bound of its own.
         let r = result
             .repeater_impls(&Projection::new(repeater(), 7))
-            .unwrap()
             .remove(0);
         assert_eq!(r.self_ty, parse_quote!(__S), "{}", what);
         assert_eq!(
@@ -7916,7 +7907,6 @@ fn f41_a_default_that_needs_self_only_through_a_bound_is_accepted() {
         // A marker will do as well.
         result
             .repeater_impls(&Projection::new(repeater(), 7))
-            .unwrap_or_else(|e| panic!("{}: {}", what, e))
             .remove(0);
         // The serialized form keeps it.
         let again: Referrer = parse2(quote!(#referrer)).unwrap();
@@ -9690,7 +9680,6 @@ fn f53_declared(result: &LeakerResult, entry: &str) -> (String, String) {
         .unwrap();
     let r = result
         .repeater_impls(&Projection::new(repeater(), 3))
-        .unwrap()
         .remove(ix);
     (with_where(&r.generics), s(&r.self_ty))
 }
@@ -10817,9 +10806,7 @@ fn f62_the_impl_written_through_the_path_is_the_impl_written_by_hand() {
         let result = leaker.result();
         result.clone().finish().unwrap();
         for id in [42u64, 43, 44] {
-            let impls = result
-                .repeater_impls(&Projection::new(repeater.clone(), id))
-                .unwrap();
+            let impls = result.repeater_impls(&Projection::new(repeater.clone(), id));
             for r in impls {
                 let entry = r.entry;
                 let (impl_generics, _, where_clause) = r.generics.split_for_impl();
@@ -12892,7 +12879,6 @@ fn f75_the_generics_of_a_repeater_impl_have_their_angle_brackets() {
     let repeater = common::repeater();
     let r = result
         .repeater_impls(&Projection::new(repeater.clone(), 5))
-        .unwrap()
         .remove(0);
     let key = common::key(5, r.entry);
     let module_trait = common::repeater_trait(&r);
@@ -12932,9 +12918,7 @@ fn f75_the_generics_of_a_repeater_impl_have_their_angle_brackets() {
         common::intern_item(&mut leaker, &item);
         let result = leaker.result();
         for id in [5, 6, 7] {
-            let impls = result
-                .repeater_impls(&Projection::new(repeater.clone(), id))
-                .unwrap();
+            let impls = result.repeater_impls(&Projection::new(repeater.clone(), id));
             for r in impls {
                 let what = format!("{}: {} ({})", s(&item), r.entry, id);
                 let read: ItemImpl = parse2(quote!(#r)).unwrap();
@@ -13055,9 +13039,7 @@ fn f76_the_parameter_for_self_does_not_clash_with_a_generic_of_the_entry() {
         common::intern_item(&mut leaker, &item);
         let result = leaker.result();
         assert!(result.errors().is_empty(), "{}", s(&item));
-        let impls = result
-            .repeater_impls(&Projection::new(repeater.clone(), 5))
-            .unwrap();
+        let impls = result.repeater_impls(&Projection::new(repeater.clone(), 5));
         impls
             .into_iter()
             .map(ItemImpl::from)
@@ -13151,9 +13133,7 @@ fn f76_the_name_in_the_tokens_of_a_macro_is_taken_and_so_is_the_one_of_an_any_en
     let repeater = common::repeater();
     let impls_of = |result: LeakerResult| -> Vec<ItemImpl> {
         assert!(result.errors().is_empty());
-        let impls = result
-            .repeater_impls(&Projection::new(repeater.clone(), 5))
-            .unwrap();
+        let impls = result.repeater_impls(&Projection::new(repeater.clone(), 5));
         impls
             .into_iter()
             .map(ItemImpl::from)
@@ -13311,9 +13291,7 @@ fn f77_the_path_of_the_repeater_is_checked_before_it_is_used() {
     let mut compared = 0;
     for (bare, empties) in &pairs {
         let impls = |repeater: &Path| -> Vec<RepeaterImpl> {
-            result
-                .repeater_impls(&Projection::new(repeater.clone(), 5))
-                .unwrap()
+            result.repeater_impls(&Projection::new(repeater.clone(), 5))
         };
         for empty in empties {
             {
@@ -17309,8 +17287,7 @@ fn f112_the_impls_and_the_assertions_keep_the_spelling() {
     );
     let impls = leaker
         .result()
-        .repeater_impls(&Projection::new(repeater(), 7))
-        .unwrap();
+        .repeater_impls(&Projection::new(repeater(), 7));
     let written: Vec<String> = impls.iter().map(|r| s(&r.ty)).collect();
     assert_eq!(written, ["r#try < r#async >"]);
     assert_eq!(
@@ -18731,9 +18708,7 @@ fn f117_the_parameter_for_self_does_not_hide_the_module_of_the_repeater_path() {
         common::intern_item(&mut leaker, &item);
         let result = leaker.result();
         assert!(result.errors().is_empty(), "{}", s(&item));
-        let impls = result
-            .repeater_impls(&Projection::new(repeater.clone(), 5))
-            .unwrap();
+        let impls = result.repeater_impls(&Projection::new(repeater.clone(), 5));
         impls
             .into_iter()
             .map(ItemImpl::from)
@@ -19129,10 +19104,8 @@ fn f121_report(result: LeakerResult) -> F121Found {
         })
         .collect();
     let entries = entries_text(&result.clone().recovered(), false);
-    let impls = match result.repeater_impls(&Projection::new(parse_quote!(crate::R), 1)) {
-        Ok(impls) => format!("ok {}", impls.len()),
-        Err(other) => panic!("{:?}", other),
-    };
+    let impls = result.repeater_impls(&Projection::new(parse_quote!(crate::R), 1));
+    let impls = format!("ok {}", impls.len());
     (errors, entries, impls)
 }
 

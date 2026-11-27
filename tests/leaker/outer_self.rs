@@ -458,9 +458,7 @@ fn a_rewritten_bound_needs_no_self_so_its_entry_has_an_impl_for_any_type() {
     });
     let result = leaker.result();
     assert!(result.errors().is_empty());
-    let impls = result
-        .repeater_impls(&Projection::new(repeater.clone(), 7))
-        .unwrap();
+    let impls = result.repeater_impls(&Projection::new(repeater.clone(), 7));
     assert_eq!(impls.len(), 1);
     assert_eq!(s(&impls[0].self_ty), "__S");
     // Where `Self` is the struct, the bound keeps it.
@@ -472,9 +470,7 @@ fn a_rewritten_bound_needs_no_self_so_its_entry_has_an_impl_for_any_type() {
     });
     let result = leaker.result();
     assert!(result.errors().is_empty());
-    let impls = result
-        .repeater_impls(&Projection::new(repeater, 7))
-        .unwrap();
+    let impls = result.repeater_impls(&Projection::new(repeater, 7));
     assert_eq!(impls.len(), 1);
     assert_ne!(s(&impls[0].self_ty), "__S");
 }

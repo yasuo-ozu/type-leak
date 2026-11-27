@@ -2,6 +2,7 @@
 
 use crate::elided::self_breaks_elision;
 use crate::error::Cause;
+use crate::repeater::is_const_param_ty;
 use crate::unstable::{bound_text, hiding_bounds, trait_bounds};
 use crate::util::{
     binder_lifetimes, bound_mentions_self, bounded_ident, canonical_bounds, first_self_in_generics,
@@ -905,6 +906,13 @@ impl Context {
     /// whose impl is for any type.
     pub(crate) fn needs_host(&self) -> bool {
         self.needs_self() && !matches!(self.self_ty, Some(SelfRequirement::Public(_)))
+    }
+
+    /// The const parameters whose type is not a primitive type with a slot (`const N: Size`): the
+    /// Repeater cannot pass them, so no entry has a context with one
+    /// ([`Reason::UnsupportedConstType`](crate::Reason::UnsupportedConstType)).
+    pub(crate) fn consts_without_slot(&self) -> impl Iterator<Item = &ConstParam> {
+        (self.generics.const_params()).filter(|param| !is_const_param_ty(&param.ty))
     }
 
     pub(crate) fn with_self_outlives(mut self, lifetimes: Vec<Lifetime>) -> Self {

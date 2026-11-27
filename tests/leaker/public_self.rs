@@ -56,7 +56,7 @@ fn implied_of(item: &Item) -> Option<String> {
 /// The impls of `item`, with the Repeater module at `crate::__repeater` and the id 7.
 fn impls_of(item: &Item) -> Vec<RepeaterImpl> {
     let projection = Projection::new(parse_quote!(crate::__repeater), 7);
-    leak(item).0.result().repeater_impls(&projection).unwrap()
+    leak(item).0.result().repeater_impls(&projection)
 }
 
 /// The impl `r` with `TRAIT` for its trait and `KEY` for its key, as text.
@@ -388,9 +388,7 @@ fn the_call_of_a_pub_item_matches_its_impl() {
     };
     let (leaker, _) = leak(&item);
     let result = leaker.result();
-    let impls = result
-        .repeater_impls(&Projection::new(parse_quote!(crate::__repeater), 7))
-        .unwrap();
+    let impls = result.repeater_impls(&Projection::new(parse_quote!(crate::__repeater), 7));
     let referrer = referrer(result);
     assert!(referrer.has_self());
     let projection = Projection::new(parse_quote!(crate::__repeater), 7);

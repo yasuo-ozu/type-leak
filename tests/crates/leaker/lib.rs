@@ -2787,6 +2787,33 @@ pub mod kinds {
     where
         Guard9281<Self>: Copy;
 
+    // `Reason::UnsupportedConstType` (`tests/errors/flat_errors.rs`): a const parameter whose type
+    // is an alias has no slot, so a type that uses it is no entry. It fails to build on the code
+    // before the change.
+
+    /// An alias of a primitive type, as the type of a const parameter (fixture 9284).
+    pub type Size9284 = usize;
+    /// A type of this crate with a const parameter (fixture 9284).
+    pub struct Rel9284<const N: usize, T>(pub PhantomData<T>);
+    /// Types of this crate that the Referrer's crate does not name (fixture 9284).
+    pub struct Local9284;
+    pub struct Other9284;
+
+    /// 9284: `N` has the type `Size9284`, an alias, so the Repeater cannot know its slot. The rule
+    /// allows the alias and `Rel9284`, and `Local9284` is a bare identifier, so
+    /// `Rel9284<N, Local9284>` was leaked whole, with `N` in its context: `repeater_impls()` failed
+    /// for the whole item (`EncodeError::UnsupportedConstType`). Now it is no entry: the copy writes
+    /// `Rel9284<N, ..>` as written, with the call for `Local9284` in it, and `Other9284` is an
+    /// entry as before.
+    #[prop_leak(
+        id = 9284,
+        allow = "::type_leak_test_leaker::kinds::Size9284, ::type_leak_test_leaker::kinds::Rel9284"
+    )]
+    pub trait AliasConst9284<const N: ::type_leak_test_leaker::kinds::Size9284> {
+        fn f(&self) -> ::type_leak_test_leaker::kinds::Rel9284<N, Local9284>;
+        fn g(&self) -> Other9284;
+    }
+
     // F102 (`tests/findings/findings.rs`): the `Self` of an item in the default of a type parameter
     // is its own. It fails to build on the code before the fix.
 

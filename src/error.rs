@@ -405,11 +405,21 @@ pub enum Reason {
     /// impl (`impl<T> S<T> where T: AsRef<Self>`). Write an absolute self type, or a bound without
     /// `Self`.
     SelfInImplSelfType,
+    /// The type of a const parameter is not a primitive type (`const N: Size` with
+    /// `type Size = usize;`), and a type that would be an entry uses the parameter. The Repeater
+    /// passes a const only by its primitive type, which an alias hides. So such a type is no
+    /// entry: the copy writes its path as written (with a [`RelativePath`](Reason::RelativePath)
+    /// error if the path is relative; a reference is written whole), and the types in its
+    /// arguments are leaked on their own. Each such parameter has one error. Its cause and its one
+    /// path are the type of the parameter (`Size`), at the declaration, and it has no part. Write
+    /// the primitive type (`const N: usize`). A rule that allows the path of the type drops the
+    /// error.
+    UnsupportedConstType,
 }
 
 impl Reason {
     /// Every reason.
-    const ALL: [Reason; 12] = [
+    const ALL: [Reason; 13] = [
         Reason::RelativePath,
         Reason::SelfWithoutMeaning,
         Reason::Unreadable,
@@ -422,6 +432,7 @@ impl Reason {
         Reason::UnprovableBound,
         Reason::SelfInTraitPredicate,
         Reason::SelfInImplSelfType,
+        Reason::UnsupportedConstType,
     ];
 
     /// The word that names the reason in the serialized form of an [`ErrorItem`].
@@ -439,6 +450,7 @@ impl Reason {
             Reason::UnprovableBound => "UnprovableBound",
             Reason::SelfInTraitPredicate => "SelfInTraitPredicate",
             Reason::SelfInImplSelfType => "SelfInImplSelfType",
+            Reason::UnsupportedConstType => "UnsupportedConstType",
         }
     }
 
@@ -519,7 +531,8 @@ pub struct ErrorItem {
     /// The relative paths that the copy writes as written, each as a [`Cause`] of its kind,
     /// without generic arguments: `MyType` for `MyType<'_, Rel>`. What is inside the arguments is
     /// analyzed on its own, with its own errors and entries. A part written whole, or `dyn A + B`,
-    /// has several paths. A rule drops the error if it allows all of them.
+    /// has several paths. A rule drops the error if it allows all of them. The one path of
+    /// [`Reason::UnsupportedConstType`] is the type of the const parameter, which may be absolute.
     pub paths: Vec<Cause>,
     /// What the error is about in the Referrer, for
     /// [`LeakerResult::ignore()`](crate::LeakerResult::ignore).

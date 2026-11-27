@@ -19,7 +19,6 @@ use template_quote::quote;
 
 /// An error of writing a path through the Repeater, or the arguments of an impl.
 ///
-/// [`LeakerResult::repeater_impls()`](crate::LeakerResult::repeater_impls),
 /// [`Projection::of()`](crate::Projection::of),
 /// [`Referrer::complete_args()`](crate::Referrer::complete_args),
 /// [`Visitor::with_self()`](crate::Visitor::with_self) and [`substitute_args()`] return it.
@@ -29,13 +28,16 @@ use template_quote::quote;
 /// # use type_leak::*;
 /// # use syn::*;
 /// let mut leaker = Leaker::new();
-/// leaker.intern_struct(&parse_quote!(struct S<const N: ::my_crate::Alias>(Wrap<{ N }>);));
+/// leaker.intern_struct(&parse_quote!(struct S<const N: u8>(Wrap<{ N }>);));
 /// let referrer = leaker.result().finish().unwrap();
 /// let (entry, _, context) = referrer.iter().next().unwrap();
 ///
-/// // `Alias` may be an alias of any primitive type, so its const slot cannot be known.
+/// // `Alias` may be an alias of any primitive type, so its const slot cannot be known. No entry of
+/// // the analysis has such a context, but a changed copy of a context can.
+/// let mut context = context.clone();
+/// context.generics = parse_quote!(<const N: ::my_crate::Alias>);
 /// let projection = Projection::new(parse_quote!(__repeater), 1);
-/// let err = projection.of(&parse_quote!(Self), context, entry).unwrap_err();
+/// let err = projection.of(&parse_quote!(Self), &context, entry).unwrap_err();
 /// let alias: Type = parse_quote!(::my_crate::Alias);
 /// assert!(matches!(&err, EncodeError::UnsupportedConstType(ty) if **ty == alias));
 /// let error: syn::Error = err.into();
@@ -45,7 +47,10 @@ use template_quote::quote;
 #[non_exhaustive]
 pub enum EncodeError {
     /// The type of a const parameter is not a primitive type (`const N: MyAlias`). A type alias
-    /// is refused too: its const slot cannot be known.
+    /// is refused too: its const slot cannot be known. Only a [`Context`](crate::Context) that is
+    /// not one of a [`Referrer`](crate::Referrer) can have one: the analysis gives no entry such a
+    /// context, and reports
+    /// [`Reason::UnsupportedConstType`](crate::Reason::UnsupportedConstType) instead.
     UnsupportedConstType(Box<Type>),
     /// An argument does not fit: one too many, a const for a type parameter, or a value of
     /// [`substitute_args()`] that does not fit the place of its name.

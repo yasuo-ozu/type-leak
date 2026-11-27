@@ -91,7 +91,7 @@ pub(crate) fn leak(input: TokenStream) -> Result<TokenStream> {
     }
     let projection = Projection::new(parse_quote!(crate::Repeater), id);
     let mut impls = TokenStream::new();
-    for r in result.repeater_impls(&projection).map_err(Error::from)? {
+    for r in result.repeater_impls(&projection) {
         impls.extend(r.to_token_stream());
     }
     let referrer = result.finish().unwrap();

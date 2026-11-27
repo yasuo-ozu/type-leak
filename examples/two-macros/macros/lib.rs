@@ -96,10 +96,7 @@ pub fn export_trait(_attr: TokenStream, item: TokenStream) -> TokenStream {
     //    the entries mean what they mean in the trait. `ToTokens` of each writes its `KEY`.
     let id = id_of(&item_trait);
     let projection = Projection::new(parse_quote!(crate::__repeater), id);
-    let impls = match result.repeater_impls(&projection) {
-        Ok(impls) => impls,
-        Err(error) => return syn::Error::from(error).to_compile_error().into(),
-    };
+    let impls = result.repeater_impls(&projection);
 
     // 3. The macro that crate B calls. `$crate` is crate A, whatever the name B gives it.
     let macro_name = format_ident!("__tl_{}", item_trait.ident);

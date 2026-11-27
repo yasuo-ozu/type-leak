@@ -876,7 +876,7 @@ fn repeater_impls(result: &LeakerResult, referrer: &Referrer, id: u64) -> Result
     // For `Self` bounded by the trait, the implementation is for `__S` (the implementor).
     let self_param = ident("__S");
     check_entry_helpers(result, referrer)?;
-    let targets = result.repeater_impls(&projection).map_err(Error::from)?;
+    let targets = result.repeater_impls(&projection);
     let mut impls = Vec::new();
     for r in targets {
         let ix = r.entry;
@@ -965,7 +965,7 @@ fn check_entry_helpers(result: &LeakerResult, referrer: &Referrer) -> Result<()>
         ));
     }
     let projection = Projection::new(parse_quote!(crate::Repeater), 0);
-    let impls = result.repeater_impls(&projection).map_err(Error::from)?;
+    let impls = result.repeater_impls(&projection);
     for ((ix, _, _), r) in referrer.iter().zip(impls) {
         if r.entry != ix {
             return Err(helpers_disagree(format!(
@@ -4968,13 +4968,12 @@ fn guarded<T>(f: impl FnOnce() -> T) -> std::result::Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|p| panic_text(&*p))
 }
 
-/// The impls of the Repeater, as text: the entry and the tokens of each, or the error of the call.
+/// The impls of the Repeater, as text: the entry and the tokens of each, or the panic of the call.
 fn impls_text(result: &LeakerResult, id: u64) -> String {
     let projection = Projection::new(parse_quote!(crate::Repeater), id);
     match guarded(|| result.repeater_impls(&projection)) {
         Err(panic) => format!("panic: {}", panic),
-        Ok(Err(error)) => format!("Err({})", error),
-        Ok(Ok(impls)) => impls
+        Ok(impls) => impls
             .iter()
             .map(|r| format!("{} {}", r.entry, r.to_token_stream()))
             .collect::<Vec<_>>()

@@ -19,7 +19,6 @@ use type_leak::*;
 fn impl_of(result: &LeakerResult, ix: usize) -> RepeaterImpl {
     result
         .repeater_impls(&Projection::new(repeater(), 7))
-        .unwrap()
         .remove(ix)
 }
 
@@ -239,9 +238,7 @@ fn repeater_impl_for_each_entry_of_a_trait() {
     let result = leaker.result();
     let referrer = result.clone().finish().unwrap();
 
-    let impls = result
-        .repeater_impls(&Projection::new(common::repeater(), 7))
-        .unwrap();
+    let impls = result.repeater_impls(&Projection::new(common::repeater(), 7));
     let (rel_ix, wrap2_ix) = (
         common::entry_id_at(&referrer, 1),
         common::entry_id_at(&referrer, 2),
@@ -303,35 +300,45 @@ fn repeater_impl_for_a_type_is_for_the_type() {
     assert_eq!(s(&r.self_ty), "__S");
 }
 
-/// The call fails with the first const that has no slot, in the order of the entries, and makes the
-/// impls if there is none.
+/// A type that uses a const without a slot is no entry, so the call has no impl for it: the impls
+/// are those of the other entries, and the analysis reports each such const once, after the errors
+/// of the types written as written.
 #[test]
-fn repeater_impls_fails_with_the_first_const_that_has_no_slot() {
-    let unsupported = |generics: &str| {
-        let (result, _) = analyze_result(&parse_str(&format!(
-            "trait Tr{} {{ fn f(&self) -> Wrap<N>; fn g(&self) -> Wrap2<M>; fn h(&self) -> Wrap3<K>; }}",
+fn repeater_impls_has_no_impl_for_a_type_that_uses_a_const_without_a_slot() {
+    let impls = |generics: &str| {
+        let item: Item = parse_str(&format!(
+            "trait Tr{} {{ fn f(&self) -> Wrap<N>; fn g(&self) -> Wrap2<M>; fn h(&self) -> Wrap3<K, M>; }}",
             generics
         ))
-        .unwrap());
-        result.repeater_impls(&common::projection(repeater(), 7))
+        .unwrap();
+        let mut leaker = Leaker::with_rule(common::std_config());
+        common::intern_item(&mut leaker, &item);
+        let result = leaker.result();
+        let errors: Vec<(Reason, String)> = (result.errors().iter())
+            .map(|error| (error.reason, s(&error.cause)))
+            .collect();
+        let impls = result.repeater_impls(&common::projection(repeater(), 7));
+        let types: Vec<String> = impls.iter().map(|r| s(&r.ty)).collect();
+        (types, errors)
     };
-    // `M` and `K` have no slot: the error is that of `M`, the parameter of the first entry that fails.
-    match unsupported("<const N: usize, const M: ::my_crate::AliasM, const K: ::my_crate::AliasK>")
-    {
-        Err(EncodeError::UnsupportedConstType(ty)) => assert_eq!(s(&*ty), ":: my_crate :: AliasM"),
-        other => panic!("{:?}", other.map(|impls| impls.len())),
-    }
-    match unsupported("<const N: ::my_crate::AliasN, const M: ::my_crate::AliasM, const K: usize>")
-    {
-        Err(EncodeError::UnsupportedConstType(ty)) => assert_eq!(s(&*ty), ":: my_crate :: AliasN"),
-        other => panic!("{:?}", other.map(|impls| impls.len())),
-    }
-    // No error: the impls are made.
-    let impls = unsupported("<const N: usize, const M: usize, const K: bool>").unwrap();
-    assert_eq!(impls.len(), 3);
-    assert_eq!(s(&impls[0].ty), "Wrap < N >");
-    assert_eq!(s(&impls[1].ty), "Wrap2 < M >");
-    assert_eq!(s(&impls[2].ty), "Wrap3 < K >");
+    // `M` and `K` have no slot: only `Wrap<N>` is an entry.
+    let (types, errors) =
+        impls("<const N: usize, const M: ::my_crate::AliasM, const K: ::my_crate::AliasK>");
+    assert_eq!(types, ["Wrap < N >"]);
+    let expected = [
+        (Reason::RelativePath, "Wrap2 < M >"),
+        (Reason::RelativePath, "Wrap3 < K , M >"),
+        (Reason::UnsupportedConstType, ":: my_crate :: AliasM"),
+        (Reason::UnsupportedConstType, ":: my_crate :: AliasK"),
+    ];
+    let expected: Vec<(Reason, String)> = (expected.iter())
+        .map(|(reason, cause)| (*reason, cause.to_string()))
+        .collect();
+    assert_eq!(errors, expected);
+    // Every const has a slot: three impls, no error.
+    let (types, errors) = impls("<const N: usize, const M: usize, const K: bool>");
+    assert_eq!(types, ["Wrap < N >", "Wrap2 < M >", "Wrap3 < K , M >"]);
+    assert!(errors.is_empty(), "{:?}", errors);
 }
 
 /// Asserts that `generics` are declared in the order that every rustc accepts: the lifetimes, then
@@ -360,9 +367,7 @@ fn the_generics_of_every_impl_are_declared_in_the_order_of_every_rustc() {
     for item in host_samples() {
         let (result, _) = analyze_result(&item);
         for id in [5, 6, 77] {
-            let impls = result
-                .repeater_impls(&Projection::new(repeater(), id))
-                .unwrap_or_else(|e| panic!("{}: {}", s(&item), e));
+            let impls = result.repeater_impls(&Projection::new(repeater(), id));
             for r in impls {
                 let what = format!("{}: {} ({})", s(&item), r.entry, id);
                 assert_declared_in_order(&r.generics, &what);
@@ -386,9 +391,7 @@ fn the_tokens_of_a_repeater_impl_are_the_impl_written_by_hand() {
     for item in samples().into_iter().chain(host_samples()) {
         let (result, _) = analyze_result(&item);
         for id in [5, 6, 77] {
-            let impls = result
-                .repeater_impls(&Projection::new(repeater(), id))
-                .unwrap_or_else(|e| panic!("{}: {}", s(&item), e));
+            let impls = result.repeater_impls(&Projection::new(repeater(), id));
             for r in impls {
                 let what = format!("{}: {} ({})", s(&item), r.entry, id);
                 let (impl_generics, _, where_clause) = r.generics.split_for_impl();
@@ -729,9 +732,7 @@ fn the_pieces_of_every_repeater_impl_agree_with_the_entry_and_its_projection() {
     for item in samples() {
         let (result, _) = analyze_result(&item);
         let referrer = result.clone().finish().unwrap();
-        let impls = result
-            .repeater_impls(&Projection::new(repeater(), 7))
-            .unwrap_or_else(|e| panic!("{}: {}", s(&item), e));
+        let impls = result.repeater_impls(&Projection::new(repeater(), 7));
         for (n, r) in impls.into_iter().enumerate() {
             let (entry, ty, context) = referrer.iter().nth(n).unwrap();
             let what = format!("{}: {}", s(&item), s(ty));
@@ -998,9 +999,7 @@ fn the_host_of_a_call_is_self_exactly_for_an_entry_that_needs_it() {
         let (result, _) = analyze_result(&item);
         let referrer = result.clone().finish().unwrap();
         for id in [0, 1, 7, 12345, u64::MAX] {
-            let impls = result
-                .repeater_impls(&Projection::new(repeater(), id))
-                .unwrap_or_else(|e| panic!("{}: {}", s(&item), e));
+            let impls = result.repeater_impls(&Projection::new(repeater(), id));
             for (ix, r) in impls.iter().enumerate() {
                 let what = format!("{}: {} ({})", s(&item), ix, id);
                 let entry = common::entry_id_at(&referrer, ix);
@@ -1020,7 +1019,6 @@ fn the_host_of_a_call_is_self_exactly_for_an_entry_that_needs_it() {
                     // The same impl for every id, but for its trait and key.
                     let first = result
                         .repeater_impls(&Projection::new(repeater(), 1))
-                        .unwrap()
                         .remove(ix);
                     assert_eq!(r.generics, first.generics, "{}", what);
                     assert_eq!(r.ty, first.ty, "{}", what);
@@ -1055,7 +1053,7 @@ fn projection_of_writes_the_host_of_the_impl_of_every_entry() {
         let referrer = result.clone().finish().unwrap();
         for id in [0, 7, 12345] {
             let projection = Projection::new(repeater(), id);
-            let impls = result.repeater_impls(&projection).unwrap();
+            let impls = result.repeater_impls(&projection);
             for (entry, _, context) in referrer.iter() {
                 let what = format!("{}: {} ({})", s(&item), entry, id);
                 let written = projection
@@ -1306,7 +1304,6 @@ fn the_traits_of_the_impls_spread_over_ids_and_entries() {
     let trait_of = |id: u64| {
         let r = result
             .repeater_impls(&Projection::new(repeater(), id))
-            .unwrap()
             .remove(0);
         s(&common::repeater_trait(&r))
     };
@@ -1329,9 +1326,7 @@ fn the_traits_of_the_impls_spread_over_ids_and_entries() {
     leaker.intern_struct(&parse_quote! { struct Big { #(#fields)* } });
     let result = leaker.result();
     for id in [0u64, 7, u64::MAX] {
-        let impls = result
-            .repeater_impls(&Projection::new(repeater(), id))
-            .unwrap();
+        let impls = result.repeater_impls(&Projection::new(repeater(), id));
         assert_eq!(impls.len(), 255);
         assert_spread(
             impls.iter().map(|r| s(&common::repeater_trait(r))),
@@ -1379,9 +1374,7 @@ fn the_const_parameters_of_an_impl_that_replaces_self_are_encoded_as_any_other()
             fn f(&self) -> Wrap<N, Self>;
         }
     });
-    let impls = result
-        .repeater_impls(&common::projection(repeater(), 7))
-        .unwrap();
+    let impls = result.repeater_impls(&common::projection(repeater(), 7));
     assert_eq!(impls.len(), 1);
     assert_eq!(
         s(&common::impl_args(&impls[0])),

@@ -545,7 +545,6 @@ fn a_nested_type_that_names_self_with_a_self_bound_is_an_entry_with_an_error() {
     let repeater: Path = parse_quote!(Repeater);
     let r = result
         .repeater_impls(&Projection::new(repeater, 7))
-        .unwrap()
         .remove(0);
     // `r.path` has no `KEY`, and `ToTokens` writes the one of the id 7.
     let key = common::key(7, r.entry);

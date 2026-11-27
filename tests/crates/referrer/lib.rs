@@ -397,6 +397,9 @@ pub mod kinds {
     // A where predicate that names `Self`, in an item with generics, is an error: the item is
     // rejected and expands to nothing, as the copy could not prove the predicate here (F121).
     type_leak_test_leaker::__tl_prop_9281!(path = ::type_leak_test_leaker::kinds);
+    // A const whose type is an alias has no slot: the type that uses it is written as written,
+    // with the entry in it replaced (`Reason::UnsupportedConstType`).
+    type_leak_test_leaker::__tl_prop_9284!(path = ::type_leak_test_leaker::kinds);
     // The `Self` of an item in the default of a type parameter is the item's own (F102).
     type_leak_test_leaker::__tl_prop_9265!(path = ::type_leak_test_leaker::kinds);
     // The argument of a generic associated type replaces its parameter in its where clause (F89).

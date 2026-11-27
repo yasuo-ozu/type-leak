@@ -11,7 +11,7 @@ use crate::repeater::repeater_definition;
 use crate::repeater::{check_repeater_path, located_at, Projection, RepeaterImpl};
 use crate::util::{
     bound_cause, declared_names, generic_param_name, has_lifetime, ident_name, mentions_idents,
-    parenthesize_bounded, parenthesize_leading_qualified_path, path_type, type_mentions_self,
+    parenthesize_bounded, parenthesize_leading_qualified_path, path_type, tidy, type_mentions_self,
     ReplaceSelf, Sorted,
 };
 use proc_macro2::{Literal, Punct, Spacing, Span, TokenStream};
@@ -845,12 +845,8 @@ impl Referrer {
 // The Repeater impls of the entries.
 impl Referrer {
     /// The Repeater impls of the entries, in order (`LeakerResult::repeater_impls()`), after the
-    /// check of the path. `Projection::impl_of()` fails only with `UnsupportedConstType`: its
-    /// `Self` is a parameter or the type of the item.
-    pub(crate) fn repeater_impls(
-        &self,
-        projection: &Projection,
-    ) -> std::result::Result<Vec<RepeaterImpl>, EncodeError> {
+    /// check of the path.
+    pub(crate) fn repeater_impls(&self, projection: &Projection) -> Vec<RepeaterImpl> {
         projection.check_entries(!self.is_empty());
         check_repeater_path(&projection.path);
         self.live()
@@ -1975,6 +1971,9 @@ impl Referrer {
     //      type, so HOST is `()`; `Self: 'a` is `&'a (..)` of the lifetime and type arguments of
     //      the type, and each outlives bound of the `where` clause (what rustc infers for the type)
     //      adds `&'a T` or `&'a &'b ()` after the other elements.
+    //    - Serialized: an error may have the reason `UnsupportedConstType` (no new word), and a
+    //      context with a const parameter whose type has no slot (an alias) has no entries: the
+    //      parser refuses them, as no impl or call could be written for them.
     //
     // Not serialized, but both macros must agree on it: the hash and its digits, the grammar of
     // the call, the layout of `Projection::key()`, and the slots of `repeater_definition()` and
@@ -2198,10 +2197,26 @@ impl Reader {
         self.read_entries(input, context)
     }
 
-    /// Reads the entries `( Type , .. )` of a group of `context`.
+    /// Reads the entries `( Type , .. )` of a group of `context`. Fails if `context` has a const
+    /// parameter whose type has no slot: the Leaker gives such a context no entry, and its impl
+    /// could not be written.
     fn read_entries(&mut self, input: parse::ParseStream, context: ContextId) -> Result<()> {
         let content: parse::ParseBuffer<'_>;
         parenthesized!(content in input);
+        if !content.is_empty() {
+            let declared = &self.contexts[&context];
+            if let Some(param) = declared.consts_without_slot().next() {
+                return Err(Error::new(
+                    content.span(),
+                    format!(
+                        "the context {} has entries, but its const parameter `{}` has a type \
+                         without a slot: the Leaker gives such a context no entry",
+                        context,
+                        tidy(&quote!(#param))
+                    ),
+                ));
+            }
+        }
         // `Type` or `- Type` (removed), separated by commas.
         while !content.is_empty() {
             if content.parse::<Option<Token![-]>>()?.is_some() {

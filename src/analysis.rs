@@ -60,7 +60,8 @@ pub struct CheckResult {
     /// leaked alone are not listed.
     pub must: Vec<Cause>,
     /// The causes that cannot be leaked (an elided lifetime, `impl Trait`), in order of
-    /// appearance, then the mentions of `Self` that have no meaning.
+    /// appearance, then the mentions of `Self` that have no meaning, or the const parameters of
+    /// the context whose type is not a primitive type (`const N: Size`).
     pub impossible: Vec<Cause>,
     /// `true` if the type is leaked whole, so a conflict cannot be solved by leaking its parts
     /// (`MyType<'_>`); `false` if `must` is empty or only the parts are leaked
@@ -100,6 +101,9 @@ pub struct CheckResult {
     /// Which conflict this is, inside which, and the entry it is about, so that
     /// [`LeakerResult::ignore()`](crate::LeakerResult::ignore) finds them in the result.
     pub(crate) origin: Origin,
+    /// The const parameters whose type has no slot that keep the type from being an entry
+    /// ([`Reason::UnsupportedConstType`]): each gets that error too.
+    pub(crate) without_slot: Vec<Ident>,
 }
 
 /// What links a conflict to the others and to the Referrer.
@@ -800,6 +804,7 @@ impl CheckResult {
             place: Place::default(),
             paths: Vec::new(),
             origin: Origin::default(),
+            without_slot: Vec::new(),
         }
     }
 

@@ -80,6 +80,11 @@ use template_quote::{quote, quote_spanned};
 ///   call. A `mod` inside a type (an array length) is read with the type.
 /// - A type that names the `Self` of a nested struct, enum or union, with a generic whose bound
 ///   names that `Self` (`Rel2<Self, T>` with `T: AsRef<Self>`): see [`Reason::NestedSelfInBounds`].
+/// - A const parameter whose type is not a primitive type (`const N: Size` with
+///   `type Size = usize;`): the Repeater cannot pass it, so a type that uses it is no entry. The
+///   copy writes its path as written, and the types in its arguments are leaked on their own
+///   (`Rel<N, Local>` leaks `Local`). The parameter has the error
+///   [`Reason::UnsupportedConstType`]: write the primitive type.
 ///
 /// ## Outlives bounds
 ///
@@ -145,8 +150,8 @@ use template_quote::{quote, quote_spanned};
 ///
 /// A bare identifier argument (`MyType<MY_CONST>`) may be a type or a const. The Leaker leaks the
 /// type that holds it as a whole, which is right for both. In a trait bound, and where the holder
-/// has an elided lifetime or `impl Trait`, it leaks the identifier alone, which fails for a const
-/// (E0573, E0747). Where another cause keeps the holder from being leaked, the copy writes the
+/// has an elided lifetime or `impl Trait` or uses a const parameter that is not of a primitive
+/// type, it leaks the identifier alone, which fails for a const (E0573, E0747). Where another cause keeps the holder from being leaked, the copy writes the
 /// holder as written, with the error [`Reason::MaybeConst`]. Write an absolute path
 /// (`MyType<{ ::my_crate::MY_CONST }>`) or an [allowed](Allow) name.
 pub struct Leaker<A = ()> {

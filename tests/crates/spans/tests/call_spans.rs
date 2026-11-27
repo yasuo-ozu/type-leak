@@ -188,7 +188,7 @@ fn the_type_item_of_an_impl_is_at_the_leaked_type() {
     let mut leaker = Leaker::new();
     leaker.intern_struct(&item);
     let result = leaker.result();
-    let impls = result.repeater_impls(&projection()).unwrap();
+    let impls = result.repeater_impls(&projection());
     assert_eq!(impls.len(), 1);
     // The first `Wrap<u8>`: the entry is the type of the first field that the Leaker met.
     let (start, end) = location_of(source, "Wrap<u8>", 0);

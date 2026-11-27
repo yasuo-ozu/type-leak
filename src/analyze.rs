@@ -128,7 +128,9 @@ struct Must {
 
 /// The causes that stop a type from being leaked whole, in order of appearance. Under a soft cause
 /// (an elided lifetime, a trait object that takes it, `impl Trait`) a bare identifier argument is
-/// leaked as a type; under a hard one it is an error ([`bare_conflict()`]).
+/// leaked as a type; under a hard one it is an error ([`bare_conflict()`]). A const parameter
+/// without a slot in the context of the type is no cause here, and soft too
+/// ([`AnalyzeVisitor::own_context()`]).
 #[derive(Default)]
 struct Impossibles {
     /// The causes, in order of pushing.
@@ -427,7 +429,18 @@ struct Records {
     /// The cycles that `Self` makes (see [`AnalyzeVisitor::env_cycle()`]). Kept apart from the
     /// effects, like `self_errors`.
     env_errors: Vec<CheckResult>,
+    /// The errors of the const parameters whose type has no slot, which kept a type from being an
+    /// entry ([`AnalyzeVisitor::without_slot()`]), each with its parameter as in `slot_seen`. Kept
+    /// apart from the effects, like `self_errors`.
+    slot_errors: Vec<(SlotParam, CheckResult)>,
+    /// The const parameters that have their error in `slot_errors`. Forgotten when their scope is
+    /// left ([`AnalyzeVisitor::forget_left_slots()`]): a parameter of the same name in another
+    /// method is another parameter.
+    slot_seen: Vec<SlotParam>,
 }
+
+/// A const parameter, as the index of the scope that declares it and its name.
+type SlotParam = (usize, String);
 
 /// The lengths of the [`Records`].
 struct RecordsMark {
@@ -441,6 +454,10 @@ struct RecordsMark {
     not_optional: usize,
     /// The length of `Records::env_errors`.
     env_errors: usize,
+    /// The length of `Records::slot_errors`.
+    slot_errors: usize,
+    /// The length of `Records::slot_seen`.
+    slot_seen: usize,
 }
 
 impl Records {
@@ -451,6 +468,8 @@ impl Records {
             top_levels: self.top_levels.len(),
             not_optional: self.not_optional.len(),
             env_errors: self.env_errors.len(),
+            slot_errors: self.slot_errors.len(),
+            slot_seen: self.slot_seen.len(),
         }
     }
 
@@ -466,6 +485,9 @@ impl Records {
         self.top_levels.truncate(mark.top_levels);
         self.not_optional.truncate(mark.not_optional);
         self.env_errors.truncate(mark.env_errors);
+        self.slot_errors.truncate(mark.slot_errors);
+        // A scope left since `mark` forgot only what was recorded after it.
+        self.slot_seen.truncate(mark.slot_seen);
     }
 }
 
@@ -813,7 +835,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Analyzes the default `ty` of a type parameter, with the parameters before it as the root
     /// generics; the values and bodies in it are read if `check_values` and `check_bodies`. Returns
-    /// the effects and the mentions of `Self` that have no meaning.
+    /// the effects, the mentions of `Self` that have no meaning and the errors of the const
+    /// parameters without a slot.
+    #[allow(clippy::type_complexity)]
     fn analyze_default(
         rule: &mut A,
         answers: &mut Answers,
@@ -822,7 +846,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         declares_self: bool,
         check_values: bool,
         check_bodies: bool,
-    ) -> (Vec<Effect>, Vec<SelfMention>) {
+    ) -> (Vec<Effect>, Vec<SelfMention>, Vec<(SlotParam, CheckResult)>) {
         Self::throwaway(rule, answers, generics, Place::default(), |visitor| {
             visitor.mode.check_values = check_values;
             visitor.mode.check_bodies = check_bodies;
@@ -834,6 +858,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             (
                 std::mem::take(&mut visitor.frame.effects),
                 std::mem::take(&mut visitor.records.self_errors),
+                std::mem::take(&mut visitor.records.slot_errors),
             )
         })
     }
@@ -1140,7 +1165,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         effects.extend(clean.into_iter().flatten().map(Effect::Primitive));
         for (index, _, default) in defaulted(generics).filter(|_| analyzed) {
             let root = without_defaults(generics, index);
-            let (mut found, self_errors) = Self::analyze_default(
+            let (mut found, self_errors, slot_errors) = Self::analyze_default(
                 &mut *self.rule,
                 &mut *self.answers,
                 default,
@@ -1150,22 +1175,35 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 self.mode.check_bodies,
             );
             // The mentions and the conflicts of the default come after those found so far.
-            shift_seen(&mut found, self.records.self_errors.len());
+            let seen = self.records.self_errors.len();
+            shift_seen(&mut found, seen);
             effects.extend(found);
             self.records.self_errors.extend(self_errors);
+            // The root scope of the default has the parameters of the item: each has its error
+            // once.
+            for (param, mut error) in slot_errors {
+                if param.0 == 0 {
+                    if self.records.slot_seen.contains(&param) {
+                        continue;
+                    }
+                    self.records.slot_seen.push(param.clone());
+                }
+                error.seen += seen;
+                self.records.slot_errors.push((param, error));
+            }
         }
         if !self.records.self_errors.is_empty() {
             effects = correct_unmeant_self(effects);
         }
-        let errors = scope_errors(
-            &effects,
-            &self.records.self_errors,
-            &self.records.env_errors,
-        );
+        // The errors of the const parameters without a slot come last: they have no part.
+        let mut conflicts = std::mem::take(&mut self.records.env_errors);
+        let slot_errors = std::mem::take(&mut self.records.slot_errors);
+        conflicts.extend(slot_errors.into_iter().map(|(_, error)| error));
+        let errors = scope_errors(&effects, &self.records.self_errors, &conflicts);
         // The types that a cycle left without an entry are parts too: the Referrer leaves them as
         // written.
         effects.extend(
-            std::mem::take(&mut self.records.env_errors)
+            conflicts
                 .into_iter()
                 .filter(|error| error.part.is_some())
                 .map(|error| Effect::Error(Box::new(error))),
@@ -1255,6 +1293,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// stays. [`AnalyzeVisitor::roll_back()`] removes that.
     fn leave_scope(&mut self, mark: &ScopeMark) {
         self.scopes.truncate(mark.scopes);
+        self.forget_left_slots();
         self.item_depth = mark.item_depth;
         self.alone_defaults.truncate(mark.alone_defaults);
         self.self_scope = mark.self_scope.clone();
@@ -1461,9 +1500,29 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Returns the context of `ty` at `depth` if it can be leaked whole for its own path, else the
-    /// conflict (its path should be absolute).
+    /// conflict (its path should be absolute). A context with a const parameter whose type has no
+    /// slot is a conflict too ([`Reason::UnsupportedConstType`]): the copy writes the path as
+    /// written, and the types in its arguments are leaked on their own.
     #[allow(clippy::result_large_err)]
     fn own_context(
+        &self,
+        ty: &Type,
+        depth: usize,
+        inner: &Frame,
+    ) -> std::result::Result<Context, CheckResult> {
+        let context = self.leakable_context(ty, depth, inner)?;
+        let without_slot: Vec<&ConstParam> = context.consts_without_slot().collect();
+        if without_slot.is_empty() {
+            return Ok(context);
+        }
+        let mut conflict = self.conflict_causes(inner.must_start, inner.impossible_start, depth);
+        without_slot_causes(&mut conflict, &without_slot);
+        Err(conflict)
+    }
+
+    /// Like [`AnalyzeVisitor::own_context()`], with any const parameter in the context.
+    #[allow(clippy::result_large_err)]
+    fn leakable_context(
         &self,
         ty: &Type,
         depth: usize,
@@ -1597,8 +1656,10 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         let has_must = inner.min_depth != usize::MAX;
         let mentions_local = inner.local_scope < self.scopes.len();
         // A conflict that holds a bare identifier, which may be a const, is copied whole, as
-        // `bare_identifiers()` makes one without a cause of its own.
-        let holds_bare = holds_bare_ident(ty, &inner) && self.has_hard_cause(&inner);
+        // `bare_identifiers()` makes one without a cause of its own. A const parameter without a
+        // slot is a soft cause: the identifier is leaked as a type.
+        let soft = matches!(&own, Some(Err(conflict)) if !conflict.without_slot.is_empty());
+        let holds_bare = holds_bare_ident(ty, &inner) && self.has_hard_cause(&inner) && !soft;
         let effects = std::mem::take(&mut inner.effects);
 
         if own.is_none() && self.checks_env() && self.self_in_predicate(ty, depth, &inner, &effects)
@@ -1609,7 +1670,10 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             Some(Ok(context)) => {
                 self.pending_for_entry(ty, depth, ambiguous, context, &inner, effects)
             }
-            Some(Err(conflict)) => {
+            Some(Err(mut conflict)) => {
+                // The const parameters that keep it from being an entry have their error.
+                let without_slot = std::mem::take(&mut conflict.without_slot);
+                self.without_slot(ty, &without_slot);
                 // The type is copied as written: the Referrer leaves it so. One whose context
                 // cannot be written has none, and is found where the Referrer cannot write it.
                 let context = self.context_of(ty, &inner, false).ok();
@@ -1730,7 +1794,10 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         }
         let bare = match self.own_context(ty, depth, inner) {
             Ok(_) => None,
-            Err(_) if self.has_hard_cause(inner) => Some(ambiguous_types(&inner.effects)),
+            // A const parameter without a slot is a soft cause: its error is the parameter's.
+            Err(conflict) if conflict.without_slot.is_empty() && self.has_hard_cause(inner) => {
+                Some(ambiguous_types(&inner.effects))
+            }
             Err(_) => return None,
         };
         self.own_causes(inner.must_start, depth);
@@ -1798,8 +1865,10 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         inner: &mut Frame,
         no_own: bool,
     ) -> std::result::Result<Option<Context>, Handoff> {
+        // A context with a const parameter without a slot is checked last: the type would be an
+        // entry but for it.
         let optional = if no_own && inner.optional_depth == depth && !self.position.in_receiver {
-            self.own_context(ty, depth, inner).ok()
+            self.leakable_context(ty, depth, inner).ok()
         } else {
             None
         };
@@ -1833,6 +1902,15 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 // An absolute type that names a nested `Self` is copied as written
                 // (`SelfScope::nested`). The types in it are still leaked as usual.
                 Some(context) if self.names_nested_self(ty, &context) => None,
+                // The Repeater cannot pass the const parameter: copied as written.
+                Some(context) if context.consts_without_slot().next().is_some() => {
+                    let names: Vec<Ident> = context
+                        .consts_without_slot()
+                        .map(|param| param.ident.clone())
+                        .collect();
+                    self.without_slot(ty, &names);
+                    None
+                }
                 optional => optional,
             },
         )
@@ -1975,24 +2053,42 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         // A type that is an entry only if its parts need it makes a cycle too, but its
         // parts can be the entries instead, unless it is leaked whole in any case.
         let leaked_whole = has_must && is_whole_reference(ty);
+        // The Repeater cannot pass a const parameter without a slot: the type is no entry, and
+        // its parts are, unless it is leaked whole.
+        let without_slot: Vec<&ConstParam> = context.consts_without_slot().collect();
         if leaked_whole {
             if let Some(conflict) = self.env_cycle(ty, &context) {
                 let mut conflict = self.with_part(conflict, ty, Some(context), true, &effects);
                 conflict.paths = self.own_paths(inner.must_start, depth);
                 return self.push_error(conflict);
             }
+            if !without_slot.is_empty() {
+                // Copied whole, as its parts cannot stand for it.
+                let mut conflict = CheckResult::conflict(
+                    vec![Cause::Type(ty.clone())],
+                    Vec::new(),
+                    Reason::RelativePath,
+                );
+                without_slot_causes(&mut conflict, &without_slot);
+                let without_slot = std::mem::take(&mut conflict.without_slot);
+                self.without_slot(ty, &without_slot);
+                let conflict = self.with_part(conflict, ty, Some(context), true, &effects);
+                return self.conflict_inside(conflict, inner.self_start, true, effects);
+            }
             self.not_optional_in_bounds(&context);
         }
+        let without_slot = !without_slot.is_empty();
         let optional_candidate = optional || has_optional_candidate(&effects);
         // A type that names a nested `Self` is no entry for its parts either: `Self` in it is the
         // copy's own (`SelfScope::nested`).
         let nested_self = self.names_nested_self(ty, &context);
-        let no_required_entry = has_must && (nested_self || self.env_blocked(ty, &context, false));
+        let no_required_entry =
+            has_must && (nested_self || without_slot || self.env_blocked(ty, &context, false));
         if has_must && !no_required_entry {
             self.not_optional_in_bounds(&context);
         }
-        let no_optional_entry =
-            optional_candidate && (nested_self || self.env_blocked(ty, &context, true));
+        let no_optional_entry = optional_candidate
+            && (nested_self || without_slot || self.env_blocked(ty, &context, true));
         // A reference that is an entry is one as a whole, so its parts cannot stand for
         // it. If it cannot be an entry, the optional entries in it are not either.
         if no_optional_entry && is_whole_reference(ty) {
@@ -2633,6 +2729,39 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         });
     }
 
+    /// Records the error of each const parameter in `names`, whose type has no slot, the first time
+    /// that it keeps a type (`ty`) from being an entry in the scope that declares it. The error is
+    /// asked at the place of the outermost call: the declaration is outside the values and the
+    /// defaults, unless the item is nested in one.
+    fn without_slot(&mut self, ty: &Type, names: &[Ident]) {
+        for name in names {
+            let text = ident_name(name);
+            let at = match self.scopes.iter().rposition(|scope| scope.declares(&text)) {
+                Some(at) => at,
+                None => continue,
+            };
+            let seen = &self.records.slot_seen;
+            if seen
+                .iter()
+                .any(|(scope, known)| *scope == at && *known == text)
+            {
+                continue;
+            }
+            let param = self.scopes[at].params().find_map(|param| match param {
+                GenericParam::Const(param) if is_named(&param.ident, &text) => Some(param),
+                _ => None,
+            });
+            let mut error = match param {
+                Some(param) => without_slot_error(param, ty),
+                None => continue,
+            };
+            error.seen = self.records.self_errors.len();
+            error.place = self.mode.outer_place;
+            self.records.slot_seen.push((at, text.clone()));
+            self.records.slot_errors.push(((at, text), error));
+        }
+    }
+
     /// Records the conflict as an effect, with the number of mentions of `Self` without meaning
     /// found so far (see [`CheckResult::seen`]) and where it was found.
     fn push_error(&mut self, mut conflict: CheckResult) {
@@ -2845,6 +2974,14 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.scopes.push(scope);
         f(self);
         self.scopes.pop();
+        self.forget_left_slots();
+    }
+
+    /// Forgets the const parameters of the scopes left that have their error
+    /// ([`Records::slot_seen`]).
+    fn forget_left_slots(&mut self) {
+        let len = self.scopes.len();
+        self.records.slot_seen.retain(|(at, _)| *at < len);
     }
 
     fn with_local_generics(&mut self, generics: &Generics, f: impl FnOnce(&mut Self)) {
@@ -5366,6 +5503,52 @@ fn bare_conflict(mut conflict: CheckResult, ty: &Type, idents: &[Type]) -> Check
     conflict.cause = None;
     conflict.is_own = true;
     conflict
+}
+
+/// Adds to `conflict` the const parameters `params`, whose type has no slot, as the causes that keep
+/// its type from being an entry: each gets its error too ([`AnalyzeVisitor::without_slot()`]).
+fn without_slot_causes(conflict: &mut CheckResult, params: &[&ConstParam]) {
+    for param in params {
+        conflict.impossible.push(Cause::Unreadable(quote!(#param)));
+        conflict.without_slot.push(param.ident.clone());
+    }
+}
+
+/// The error of `param`, a const parameter whose type has no slot, which keeps `ty` (the first
+/// such type found) from being an entry ([`Reason::UnsupportedConstType`]). Its path is the type
+/// of the parameter, and it has no part: what the copy writes as written has its own error.
+fn without_slot_error(param: &ConstParam, ty: &Type) -> CheckResult {
+    let name = &param.ident;
+    let param_ty = &param.ty;
+    let shown = tidy(&quote!(#param_ty));
+    let path = match unwrap_type_group(param_ty) {
+        Type::Path(TypePath { qself: None, path }) => Cause::type_path(&without_arguments(path)),
+        other => Cause::Type(other.clone()),
+    };
+    CheckResult {
+        note: Some(format!(
+            "the copy can pass `{0}` through the Repeater only as a value of a primitive type, \
+             which `{1}` does not show: a type that uses `{0}` is written as written, not leaked \
+             (`{2}`)",
+            name,
+            shown,
+            tidy(&quote!(#ty))
+        )),
+        help: Some(format!(
+            "write the primitive type that `{}` stands for (e.g. `const {}: usize`)",
+            shown, name
+        )),
+        headline: Some(format!(
+            "the type `{}` of the const parameter `{}` is not a primitive type",
+            shown, name
+        )),
+        paths: vec![path],
+        ..CheckResult::conflict(
+            vec![Cause::Type(param_ty.clone())],
+            Vec::new(),
+            Reason::UnsupportedConstType,
+        )
+    }
 }
 
 fn cycle_error(ty: &Type, why: String) -> CheckResult {

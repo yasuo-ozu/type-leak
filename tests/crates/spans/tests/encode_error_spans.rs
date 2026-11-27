@@ -46,15 +46,17 @@ fn unbounded_self_error(source: &str) -> EncodeError {
 
 /// The error of encoding the const parameter `N` of `generics` for the entry `Wrap<{ N }>`.
 fn params_error(generics: &str) -> EncodeError {
-    let generics: Generics = parse_str(generics).unwrap();
     let mut leaker = Leaker::new();
-    leaker.enter_generics(&generics, |view| {
+    leaker.enter_generics(&parse_quote!(<const N: u8>), |view| {
         view.visit_type(&parse_quote!(Wrap<{ N }>))
     });
     let referrer = leaker.result().finish().unwrap();
     let (entry, _, context) = referrer.iter().next().unwrap();
+    // The analysis gives no entry a const without a slot: the context is changed for one.
+    let mut context = context.clone();
+    context.generics = parse_str(generics).unwrap();
     projection()
-        .of(&parse_quote!(Self), context, entry)
+        .of(&parse_quote!(Self), &context, entry)
         .unwrap_err()
 }
 

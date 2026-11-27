@@ -226,7 +226,7 @@ pub(crate) fn leak(input: TokenStream) -> Result<TokenStream> {
     let mut impls = TokenStream::new();
     // The head of each impl, as text, for the tests.
     let mut heads: Vec<String> = Vec::new();
-    let targets = result.repeater_impls(&projection).map_err(Error::from)?;
+    let targets = result.repeater_impls(&projection);
     for r in targets {
         let tokens = r.to_token_stream();
         // The head is the impl without its body, the last token.

@@ -169,7 +169,7 @@ fn the_call_of_each_string_of_digits_reaches_the_trait_of_the_impl() {
         let impl_side = Projection::new(parse_quote!(crate::__repeater), id);
         let call_side = Projection::new(parse_quote!(::a::__repeater), id);
         let digits = call_digits(&call_side.of(&parse_quote!(Self), context, entry).unwrap());
-        let imp = result.repeater_impls(&impl_side).unwrap().remove(0);
+        let imp = result.repeater_impls(&impl_side).remove(0);
         let class = trait_class(&imp.path);
         assert_eq!(
             first_match(&arms, &digits),
@@ -211,7 +211,6 @@ fn the_const_arms_write_the_slot_types_of_the_impls() {
     let result = leaker.result();
     let imp = result
         .repeater_impls(&Projection::new(parse_quote!(crate::__repeater), 1))
-        .unwrap()
         .remove(0);
     let elems = match &imp.path.segments.last().unwrap().arguments {
         PathArguments::AngleBracketed(args) => match &args.args[0] {

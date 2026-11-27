@@ -570,6 +570,41 @@ fn the_span_of_the_self_that_ties_an_entry_is_the_one_of_its_outlives_predicate(
     }
 }
 
+/// The error of a const parameter whose type has no slot is at that type in its declaration, with
+/// its note and its help: the second `Size`, as the first is the type of another method's
+/// parameter, which no entry needs. The error of the type that the parameter keeps from being an
+/// entry is at that type, and its note at the declaration of the parameter.
+#[test]
+fn the_span_of_a_const_without_a_slot_is_its_type_in_the_declaration() {
+    let source =
+        "trait Tr { fn f<const M: Size>(&self); fn g<const N: Size>(&self) -> Rel<N, Local>; }";
+    let item: ItemTrait = parse_str(source).unwrap();
+    let mut leaker = Leaker::new();
+    leaker.intern_trait(&item);
+    let result = leaker.result();
+    let reasons: Vec<Reason> = result.errors().iter().map(|item| item.reason).collect();
+    assert_eq!(
+        reasons,
+        [
+            Reason::RelativePath,
+            Reason::RelativePath,
+            Reason::RelativePath,
+            Reason::UnsupportedConstType
+        ],
+        "{}",
+        messages(result.errors())
+    );
+    let head = &result.errors()[2];
+    assert_span_at(head.span(), source, "Rel<N, Local>", 0);
+    let (at, _) = &head.notes[0];
+    let (start, _) = location_of(source, "const N: Size", 0);
+    assert_eq!(at.span().start(), start);
+    let error = &result.errors()[3];
+    assert_span_at(error.span(), source, "Size", 1);
+    assert_span_at(error.notes[0].0.span(), source, "Size", 1);
+    assert_span_at(error.help.as_ref().unwrap().0.span(), source, "Size", 1);
+}
+
 /// A `syn::Error` of an item (and the `compile_error!` of it) starts at the first token of the
 /// cause and ends at the last, so that rustc underlines the whole cause on stable, where the
 /// `Span::join` of the span of the item is not available: `new_spanned()`, not `new()` with one

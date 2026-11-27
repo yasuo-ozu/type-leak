@@ -88,9 +88,7 @@ fn live(result: &LeakerResult) -> Vec<(usize, Type)> {
 /// The Repeater impls of the result, for the Leaker 1.
 fn impls(result: &LeakerResult) -> Vec<RepeaterImpl> {
     let repeater: Path = parse_quote!(Repeater);
-    result
-        .repeater_impls(&Projection::new(repeater, 1))
-        .unwrap()
+    result.repeater_impls(&Projection::new(repeater, 1))
 }
 
 fn copy_after(result: &LeakerResult, top: ContextId, item: &Item) -> Item {
@@ -575,6 +573,55 @@ fn rows() -> Vec<Row> {
                                 Rel2<Self, T>,
                                 ::core::option::Option<Rel2<Self, T>>,
                             );
+                        }
+                    ),
+                },
+            ],
+        },
+        // `N` has no slot, so `Rel` is written as it is with `Local` leaked inside it. The error of
+        // `N` has no part and no entry: `ignore()` only drops it.
+        Row {
+            name: "a const without a slot",
+            item: parse_quote!(
+                trait Tr<const N: ::p::Size> {
+                    fn f(&self) -> Rel<N, Local>;
+                    fn g(&self) -> Other;
+                }
+            ),
+            errors: vec![
+                rt(RelativePath, parse_quote!(Rel<N, Local>)),
+                rt(UnsupportedConstType, parse_quote!(::p::Size)),
+            ],
+            live: vec![(0, parse_quote!(Local)), (1, parse_quote!(Other))],
+            copy: parse_quote!(
+                trait Tr<const N: ::p::Size> {
+                    fn f(&self) -> Rel<N, E0>;
+                    fn g(&self) -> E1;
+                }
+            ),
+            ignored: vec![
+                // The part is whole: `Local` is written in it, and stays an entry.
+                Ignored {
+                    error: 0,
+                    left: vec![rt(UnsupportedConstType, parse_quote!(::p::Size))],
+                    live: vec![(0, parse_quote!(Local)), (1, parse_quote!(Other))],
+                    impls: 2,
+                    copy: parse_quote!(
+                        trait Tr<const N: ::p::Size> {
+                            fn f(&self) -> Rel<N, Local>;
+                            fn g(&self) -> E1;
+                        }
+                    ),
+                },
+                Ignored {
+                    error: 1,
+                    left: vec![rt(RelativePath, parse_quote!(Rel<N, Local>))],
+                    live: vec![(0, parse_quote!(Local)), (1, parse_quote!(Other))],
+                    impls: 2,
+                    copy: parse_quote!(
+                        trait Tr<const N: ::p::Size> {
+                            fn f(&self) -> Rel<N, E0>;
+                            fn g(&self) -> E1;
                         }
                     ),
                 },

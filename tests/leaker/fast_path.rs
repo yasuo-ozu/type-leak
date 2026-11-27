@@ -237,14 +237,12 @@ fn observe<R: Allow + Clone>(
         ids.push(id.to_string());
         let assertions = leaker.assertions().to_string();
         let result = leaker.result();
-        let impls = match result.repeater_impls(common::test_projection()) {
-            Ok(impls) => impls
-                .iter()
-                .map(|r| r.to_token_stream().to_string())
-                .collect::<Vec<_>>()
-                .join("\n"),
-            Err(error) => format!("{:?}", error),
-        };
+        let impls = result
+            .repeater_impls(common::test_projection())
+            .iter()
+            .map(|r| r.to_token_stream().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
         let tokens = result.to_token_stream().to_string();
         let debug = format!("{:?}", result);
         let errors = result
