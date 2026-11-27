@@ -3649,8 +3649,8 @@ fn f27_argument_impl_trait_bound_names_leaked_type_env_cycle() {
 /// WRef<'a, T: ?Sized>(&'a T)`: `WRef<u8>` hides the one input lifetime, the copy of `Rel<T>` names
 /// `'a`: two (E0106).
 /// Fix: an elided output with no visible input lifetime counts the hidden one. The holder is leaked
-/// whole, or, where nothing can hold it, rejected with a note. A hidden lifetime in the output (`->
-/// WRef<u8>`) is still not seen.
+/// whole, or, where nothing can hold it, rejected with a note. A lifetime hidden in the output (`->
+/// WRef<u8>`) is F137's.
 #[test]
 fn f28_hidden_lifetime_in_elided_signature_with_generics() {
     // What compiles, and stays accepted.
@@ -20147,4 +20147,239 @@ fn f131_a_substitute_writes_no_type_for_a_name_in_an_expression() {
     })
     .unwrap();
     assert_eq!(s(&args[0]), s(&quote!([u8; { M }])));
+}
+
+/// F137 (fixed): an output whose elided lifetime a path may hide (`-> Ref<u8>`) was no elided
+/// output for a leaked type in the inputs.
+///
+/// Trigger: `pub struct S<'a, T: 'a>(pub &'a T, pub fn(&u8, Rel<T>) -> ::core::cell::Ref<u8>);`:
+/// the entry `Rel<T>` names `'a` in its projection, so `&u8` was no longer the only lifetime of the
+/// inputs (E0106, no error). Also for `dyn Fn(..)`, a bound, a method, and a binder lifetime that
+/// only the entry keeps (`for<'x> fn(Rel<&'x u8>) -> Ref<u8>`, E0581).
+/// Fix: such an output counts as elided where a leaked type adds lifetimes: the holder is leaked
+/// whole, else it is an error. Not where the rule vouches that the path has no lifetime
+/// (`Assumption::NoLifetimes`), nor for a path that the copy leaks too (relative, or optional
+/// outside a predicate), nor where the inputs hold no lifetime. Elision counts no lifetime of an
+/// `impl Trait` argument (rustc).
+#[test]
+fn f137_a_path_that_may_hide_the_lifetime_of_an_output_counts_for_a_leaked_type() {
+    let wrap = |assumption: &Assumption| matches!(assumption, Assumption::NoLifetimes(path) if s(path) == ":: p :: Wrap");
+    let rule = || {
+        Rules::new()
+            .primitive()
+            .prelude()
+            .std_crates()
+            .external_crates()
+            .or_if(wrap)
+    };
+    // The entries (without spaces) and the errors (reason and syntax) of each item.
+    let rows: Vec<(Item, &[&str], &[&str])> = vec![
+        (
+            parse_quote!(
+                pub struct S<'a, T: 'a>(pub &'a T, pub fn(&u8, Rel<T>) -> ::core::cell::Ref<u8>);
+            ),
+            &["fn(&u8,Rel<T>)->::core::cell::Ref<u8>"],
+            &[],
+        ),
+        (
+            parse_quote!(
+                pub struct S<'a, T: 'a>(pub &'a T, pub Box<dyn Fn(&u8, Rel<T>) -> ::p::Unsure<u8>>);
+            ),
+            &["dynFn(&u8,Rel<T>)->::p::Unsure<u8>"],
+            &[],
+        ),
+        (
+            parse_quote!(
+                pub struct S<'a, T: 'a>(
+                    pub &'a T,
+                    pub for<'x> fn(Rel<&'x u8>) -> ::core::cell::Ref<u8>,
+                );
+            ),
+            &["for<'x>fn(Rel<&'xu8>)->::core::cell::Ref<u8>"],
+            &[],
+        ),
+        (
+            parse_quote!(
+                pub struct S<'a, T: 'a, F>(pub &'a T, pub F)
+                where
+                    F: Fn(&u8, Rel<T>) -> ::core::cell::Ref<u8>;
+            ),
+            &[],
+            &["ElidedLifetime Rel < T >"],
+        ),
+        (
+            parse_quote!(
+                pub trait M<'a, T: 'a> {
+                    fn m(x: &u8, y: Rel<T>) -> ::core::cell::Ref<u8>;
+                }
+            ),
+            &[],
+            &["ElidedLifetime Rel < T >"],
+        ),
+        // The controls: the entry adds no lifetime, the output names it, has a generic, a type of
+        // the prelude, a path that the rule vouches for, or the entry itself.
+        (
+            parse_quote!(
+                pub struct S<'a, T>(pub &'a T, pub fn(&u8, Rel<T>) -> ::core::cell::Ref<u8>);
+            ),
+            &["Rel<T>"],
+            &[],
+        ),
+        (
+            parse_quote!(
+                pub struct S<'a, T: 'a>(
+                    pub &'a T,
+                    pub for<'x> fn(&'x u8, Rel<T>) -> ::core::cell::Ref<'x, u8>,
+                );
+            ),
+            &["Rel<T>"],
+            &[],
+        ),
+        (
+            parse_quote!(
+                pub struct S<'a, T: 'a + Iterator>(pub &'a T, pub fn(&u8, Rel<T>) -> T::Item);
+            ),
+            &["Rel<T>"],
+            &[],
+        ),
+        (
+            parse_quote!(
+                pub struct S<'a, T: 'a>(pub &'a T, pub fn(&u8, Rel<T>) -> Option<u8>);
+            ),
+            &["Rel<T>"],
+            &[],
+        ),
+        (
+            parse_quote!(
+                pub struct S<'a, T: 'a, F>(pub &'a T, pub F)
+                where
+                    F: Fn(&u8, Rel<T>) -> ::p::Wrap<u8>;
+            ),
+            &["Rel<T>"],
+            &[],
+        ),
+        (
+            parse_quote!(
+                pub struct S<'a, T: 'a>(pub &'a T, pub Box<dyn Fn(&u8, Rel<T>) -> Rel<T>>);
+            ),
+            &["Rel<T>"],
+            &[],
+        ),
+    ];
+    // Elision counts no lifetime of an `impl Trait` argument (rustc): the entry there breaks none,
+    // with `-> &u8` too (an error before). `impl Fn(..)` has an elision of its own. Inputs that
+    // hold no lifetime (the entry hides none either) give the output none: nothing to break.
+    let more: Vec<(Item, &[&str], &[&str])> = vec![
+        (
+            parse_quote!(
+                pub trait M<'a, T: 'a> {
+                    fn m(x: Rel<T>, y: f64) -> ::p::Unsure<u8>;
+                }
+            ),
+            &["Rel<T>"],
+            &[],
+        ),
+        (
+            parse_quote!(
+                pub trait M<'a, T: 'a> {
+                    fn m(x: ::p::Unsure<u8>, y: Rel<T>) -> ::p::Unsure<u8>;
+                }
+            ),
+            &[],
+            &["ElidedLifetime Rel < T >"],
+        ),
+        (
+            parse_quote!(
+                pub trait M<'a, T: 'a> {
+                    fn m(x: &u8, y: impl Into<Rel<T>>) -> &u8;
+                }
+            ),
+            &["Rel<T>"],
+            &[],
+        ),
+        (
+            parse_quote!(
+                pub trait M<'a, T: 'a> {
+                    fn m(x: &u8, y: impl Into<Rel<T>>) -> ::core::cell::Ref<u8>;
+                }
+            ),
+            &["Rel<T>"],
+            &[],
+        ),
+        (
+            parse_quote!(
+                pub trait M<'a, T: 'a> {
+                    fn m(y: impl Fn(&u8, Rel<T>) -> ::core::cell::Ref<u8>);
+                }
+            ),
+            &[],
+            &["ImplTrait Rel < T >"],
+        ),
+    ];
+    for (item, entries, errors) in rows.into_iter().chain(more) {
+        let mut leaker = Leaker::with_rule(rule());
+        common::intern_item(&mut leaker, &item);
+        let referrer = leaker.into_referrer();
+        let found: Vec<String> = (referrer.errors().iter())
+            .map(|error| format!("{:?} {}", error.reason, error.syntax))
+            .collect();
+        assert_eq!(entries_text(&referrer), entries, "{}", s(&item));
+        assert_eq!(found, errors, "{}", s(&item));
+    }
+    // Without `external_crates()`, `::p::Unsure` is an optional entry, which hides none either,
+    // but in a predicate, where the copy may write it as written.
+    let rows: [(Item, &[&str], &[&str]); 2] = [
+        (
+            parse_quote!(
+                pub trait M<'a, T: 'a> {
+                    fn m(x: &u8, y: Rel<T>) -> ::p::Unsure<u8>;
+                }
+            ),
+            &["Rel<T>", "::p::Unsure<u8>"],
+            &[],
+        ),
+        (
+            parse_quote!(
+                pub struct S<'a, T: 'a, F>(pub &'a T, pub F)
+                where
+                    F: Fn(&u8, Rel<T>) -> ::p::Unsure<u8>;
+            ),
+            &["::p::Unsure<u8>"],
+            &["ElidedLifetime Rel < T >"],
+        ),
+    ];
+    for (item, entries, errors) in rows {
+        let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude().std_crates());
+        common::intern_item(&mut leaker, &item);
+        let referrer = leaker.into_referrer();
+        let found: Vec<String> = (referrer.errors().iter())
+            .map(|error| format!("{:?} {}", error.reason, error.syntax))
+            .collect();
+        assert_eq!(entries_text(&referrer), entries, "{}", s(&item));
+        assert_eq!(found, errors, "{}", s(&item));
+    }
+    // The note of the error says that the output may have the lifetime, and the copy relies on the
+    // rule's answer for `::p::Wrap`, which the Referrer keeps.
+    let item: ItemStruct = parse_quote!(
+        pub struct S<'a, T: 'a, F>(pub &'a T, pub F)
+        where
+            F: Fn(&u8, Rel<T>) -> ::p::Unsure<u8>;
+    );
+    let mut leaker = Leaker::with_rule(rule());
+    leaker.intern_struct(&item);
+    let referrer = leaker.into_referrer();
+    assert!(
+        referrer.errors()[0].notes[0].1.starts_with(
+            "the output `::p::Unsure<u8>` may have an elided lifetime that a path hides, which \
+             elision takes from the only lifetime of the inputs, but a leaked type"
+        ),
+        "{:?}",
+        referrer.errors()[0].notes
+    );
+    let item: ItemStruct = parse_quote!(
+        pub struct S<'a, T: 'a>(pub &'a T, pub fn(&u8, Rel<T>) -> ::p::Wrap<u8>);
+    );
+    let mut leaker = Leaker::with_rule(rule());
+    leaker.intern_struct(&item);
+    assert!(s(&leaker.into_referrer()).contains("no_lifetimes [:: p :: Wrap]"));
 }

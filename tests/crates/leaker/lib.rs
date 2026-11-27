@@ -3097,6 +3097,20 @@ pub mod kinds {
         ) -> &u8,
         U: Fn(::core::slice::Iter<u8>, ::core::time::Duration, Self) -> &u8;
 
+    // F137 (`tests/findings/findings.rs`): an output whose elided lifetime a path hides, beside a
+    // leaked type that adds a lifetime to the inputs. It fails to build on the code before the fix.
+
+    /// 9304: each output takes the lifetime of the inputs through `Ref<u8>`. The copy of `Wrap<T>`
+    /// named `'a` (`'x`) in its projection, so the inputs had two lifetimes (E0106; E0581 for the
+    /// binder). Now the function pointers and the trait object are leaked whole.
+    #[prop_leak(id = 9304, prelude = true)]
+    pub struct HiddenOutput9304<'a, T: 'a>(
+        pub &'a T,
+        pub fn(&u8, Wrap<T>) -> ::core::cell::Ref<u8>,
+        pub Box<dyn Fn(&u8, Wrap<T>) -> ::core::cell::Ref<u8>>,
+        pub for<'x> fn(Wrap<&'x u8>) -> ::core::cell::Ref<u8>,
+    );
+
     // F102 (`tests/findings/findings.rs`): the `Self` of an item in the default of a type parameter
     // is its own. It fails to build on the code before the fix.
 

@@ -107,12 +107,15 @@ use syn::*;
 ///
 /// ## Elided lifetimes
 ///
-/// An elided output lifetime (`-> &u8`) comes from the one lifetime of the inputs. A leaked type
-/// whose context has a lifetime (`Wrap<T>` with `T: 'a`) adds it to the inputs of the copy
-/// (E0106), so the whole function pointer or trait object is leaked instead. This is an error in a
-/// bound, in `impl Fn(..)`, in a trait object under an elided reference, and in a method without a
-/// reference receiver. Name the lifetimes (`fn g<'x>(x: &'x u8, y: Wrap<T>) -> &'x u8`), write
-/// the lifetime that a path hides (`Ref<'_, u8>`), or box the trait object.
+/// An elided output lifetime (`-> &u8`, or one that a path in the output may hide: `-> Ref<u8>`)
+/// comes from the one lifetime of the inputs. A leaked type whose context has a lifetime (`Wrap<T>`
+/// with `T: 'a`) adds it to the inputs of the copy (E0106), so the whole function pointer or trait
+/// object is leaked instead. This is an error in a bound, in `impl Fn(..)`, in a trait object under
+/// an elided reference, and in a method without a reference receiver. An output path hides none
+/// if the rule vouches for it ([`Assumption::NoLifetimes`](crate::Assumption::NoLifetimes)) or the
+/// copy leaks it too. Elision counts no lifetime of an `impl Trait` argument. Name the lifetimes
+/// (`fn g<'x>(x: &'x u8, y: Wrap<T>) -> &'x u8`), write the lifetime that a path hides
+/// (`Ref<'_, u8>`), or box the trait object.
 ///
 /// The host that a copy writes for `Self` adds its lifetimes too. The visitor names the output's
 /// lifetime with a `for<..>` binder where the inputs show one lifetime, or one path alone may hide

@@ -2789,6 +2789,18 @@ fn the_host_for_self_names_the_one_path_that_can_hide_the_lifetime() {
     ));
 }
 
+/// F137: an output whose lifetime a path hides, beside an entry that adds one: the holders are
+/// leaked whole, and the copy builds.
+#[test]
+fn a_leaked_type_beside_an_output_that_hides_its_lifetime_is_leaked_with_the_signature() {
+    use type_leak_test_leaker::*;
+    assert_eq!(__tl_errors_9304!(), "");
+    assert!(matches!(
+        reported(9304, __tl_report_9304!()),
+        Reported::Accepted { entries: 3, .. }
+    ));
+}
+
 /// F134: a bound in a `for<..>` predicate: the copy builds.
 #[test]
 fn the_host_for_self_names_a_lifetime_in_the_binder_of_the_predicate() {

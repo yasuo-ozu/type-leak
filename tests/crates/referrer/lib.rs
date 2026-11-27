@@ -433,6 +433,11 @@ pub mod kinds {
     type_leak_test_leaker::__tl_prop_9301!(path = ::type_leak_test_leaker::kinds);
     #[allow(dead_code)]
     type Copy9301<'a, T, U> = OnePath9301<'a, T, U>;
+    // A path in the output that hides its lifetime, beside an entry that adds one: the holder is
+    // leaked whole (F137).
+    type_leak_test_leaker::__tl_prop_9304!(path = ::type_leak_test_leaker::kinds);
+    #[allow(dead_code)]
+    type Copy9304<'a, T> = HiddenOutput9304<'a, T>;
     // The argument of a generic associated type replaces its parameter in its where clause (F89).
     type_leak_test_leaker::__tl_prop_9251!(path = ::type_leak_test_leaker::kinds);
     // The trait arguments in the path of a generic associated type are paired with the parameters

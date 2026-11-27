@@ -243,7 +243,7 @@ pub(crate) struct Folding {
 struct Hidden {
     /// What to name; `None` if [`name_elided()`] did, or if the copy cannot (`broken`).
     naming: Option<Naming>,
-    /// More than one path in the inputs may hide it.
+    /// The inputs may hide it where the copy cannot name it ([`Hiding::Unsure`]).
     broken: bool,
     /// The paths in the output that may hide it, which the copy assumes to hide none
     /// ([`Assumption::NoLifetimes`](crate::Assumption::NoLifetimes)).
@@ -291,10 +291,9 @@ pub(crate) fn before_fold(
     folding
 }
 
-/// How the copy names the elided lifetime of `sig` that the host `self_ty` breaks where a path
-/// hides it, in the inputs (`Fn(Iter<u8>, Self) -> &u8`) or the output (`Fn(&u8, Self) ->
-/// Ref<u8>`): `None` if there is none to name, or the inputs have none to give (E0106 in the
-/// original). `named`: the name that [`name_elided()`] gave.
+/// How the copy names the elided lifetime of `sig` that the host `self_ty` breaks where a path hides
+/// it, in the inputs (`Fn(Iter<u8>, Self) -> &u8`) or the output (`-> Ref<u8>`): `None` if there is
+/// none, or the inputs have none (E0106 in the original). `named`: what [`name_elided()`] gave.
 fn hidden_naming(
     sig: &mut impl FnSig,
     self_ty: &Type,
@@ -472,13 +471,9 @@ enum Hiding {
     Unsure,
 }
 
-/// Returns what in `inputs` may hide a lifetime, where crate A builds the item: the inputs then
-/// have one lifetime, and not in a projection (E0582). `Unsure` if they hold something else than a
-/// path that may hide one (`impl Trait`, a trait object other than `dyn Fn(..)`, a macro). No
-/// lifetime hides in a primitive, a generic of `scopes`, `Self`, a projection (`T::A`, `<Q as
-/// Tr>::A`) or what is in it, a function pointer or `Fn(..)` (their own), nor the absolute std
-/// types of [`NO_LIFETIME`]; a relative `Vec` may be a type of the user's. A std type of
-/// [`ONE_LIFETIME`] has one: if it is the only such path, the others hide none.
+/// Returns the paths in `inputs` that may hide their one lifetime (not in a projection: E0582), or
+/// `Unsure` for what else may (`impl Trait`, a macro). None hides in a generic, `Self`, a projection,
+/// a signature or a std type of [`NO_LIFETIME`]; a lone std type of [`ONE_LIFETIME`] is the hider.
 fn hiding_input(inputs: &[&Type], scopes: &[Scope], known: &mut impl Lifetimeless) -> Hiding {
     let mut scan = Hiders::new(scopes, known, false);
     for input in inputs {
@@ -571,6 +566,13 @@ pub(crate) trait Lifetimeless {
     fn holds(&mut self, path: &Path) -> bool;
 }
 
+/// A closure that tells it.
+impl<F: FnMut(&Path) -> bool> Lifetimeless for F {
+    fn holds(&mut self, path: &Path) -> bool {
+        self(path)
+    }
+}
+
 /// The paths that a rule vouched for, which a Referrer keeps.
 impl Lifetimeless for &[Path] {
     fn holds(&mut self, path: &Path) -> bool {
@@ -617,6 +619,8 @@ impl<'a, K: Lifetimeless> Hiders<'a, K> {
             | Type::Slice(TypeSlice { elem, .. }) => self.ty(elem),
             Type::Tuple(tuple) => tuple.elems.iter().for_each(|elem| self.ty(elem)),
             Type::BareFn(_) | Type::Never(_) => (),
+            // Elision counts no lifetime of an `impl Trait` argument (rustc).
+            Type::ImplTrait(_) if !self.output => (),
             Type::TraitObject(object) if object.bounds.iter().all(is_signature_bound) => (),
             // A call of the projection macro is a projection.
             Type::Macro(TypeMacro { mac }) if is_call(mac) => (),
@@ -910,9 +914,18 @@ pub(crate) struct Elision {
     /// The output shows no elided lifetime, but a path in it may hide one (`Ref<u8>`):
     /// [`Elision::of_any()`].
     pub(crate) output_hidden: bool,
-    /// The paths in the output that may hide a lifetime that the copy cannot name: it assumes they
-    /// hide none ([`OutputPaths::unsure`]). Empty where more than one path in the inputs may hide
-    /// it ([`Elision::with_example()`]): the copy names nothing then.
+    /// The paths in the output that may hide the lifetime, where `output_hidden`
+    /// ([`Elision::output_elided()`]).
+    output_paths: Vec<Path>,
+    /// Where `hidden`, the paths in the inputs that may hide their one lifetime; `None` if something
+    /// else may ([`Elision::inputs_hold()`]).
+    input_paths: Option<Vec<Path>>,
+    /// The signature is in a bound or a where predicate, where the copy writes an optional type as
+    /// written.
+    pub(crate) in_predicate: bool,
+    /// For the copy of `Self`, the paths in the output that may hide a lifetime that it cannot name:
+    /// it assumes they hide none ([`OutputPaths::unsure`]). Empty where the inputs hide theirs in
+    /// more than one path or where it cannot name it ([`Elision::with_example()`]).
     pub(crate) unsure: Vec<Path>,
     /// The output, which has the elided lifetime.
     pub(crate) output: Syntax,
@@ -936,9 +949,8 @@ impl Elision {
     }
 
     /// `Elision::of()`, or else, where a path in the output may hide a lifetime
-    /// ([`output_paths()`]), the elision that it would have (`output_hidden`). Only where the
-    /// inputs name `Self`: only its copy counts the paths in the output (a leaked type in the
-    /// inputs does not see them). `known`: the paths known to hide none.
+    /// ([`output_paths()`]), the elision that it would have (`output_hidden`). Where the inputs name
+    /// `Self`, `known` (the paths known to hide none) is asked now, for `unsure`.
     pub(crate) fn of_any<'a>(
         owner: usize,
         binder: bool,
@@ -947,24 +959,84 @@ impl Elision {
         scopes: &[Scope],
         known: &mut impl Lifetimeless,
     ) -> Option<Self> {
-        let elision = Self::of(owner, binder, inputs.clone(), output);
-        if !inputs_name_self(inputs.clone()) {
-            return elision;
+        let names_self = inputs_name_self(inputs.clone());
+        let all = inputs.clone();
+        let elision = match Self::of(owner, binder, inputs.clone(), output) {
+            Some(elision) if names_self => Some(Self {
+                unsure: output_paths(output, scopes, known).unsure,
+                ..elision
+            }),
+            Some(elision) => Some(elision),
+            None if names_self => {
+                Self::of_hidden(owner, binder, inputs, output, scopes, known, true)
+            }
+            None => Self::of_hidden(owner, binder, inputs, output, scopes, &mut &[][..], false),
+        };
+        elision.map(|elision| elision.with_input_paths(all, scopes))
+    }
+
+    /// This with `input_paths` read from `inputs` in `scopes`, without asking.
+    fn with_input_paths<'a>(
+        mut self,
+        inputs: impl IntoIterator<Item = &'a Type>,
+        scopes: &[Scope],
+    ) -> Self {
+        if self.hidden {
+            let mut known: &[Path] = &[];
+            let mut scan = Hiders::new(scopes, &mut known, false);
+            inputs.into_iter().for_each(|input| scan.ty(input));
+            let found = scan.found.iter().map(without_arguments).collect();
+            self.input_paths = scan.sure.then(|| found);
         }
-        let OutputPaths { named, unsure } = output_paths(output, scopes, known);
-        if let Some(elision) = elision {
-            return Some(Self { unsure, ..elision });
-        }
+        self
+    }
+
+    /// Returns `true` if the inputs may hold the lifetime that the output takes: they show one, or a
+    /// path in them that `known` does not clear may hide one. Else a valid item has no elided output.
+    pub(crate) fn inputs_hold(&self, known: &mut impl Lifetimeless) -> bool {
+        !self.hidden
+            || (self.input_paths.as_ref()).map_or(true, |paths| {
+                paths
+                    .iter()
+                    .any(|path| has_one_lifetime(path) || !known.holds(path))
+            })
+    }
+
+    /// The elision of an output that shows no elided lifetime where a path in it may hide one.
+    /// `unsure`: keep the paths that `known` does not vouch for in `unsure`.
+    fn of_hidden<'a>(
+        owner: usize,
+        binder: bool,
+        inputs: impl IntoIterator<Item = &'a Type>,
+        output: &ReturnType,
+        scopes: &[Scope],
+        known: &mut impl Lifetimeless,
+        unsure: bool,
+    ) -> Option<Self> {
+        let OutputPaths {
+            named,
+            unsure: paths,
+        } = output_paths(output, scopes, known);
         let output = match output {
-            ReturnType::Type(_, ty) if !named.is_empty() || !unsure.is_empty() => ty,
+            ReturnType::Type(_, ty) if !named.is_empty() || !paths.is_empty() => ty,
             _ => return None,
         };
         let elision = Self::of_inputs(owner, binder, inputs, output)?;
         Some(Self {
             output_hidden: true,
-            unsure,
+            output_paths: (named.into_iter().map(|(path, _)| path))
+                .chain(paths.iter().cloned())
+                .collect(),
+            unsure: if unsure { paths } else { Vec::new() },
             ..elision
         })
+    }
+
+    /// Returns `true` if the output has an elided lifetime, or a path in it may hide one: a std type
+    /// of [`ONE_LIFETIME`], or one that `known` does not clear (asked only here, where it counts).
+    pub(crate) fn output_elided(&self, known: &mut impl Lifetimeless) -> bool {
+        !self.output_hidden
+            || (self.output_paths.iter()).any(|path| has_one_lifetime(path) || !known.holds(path))
     }
 
     /// The elision of a signature with `inputs` and an `output` that takes the one lifetime of the
@@ -992,6 +1064,9 @@ impl Elision {
             example: None,
             lifetimeless: false,
             output_hidden: false,
+            output_paths: Vec::new(),
+            input_paths: None,
+            in_predicate: false,
             unsure: Vec::new(),
             output: Syntax::Type(output.clone()),
         })
@@ -1007,7 +1082,8 @@ impl Elision {
         scopes: &[Scope],
         known: &mut impl Lifetimeless,
     ) -> Self {
-        if self.hidden {
+        // Only the error of `Self` reads the example where the output may hide the lifetime.
+        if self.hidden && (!self.output_hidden || inputs_name_self(inputs.iter().copied())) {
             match hiding_input(inputs, scopes, known) {
                 Hiding::Nothing => self.lifetimeless = true,
                 Hiding::Paths(paths) if paths.len() == 1 => (),
@@ -1032,10 +1108,10 @@ impl Elision {
         }
     }
 
-    /// `Elision::of()` for a method: none if the receiver has a reference to `Self` (`&self`),
-    /// which gives the output its lifetime. Any other receiver is left out of the count, as rustc
-    /// before 1.81 does (`self: &Box<Self>`).
-    pub(crate) fn of_signature(sig: &Signature) -> Option<Self> {
+    /// `Elision::of_any()` for a method in `scopes`, without asking: none if the receiver has a
+    /// reference to `Self` (`&self`), which gives the output its lifetime. Any other receiver is left
+    /// out of the count, as rustc before 1.81 does (`self: &Box<Self>`).
+    pub(crate) fn of_signature(sig: &Signature, scopes: &[Scope]) -> Option<Self> {
         if let ReturnType::Default = sig.output {
             return None;
         }
@@ -1052,29 +1128,28 @@ impl Elision {
                 FnArg::Typed(arg) => inputs.push(&arg.ty),
             }
         }
-        Self::of(0, false, inputs, &sig.output)
+        let elision = Self::of(0, false, inputs.iter().copied(), &sig.output).or_else(|| {
+            let none = &mut &[][..];
+            Self::of_hidden(
+                0,
+                false,
+                inputs.iter().copied(),
+                &sig.output,
+                scopes,
+                none,
+                false,
+            )
+        });
+        elision.map(|elision| elision.with_input_paths(inputs, scopes))
     }
 
     /// Returns the lifetimes that the copy of a type with `context` adds to the input it is in
     /// ([`Elision::for_input()`]): those it names, not `kept` in the input that names it.
     pub(crate) fn added(&self, context: &Context) -> Vec<Lifetime> {
-        let mut added: Vec<Lifetime> = Vec::new();
-        let lifetimes = context
-            .generics
-            .lifetimes()
+        let lifetimes = (context.generics.lifetimes())
             .map(|param| &param.lifetime)
             .chain(&context.self_outlives);
-        for lifetime in lifetimes {
-            let kept = self.in_kept
-                && self
-                    .kept
-                    .as_ref()
-                    .map_or(false, |kept| same_lifetime(kept, lifetime));
-            if !kept && !has_lifetime(&added, lifetime) {
-                added.push(lifetime.clone());
-            }
-        }
-        added
+        self.not_kept(lifetimes.cloned(), Vec::new())
     }
 
     /// Returns the lifetimes that a copy adds to the input it is in ([`Elision::for_input()`]) by
@@ -1082,16 +1157,19 @@ impl Elision {
     /// (`'_`), not `kept` in the input that names it.
     pub(crate) fn added_by_self(&self, self_ty: &Type) -> Vec<Lifetime> {
         let lifetimes = InputLifetimes::of(std::iter::once(self_ty));
-        let mut added: Vec<Lifetime> = Vec::new();
-        if lifetimes.elided > 0 {
-            added.push(Lifetime::new("'_", proc_macro2::Span::call_site()));
-        }
-        for lifetime in lifetimes.named {
+        let elided = (lifetimes.elided > 0).then(|| Lifetime::new("'_", Span::call_site()));
+        self.not_kept(lifetimes.named, elided.into_iter().collect())
+    }
+
+    /// Adds to `added` each of `lifetimes` that it does not have, unless it is `kept` in this input.
+    fn not_kept(
+        &self,
+        lifetimes: impl IntoIterator<Item = Lifetime>,
+        mut added: Vec<Lifetime>,
+    ) -> Vec<Lifetime> {
+        for lifetime in lifetimes {
             let kept = self.in_kept
-                && self
-                    .kept
-                    .as_ref()
-                    .map_or(false, |kept| same_lifetime(kept, &lifetime));
+                && (self.kept.as_ref()).map_or(false, |kept| same_lifetime(kept, &lifetime));
             if !kept && !has_lifetime(&added, &lifetime) {
                 added.push(lifetime);
             }
@@ -1161,12 +1239,9 @@ impl Elision {
     }
 }
 
-/// Returns `true` if writing `self_ty` for `Self` in `types` or `generics` (the bounds and the where
-/// clause) breaks the elision of a function pointer or `Fn(..) -> R` there (E0106): its output has
-/// an elided lifetime ([`Elision::of()`]), its inputs name `Self` (not in a signature of their own),
-/// and `self_ty` adds a lifetime to them ([`Elision::added_by_self()`]). `Self` hides the lifetimes
-/// of its type from elision, so the inputs may show none (`fn(Iter<u8>, Self) -> &u8`, whose output
-/// takes the lifetime that `Iter<u8>` hides, which cannot be named).
+/// Returns `true` if writing `self_ty` for `Self` in `types` or `generics` (bounds, where clause)
+/// breaks the elision of a function pointer or `Fn(..) -> R` there (E0106): `Self` in its inputs,
+/// where `self_ty` adds a lifetime ([`self_adds_lifetimes()`]), even if a path hides theirs.
 pub(crate) fn self_breaks_elision<'a>(
     types: impl IntoIterator<Item = &'a Type>,
     generics: &Generics,
@@ -1262,10 +1337,9 @@ pub(crate) fn output_is_elided(output: &ReturnType) -> bool {
         if InputLifetimes::of(std::iter::once(&**ty)).elided > 0)
 }
 
-/// The lifetimes of the inputs of a signature as elision counts them: each elided one is its own,
-/// the named ones count once. A function pointer or `Fn(..)` inside has its own, and so has a
-/// bound with a `for<..>` binder for the lifetimes it declares. A call of the projection macro has
-/// those of its host and arguments, as the type it expands to.
+/// The lifetimes of the inputs of a signature as elision counts them: each elided one is its own, a
+/// name once. Not those of a signature inside, nor those that a `for<..>` inside declares; those of
+/// a call of the projection macro (host and arguments).
 #[derive(Default)]
 struct InputLifetimes {
     elided: usize,

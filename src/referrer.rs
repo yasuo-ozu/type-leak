@@ -2139,7 +2139,7 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
         item: bool,
     ) -> Self {
         let mut visitor = self.enter(attrs, &mut sig.generics, None, item);
-        let mut facts = SignatureFacts::of(sig);
+        let mut facts = SignatureFacts::of(sig, &visitor.state.scopes);
         // A part with a mark is left as written where the copy leaves the lifetime unconstrained,
         // not where an input keeps it: that is found out for the signatures that such a part may be
         // in.

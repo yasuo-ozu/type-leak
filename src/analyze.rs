@@ -998,15 +998,61 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Returns the signature whose elision the copy of a type with `context` would break, with the
-    /// lifetimes it adds: the innermost one that has the type in its inputs ([`Elision`]).
-    fn elision_broken(&self, context: &Context) -> Option<(Elision, Vec<Lifetime>)> {
+    /// lifetimes it adds: the innermost one that has the type in its inputs ([`Elision`]). A path in
+    /// its output that may hide the lifetime counts unless the rule vouches for it.
+    fn elision_broken(&mut self, context: &Context) -> Option<(Elision, Vec<Lifetime>)> {
         let elision = self.elisions.last()?.as_ref()?;
-        // Only the copy of `Self` counts a path in the output that may hide a lifetime.
-        if elision.output_hidden {
+        let added = elision.added(context);
+        if added.is_empty() {
             return None;
         }
-        let added = elision.added(context);
-        (!added.is_empty()).then(|| (elision.clone(), added))
+        let elision = elision.clone();
+        let in_predicate = elision.in_predicate;
+        let mut known = |path: &Path| self.hides_none(path, in_predicate);
+        // A valid item whose inputs hold no lifetime has no elided output.
+        let broken = elision.inputs_hold(&mut known) && elision.output_elided(&mut known);
+        broken.then(|| (elision, added))
+    }
+
+    /// Returns `true` if `path` in a signature hides no lifetime that a leaked type breaks: the copy
+    /// leaks it too (crate A's impl writes it alone, where that is E0106), or the rule vouches for it.
+    /// `in_predicate`: the signature is in a predicate, where an optional type is written as written.
+    fn hides_none(&mut self, path: &Path, in_predicate: bool) -> bool {
+        let leaked = match path.leading_colon {
+            None => !self.is_free_path(path),
+            Some(_) => !in_predicate && self.is_optional_path(path),
+        };
+        leaked || self.answers.no_lifetimes(&*self.rule, path)
+    }
+
+    /// The only lifetime of `inputs`, if the binder `lifetimes` declares it and `output` takes it by
+    /// elision ([`Elision::output_elided()`]): the output uses it.
+    fn elided_in_binder<'t>(
+        &mut self,
+        lifetimes: Option<&BoundLifetimes>,
+        inputs: impl IntoIterator<Item = &'t Type> + Clone,
+        output: &ReturnType,
+    ) -> Option<Lifetime> {
+        lifetimes?;
+        let elision = Elision::of_any(0, true, inputs, output, &self.scopes, &mut &[][..])?;
+        let kept = (elision.kept.clone()).filter(|kept| binder_declares(lifetimes, kept))?;
+        let in_predicate = self.in_predicate();
+        let elided = elision.output_elided(&mut |path: &Path| self.hides_none(path, in_predicate));
+        elided.then(|| kept)
+    }
+
+    /// [`AnalyzeVisitor::elided_in_binder()`] for a bound `Fn(..) -> R` of the binder `lifetimes`.
+    fn bound_elided(
+        &mut self,
+        lifetimes: Option<&BoundLifetimes>,
+        bound: &TraitBound,
+    ) -> Option<Lifetime> {
+        match &bound.path.segments.last()?.arguments {
+            PathArguments::Parenthesized(args) => {
+                self.elided_in_binder(lifetimes, &args.inputs, &args.output)
+            }
+            _ => None,
+        }
     }
 
     /// Like `elision_broken()` for `ty` if it is `Self` or `Self::A`, which `Visitor::with_self()`
@@ -2902,7 +2948,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// Runs `f`, which visits the arguments of `sig`, knowing what their elision must keep
     /// ([`Elision`]).
     fn with_arguments_of(&mut self, sig: &Signature, f: impl FnOnce(&mut Self)) {
-        let outer = std::mem::replace(&mut self.position.signature, Elision::of_signature(sig));
+        let elision = Elision::of_signature(sig, &self.scopes);
+        let outer = std::mem::replace(&mut self.position.signature, elision);
         f(self);
         self.position.signature = outer;
     }
@@ -2971,7 +3018,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             ),
             _ => return,
         };
-        let facts = SignatureFacts::of(sig);
+        let facts = SignatureFacts::of(sig, &self.scopes);
         let mut kept_optional: HashSet<usize> = HashSet::new();
         let conflicts =
             self.unconstrained_conflicts(sig, &facts, &leaked, &risky, &mut kept_optional);
@@ -4074,10 +4121,14 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
                 self.impossibles.push_soft(Syntax::Type(i.clone()), reason);
                 // The bounds of the `impl Trait` of an argument (`x: impl Tr<Wrap<T>>`) are
                 // predicates of the item, as those of a generic are; not those of a return type.
+                // Elision does not count their lifetimes either.
                 let in_env =
                     usize::from(self.position.in_fn_arg && matches!(i, Type::ImplTrait(_)));
                 self.position.env_depth += in_env;
+                let outer = self.elisions.len();
+                self.elisions.extend((0..in_env).map(|_| None));
                 syn::visit::visit_type(self, i);
+                self.elisions.truncate(outer);
                 self.position.env_depth -= in_env;
             }
             _ => syn::visit::visit_type(self, i),
@@ -4101,7 +4152,7 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
         let inputs: Vec<&Type> = i.inputs.iter().map(|arg| &arg.ty).collect();
         let (rule, answers, scopes) = (&*self.rule, &mut *self.answers, &self.scopes);
         let known = &mut Asked { rule, answers };
-        let depth = self.position.type_depth;
+        let (depth, in_predicate) = (self.position.type_depth, self.position.env_depth > 0);
         let elision = Elision::of_any(
             depth,
             true,
@@ -4112,18 +4163,15 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
         )
         .map(|elision| {
             let head = quote!(#{&i.unsafety} #{&i.abi} fn);
-            elision.with_example(head, &inputs, &i.output, scopes, known)
+            let mut elision = elision.with_example(head, &inputs, &i.output, scopes, known);
+            elision.in_predicate = in_predicate;
+            elision
         });
+        let elided = self.elided_in_binder(i.lifetimes.as_ref(), inputs.iter().copied(), &i.output);
         let group = || {
             let mut output =
                 output_lifetimes(i.lifetimes.as_ref(), |v| v.visit_return_type(&i.output));
-            // An elided output has the only lifetime of the inputs, which the binder may declare.
-            let elided = (elision.as_ref())
-                .filter(|elision| !elision.output_hidden)
-                .and_then(|elision| elision.kept.clone());
-            output.extend(elided.filter(|kept| {
-                binder_declares(i.lifetimes.as_ref(), kept) && !has_lifetime(&output, kept)
-            }));
+            output.extend(elided.filter(|kept| !has_lifetime(&output, kept)));
             let inputs = i
                 .inputs
                 .iter()
@@ -4156,13 +4204,15 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
 
     fn visit_parenthesized_generic_arguments(&mut self, i: &ParenthesizedGenericArguments) {
         let head = self.position.fn_trait.take();
-        let depth = self.position.type_depth;
+        let (depth, in_predicate) = (self.position.type_depth, self.position.env_depth > 0);
         let (rule, answers, scopes) = (&*self.rule, &mut *self.answers, &self.scopes);
         let known = &mut Asked { rule, answers };
         let elision = Elision::of_any(depth, true, &i.inputs, &i.output, scopes, known).map(|e| {
             let inputs: Vec<&Type> = i.inputs.iter().collect();
             let head = head.map_or_else(|| quote!(Fn), |head| quote!(#head));
-            e.with_example(head, &inputs, &i.output, scopes, known)
+            let mut elision = e.with_example(head, &inputs, &i.output, scopes, known);
+            elision.in_predicate = in_predicate;
+            elision
         });
         self.with_bound_elided(|visitor| {
             for input in &i.inputs {
@@ -4197,21 +4247,23 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
     }
 
     fn visit_predicate_type(&mut self, i: &PredicateType) {
+        self.position.env_depth += 1;
         // rustc checks each bound on its own, with the bounded type among its inputs.
+        let bounds: Vec<(&TraitBound, Option<Lifetime>)> = (i.bounds.iter())
+            .filter_map(|bound| match bound {
+                TypeParamBound::Trait(bound) => {
+                    Some((bound, self.bound_elided(i.lifetimes.as_ref(), bound)))
+                }
+                _ => None,
+            })
+            .collect();
         let groups = || {
-            i.bounds
-                .iter()
-                .filter_map(|bound| match bound {
-                    TypeParamBound::Trait(bound) => Some(bound_group(
-                        i.lifetimes.as_ref(),
-                        bound,
-                        Some(&i.bounded_ty),
-                    )),
-                    _ => None,
+            (bounds.into_iter())
+                .map(|(bound, elided)| {
+                    bound_group(i.lifetimes.as_ref(), bound, Some(&i.bounded_ty), elided)
                 })
                 .collect()
         };
-        self.position.env_depth += 1;
         self.with_bound_lifetimes(i.lifetimes.as_ref(), groups, |v| {
             syn::visit::visit_predicate_type(v, i)
         });
@@ -4234,7 +4286,8 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
             _ => None,
         };
         let outer = std::mem::replace(&mut self.position.fn_trait, fn_trait);
-        let group = || vec![bound_group(i.lifetimes.as_ref(), i, None)];
+        let elided = self.bound_elided(i.lifetimes.as_ref(), i);
+        let group = || vec![bound_group(i.lifetimes.as_ref(), i, None, elided)];
         self.with_bound_lifetimes(i.lifetimes.as_ref(), group, |v| {
             // As `syn::visit::visit_trait_bound()`, with the path told to be that of a trait.
             v.visit_trait_bound_modifier(&i.modifier);
@@ -5007,6 +5060,14 @@ fn binder_advice(lifetime: &Lifetime, ty: &Type, owned: bool) -> Advice {
     }
 }
 
+fn output_shows(elision: &Elision) -> &'static str {
+    if elision.output_hidden {
+        "may have an elided lifetime that a path hides"
+    } else {
+        "has an elided lifetime"
+    }
+}
+
 fn elision_source(elision: &Elision) -> &'static str {
     if elision.hidden {
         "the only lifetime of the inputs, which a path hides (the syntax does not show it)"
@@ -5049,10 +5110,11 @@ fn elision_advice(added: &[Lifetime], elision: &Elision, ty: &Type, owned: bool)
         .map(|lifetime| format!("`{}`", lifetime))
         .collect();
     let note = format!(
-        "the output `{}` has an elided lifetime, which elision takes from {}, but a leaked type in \
-         the inputs has {} among its generics, and the copy names {} in the arguments of its \
-         projection, so the inputs have more than one lifetime{} (E0106){}",
+        "the output `{}` {}, which elision takes from {}, but a leaked type in the inputs has {} \
+         among its generics, and the copy names {} in the arguments of its projection, so the \
+         inputs have more than one lifetime{} (E0106){}",
         tidy(&elision.output.shown()),
+        output_shows(elision),
         elision_source(elision),
         added.join(", "),
         if added.len() == 1 { "it" } else { "them" },
@@ -5088,11 +5150,7 @@ fn self_elision_advice(added: &[Lifetime], elision: &Elision, owned: bool) -> Ad
          inputs is a type that has {} among its generics, and the copy writes that type for `Self`, \
          so the inputs have more than one lifetime (E0106){}",
         tidy(&elision.output.shown()),
-        if elision.output_hidden {
-            "may have an elided lifetime that a path hides"
-        } else {
-            "has an elided lifetime"
-        },
+        output_shows(elision),
         elision_source(elision),
         added.join(", "),
         if owned {
@@ -5320,11 +5378,13 @@ fn output_lifetimes(
 }
 
 /// Returns the output and the inputs of the bound `bound` of the binder `lifetimes`. The inputs are
-/// `bounded` and the trait's generic arguments. The bindings and the return type are the output.
+/// `bounded` and the trait's generic arguments. The bindings and the return type are the output,
+/// with `elided` ([`AnalyzeVisitor::bound_elided()`]).
 fn bound_group<'a>(
     lifetimes: Option<&BoundLifetimes>,
     bound: &'a TraitBound,
     bounded: Option<&'a Type>,
+    elided: Option<Lifetime>,
 ) -> BinderGroup<'a> {
     let mut output = output_lifetimes(lifetimes, |v| v.visit_bound_output(bound));
     let mut inputs: Vec<_> = bounded.map(BinderInput::Type).into_iter().collect();
@@ -5338,14 +5398,7 @@ fn bound_group<'a>(
         }
         Some(PathArguments::Parenthesized(args)) => {
             inputs.extend(args.inputs.iter().map(BinderInput::Type));
-            // An elided output has the only lifetime of the inputs, which the binder may declare.
-            let kept =
-                Elision::of(0, true, &args.inputs, &args.output).and_then(|elision| elision.kept);
-            output.extend(
-                kept.filter(|kept| {
-                    binder_declares(lifetimes, kept) && !has_lifetime(&output, kept)
-                }),
-            );
+            output.extend(elided.filter(|kept| !has_lifetime(&output, kept)));
         }
         _ => (),
     }

@@ -315,7 +315,7 @@ pub enum Assumption {
     ProjectionResolves(Type),
     /// The type that the path names has no lifetime parameter, so the path hides none (`Wrapper` in
     /// `Fn(&u8, Self) -> Wrapper<u8>`). No generic arguments. Assumed where the copy writes a host for
-    /// `Self` (E0106 in crate B if wrong).
+    /// `Self`, or a leaked type with a lifetime in the inputs (E0106 in crate B if wrong).
     NoLifetimes(Path),
     /// The syntax written as written means the same in crate B: syntax the Leaker cannot read
     /// (`use other::*;`, a `mod`), or with no path of its own to resolve.
@@ -439,7 +439,8 @@ impl Hash for Assumption {
 /// - [`Assumption::IsType`] of a relative name alone in generic arguments (`LEN` in `W<'_, LEN>`),
 ///   where it cannot leak the type that holds it ([`Reason::UnknownKind`]).
 /// - [`Assumption::NoLifetimes`] of a path that may hide a lifetime in a signature whose inputs name
-///   `Self` ([Elided lifetimes](crate::Leaker#elided-lifetimes)).
+///   `Self`, or in the output of one where a leaked type adds a lifetime to the inputs
+///   ([Elided lifetimes](crate::Leaker#elided-lifetimes)).
 ///
 /// A question is the assumption as written (`r#` and a leading `::` count; spans do not). In one call
 /// the Leaker asks each question at most once, and may leave out one whose answer cannot change the
@@ -850,9 +851,9 @@ pub enum Reason {
     NotAType,
     /// The type holds an elided lifetime, which no impl of the Repeater can name: `'_`, a reference
     /// without a lifetime, a trait object under one (`&dyn Tr`), or a leaked type in the inputs of a
-    /// signature whose output takes its lifetime by elision (E0106, also where a path hides it:
-    /// `Ref<u8>`). The path of the type is written as written; the types in its arguments are still
-    /// leaked.
+    /// signature whose output takes its lifetime by elision (E0106, also where a path in the inputs
+    /// or the output hides it: `Ref<u8>`). The path of the type is written as written; the types in
+    /// its arguments are still leaked.
     ///
     /// Name the lifetime, or write the path as an absolute path.
     ElidedLifetime,

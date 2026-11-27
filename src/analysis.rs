@@ -2,7 +2,7 @@
 //! visiting it, which the [`Analysis`] turns into the graph of the entries; and the facts of a
 //! signature that the mark of a part is about ([`SignatureFacts`]).
 
-use crate::context::{Context, ContextId, Contexts, SelfRequirement};
+use crate::context::{Context, ContextId, Contexts, Scope, SelfRequirement};
 use crate::elided::Elision;
 #[cfg(doc)]
 use crate::error::Assumption;
@@ -331,11 +331,11 @@ pub(crate) struct SignatureFacts {
 }
 
 impl SignatureFacts {
-    pub(crate) fn of(sig: &Signature) -> Self {
+    pub(crate) fn of(sig: &Signature, scopes: &[Scope]) -> Self {
         Self {
             unconstrained: unconstrained_in_output(sig),
             in_copy: None,
-            elision: Elision::of_signature(sig),
+            elision: Elision::of_signature(sig, scopes),
             probing: false,
         }
     }
