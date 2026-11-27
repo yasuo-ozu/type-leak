@@ -22,6 +22,7 @@ use proc_macro2::TokenStream;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use syn::visit::Visit;
 use syn::{
     FnArg, GenericArgument, Ident, Lifetime, Path, PathArguments, ReturnType, Signature, Type,
     TypeGroup, TypeParamBound, TypeParen, TypePath, TypePtr, TypeSlice,
@@ -241,6 +242,33 @@ pub(crate) struct PartItem {
     pub(crate) self_type: bool,
     pub(crate) within: Option<(Type, ContextId)>,
     pub(crate) mark: Option<SignatureMark>,
+}
+
+impl PartItem {
+    /// Returns `true` if the Referrer may need the part: a signature made it, or `found` holds for
+    /// its type or, if it is whole, for a type in it. Else no lookup in it finds anything.
+    pub(crate) fn needed(&self, found: impl Fn(&Type) -> bool) -> bool {
+        struct Types<F>(F, bool);
+        impl<'ast, F: Fn(&Type) -> bool> Visit<'ast> for Types<F> {
+            fn visit_type(&mut self, i: &'ast Type) {
+                self.1 = self.1 || (self.0)(i);
+                syn::visit::visit_type(self, i);
+            }
+        }
+        let mut types = Types(found, false);
+        match &self.part {
+            _ if self.mark.is_some() => return true,
+            Syntax::Type(ty) if !self.whole => return (types.0)(ty),
+            Syntax::Type(ty) => types.visit_type(ty),
+            Syntax::Trait(path) => types.visit_path(path),
+            // A bound with a binder or in parentheses. Kept if the tokens are no bound.
+            other => match syn::parse2::<TypeParamBound>(other.to_token_stream()) {
+                Ok(bound) => types.visit_type_param_bound(&bound),
+                Err(_) => return true,
+            },
+        }
+        types.1
+    }
 }
 
 /// The parts that the Referrer leaves as written, in order and distinct. The positions are by
@@ -1063,11 +1091,12 @@ pub(crate) fn names_self(effects: &[Effect], declared: &SelfRequirement) -> bool
     })
 }
 
-/// Returns `true` if the part of `error`, if any, has a context that depends on `Self`: the
-/// Referrer then needs `Self` to find it. It counts a part that is not recorded too: the
-/// top-level context keeps its `Self`.
+/// Returns `true` if the part of `error` is recorded and has a context that depends on `Self`: the
+/// Referrer then needs `Self` to find it.
 pub(crate) fn part_names_self(error: &Checked, declared: &SelfRequirement) -> bool {
-    (error.part.as_ref()).map_or(false, |part| depends_on_self(&part.context, declared))
+    (error.part.as_ref()).map_or(false, |part| {
+        part.recorded() && depends_on_self(&part.context, declared)
+    })
 }
 
 fn depends_on_self(context: &Context, declared: &SelfRequirement) -> bool {

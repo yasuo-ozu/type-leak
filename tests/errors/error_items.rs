@@ -1676,6 +1676,7 @@ fn recovery_keeps_the_entries_that_do_not_conflict() {
         struct S {
             a: Rel,
             b: ::p::W<'_, dyn RelTr>,
+            c: Box<dyn RelTr>,
         }
     );
     let mut leaker = allowing();
@@ -1684,9 +1685,9 @@ fn recovery_keeps_the_entries_that_do_not_conflict() {
     assert_eq!(result.errors().len(), 1);
     assert_eq!(s(&result.errors()[0].syntax), "RelTr");
     let referrer = result.clone().recovered();
-    // `Rel` is an entry, and `dyn RelTr` is copied as written: a part, not an entry.
+    // `Rel` and `dyn RelTr` are entries, and the `dyn RelTr` of `b` is copied as written: a part.
     let entries: Vec<String> = common::type_texts(&referrer);
-    assert_eq!(entries, ["Rel"]);
+    assert_eq!(entries, ["Rel", "dyn RelTr"]);
     assert!(
         referrer
             .to_token_stream()
@@ -1702,6 +1703,7 @@ fn recovery_keeps_the_entries_that_do_not_conflict() {
         struct S {
             a: Entry<0usize>,
             b: ::p::W<'_, dyn RelTr>,
+            c: Box<Entry<1usize>>,
         }
     );
     assert_eq!(copy, expected);

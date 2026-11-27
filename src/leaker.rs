@@ -484,14 +484,16 @@ impl<A: Allow> Leaker<A> {
                 .or_insert_with(|| context_of(key.context));
             entries.push(Some((key.context, key.ty.into_type())));
         }
-        Referrer::new(
+        let mut referrer = Referrer::new(
             entries,
             context_map,
             self.parts.into_vec(),
             self.errors,
             self.assumed_primitives,
             self.lifetimeless,
-        )
+        );
+        referrer.drop_idle_parts(BTreeSet::new());
+        referrer
     }
 
     /// Chooses the entries now, and removes every other type from the Leaker. Call it only to go

@@ -2385,6 +2385,7 @@ fn the_errors_of_the_calls_are_one_list_in_the_order_found_each_once() {
         view.visit_type(&conflict());
         view.visit_type(&conflict());
         view.visit_type(&parse_quote!(Rel<'_>));
+        view.visit_type(&parse_quote!(::core::marker::PhantomData<dyn RelTr>));
     });
     let result = leaker.into_referrer();
     // Every conflict is an error, in the order found.
@@ -2392,7 +2393,7 @@ fn the_errors_of_the_calls_are_one_list_in_the_order_found_each_once() {
     assert_eq!(found, [rel.clone(), rel_tr(), rel_tr(), rel.clone()]);
     // The parts are distinct: the same tokens in the same place are one. `Rel<'_>` holds its own
     // lifetime and is the same conflict wherever it is, so it is no part, whereas the trait object
-    // is in a path that owns the cause, which tells it from the entry of the same tokens.
+    // is in a path that owns the cause, which tells it from the entry `dyn RelTr`.
     let referrer = result.recovered();
     assert_eq!(
         common::parts_of(&referrer),
@@ -2416,6 +2417,10 @@ fn nested_scopes_record_each_error_once_in_the_order_found() {
     let mut leaker = Leaker::new();
     leaker.enter_generics(&Generics::default(), |view| {
         view.visit_type(&outer);
+        // The trait objects are entries too, so the parts are needed.
+        for name in [&rel_tr(), &other, &unknown] {
+            view.visit_type(&parse_quote!(::core::marker::PhantomData<dyn #name>));
+        }
         view.enter_generics(&parse_quote!(<T>), |inner| {
             inner.visit_type(&conflict());
             inner.enter_generics(&parse_quote!(<U>), |innermost| {
@@ -2880,13 +2885,15 @@ fn the_parts_are_serialized_with_the_referrer() {
     use syn::parse::Parser;
     let item: ItemTrait = parse_quote!(
         trait Tr<T: RelTrait<R0>> {
-            fn f(&self, x: ::p::Elided<'_, dyn RelTr>, y: R0);
+            fn f(&self, x: ::p::Elided<'_, dyn RelTr>, y: R0, z: Box<dyn RelTr>);
             fn m<Y: Clone>(&self, ai: impl Into<R1<Y>>, a1: R1<Y>)
             where
                 Y: Fn(R0) -> u8;
         }
     );
-    let (referrer, context) = referrer_of(common::std_config(), &item);
+    // The errors are kept, so are the entries in the parts: a part that holds no entry is not
+    // written.
+    let (referrer, context) = kept_of(common::std_config(), &item);
     // The two kinds of cause of a part (the path of a value is no part: it is written as it is, and
     // the types in it are analyzed), in a predicate or not, with an anchor or not, whole or not.
     let parts = common::parts_of(&referrer);
@@ -2932,6 +2939,75 @@ fn the_parts_are_serialized_with_the_referrer() {
     .unwrap();
     assert_eq!(rest.0, referrer);
     assert_eq!(rest.1.to_string(), "extra tokens");
+    let _ = read.0.finish();
+    let _ = referrer.finish();
+}
+
+#[test]
+fn a_part_is_written_only_if_a_type_in_it_has_the_tokens_of_an_entry() {
+    // The bound is copied whole, so the copy must not replace the entry `R0` in it.
+    let item: ItemTrait = parse_quote!(
+        trait Tr<T: RelTrait<R0>> {
+            fn f(&self, x: R0);
+        }
+    );
+    let (result, _) = leak_trait(common::std_config(), &item);
+    assert_eq!(common::parts_of(&result).len(), 1);
+    // Without the entry, no lookup in the bound finds anything: it is no part.
+    let alone: ItemTrait = parse_quote!(
+        trait Tr<T: RelTrait<R0>> {}
+    );
+    let (alone, _) = leak_trait(common::std_config(), &alone);
+    assert!(common::parts_of(&alone).is_empty());
+    // `assume()` of the error removes the entry `R0` too, and so the part.
+    assert!(common::parts_of(&result.recovered()).is_empty());
+    // A part that is no bound and no type stays.
+    let tag = format!("\"type-leak-format-{}\"", Referrer::FORMAT_VERSION);
+    let text = format!(
+        "{} [unreadable (+ +) 0 whole, type (W<Rel>) 0 whole] (Rel)",
+        tag
+    );
+    let read: Referrer = parse_str(&text).unwrap();
+    let read = read
+        .assume(|assumption: &Assumption| *assumption == Assumption::Resolves(parse_quote!(Rel)));
+    assert_eq!(common::parts_of(&read), ["unreadable (+ +) 0 whole"]);
+    // The trait path of an impl and a parenthesized bound are parts while `R0` is an entry, and
+    // are read back the same.
+    let item: ItemImpl = parse_quote!(
+        impl<T: Fn(R0) -> u8> Tr<R0, Rel3> for Holder<T, Rel3> {
+            fn f(&self, x: R0) {}
+        }
+    );
+    let mut leaker = Leaker::new();
+    let context = leaker.intern_impl(&item);
+    let referrer = leaker.into_referrer();
+    let parts = common::parts_of(&referrer);
+    assert!(
+        parts
+            .iter()
+            .any(|part| part.starts_with("trait (Fn (R0) -> u8)")),
+        "{:?}",
+        parts
+    );
+    assert!(
+        parts
+            .iter()
+            .any(|part| part.starts_with("trait (Tr < R0 , Rel3 >)")),
+        "{:?}",
+        parts
+    );
+    let read: Referrer = parse2(referrer.to_token_stream()).unwrap();
+    assert_eq!(read, referrer);
+    let mut copy = item.clone();
+    common::visitor(&read, context, |_, ix, _| parse_quote!(Entry<#ix>))
+        .visit_item_impl_mut(&mut copy);
+    let expected: ItemImpl = parse_quote!(
+        impl<T: Fn(R0) -> u8> Tr<R0, Rel3> for Entry<1usize> {
+            fn f(&self, x: Entry<0usize>) {}
+        }
+    );
+    assert_eq!(copy, expected);
+    let _ = read.finish();
 }
 
 #[test]

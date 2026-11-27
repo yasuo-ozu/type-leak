@@ -7007,7 +7007,8 @@ mod tests {
         let referrer = leaker.into_referrer();
         let tokens = referrer.to_token_stream().to_string();
         assert!(tokens.contains("self_type"), "{}", tokens);
-        let (_, parts) = copy_needs(&crate::recovered(referrer));
+        // Not after `recovered()`: vouching for `S1` removes the entry `S1<T>`, and so the part.
+        let (_, parts) = copy_needs(&referrer);
         assert!(
             parts.iter().any(|part| part.contains("self_type")),
             "{:?}",

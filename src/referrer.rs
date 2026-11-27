@@ -718,18 +718,7 @@ impl Referrer {
             primitives,
             record: Rc::default(),
         };
-        for (ix, item) in referrer.parts.iter().enumerate() {
-            let PartItem { part, within, .. } = item;
-            referrer
-                .parts_by_cause
-                .entry(part.clone())
-                .or_default()
-                .push(ix);
-            if let Some((anchor, _)) = within {
-                let anchor = Syntax::Type(anchor.clone());
-                referrer.parts_by_anchor.entry(anchor).or_default().push(ix);
-            }
-        }
+        referrer.index_parts();
         for (ix, entry) in entries.into_iter().enumerate() {
             let entry = entry.map(|(context, ty)| {
                 referrer
@@ -742,6 +731,56 @@ impl Referrer {
             referrer.entries.push(entry);
         }
         referrer
+    }
+
+    fn index_parts(&mut self) {
+        self.parts_by_cause.clear();
+        self.parts_by_anchor.clear();
+        for (ix, item) in self.parts.iter().enumerate() {
+            let PartItem { part, within, .. } = item;
+            self.parts_by_cause
+                .entry(part.clone())
+                .or_default()
+                .push(ix);
+            if let Some((anchor, _)) = within {
+                let anchor = Syntax::Type(anchor.clone());
+                self.parts_by_anchor.entry(anchor).or_default().push(ix);
+            }
+        }
+    }
+
+    /// Drops the parts that no lookup needs ([`PartItem::needed()`]), then the contexts in
+    /// `orphaned` or of a dropped part that no entry, part or scope needs.
+    pub(crate) fn drop_idle_parts(&mut self, mut orphaned: BTreeSet<ContextId>) {
+        // The probe of a signature replaces a type that a signature made a part.
+        let marked: HashSet<Syntax> = (self.parts.iter())
+            .filter(|item| item.mark.is_some())
+            .map(|item| item.part.clone())
+            .collect();
+        let by_tokens = &self.by_tokens;
+        let found = |ty: &Type| {
+            by_tokens.contains_key(&TypeKey::new(ty))
+                || (!marked.is_empty() && marked.contains(&Syntax::Type(ty.clone())))
+        };
+        self.parts.retain(|item| {
+            let needed = item.needed(found);
+            if !needed {
+                orphaned.insert(item.context);
+                orphaned.extend(item.within.iter().map(|(_, anchor)| *anchor));
+            }
+            needed
+        });
+        self.index_parts();
+        let mut needed: HashSet<ContextId> = self.entries.iter().flatten().map(|e| e.1).collect();
+        for item in &self.parts {
+            needed.insert(item.context);
+            needed.extend(item.within.iter().map(|(_, anchor)| *anchor));
+        }
+        self.contexts
+            .retain(|id, c| c.declared.is_some() || needed.contains(id) || !orphaned.contains(id));
+        if self.contexts.is_empty() {
+            self.contexts.insert(ContextId::new(0), Context::none());
+        }
     }
 
     /// Returns `true` if there are no entries (a removed one is none).
@@ -828,8 +867,8 @@ impl Referrer {
         self
     }
 
-    /// Removes the entries that `rule` vouches for ([`vouched_entry()`]), and the contexts that
-    /// only they used.
+    /// Removes the entries that `rule` vouches for ([`vouched_entry()`]), the parts that only they
+    /// needed, and the contexts that only these used.
     fn remove_vouched<A: Allow>(&mut self, rule: &A, answers: &mut Answers) {
         let mut vouched = Vec::new();
         for (id, ty, context) in self.iter() {
@@ -859,17 +898,7 @@ impl Referrer {
                 }
             }
         }
-        // A context stays if an entry, a part or a scope needs it.
-        let mut needed: HashSet<ContextId> = self.entries.iter().flatten().map(|e| e.1).collect();
-        for item in &self.parts {
-            needed.insert(item.context);
-            needed.extend(item.within.iter().map(|(_, anchor)| *anchor));
-        }
-        self.contexts
-            .retain(|id, c| c.declared.is_some() || needed.contains(id) || !orphaned.contains(id));
-        if self.contexts.is_empty() {
-            self.contexts.insert(ContextId::new(0), Context::none());
-        }
+        self.drop_idle_parts(orphaned);
     }
 
     /// Returns a compile-time check that the primitive names that the copy writes as written are
@@ -2484,6 +2513,8 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
 //   `lifetime`, `unknown`, `unreadable`) and the syntax. Its `id` is that of its context, and after
 //   `in ( Type )` that of the context of its anchor. A bracket cannot start a group, so `parts`
 //   needs no marker. The count lets other tokens follow the Referrer.
+// - A part is written only if a lookup may need it (`PartItem::needed()`): a signature made it, or
+//   an entry has the tokens of its type, or of a type in it if it is whole.
 // - `self_type` is a part cut from the self type of an impl: the visitor leaves it as written only
 //   while it visits the self type (`visit_item_impl_mut()`), whole or not; the same tokens and
 //   context elsewhere are an entry. A part needs `whole`, `sig`, `self_type` or `in`: the parser

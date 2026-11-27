@@ -8312,11 +8312,9 @@ fn f44_the_self_type_of_an_impl_is_found_when_no_entry_names_self() {
         [Reason::BoundCycle]
     );
     let referrer = result.recovered();
-    // The self type is not whole: it is a part that the visitor does not look at, there because
-    // its error is about it.
-    let parts = parts_of(&referrer);
-    assert_eq!(parts.len(), 1);
-    assert!(!parts[0].contains("whole"));
+    // The self type is cut, but no entry has its tokens, so it is no part: the visitor finds no
+    // entry for it.
+    assert!(parts_of(&referrer).is_empty());
     let mut copy = item.clone();
     common::visitor(&referrer, context, common::placeholder).visit_item_impl_mut(&mut copy);
     // The self type is as written but for `Other`, which is an entry in it as in the method.
@@ -14255,20 +14253,21 @@ fn f93_the_debug_of_the_public_types_is_the_same_in_every_run() {
         format!("{:?}", common::substitute_for(&generics, &given).unwrap())
     });
 
-    // A trait with many entries and many errors (a relative trait in each bound).
+    // A trait with many entries and many errors (a relative trait in each bound), whose parts hold
+    // the entry `::p::X`.
     let build = || {
         let item: ItemTrait = parse_quote!(
             trait Tr<'a, T> {
                 fn f<
-                    A: RelA,
-                    B: RelB,
-                    C: RelC,
-                    D: RelD,
-                    E: RelE,
-                    F: RelF,
-                    G: RelG,
-                    H: RelH,
-                    I: RelI,
+                    A: RelA<::p::X>,
+                    B: RelB<::p::X>,
+                    C: RelC<::p::X>,
+                    D: RelD<::p::X>,
+                    E: RelE<::p::X>,
+                    F: RelF<::p::X>,
+                    G: RelG<::p::X>,
+                    H: RelH<::p::X>,
+                    I: RelI<::p::X>,
                 >(
                     &self,
                     a: A,
@@ -14292,6 +14291,7 @@ fn f93_the_debug_of_the_public_types_is_the_same_in_every_run() {
                     g: Rel6,
                     h: Rel7,
                     i: Rel8,
+                    x: ::p::X,
                 ) -> Wrap<&'a T>;
             }
         );
@@ -14307,8 +14307,7 @@ fn f93_the_debug_of_the_public_types_is_the_same_in_every_run() {
     // The Referrer of the errors that are allowed: each one is a part.
     let allowed = || {
         let (result, top) = build();
-        let referrer = result.assume(|_: &Assumption| true).finished().unwrap();
-        (referrer, top)
+        (result.recovered(), top)
     };
     same("Referrer", &|| format!("{:?}", allowed().0));
     // The Visitor prints its Referrer.
