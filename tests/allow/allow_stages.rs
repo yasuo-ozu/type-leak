@@ -447,7 +447,7 @@ fn an_entry_that_the_config_does_not_make_and_a_bound_written_as_it_is_leave_an_
 ) {
     // (D) (B) meets (C). The crate `::p` is allowed. The config allows `String` and `Into`, so
     // `::p::BT1<String>` is context-free and `Self::A0` is provable. Without them `String` is a
-    // relative name, which `Rules::prelude()` drops the error of and leaves as an entry. A bound that
+    // relative name, an entry that `assume(Rules::prelude())` removes. A bound that
     // names a leaked type makes `Self::A0` unprovable in a predicate, but `Into<Self::A0>` is relative
     // and written as it is: the analysis finds the problem inside it, an error of its own, which
     // `Rules::prelude()` leaves. The copy fails to build in the Referrer's crate (E0277:
@@ -473,7 +473,9 @@ fn an_entry_that_the_config_does_not_make_and_a_bound_written_as_it_is_leave_an_
         [Assumption::ProjectionResolves(parse_quote!(Self::A0))]
     );
     assert!(entries(&before).is_empty());
-    assert_eq!(entries(&after), ["String"]);
+    // `String` is an entry of the analysis, which `assume(Rules::prelude())` removes: the copy
+    // writes it as it is, as the config's copy does.
+    assert!(entries(&after).is_empty());
     // (With an absolute `Into` the result reports the same error in the first place: (B), and
     // `tests/errors/flat_errors.rs`.)
 }

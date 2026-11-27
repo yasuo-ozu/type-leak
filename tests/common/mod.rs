@@ -1491,14 +1491,19 @@ pub fn same_syntax(a: &impl ToTokens, b: &impl ToTokens) -> bool {
 }
 
 /// The rule that vouches for the assumptions of the errors of `errors` whose syntax is `syntax`
-/// (`assumptions_accepting()`).
+/// (`assumptions_accepting()`), each at the place of its error ([`vouching()`]): it removes no
+/// entry.
 #[allow(dead_code)]
 pub fn accepting(
     errors: &[ErrorItem],
     syntax: &impl ToTokens,
 ) -> impl Fn(&Assumption, Place) -> bool + Clone {
-    let allowed = assumptions_accepting(errors, syntax);
-    move |a: &Assumption, _: Place| allowed.contains(a)
+    let matching: Vec<ErrorItem> = errors
+        .iter()
+        .filter(|error| same_syntax(&error.syntax, syntax))
+        .cloned()
+        .collect();
+    vouching(&matching)
 }
 
 /// `referrer.accept_syntax(&syntax)`: `referrer.assume(accepting(referrer.errors(), &syntax))`.
@@ -1532,7 +1537,8 @@ pub fn assert_assumptions(referrer: &Referrer) {
 }
 
 /// Assumes every error that remains, until none does, and returns how many rounds it took: each by
-/// its assumptions. The errors are a flat list, so one round is enough. Panics for an error
+/// its assumptions at its place ([`vouching()`], so no entry is removed). The errors are a flat
+/// list, so one round is enough. Panics for an error
 /// without an assumption ([`assert_assumptions()`]).
 #[allow(dead_code)]
 #[track_caller]
@@ -1540,13 +1546,10 @@ pub fn allow_every_cause(mut referrer: Referrer) -> (Referrer, usize) {
     let mut rounds = 0;
     assert_assumptions(&referrer);
     while !referrer.errors().is_empty() {
-        let each: Vec<Vec<Assumption>> = referrer
-            .errors()
-            .iter()
-            .map(|error| error.assumptions.clone())
-            .collect();
-        for allowed in each {
-            referrer = referrer.assume(move |a: &Assumption, _: Place| allowed.contains(a));
+        // Each assumption at the place of its error only, so that no entry is removed.
+        let each: Vec<ErrorItem> = referrer.errors().to_vec();
+        for error in each {
+            referrer = referrer.assume(vouching(std::slice::from_ref(&error)));
         }
         rounds += 1;
     }
@@ -1570,8 +1573,9 @@ pub fn vouching(errors: &[ErrorItem]) -> impl Fn(&Assumption, Place) -> bool + C
 
 /// `referrer.recovered()`: the Referrer after `assume()` of exactly the assumptions of its errors
 /// ([`vouching()`]): the part of each is copied as written. An error that no rule drops (it has no
-/// assumption) is a panic ([`assert_assumptions()`]), and so is an error left. `assume()` drops
-/// errors and changes no entry, so it is the Referrer that the analysis made.
+/// assumption) is a panic ([`assert_assumptions()`]), and so is an error left. Each assumption is
+/// vouched at the place of its error only, and `assume()` removes an entry only if the rule vouches
+/// for each path of it at every place, so it is the Referrer that the analysis made.
 #[allow(dead_code)]
 pub trait Recovered {
     fn recovered(self) -> Referrer;

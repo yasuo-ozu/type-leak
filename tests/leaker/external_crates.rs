@@ -429,17 +429,18 @@ fn index_of(referrer: &Referrer, ty: &str) -> EntryId {
     common::entry_id_at(referrer, n)
 }
 
-/// `allow()` drops errors only: `finish()` gives the Referrer of the result for any rule, also one
-/// that allows the crate of a type of another crate, chained, or given to a result read back from
-/// tokens; nothing serialized changes. The copy replaces every entry, the type of the crate too.
+/// `assume()` of a rule that allows the crate of a type of another crate removes that entry: it
+/// keeps its index (the others keep theirs), the tokens do not write it, and the copy writes it as
+/// it is. A rule for other paths removes nothing, in any order or after the trip as tokens.
 #[test]
-fn allow_changes_no_entry_in_the_referrer_of_finish() {
+fn assume_removes_the_entry_of_an_allowed_crate_and_the_others_keep_their_indices() {
     let (result, context) = result_with_foo();
     let plain = result.clone().clean();
     let ix_foo = index_of(&plain, "::foo::X");
     let ix_rel = index_of(&plain, "Rel");
-    let allowed = result.clone().assume(Rules::new().external_crates());
-    assert_eq!(quote!(#allowed).to_string(), quote!(#result).to_string());
+    // A rule for other paths removes nothing: the tokens are those of the result.
+    let other = result.clone().assume(Rules::new().primitive().prelude());
+    assert_eq!(quote!(#other).to_string(), quote!(#result).to_string());
     // The entries are written without a mark of their kind.
     assert!(!quote!(#plain).to_string().contains('?'));
     // A serialized Referrer, or result, parses as a result without errors that has the Referrer.
@@ -448,31 +449,45 @@ fn allow_changes_no_entry_in_the_referrer_of_finish() {
         assert!(parsed.errors().is_empty());
         parsed
     };
+    let allowed = result.clone().assume(Rules::new().external_crates());
+    assert_ne!(allowed, result);
     let results = [
-        result.clone(),
         allowed.clone(),
         result
             .clone()
             .assume(Rules::new().primitive())
             .assume(Rules::new().external_crates()),
-        read(quote!(#plain)),
+        read(quote!(#plain)).assume(Rules::new().external_crates()),
         read(quote!(#allowed)).assume(Rules::new().external_crates()),
+        allowed.clone().assume(Rules::new().external_crates()),
     ];
     for result in results {
         let referrer = result.clean();
-        assert_eq!(referrer, plain);
-        assert_eq!(entries(&referrer), entries(&plain));
-        assert_eq!(parse2::<Referrer>(quote!(#referrer)).unwrap(), plain);
+        assert_eq!(referrer, allowed.clone().clean());
+        // `Rel` is the only entry, at the index it had.
+        assert_eq!(entries(&referrer), ["Rel"]);
+        assert_eq!(
+            referrer.iter().map(|(ix, _, _)| ix).collect::<Vec<_>>(),
+            [ix_rel]
+        );
+        assert_eq!(parse2::<Referrer>(quote!(#referrer)).unwrap(), referrer);
+        assert!(quote!(#referrer).to_string().contains("removed ["));
+        assert!(!quote!(#referrer).to_string().contains("foo"));
+        // The copy writes `::foo::X` as it is, and `Rel` as the entry that it was.
         assert_eq!(
             expand(&referrer, context, parse_quote!(::foo::X)),
-            format!("P < {}usize >", ix_foo)
+            quote!(::foo::X).to_string()
         );
-        // So is the other entry.
         assert_eq!(
             expand(&referrer, context, parse_quote!(Rel)),
             format!("P < {}usize >", ix_rel)
         );
     }
+    // Before the rule, the copy replaces both.
+    assert_eq!(
+        expand(&plain, context, parse_quote!(::foo::X)),
+        format!("P < {}usize >", ix_foo)
+    );
     // The tokens after the Referrer are left, as the macros pass `referrer , context`.
     let (read, _) = (|input: parse::ParseStream| -> Result<(Referrer, Token![,])> {
         Ok((input.parse()?, input.parse()?))
@@ -577,7 +592,7 @@ fn a_type_of_a_crate_that_needs_self_is_replaced_by_the_referrer() {
 }
 
 /// `Rules::std_crates()` allows the absolute paths of `std` and `alloc` too: the Leaker makes no
-/// entry of them. On a result it changes no entry.
+/// entry of them. On a result it removes the entries whose paths it vouches for.
 #[test]
 fn std_crates_allows_the_absolute_paths_of_std_and_alloc() {
     let item: ItemTrait = parse_quote!(
@@ -599,9 +614,22 @@ fn std_crates_allows_the_absolute_paths_of_std_and_alloc() {
             "::std::vec::Vec<u8>",
         ]
     );
-    // The rule changes no entry.
-    let allowed = result.assume(Rules::new().std_crates()).clean();
-    assert_eq!(allowed, plain);
+    // On the result, the rule removes `String`; `Vec<u8>` holds `u8`, which it does not vouch for.
+    let allowed = result.clone().assume(Rules::new().std_crates()).clean();
+    assert_eq!(
+        entries(&allowed),
+        ["Rel", "::foo::X", "::std::vec::Vec<u8>"]
+    );
+    assert_eq!(
+        allowed
+            .iter()
+            .map(|(ix, _, _)| ix.index())
+            .collect::<Vec<_>>(),
+        [0, 2, 3]
+    );
+    // With the primitives too, the entries are those that the Leaker makes.
+    let allowed = result.assume(Rules::new().primitive().std_crates()).clean();
+    assert_eq!(entries(&allowed), ["Rel", "::foo::X"]);
     // In the Leaker: they are no entries, and the others are.
     let mut analyzer = Leaker::with_rule(Rules::new().primitive().std_crates());
     analyzer.intern_trait(&item);
@@ -612,7 +640,7 @@ fn std_crates_allows_the_absolute_paths_of_std_and_alloc() {
 }
 
 /// `Rules::external_crates()` allows every absolute path: the Leaker makes no entry of them. On a
-/// result it changes no entry.
+/// result it removes the entries of the crates.
 #[test]
 fn external_crates_makes_no_entry_of_a_crate_in_the_leaker() {
     let item: ItemTrait = parse_quote!(

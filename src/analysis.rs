@@ -10,6 +10,8 @@ use crate::error::{report, ErrorItem, Reason, Syntax};
 use crate::graph::{NodeKey, TypeGraph};
 #[cfg(doc)]
 use crate::leaker::Leaker;
+#[cfg(doc)]
+use crate::referrer::Referrer;
 use crate::result::Place;
 use crate::util::{
     binder_declares, has_lifetime, has_lifetime_bound, ident_name, is_named, is_whole_reference,
@@ -195,7 +197,7 @@ pub(crate) struct Part {
     /// The signature that made it a part, if one did.
     pub(crate) mark: Option<SignatureMark>,
     /// The primitive names in a whole part, which the copy writes as they are
-    /// ([`Leaker::assertions()`]).
+    /// ([`Referrer::assertions()`]).
     pub(crate) primitives: Vec<Ident>,
 }
 

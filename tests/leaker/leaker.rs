@@ -698,14 +698,13 @@ fn leak_trait(item: ItemTrait) -> Referrer {
     leak_trait_with(config(), &item).unwrap()
 }
 
-/// The compile-time checks that the analysis of `item` asks for (`Leaker::assertions()`); it has
+/// The compile-time checks that the analysis of `item` asks for (`Referrer::assertions()`); it has
 /// no error.
 fn assertions_of<A: Allow>(config: A, item: &ItemTrait) -> String {
     let mut leaker = Leaker::with_rule(config);
     leaker.intern_trait(item);
-    let assertions = leaker.assertions().to_string();
-    leaker.into_referrer().clean();
-    assertions
+    let referrer = leaker.into_referrer().clean();
+    referrer.assertions().to_string()
 }
 
 #[test]
@@ -1023,11 +1022,12 @@ fn primitives_are_assumed_when_the_type_is_copied() {
     let mut leaker = Leaker::with_rule(config());
     let item: ItemTrait = parse_quote! { trait Tr: Clone { fn f(&self) -> u8; } };
     leaker.intern_trait(&item);
-    assert!(leaker
+    let referrer = leaker.into_referrer();
+    assert!(referrer
         .assertions()
         .to_string()
         .contains("__type_leak_assert_u8_is_primitive"));
-    assert!(leaker.into_referrer().finish().is_err());
+    assert!(referrer.finish().is_err());
     // But not on a panic.
     let mut leaker = Leaker::new();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1037,7 +1037,7 @@ fn primitives_are_assumed_when_the_type_is_copied() {
         });
     }));
     assert!(result.is_err());
-    assert!(leaker.assertions().is_empty());
+    assert!(leaker.into_referrer().assertions().is_empty());
 }
 
 #[test]
@@ -1452,8 +1452,9 @@ fn test_assertions_for_assumed_primitives() {
     let config = type_leak::Rules::new().primitive();
     let mut leaker = Leaker::with_rule(config);
     leaker.intern_trait(&item);
-    let assertions = leaker.assertions().to_string();
-    assert!(leaker.into_referrer().errors().is_empty());
+    let referrer = leaker.into_referrer();
+    let assertions = referrer.assertions().to_string();
+    assert!(referrer.errors().is_empty());
     assert!(assertions.contains("__type_leak_assert_u8_is_primitive"));
     assert!(assertions.contains("__type_leak_assert_u16_is_primitive"));
     assert!(!assertions.contains("__type_leak_assert_u32_is_primitive"));
@@ -1467,8 +1468,9 @@ fn test_assertions_for_assumed_primitives() {
     // Without `Rules::primitive()`, `u16` in a type is leaked, so it is not assumed.
     let mut leaker = Leaker::new();
     leaker.intern_trait(&item);
-    let assertions = leaker.assertions().to_string();
-    assert!(leaker.into_referrer().errors().is_empty());
+    let referrer = leaker.into_referrer();
+    let assertions = referrer.assertions().to_string();
+    assert!(referrer.errors().is_empty());
     assert!(assertions.contains("__type_leak_assert_u8_is_primitive"));
     assert!(!assertions.contains("__type_leak_assert_u16_is_primitive"));
 
@@ -1480,8 +1482,9 @@ fn test_assertions_for_assumed_primitives() {
     );
     let mut leaker = Leaker::new();
     leaker.intern_struct(&item);
-    assert!(leaker.assertions().is_empty());
-    assert!(leaker.into_referrer().errors().is_empty());
+    let referrer = leaker.into_referrer();
+    assert!(referrer.assertions().is_empty());
+    assert!(referrer.errors().is_empty());
 }
 
 #[test]
@@ -1559,8 +1562,9 @@ fn test_grouped_const_param_type_is_asserted() {
         let item: ItemTrait = parse_quote!(trait Tr<const N: #ty> {});
         let mut leaker = Leaker::new();
         leaker.intern_trait(&item);
-        let assertions = leaker.assertions().to_string();
-        assert!(leaker.into_referrer().errors().is_empty());
+        let referrer = leaker.into_referrer();
+        let assertions = referrer.assertions().to_string();
+        assert!(referrer.errors().is_empty());
         assert!(
             assertions.contains("__type_leak_assert_u8_is_primitive"),
             "{}",
@@ -1573,8 +1577,9 @@ fn test_grouped_const_param_type_is_asserted() {
     );
     let mut leaker = Leaker::new();
     leaker.intern_trait(&item);
-    assert!(leaker.assertions().is_empty());
-    assert!(leaker.into_referrer().errors().is_empty());
+    let referrer = leaker.into_referrer();
+    assert!(referrer.assertions().is_empty());
+    assert!(referrer.errors().is_empty());
 }
 
 #[test]

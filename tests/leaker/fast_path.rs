@@ -238,8 +238,8 @@ fn observe<R: Allow + Clone>(
             view.visit_type(&parse_quote!(Rel<T, u8>))
         });
         ids.push(id.to_string());
-        let assertions = leaker.assertions().to_string();
         let result = leaker.into_referrer();
+        let assertions = result.assertions().to_string();
         let impls = result
             .repeater_impls(common::test_projection())
             .iter()
@@ -649,8 +649,8 @@ fn the_scan_leaves_the_rest_to_the_analysis() {
             leaker.check_values = flags.values;
             leaker.check_bodies = flags.bodies;
             common::intern_item(&mut leaker, &item);
-            let assumed = !leaker.assertions().is_empty();
             let result = leaker.into_referrer();
+            let assumed = !result.assertions().is_empty();
             let found = assumed || !result.errors().is_empty() || result.clean().iter().count() > 0;
             assert!(!read[0].is_empty() || found, "{}: {}", form, source);
         }

@@ -3697,7 +3697,7 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
     }
 
     /// Records the primitive name that the allowed `path` starts with, if any: it is copied as it
-    /// is, and may be shadowed (`type u16 = i32;`), so `Leaker::assertions()` checks it.
+    /// is, and may be shadowed (`type u16 = i32;`), so `Referrer::assertions()` checks it.
     fn push_primitive(&mut self, path: &Path) {
         if let Some(ident) = primitive_head(path) {
             self.frame.effects.push(Effect::Primitive(ident.clone()));

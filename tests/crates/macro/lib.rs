@@ -406,14 +406,26 @@ pub(crate) fn allow_every_cause(referrer: Referrer) -> Referrer {
             error.syntax, error.message
         );
     }
+    let entries = referrer.iter().count();
     let rule = vouching(referrer.errors());
-    referrer.assume(rule)
+    let referrer = referrer.assume(rule);
+    // An entry goes only if the rule vouches for its paths at every place, which this rule does
+    // not do for the paths of one error (it has one place).
+    if referrer.iter().count() != entries {
+        panic!(
+            "ENTRY REMOVED: assume() of the assumptions of the errors, each at its place, removed {} \
+             of the {} entries",
+            entries - referrer.iter().count(),
+            entries
+        );
+    }
+    referrer
 }
 
 /// `referrer` after [`allow_every_cause()`]: the parts that conflict are copied as written.
-/// `assume()` changes no entry, so it is the Referrer of the analysis. The errors are a flat list,
-/// so none is left; if one is, the macro panics (`ALLOW LEFT ERRORS`, which
-/// `tests/prop_cross_crate` reads).
+/// It has the entries of the analysis (a rule that vouches at the place of each error removes
+/// none). The errors are a flat list, so none is left; if one is, the macro panics (`ALLOW LEFT
+/// ERRORS`, which `tests/prop_cross_crate` reads).
 pub(crate) fn recovered(referrer: Referrer) -> Referrer {
     let referrer = allow_every_cause(referrer);
     if !referrer.errors().is_empty() {
@@ -818,10 +830,10 @@ fn leak_impl(args: LeakArgs, item_trait: ItemTrait) -> Result<TokenStream> {
             .or_if(starts_with(args.allow.clone().into_iter().collect())),
     );
     let context = leaker.intern_trait(&item_trait);
-    // Compile-time checks of the Leaker's assumptions (e.g. that `u8` is not shadowed).
-    let assertions = leaker.assertions();
     leaker.reduce_roots();
     let result = leaker.into_referrer();
+    // Compile-time checks of the Leaker's assumptions (e.g. that `u8` is not shadowed).
+    let assertions = result.assertions();
     let referrer = result.clone().finished().map_err(syn::Error::from)?;
 
     let LeakArgs {
@@ -1268,8 +1280,8 @@ fn leak_type_impl(args: LeakArgs, item: Item) -> Result<TokenStream> {
             ))
         }
     };
-    let assertions = leaker.assertions();
     let result = leaker.into_referrer();
+    let assertions = result.assertions();
     let referrer = result.clone().finished().map_err(syn::Error::from)?;
     let id = trait_id(&args.module, ident);
     let projection = Projection::new(args.repeater.clone(), id);

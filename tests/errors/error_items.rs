@@ -1788,6 +1788,7 @@ mod limits {
         .unwrap();
         let mut leaker = Leaker::new();
         leaker.intern_trait(&item);
+        let referrer = leaker.into_referrer();
         let expected = quote! {
             #[allow(dead_code, non_snake_case)]
             const _: () = {
@@ -1795,11 +1796,11 @@ mod limits {
             };
         };
         let (actual, expected): (Item, Item) = (
-            parse2(leaker.assertions()).unwrap(),
+            parse2(referrer.assertions()).unwrap(),
             parse2(expected).unwrap(),
         );
         assert_eq!(quote!(#actual).to_string(), quote!(#expected).to_string());
-        assert!(leaker.into_referrer().errors().is_empty());
+        assert!(referrer.errors().is_empty());
     }
 }
 

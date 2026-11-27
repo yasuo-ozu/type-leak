@@ -9925,7 +9925,7 @@ fn f57_assertions(source: &str, check_values: bool) -> Vec<String> {
         leaker.check_values = check_values;
         leaker.check_bodies = check_values;
         common::intern_item(&mut leaker, &item);
-        texts.push(leaker.assertions().to_string());
+        texts.push(leaker.into_referrer().assertions().to_string());
         let config = Rules::new()
             .primitive()
             .or_if(|cause, _| common::bare_path(cause).is_none());
@@ -9933,7 +9933,7 @@ fn f57_assertions(source: &str, check_values: bool) -> Vec<String> {
         leaker.check_values = check_values;
         leaker.check_bodies = check_values;
         common::intern_item(&mut leaker, &item);
-        texts.push(leaker.assertions().to_string());
+        texts.push(leaker.into_referrer().assertions().to_string());
     }
     assert_eq!(texts[0], texts[1], "{}", source);
     assert_eq!(texts[0], texts[2], "{}", source);
@@ -9990,7 +9990,7 @@ fn f57_the_primitive_names_in_a_part_copied_as_written_are_asserted() {
     );
     let mut leaker = Leaker::new();
     leaker.intern_struct(&item);
-    assert!(f57_names(leaker.assertions()).is_empty());
+    assert!(f57_names(leaker.into_referrer().assertions()).is_empty());
 
     // The path of a value that is a part, with `check_values` or not (a discriminant, the default
     // of a const parameter).
@@ -10031,8 +10031,9 @@ fn f57_the_primitive_names_in_a_part_copied_as_written_are_asserted() {
     );
     let mut leaker = Leaker::with_rule(Rules::new().primitive());
     leaker.intern_impl(&item);
-    let assertions = f57_names(leaker.assertions());
-    let errors = leaker.into_referrer().errors().to_vec();
+    let referrer = leaker.into_referrer();
+    let assertions = f57_names(referrer.assertions());
+    let errors = referrer.errors().to_vec();
     assert!(errors
         .iter()
         .any(|error| error.message.contains("is in the self type of the impl")));
@@ -10041,13 +10042,13 @@ fn f57_the_primitive_names_in_a_part_copied_as_written_are_asserted() {
     leaker.enter_generics(&Generics::default(), |view| {
         view.visit_type(&parse_quote!(Rel<u8, Self>))
     });
-    assert_eq!(f57_names(leaker.assertions()), ["u8"]);
+    assert_eq!(f57_names(leaker.into_referrer().assertions()), ["u8"]);
     // Control: the same type without `Self` is an entry, and asserts nothing.
     let mut leaker = Leaker::with_rule(Rules::new().primitive());
     leaker.enter_generics(&Generics::default(), |view| {
         view.visit_type(&parse_quote!(Rel<u8>))
     });
-    assert!(f57_names(leaker.assertions()).is_empty());
+    assert!(f57_names(leaker.into_referrer().assertions()).is_empty());
 }
 
 // ── F58 ──────────────────────────────────────────────────────────────────────
@@ -17277,7 +17278,8 @@ fn f112_the_impls_and_the_assertions_keep_the_spelling() {
     );
     let mut leaker = Leaker::with_rule(common::std_config());
     leaker.intern_struct(&item);
-    let assertions = leaker.assertions().to_string();
+    let referrer = leaker.into_referrer();
+    let assertions = referrer.assertions().to_string();
     assert_eq!(
         assertions
             .matches("fn __type_leak_assert_u8_is_primitive")
@@ -17286,9 +17288,7 @@ fn f112_the_impls_and_the_assertions_keep_the_spelling() {
         "{}",
         assertions
     );
-    let impls = leaker
-        .into_referrer()
-        .repeater_impls(&Projection::new(repeater(), 7));
+    let impls = referrer.repeater_impls(&Projection::new(repeater(), 7));
     let written: Vec<String> = impls.iter().map(|r| s(&r.ty)).collect();
     assert_eq!(written, ["r#try < r#async >"]);
     // The entry needs no `Self`: its impl is for `()` and declares only the generic.
@@ -19892,6 +19892,18 @@ fn paths_leak<A: Allow + Clone>(rule: A, names: Names, item: &Item) -> PathsLeak
     (errors, common::type_texts(&referrer), s(&copy))
 }
 
+/// `copy`, which has `P<ix>` for the entry `ix` of `before` (the texts of the entries, in order), with
+/// each entry that is not in `after` written as it is.
+fn written_as_it_is(copy: &str, before: &[String], after: &[String]) -> String {
+    let mut copy = copy.to_string();
+    for (ix, ty) in before.iter().enumerate() {
+        if !after.contains(ty) {
+            copy = copy.replace(&format!("P < {}usize >", ix), ty);
+        }
+    }
+    copy
+}
+
 /// The names of the paths that the errors of `item` list under `rule`, each once, in order.
 fn listed_paths<A: Allow + Clone>(rule: A, item: &Item) -> Vec<String> {
     let mut leaker = Leaker::with_rule(rule);
@@ -20679,10 +20691,21 @@ fn f127_a_bare_self_in_a_predicate_has_no_error_of_its_own() {
                 source
             );
             let listed = listed_paths(rule.clone(), &item);
+            // `assume()` removes the entries that the listed paths vouch for, and the copy writes
+            // them as written: where it is the self type, it did.
+            let (on_errors, on_entries, on_copy) =
+                paths_leak(rule.clone(), Names::OnResult(&listed), &item);
+            assert_eq!(on_errors, vec![], "{}: allow() drops the error", source);
+            assert!(
+                on_entries.iter().all(|entry| expected.1.contains(entry)),
+                "{}: allow() makes no entry: {:?}",
+                source,
+                on_entries
+            );
             assert_eq!(
-                paths_leak(rule.clone(), Names::OnResult(&listed), &item),
-                (vec![], expected.1.clone(), expected.2.clone()),
-                "{}: allow() changes no entry and no copy",
+                on_copy,
+                written_as_it_is(&expected.2, &expected.1, &on_entries),
+                "{}: allow() changes the copy by the entries it removes",
                 source
             );
             assert_eq!(

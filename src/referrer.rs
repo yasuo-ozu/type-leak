@@ -10,6 +10,7 @@ use crate::encode::{
     complete_params, defaulted_params, encode_self_outlives, EncodeError, Substitute,
 };
 use crate::error::{ErrorItem, Key, Syntax};
+use crate::fastpath::vouched_entry;
 use crate::graph::TypeKey;
 #[cfg(doc)]
 use crate::repeater::repeater_definition;
@@ -17,12 +18,12 @@ use crate::repeater::{check_repeater_path, is_call, located_at, Projection, Repe
 use crate::result::{filter, Allow, Answers, ReferrerError};
 use crate::util::{
     bound_cause, declared_names, generic_param_name, has_lifetime, ident_name, mentions_idents,
-    parenthesize_bounded, parenthesize_leading_qualified_path, path_type, tidy, trait_head,
-    type_mentions_self, ReplaceSelf, Sorted,
+    parenthesize_bounded, parenthesize_leading_qualified_path, path_type, same_name, tidy,
+    trait_head, type_mentions_self, ReplaceSelf, Sorted,
 };
 use proc_macro2::{Literal, Punct, Spacing, Span, TokenStream};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use syn::ext::IdentExt;
 use syn::fold::Fold;
@@ -31,7 +32,7 @@ use syn::punctuated::Punctuated;
 use syn::visit::Visit;
 use syn::visit_mut::VisitMut;
 use syn::*;
-use template_quote::{quote, ToTokens};
+use template_quote::{quote, quote_spanned, ToTokens};
 
 /// What a [`Leaker`](crate::Leaker) found: the leaked types, each with its [`Context`], and the
 /// errors that remain.
@@ -43,8 +44,9 @@ use template_quote::{quote, ToTokens};
 /// - Crate B rewrites its copy of the item with [`visitor()`](Referrer::visitor): each entry
 ///   becomes a call of the projection macro of crate A
 ///   ([`Projection::of()`](crate::Projection::of)).
-/// - [`assume()`](Referrer::assume) drops the errors that a rule vouches for, and
-///   [`finish()`](Referrer::finish) reports the others that the copy writes
+/// - [`assume()`](Referrer::assume) drops the errors that a rule vouches for, and removes the
+///   entries that it vouches for (the copy writes them as written), and
+///   [`finish()`](Referrer::finish) reports the other errors that the copy writes
 ///   ([`errors()`](Referrer::errors)). Call it after visiting: if a visited copy writes an error
 ///   and `finish()` is never called, dropping the Referrer panics.
 ///
@@ -68,8 +70,9 @@ use template_quote::{quote, ToTokens};
 /// ```
 #[derive(Clone)]
 pub struct Referrer {
-    /// The type of each entry and the id of its context (a key of `contexts`), by index.
-    entries: Vec<(Type, ContextId)>,
+    /// The type of each entry and the id of its context (a key of `contexts`), by index. `None`: the
+    /// entry is removed ([`Referrer::assume()`]), and keeps its index.
+    entries: Vec<Option<(Type, ContextId)>>,
     /// Every context, by id.
     contexts: BTreeMap<ContextId, Context>,
     /// The indices of the entries, keyed by tokens as in the Leaker, so a type in an invisible
@@ -85,6 +88,10 @@ pub struct Referrer {
     parts_by_anchor: Sorted<HashMap<Syntax, Vec<usize>>>,
     /// The errors that remain, in the order found. Serialized after the groups.
     pub(crate) errors: Vec<ErrorItem>,
+    /// The primitive names that the copy writes as written, for [`Referrer::assertions()`]: those
+    /// that the Leaker met, and those in the entries that [`Referrer::assume()`] removed, the first
+    /// of each name. Not serialized, not compared, not printed.
+    primitives: Vec<Ident>,
     /// What the visitors of this Referrer and of its clones recorded, shared by the clones. Not
     /// serialized, not compared, not printed.
     record: Rc<RefCell<Record>>,
@@ -720,10 +727,11 @@ impl Referrer {
     /// Adds the context 0 if there is none: the serialized form needs a group
     /// (`Leaker::new().into_referrer()` writes `"tag" ()`).
     pub(crate) fn new(
-        entries: impl IntoIterator<Item = (ContextId, Type)>,
+        entries: impl IntoIterator<Item = Option<(ContextId, Type)>>,
         mut contexts: BTreeMap<ContextId, Context>,
         parts: Vec<PartItem>,
         errors: Vec<ErrorItem>,
+        primitives: Vec<Ident>,
     ) -> Self {
         if contexts.is_empty() {
             contexts.insert(ContextId::new(0), Context::none());
@@ -736,6 +744,7 @@ impl Referrer {
             parts_by_cause: Sorted::default(),
             parts_by_anchor: Sorted::default(),
             errors,
+            primitives,
             record: Rc::default(),
         };
         for (ix, item) in referrer.parts.iter().enumerate() {
@@ -750,20 +759,23 @@ impl Referrer {
                 referrer.parts_by_anchor.entry(anchor).or_default().push(ix);
             }
         }
-        for (ix, (context, ty)) in entries.into_iter().enumerate() {
-            referrer
-                .by_tokens
-                .entry(TypeKey::new(&ty))
-                .or_default()
-                .push(ix);
-            referrer.entries.push((ty, context));
+        for (ix, entry) in entries.into_iter().enumerate() {
+            let entry = entry.map(|(context, ty)| {
+                referrer
+                    .by_tokens
+                    .entry(TypeKey::new(&ty))
+                    .or_default()
+                    .push(ix);
+                (ty, context)
+            });
+            referrer.entries.push(entry);
         }
         referrer
     }
 
-    /// Returns `true` if there are no entries.
+    /// Returns `true` if there are no entries (a removed one is none).
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.iter().all(Option::is_none)
     }
 
     /// Returns `true` if `context` is a context of this Referrer.
@@ -792,37 +804,64 @@ impl Referrer {
         &self.errors
     }
 
-    /// Drops the errors whose [`assumptions`](ErrorItem::assumptions) `rule` vouches for, each of
-    /// them, and keeps the others in order, without the assumptions that it vouches for. The copy
-    /// writes the part of each dropped error as written. An error without assumptions stays.
+    /// Vouches for what `rule` vouches for: drops the errors, and removes the entries, that the
+    /// copy may then write as written. Call it in crate A before
+    /// [`repeater_impls()`](Referrer::repeater_impls) and serializing, or in crate B before or
+    /// after visiting.
+    ///
+    /// - An error goes if the rule vouches for each of its
+    ///   [`assumptions`](ErrorItem::assumptions) at its [`place`](ErrorItem::place); the others stay
+    ///   without the assumptions that it vouches for. An error without assumptions stays. The copy
+    ///   writes the part of each dropped error as written.
+    /// - An entry goes if it needs no `Self`, and the rule vouches, at every [`Place`](crate::Place), for each
+    ///   path in it that the Leaker would ask about ([`Assumption::Resolves`](crate::Assumption::Resolves) of the path without
+    ///   its generic arguments). The copy writes it as written, and it gets no Repeater impl. Its
+    ///   index and `KEY` stay: the others do not change, also if crate A wrote their impls before.
+    ///   An entry that has a kind of type that the Leaker reads on its own terms (`dyn Tr`,
+    ///   `<T as Tr>::A`, a value that is not a literal or a generic, a path with `$crate` or a raw
+    ///   name) stays. [`Rules::values()`](crate::Rules::values) and
+    ///   [`Rules::defaults()`](crate::Rules::defaults) vouch at one place only, so they remove no
+    ///   entry.
+    /// - The primitive names in a removed entry are added to
+    ///   [`assertions()`](Referrer::assertions), which crate A emits after its `assume()`. Crate B
+    ///   gets no names from crate A: if crate B removes an entry that has a primitive name, crate A
+    ///   never checked that name (the entry went through the Repeater there), and crate B relies on
+    ///   the promise of its rule. Give the rule to the Leaker when crate A can.
     ///
     /// See [`Allow`]: in one call, the rule is asked each question at most once. Compare an
     /// assumption with `==`, which compares the variant and the tokens, not the spans. A closure
-    /// needs the type of its first parameter, also when written in the call. You promise that the
-    /// part compiles as written in the copy.
+    /// needs the type of its first parameter, also when written in the call. You promise that
+    /// what the rule vouches for holds in the copy.
     ///
-    /// - The part may be larger than the syntax of the error: in `[u8; { let c = |a: u8| a; 3
-    ///   }]`, the error is about `u8`, and the copy writes the whole array as written.
+    /// - The part of an error may be larger than the syntax of the error: in `[u8; { let c = |a:
+    ///   u8| a; 3 }]`, the error is about `u8`, and the copy writes the whole array as written.
     /// - Allowing some errors does not make the copy compile
     ///   ([`Reason::BoundCycle`](crate::Reason::BoundCycle)).
-    /// - It changes no entry. An absolute path is never an error, so a rule for `::serde` here
-    ///   changes nothing. To have the copy write a type of another crate as written, give
-    ///   [`Rules::external_crates()`](crate::Rules::external_crates) to
-    ///   [`Leaker::with_rule()`](crate::Leaker::with_rule).
-    /// - A rule here only approximates the same rule given to the Leaker: more errors may remain,
-    ///   and the copy may fail to compile. Give rules to the Leaker when you can.
-    /// - Call it before or after visiting the copy: [`finish()`](Referrer::finish) reports the
-    ///   errors that remain.
+    /// - A rule here is coarser than the same rule given to
+    ///   [`Leaker::with_rule()`](crate::Leaker::with_rule), which also leaks the parts of a type
+    ///   whose other parts it vouches for. An entry that the rule vouches for only in part stays
+    ///   whole (`::std::vec::Vec<(Rel,)>` with only `::std` vouched), and an error that was about a
+    ///   vouched path may stay. Give rules to the Leaker when you can.
     ///
     /// ```
     /// # use {syn::*, type_leak::*};
     /// let mut leaker = Leaker::new();
-    /// leaker.intern_struct(&parse_quote!(struct S(::p::W<'_, dyn RelTr>);));
+    /// leaker.intern_struct(&parse_quote!(struct S { a: ::p::W<'_, dyn RelTr>, b: ::p::X, c: Rel }));
     /// let referrer = leaker.into_referrer();
     /// let rel_tr = Assumption::Resolves(parse_quote!(RelTr));
     /// assert_eq!(referrer.errors()[0].assumptions, [rel_tr.clone()]);
-    /// // The copy writes the part as written, and `finish()` is `Ok`.
+    /// assert_eq!(referrer.iter().count(), 2); // `::p::X` and `Rel`
+    ///
+    /// // The copy writes the part of the error as written, and `finish()` is `Ok`.
     /// let referrer = referrer.assume(|assumption: &Assumption, _: Place| *assumption == rel_tr);
+    /// assert!(referrer.errors().is_empty());
+    /// assert_eq!(referrer.iter().count(), 2);
+    ///
+    /// // The same crate in both: `::p::X` is written as written, and has no entry.
+    /// let referrer = referrer.assume(Rules::new().external_crates());
+    /// let (_, ty, _) = referrer.iter().next().unwrap();
+    /// assert_eq!(*ty, parse_quote!(Rel));
+    /// assert_eq!(referrer.iter().count(), 1);
     /// assert!(referrer.finish().is_ok());
     /// ```
     pub fn assume(mut self, rule: impl Allow) -> Self {
@@ -831,7 +870,110 @@ impl Referrer {
             &mut |assumption, place| answers.allow_assumption(&rule, assumption, place),
             &mut self.errors,
         );
+        self.remove_vouched(&rule, &mut answers);
         self
+    }
+
+    /// Removes the entries that `rule` vouches for ([`vouched_entry()`]), and the contexts that
+    /// only they used.
+    fn remove_vouched<A: Allow>(&mut self, rule: &A, answers: &mut Answers) {
+        let mut vouched = Vec::new();
+        for ix in self.live() {
+            let (ty, context) = self.entry(ix);
+            if !context.needs_self() {
+                if let Some(names) = vouched_entry(rule, answers, ty, &context.generics) {
+                    vouched.push((ix, names));
+                }
+            }
+        }
+        if vouched.is_empty() {
+            return;
+        }
+        let mut orphaned = BTreeSet::new();
+        for (ix, names) in vouched {
+            let (ty, context) = self.entries[ix].take().expect("a live entry");
+            let key = TypeKey::new(&ty);
+            if let Some(found) = self.by_tokens.get_mut(&key) {
+                found.retain(|&known| known != ix);
+                if found.is_empty() {
+                    self.by_tokens.remove(&key);
+                }
+            }
+            orphaned.insert(context);
+            for ident in names {
+                if !(self.primitives.iter()).any(|known| same_name(known, &ident)) {
+                    self.primitives.push(ident);
+                }
+            }
+        }
+        // A context stays if an entry, a part or a scope needs it.
+        let mut needed: HashSet<ContextId> = self.entries.iter().flatten().map(|e| e.1).collect();
+        for item in &self.parts {
+            needed.insert(item.context);
+            needed.extend(item.within.iter().map(|(_, anchor)| *anchor));
+        }
+        for context in orphaned {
+            let scope = self
+                .contexts
+                .get(&context)
+                .map_or(true, |c| c.declared.is_some());
+            if !scope && !needed.contains(&context) {
+                self.contexts.remove(&context);
+            }
+        }
+        if self.contexts.is_empty() {
+            self.contexts.insert(ContextId::new(0), Context::none());
+        }
+    }
+
+    /// Returns a compile-time check that the primitive names that the copy writes as written (`u8`
+    /// in `const N: u8`, those that [`Rules::primitive()`](crate::Rules::primitive) allows, also in
+    /// the part of an error, and those in the entries that [`assume()`](Referrer::assume) removed)
+    /// are not shadowed in crate A. Each check has the span of its name, so rustc reports a
+    /// shadowed name there. It is empty if there is none. Emit it in crate A, after `assume()`.
+    ///
+    /// The names are kept in memory, not serialized: a Referrer that crate B read has none until its
+    /// own `assume()` removes an entry, and what crate B emits checks crate B only, not the item of
+    /// crate A. So an entry that crate B removes with a primitive name in it relies on the promise of
+    /// its rule: crate A checked the name only if it wrote it as written (in its own `assume()`, or
+    /// by the rule of its Leaker).
+    ///
+    /// ```
+    /// # use {syn::*, type_leak::*};
+    /// let mut leaker = Leaker::with_rule(Rules::new().primitive());
+    /// leaker.intern_struct(&parse_quote!(struct S { a: u8, b: Rel }));
+    /// let referrer = leaker.into_referrer();
+    /// assert!(referrer.assertions().to_string().contains("__type_leak_assert_u8_is_primitive"));
+    ///
+    /// // `assume()` adds the names of the entries that it removes.
+    /// let mut leaker = Leaker::new();
+    /// leaker.intern_struct(&parse_quote!(struct S { a: ::p::W<u16>, b: Rel }));
+    /// let referrer = leaker.into_referrer();
+    /// assert!(referrer.assertions().is_empty());
+    /// let referrer = referrer.assume(Rules::new().primitive().external_crates());
+    /// let checks = referrer.assertions().to_string();
+    /// assert!(checks.contains("__type_leak_assert_u16_is_primitive"));
+    /// ```
+    #[must_use]
+    pub fn assertions(&self) -> TokenStream {
+        if self.primitives.is_empty() {
+            return TokenStream::new();
+        }
+        let checks = self.primitives.iter().map(|ident| {
+            let name = Ident::new(
+                &format!("__type_leak_assert_{}_is_primitive", ident_name(ident)),
+                ident.span(),
+            );
+            quote_spanned! {ident.span() =>
+                fn #name(x: &#ident) -> &::core::primitive::#ident { x }
+            }
+        });
+        quote! {
+            #[allow(dead_code, non_snake_case)]
+            const _: () = {
+                #(#checks)*
+            };
+        }
     }
 
     /// Returns `Ok` if the copy writes no remaining error, else those errors, in the order found.
@@ -907,13 +1049,29 @@ impl Referrer {
             .unwrap_or_else(|| panic!("the context {} is not one of this Referrer", id))
     }
 
-    /// The type and the context of the entry `ix`.
+    /// The id of the context of the entry `ix`, which is not removed.
+    fn entry_context(&self, ix: usize) -> ContextId {
+        self.entries[ix]
+            .as_ref()
+            .unwrap_or_else(|| panic!("the entry {} is removed", ix))
+            .1
+    }
+
+    /// The index of each entry that is not removed, in order.
+    fn live(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.entries.len()).filter(move |&ix| self.entries[ix].is_some())
+    }
+
+    /// The type and the context of the entry `ix`, which is not removed.
     fn entry(&self, ix: usize) -> (&Type, &Context) {
-        let (ty, context) = &self.entries[ix];
+        let (ty, context) = self.entries[ix]
+            .as_ref()
+            .unwrap_or_else(|| panic!("the entry {} is removed", ix));
         (ty, self.context(*context))
     }
 
-    /// Returns the id, the type and the [`Context`] of each entry, in order.
+    /// Returns the id, the type and the [`Context`] of each entry, in order, not the entries that
+    /// [`assume()`](Referrer::assume) removed: an id may be missing.
     ///
     /// Entries with the same needs share one context.
     ///
@@ -930,7 +1088,7 @@ impl Referrer {
     /// assert_eq!(context.generics, parse_quote!(<T>)); // the entry uses `T`
     /// ```
     pub fn iter(&self) -> impl Iterator<Item = (EntryId, &Type, &Context)> {
-        (0..self.entries.len()).map(move |ix| {
+        self.live().map(move |ix| {
             let (ty, context) = self.entry(ix);
             (EntryId::new(ix), ty, context)
         })
@@ -942,7 +1100,7 @@ impl Referrer {
     /// An entry of a `pub` item's own `Self` counts, though its copy needs no host
     /// ([`SelfRequirement::Public`]).
     pub fn has_self(&self) -> bool {
-        (0..self.entries.len()).any(|ix| self.needs_self(ix))
+        self.live().any(|ix| self.needs_self(ix))
     }
 
     /// Returns `true` if the entry `ix` needs what `Self` stands for, as its context says
@@ -1428,10 +1586,12 @@ impl Referrer {
 
 // The Repeater impls of the entries.
 impl Referrer {
-    /// Returns the Repeater impl of each entry, for crate A.
+    /// Returns the Repeater impl of each entry, for crate A, not of the entries that
+    /// [`assume()`](Referrer::assume) removed.
     ///
     /// Write one impl for every entry, next to the analyzed items. The impls come in the order of
-    /// [`Referrer::iter()`]. Each has its [`EntryId`] in [`RepeaterImpl::entry`].
+    /// [`Referrer::iter()`]. Each has its [`EntryId`] in [`RepeaterImpl::entry`], and the `KEY` of
+    /// that id, whatever entries were removed before or after.
     ///
     /// Give the `projection` of the same id that crate B gives to [`Projection::of()`], with the
     /// path of the Repeater module in crate A (`crate::__repeater`, the path that
@@ -1472,7 +1632,7 @@ impl Referrer {
     pub fn repeater_impls(&self, projection: &Projection) -> Vec<RepeaterImpl> {
         projection.check_entries(!self.is_empty());
         check_repeater_path(&projection.path);
-        (0..self.entries.len())
+        self.live()
             .map(|ix| {
                 let (ty, context) = self.entry(ix);
                 projection.impl_of(EntryId::new(ix), ty, context)
@@ -1822,6 +1982,8 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> Fold for EntryFolder<'a
 /// - Values and bodies are visited too. A type there is an entry only if the Leaker read it
 ///   ([`Leaker::check_values`](crate::Leaker::check_values),
 ///   [`Leaker::check_bodies`](crate::Leaker::check_bodies)).
+/// - An entry that [`Referrer::assume()`] removed is no entry here: the visitor leaves its type as
+///   written, and looks inside it as in any type that is no entry.
 /// - Where the written types add lifetimes to the inputs of a `fn(..)` or `Fn(..)`, its elided
 ///   output lifetime gets a fresh binder: `for<'__tl_e0> fn(&'__tl_e0 ..) -> &'__tl_e0 u8`. The
 ///   lifetimes in the host and the arguments of a call count.
@@ -2020,7 +2182,7 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
     /// assert!(visitor.with_self(parse_quote!(dyn Shape + 'static)).is_ok());
     /// ```
     pub fn with_self(mut self, self_ty: Type) -> std::result::Result<Self, EncodeError> {
-        for ix in 0..self.referrer.entries.len() {
+        for ix in self.referrer.live() {
             let (_, context) = self.referrer.entry(ix);
             // The host is written only for the `Self` of the visited context: an entry of another
             // `Self` (another item of the Leaker, a nested item) is never found with it, and the
@@ -2634,12 +2796,13 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
 
 // The serialized form of a Referrer, as its `ToTokens` writes it and its `Parse` reads it:
 //
-//     referrer    = tag [parts] [count] group .. [errors]
+//     referrer    = tag [parts] [removed] [count] group .. [errors]
 //     tag         = "type-leak-format-N"        (N is `FORMAT_VERSION`)
 //     parts       = [ part , .. ]               (only if there is a part)
 //     part        = KIND ( CAUSE ) id [whole] [sig ( mark )] [predicate] [self_type] [in ( Type ) id]
 //                                               (with `whole`, `sig`, `self_type` or `in`)
 //     mark        = elided | 'x , ..
+//     removed     = removed [ N , .. ]          (only if an entry is removed)
 //     count       = the number of groups        (only if it is not 1)
 //     group       = [# id] [declaration] ( Type , .. )
 //     declaration = [< generics > where .. ; | declared < params > where .. ;]
@@ -2649,9 +2812,15 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
 //     errors      = @ [ { error } .. ]          (only if there is an error)
 //     error       = ( SYNTAX ) Reason "message" notes [help] [value] [default] [assumptions [..]]
 //
-// - The groups hold the entries in the order of their indices: a group is a run of the entries of
-//   one context. A context is declared by its first group. Its other groups (the entries of a
-//   context need not be together) have no declaration: `[# id] ( Type , .. )`.
+// - The groups hold the entries that are left in the order of their indices: a group is a run of the
+//   entries of one context. A context is declared by its first group. Its other groups (the
+//   entries of a context need not be together) have no declaration: `[# id] ( Type , .. )`.
+// - `removed [ N , .. ]` lists the indices of the entries that `Referrer::assume()` removed, strictly
+//   rising. A removed entry is not written, and keeps its index: the entries in the groups take, in
+//   order, the indices that are not listed, so no `KEY` changes. An index must be one of the
+//   entries (those of the groups and the removed ones), and the list is not empty. A context whose
+//   entries are all removed is not written, unless it is the top-level context of a scope
+//   (`declared`) or the context of a part.
 // - `# id` is written only if `id` is not the one after that of the group before (the first group
 //   is expected to have `0`).
 // - A context with no entry has one group, `()`, before the first group of a larger id.
@@ -2827,6 +2996,9 @@ impl Referrer {
     //      word `self_type` after `predicate`, and the visitor leaves it as written only at the
     //      self type of an impl: the same tokens and context in a method are an entry (a head-only
     //      part was inert, and the visitor replaced the self type with that entry).
+    //    - Serialized: `removed [N, ..]` after the parts: the entries that `Referrer::assume()`
+    //      removed, as tombstones (see the grammar above). They keep their indices, so the `KEY`s of
+    //      the other entries stay, and the groups do not write them.
     //    - Serialized: the errors are part of the Referrer (`LeakerResult` is gone): they follow
     //      the groups as `@ [ { error } .. ]`, as `LeakerResult` wrote them, and a Referrer
     //      without errors is written as before. An error has no `id N`, `part N` or
@@ -2853,6 +3025,7 @@ impl Parse for Referrer {
     fn parse(input: parse::ParseStream) -> Result<Self> {
         read_tag(input)?;
         let (parts, part_contexts) = read_parts(input)?;
+        let removed = read_removed(input)?;
         let n_groups = if input.peek(LitInt) {
             input.parse::<LitInt>()?.base10_parse::<usize>()?
         } else {
@@ -2864,7 +3037,36 @@ impl Parse for Referrer {
         }
         reader.check(&part_contexts)?;
         let errors = read_errors(input)?;
-        Ok(Self::new(reader.entries, reader.contexts, parts, errors))
+        // The groups hold the entries that are not removed, which take the indices that are free.
+        let total = reader.entries.len() + removed.len();
+        if let Some(&(span, ix)) = removed.iter().find(|&&(_, ix)| ix >= total) {
+            return Err(Error::new(
+                span,
+                format!(
+                    "the removed entry {} is not one of the {} entries: the groups have {} and \
+                     {} are removed",
+                    ix,
+                    total,
+                    reader.entries.len(),
+                    removed.len()
+                ),
+            ));
+        }
+        let mut removed = removed.into_iter().map(|(_, ix)| ix).peekable();
+        let mut live = reader.entries.into_iter();
+        let entries: Vec<Option<(ContextId, Type)>> = (0..total)
+            .map(|ix| match removed.next_if_eq(&ix) {
+                Some(_) => None,
+                None => live.next(),
+            })
+            .collect();
+        Ok(Self::new(
+            entries,
+            reader.contexts,
+            parts,
+            errors,
+            Vec::new(),
+        ))
     }
 }
 
@@ -2883,6 +3085,56 @@ fn read_errors(input: parse::ParseStream) -> Result<Vec<ErrorItem>> {
         }
     }
     Ok(errors)
+}
+
+/// Reads `removed [ N , .. ]` if it follows: the indices of the removed entries, each with its
+/// span, in strictly rising order.
+fn read_removed(input: parse::ParseStream) -> Result<Vec<(Span, usize)>> {
+    let mut removed: Vec<(Span, usize)> = Vec::new();
+    if !peek_word(input, "removed") {
+        return Ok(removed);
+    }
+    input.parse::<Ident>()?;
+    if !input.peek(token::Bracket) {
+        return Err(input.error("expected `[` after `removed`"));
+    }
+    let list;
+    bracketed!(list in input);
+    if list.is_empty() {
+        return Err(Error::new(
+            list.span(),
+            "expected the index of a removed entry in `removed [ .. ]`",
+        ));
+    }
+    while !list.is_empty() {
+        let span = list.span();
+        let ix = list.parse::<EntryId>()?.index();
+        if let Some(&(_, last)) = removed.last() {
+            if ix == last {
+                return Err(Error::new(
+                    span,
+                    format!("the entry {} is removed twice", ix),
+                ));
+            }
+            if ix < last {
+                return Err(Error::new(
+                    span,
+                    format!(
+                        "the removed entries are not in order: {} comes after {}",
+                        ix, last
+                    ),
+                ));
+            }
+        }
+        removed.push((span, ix));
+        if !list.is_empty() {
+            list.parse::<Token![,]>()?;
+        }
+    }
+    if peek_word(input, "removed") {
+        return Err(input.error("`removed` is written twice: list every removed entry in one"));
+    }
+    Ok(removed)
 }
 
 /// Returns `true` if the next token is the identifier `word`.
@@ -3263,9 +3515,14 @@ impl ToTokens for Referrer {
         let groups = self.groups();
         let tag = format!("{}{}", FORMAT_TAG_PREFIX, Self::FORMAT_VERSION);
         let n_groups = groups.len();
+        let removed: Vec<Literal> = (0..self.entries.len())
+            .filter(|&ix| self.entries[ix].is_none())
+            .map(Literal::usize_unsuffixed)
+            .collect();
         tokens.extend(quote! {
             #tag
             #(if !self.parts.is_empty()) { [#(for item in &self.parts), { #item }] }
+            #(if !removed.is_empty()) { removed [#(for ix in &removed), { #ix }] }
             // The group count lets other tokens follow the Referrer.
             #(if n_groups > 1) { #{Literal::usize_unsuffixed(n_groups)} }
         });
@@ -3280,7 +3537,7 @@ impl ToTokens for Referrer {
                 self.write_declaration(context, tokens);
             }
             tokens.extend(quote! {
-                (#(for ix in run), { #{&self.entries[ix].0} })
+                (#(for ix in run), { #{self.entry(ix).0} })
             });
             next = context.index() + 1;
         }
@@ -3293,18 +3550,19 @@ impl ToTokens for Referrer {
 }
 
 impl Referrer {
-    /// Returns the groups to write, each with its context and the range of the entries it holds:
-    /// the runs of the entries of one context, and, for each context with no entry, a group with
-    /// the empty range, before the first group of a larger id.
-    fn groups(&self) -> Vec<(ContextId, std::ops::Range<usize>)> {
-        let mut runs: Vec<(ContextId, std::ops::Range<usize>)> = Vec::new();
-        for (ix, &(_, context)) in self.entries.iter().enumerate() {
+    /// Returns the groups to write, each with its context and the entries it holds (not the
+    /// removed ones): the runs of the entries of one context, and, for each context with no entry,
+    /// a group with none, before the first group of a larger id.
+    fn groups(&self) -> Vec<(ContextId, Vec<usize>)> {
+        let mut runs: Vec<(ContextId, Vec<usize>)> = Vec::new();
+        for ix in self.live() {
+            let context = self.entry_context(ix);
             match runs.last_mut() {
-                Some((last, run)) if *last == context => run.end = ix + 1,
-                _ => runs.push((context, ix..ix + 1)),
+                Some((last, run)) if *last == context => run.push(ix),
+                _ => runs.push((context, vec![ix])),
             }
         }
-        let used: HashSet<ContextId> = self.entries.iter().map(|(_, context)| *context).collect();
+        let used: HashSet<ContextId> = runs.iter().map(|(context, _)| *context).collect();
         let mut empty = self
             .contexts
             .keys()
@@ -3314,11 +3572,11 @@ impl Referrer {
         let mut groups = Vec::new();
         for (context, run) in runs {
             while let Some(skipped) = empty.next_if(|skipped| *skipped < context) {
-                groups.push((skipped, 0..0));
+                groups.push((skipped, Vec::new()));
             }
             groups.push((context, run));
         }
-        groups.extend(empty.map(|context| (context, 0..0)));
+        groups.extend(empty.map(|context| (context, Vec::new())));
         groups
     }
 

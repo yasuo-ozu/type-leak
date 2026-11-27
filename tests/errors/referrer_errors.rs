@@ -1041,26 +1041,62 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// Assuming the errors changes no entry and no part: the copy writes each part as written, and
-/// what is inside a part that is not whole is analyzed (`Rel` in `MyType<'_, Inner<'_>, Rel>`).
+/// Assuming the errors of a row at their places changes no entry and no part: the copy writes each
+/// part as written, and what is inside a part that is not whole is analyzed (`Rel` in `MyType<'_,
+/// Inner<'_>, Rel>`). A rule that vouches for every assumption at every place also removes the
+/// entries that need no `Self` and have only plain types: the copy writes them as written.
 #[test]
 fn assuming_the_errors_leaves_the_entries_and_the_parts_of_the_table() {
     for row in rows() {
         let (referrer, top) = analyze(&row.item);
         assert_eq!(errors_of(&referrer), row.errors, "{}", row.name);
         assert_eq!(live(&referrer), row.live, "{}", row.name);
-        // The assumptions of the errors, and every assumption.
+        // The assumptions of the errors at their places, and every assumption at every place.
         let recovered = referrer.clone().recovered();
         let all = referrer.assume(|_: &Assumption, _: Place| true);
         assert!(all.errors().is_empty(), "{}", row.name);
-        for assumed in [recovered, all] {
-            assert_eq!(live(&assumed), row.live, "{}", row.name);
-            assert_eq!(
-                copy_of(&assumed, top, &row.item),
-                plain(row.copy.clone()),
-                "{}",
-                row.name
-            );
+        assert_eq!(live(&recovered), row.live, "{}", row.name);
+        assert_eq!(
+            copy_of(&recovered, top, &row.item),
+            plain(row.copy.clone()),
+            "{}",
+            row.name
+        );
+        // What stays of the entries is the same, and the copy writes the others as written.
+        let left = live(&all);
+        assert!(
+            left.iter().all(|entry| row.live.contains(entry)),
+            "{}",
+            row.name
+        );
+        let mut expected = row.copy.clone();
+        for (ix, ty) in &row.live {
+            if !left.iter().any(|(known, _)| known == ix) {
+                syn::visit_mut::VisitMut::visit_item_mut(
+                    &mut AsWritten(format!("E{}", ix), ty.clone()),
+                    &mut expected,
+                );
+            }
+        }
+        assert_eq!(
+            copy_of(&all, top, &row.item),
+            plain(expected),
+            "{}",
+            row.name
+        );
+    }
+}
+
+/// Replaces the type `E<ix>` (the name) by the type it stands for.
+struct AsWritten(String, Type);
+
+impl syn::visit_mut::VisitMut for AsWritten {
+    fn visit_type_mut(&mut self, ty: &mut Type) {
+        match ty {
+            Type::Path(TypePath { qself: None, path }) if path.is_ident(&self.0) => {
+                *ty = self.1.clone()
+            }
+            _ => syn::visit_mut::visit_type_mut(self, ty),
         }
     }
 }

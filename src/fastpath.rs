@@ -1,6 +1,7 @@
 //! The scan that is sure that the analysis of a part of an item finds no entry and no error, and
-//! that finds the primitive names that the analysis records for [`Leaker::assertions()`], in its
-//! order.
+//! that finds the primitive names that the analysis records for [`Referrer::assertions()`], in its
+//! order. The same scan decides which entries [`Referrer::assume()`] removes
+//! ([`vouched_entry()`]).
 //!
 //! Each `intern_*` method scans the whole item first, in the order of the analysis: the header,
 //! each node, then the defaults of the type parameters. If the scan accepts every part, the Leaker
@@ -51,9 +52,9 @@
 
 use crate::analyze::is_relaxed_sized;
 #[cfg(doc)]
-use crate::leaker::Leaker;
+use crate::referrer::Referrer;
 use crate::repeater::is_const_param_ty;
-use crate::result::{Allow, Answers, Place};
+use crate::result::{Allow, Answers, Place, ALL_PLACES};
 use crate::util::{first, primitive_index, unwrap_type_group, IdentText};
 use std::borrow::Cow;
 use syn::punctuated::{Pair, Punctuated};
@@ -237,6 +238,26 @@ impl<'a> Fast<'a> {
                 .try_for_each(|item| scan.item_node(Node::of_impl_item(item)?)),
         }
     }
+}
+
+/// Scans the type `ty` of an entry whose context has the generics `generics`, and returns the
+/// primitive names in it (the first of each), if it is sure that a copy may write the type as it is:
+///
+/// - it has no `Self`, and holds only the kinds of type and value that [`Scan`] accepts, with the
+///   names of `generics` as the generics in scope;
+/// - `rule` vouches, at every [`Place`], for each path in it that the Leaker asks about.
+///
+/// It returns `None` when it is not sure: the entry stays.
+pub(crate) fn vouched_entry<A: Allow>(
+    rule: &A,
+    answers: &mut Answers,
+    ty: &Type,
+    generics: &Generics,
+) -> Option<Vec<Ident>> {
+    let names = Names::of(generics, generics.params.len())?;
+    let mut scan = Scan::new(rule, answers, Kind::Entry, (false, false), &names);
+    scan.ty(ty)?;
+    Some(scan.found.iter().map(|&(_, ident)| ident.clone()).collect())
 }
 
 /// The [`primitive_index()`] of each of `found`, as bits.
@@ -426,6 +447,9 @@ enum Kind {
     Trait,
     /// The self type of an impl.
     Impl,
+    /// A type that is an entry of a Referrer: it has no `Self`, and the rule is asked at every
+    /// place.
+    Entry,
 }
 
 /// The names that a scope declares.
@@ -577,6 +601,14 @@ impl<'a, 's, A: Allow> Scan<'a, 's, A> {
     /// Asks the rule about `path` where the scan is: as the analysis does, without the arguments.
     /// `first` is the name of its first segment.
     fn ask(&mut self, path: &Path, first: &str) -> Option<()> {
+        if self.kind == Kind::Entry {
+            // An entry is written wherever a copy has its type: in a value and in a default too.
+            return ensure(
+                ALL_PLACES
+                    .iter()
+                    .all(|&place| self.answers.allow_path(self.rule, path, Some(first), place)),
+            );
+        }
         let place = Place {
             in_value: false,
             in_default: self.in_default,
@@ -932,7 +964,8 @@ impl<'a, 's, A: Allow> Scan<'a, 's, A> {
             && each(&path.segments).all(|seg| seg.arguments.is_none());
         if name == "Self" {
             return ensure(
-                !self.in_bound
+                self.kind != Kind::Entry
+                    && !self.in_bound
                     && !self.in_default
                     && first.arguments.is_none()
                     && (len == 1 || (len == 2 && self.kind == Kind::Trait && plain_projection)),

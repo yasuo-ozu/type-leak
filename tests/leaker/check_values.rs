@@ -341,12 +341,13 @@ fn a_primitive_name_in_a_value_is_assumed() {
     let mut leaker = Leaker::with_rule(common::std_config());
     leaker.check_values = true;
     leaker.intern_trait(&item);
+    let referrer = leaker.into_referrer();
     assert!(
-        leaker.assertions().to_string().contains("u8"),
+        referrer.assertions().to_string().contains("u8"),
         "{}",
-        leaker.assertions()
+        referrer.assertions()
     );
-    assert!(leaker.into_referrer().errors().is_empty());
+    assert!(referrer.errors().is_empty());
 }
 
 // ── macros ───────────────────────────────────────────────────────────────────────────────────

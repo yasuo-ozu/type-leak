@@ -502,7 +502,7 @@ fn a_macro_path_of_a_value_and_of_self_is_in_the_item() {
     }
 }
 
-/// `Leaker::assertions()` writes the check of each primitive name at the name, so that rustc
+/// `Referrer::assertions()` writes the check of each primitive name at the name, so that rustc
 /// reports a shadowed one (`struct u8;`) at the type in the item, not at the macro.
 #[test]
 fn the_check_of_a_primitive_name_is_at_the_name() {
@@ -510,7 +510,7 @@ fn the_check_of_a_primitive_name_is_at_the_name() {
     let item: ItemStruct = parse_str(source).unwrap();
     let mut leaker = Leaker::with_rule(Rules::new().primitive());
     leaker.intern_struct(&item);
-    let checks: ItemConst = parse2(leaker.assertions()).unwrap();
+    let checks: ItemConst = parse2(leaker.into_referrer().assertions()).unwrap();
     let block = match &*checks.expr {
         Expr::Block(block) => &block.block,
         other => panic!("{}", other.to_token_stream()),
@@ -710,7 +710,7 @@ fn assertions(item: &Item) -> String {
         Item::Impl(i) => leaker.intern_impl(i),
         _ => panic!("not an item of these tests"),
     };
-    format!("{:?}", leaker.assertions())
+    format!("{:?}", leaker.into_referrer().assertions())
 }
 
 /// Each assertion is at the first mention of its name, whether the scan of the Leaker records the
@@ -746,6 +746,7 @@ fn the_assertions_are_at_the_first_mention_whether_the_scan_or_the_analysis_read
         other => vec![other],
     };
     let u8_ident = leaker
+        .into_referrer()
         .assertions()
         .into_iter()
         .flat_map(flat)

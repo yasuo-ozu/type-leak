@@ -4,7 +4,9 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod assume_entries;
 mod encode;
 mod helpers;
 mod partition;
 mod referrer;
+mod removed;

@@ -532,8 +532,8 @@ fn analyze_config<A: Allow>(
         ("", _, _) => analyze_scope(&mut leaker, item, args),
         (via, scope, _) => panic!("test macro: `via = {:?}` with the scope {:?}", via, scope),
     };
-    let assertions = leaker.assertions();
     let result = leaker.into_referrer();
+    let assertions = result.assertions();
     (result, context, assertions)
 }
 
@@ -5032,7 +5032,7 @@ fn impls_text(result: &Referrer, id: u64) -> String {
 }
 
 impl Seen {
-    /// Everything that `Referrer` and `Leaker::assertions()` give for an analysis
+    /// Everything that `Referrer` and `Referrer::assertions()` give for an analysis
     /// of the item with `args`: the context, the assertions (with their spans), the result as
     /// tokens, its errors (all that they say, and the spans of their diagnostics), the result
     /// after `allow()` of every cause, `finish()`, the helpers of the Referrer, `complete_args()`
@@ -5089,7 +5089,7 @@ impl Seen {
         ));
         let allowed = result.clone().assume(|_: &Assumption, _: Place| true);
         parts.push((
-            "the result after allow() of everything",
+            "the result after assume() of everything (the entries that need no Self removed)",
             allowed.to_token_stream().to_string(),
         ));
         let finished = match result.clone().finished() {
@@ -5160,8 +5160,8 @@ fn later_call<A: Allow>(item: &Item, args: &Args, rule: A) -> Vec<(&'static str,
     leaker.check_bodies = args.values;
     let first = analyze_scope(&mut leaker, item, args);
     let second = analyze_scope(&mut leaker, item, args);
-    let assertions = leaker.assertions();
     let result = leaker.into_referrer();
+    let assertions = result.assertions();
     vec![
         (
             "the ContextIds of two calls",

@@ -10,14 +10,12 @@ use crate::fastpath::{Fast, Members, Scanned};
 use crate::graph::TypeGraph;
 use crate::referrer::Referrer;
 use crate::result::{Allow, Answers};
-use crate::util::{first, ident_name, primitive_index, same_name, unraw_name, IdentText};
+use crate::util::{first, primitive_index, same_name, unraw_name, IdentText};
 use crate::view::View;
-use proc_macro2::TokenStream;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use syn::*;
-use template_quote::{quote, quote_spanned};
 
 /// Finds the types of an item that depend on where they are written: the entries of a
 /// [`Referrer`].
@@ -74,7 +72,7 @@ use template_quote::{quote, quote_spanned};
 ///   - One in a bound or a where predicate that names a generic (`T: Into<::foo::W<T>>`,
 ///     `::foo::W<T>: Clone`), or that a bound needs as written, is no entry: rustc could not prove
 ///     the bound for the Repeater impl (E0277). Its crate must resolve in crate B.
-/// - A shadowed primitive name (`type u8 = i32;`): emit [`Leaker::assertions()`].
+/// - A shadowed primitive name (`type u8 = i32;`): emit [`Referrer::assertions()`].
 /// - Values and function bodies are read only with [`Leaker::check_values`] and
 ///   [`Leaker::check_bodies`].
 /// - A `mod` item is an error ([`Reason::Unreadable`]): analyze each of its items with its own
@@ -284,32 +282,6 @@ impl<A: Allow> Leaker<A> {
             parts: PartList::default(),
             errors: Vec::new(),
             implied: Vec::new(),
-        }
-    }
-
-    /// Returns a compile-time check that the primitive names that the copy writes as written (`u8`
-    /// in `const N: u8`, those that [`Rules::primitive()`](crate::Rules::primitive) allows, also in
-    /// the part of an error) are not shadowed in crate A. Emit it in crate A. Each check has the
-    /// span of its name, so rustc reports a shadowed name there. It is empty if there is none.
-    #[must_use]
-    pub fn assertions(&self) -> TokenStream {
-        if self.assumed_primitives.is_empty() {
-            return TokenStream::new();
-        }
-        let checks = self.assumed_primitives.iter().map(|ident| {
-            let name = Ident::new(
-                &format!("__type_leak_assert_{}_is_primitive", ident_name(ident)),
-                ident.span(),
-            );
-            quote_spanned! {ident.span() =>
-                fn #name(x: &#ident) -> &::core::primitive::#ident { x }
-            }
-        });
-        quote! {
-            #[allow(dead_code, non_snake_case)]
-            const _: () = {
-                #(#checks)*
-            };
         }
     }
 
@@ -538,9 +510,15 @@ impl<A: Allow> Leaker<A> {
             context_map
                 .entry(key.context)
                 .or_insert_with(|| context_of(key.context));
-            entries.push((key.context, key.ty.into_type()));
+            entries.push(Some((key.context, key.ty.into_type())));
         }
-        Referrer::new(entries, context_map, self.parts.into_vec(), errors)
+        Referrer::new(
+            entries,
+            context_map,
+            self.parts.into_vec(),
+            errors,
+            self.assumed_primitives,
+        )
     }
 
     /// Chooses the entries now, and removes every other type from the Leaker.

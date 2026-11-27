@@ -55,7 +55,9 @@ pub struct Place {
 /// `Self`). It drops an error if the rule vouches for each; else the error stays without them. It never drops an
 /// error without assumptions, which only a `Self` in a scope entered with
 /// [`Leaker::enter_impl()`](crate::Leaker::enter_impl) gives ([`Reason::BoundCycle`]). The Leaker
-/// drops errors in the same way when its outermost call returns.
+/// drops errors in the same way when its outermost call returns. It also asks the rule about each
+/// path in an entry that needs no `Self`, at every [`Place`], and removes the entry if the rule
+/// vouches for all of them.
 ///
 /// `()` vouches for nothing, a closure `Fn(&Assumption, Place) -> bool` is a rule, and `(A, B)`
 /// vouches for what either does. [`Rules`] builds the common rules. A closure needs the type of
@@ -145,7 +147,7 @@ impl Rules {
 impl<A> Rules<A> {
     /// Allows the paths that start with a primitive type (`bool`, `char`, `str`, `u8` to `u128`,
     /// `usize`, `i8` to `i128`, `isize`, `f32`, `f64`). You promise that the copy does not shadow
-    /// them; [`Leaker::assertions()`] checks crate A.
+    /// them; [`Referrer::assertions()`] checks crate A.
     pub fn primitive(mut self) -> Self {
         self.primitive = true;
         self
@@ -274,6 +276,27 @@ fn is_crate_path(path: &Path) -> bool {
 
 /// The number of [`Place`]s.
 const PLACES: usize = 4;
+
+/// Every [`Place`]: where a type that a copy writes as written may be, when it is not known where.
+/// A field that `Place` gains is a place of its own here (and in [`slot()`]).
+pub(crate) const ALL_PLACES: [Place; PLACES] = [
+    Place {
+        in_value: false,
+        in_default: false,
+    },
+    Place {
+        in_value: false,
+        in_default: true,
+    },
+    Place {
+        in_value: true,
+        in_default: false,
+    },
+    Place {
+        in_value: true,
+        in_default: true,
+    },
+];
 
 /// The slot in [`Answers::paths`] of the questions about a path at `place`.
 fn slot(place: Place) -> usize {

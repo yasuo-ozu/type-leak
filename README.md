@@ -157,6 +157,11 @@ the copy writes (any error, if no copy was visited). So your macro either:
   [`ErrorItem::emit()`] for each error; or
 - accepts them first, with [`assume()`]. You promise that the part compiles as written in crate B.
 
+[`assume()`] also removes each entry that the rule vouches for at every place (and that needs no
+`Self`): the copy writes it as written, and it gets no Repeater impl. The other entries keep their
+indices and keys. A rule here is coarser than the same rule given to the Leaker: give rules to the
+Leaker when you can.
+
 See [errors and recovery] and the [limitations] in the docs of the `Leaker`.
 
 # In real macros
@@ -166,6 +171,9 @@ for crate B to call. That macro adds the Referrer, the `ContextId`, the Leaker's
 of the Repeater module (`$crate::__repeater`) to the input (as tokens: `ToTokens` and `Parse`),
 and calls crate B's proc macro. Both macros must use the same version of `type-leak`. [`examples/two-macros`] is a
 complete, tested setup.
+
+Crate A's macro also emits [`assertions()`], after its `assume()`: a compile-time check that the
+primitive names that the copy writes as written (`u8`) are not shadowed in crate A.
 
 An entry that names `Self` (`Wrap<Self>`) needs the type that `Self` is in crate A. For a `pub` struct, enum or union,
 crate A's impl names that type itself, so the copy needs nothing more ([`SelfRequirement::Public`]). For other items (a
@@ -195,6 +203,7 @@ crate B's macro.
 [`errors()`]: https://docs.rs/type-leak/latest/type_leak/struct.Referrer.html#method.errors
 [`finish()`]: https://docs.rs/type-leak/latest/type_leak/struct.Referrer.html#method.finish
 [`assume()`]: https://docs.rs/type-leak/latest/type_leak/struct.Referrer.html#method.assume
+[`assertions()`]: https://docs.rs/type-leak/latest/type_leak/struct.Referrer.html#method.assertions
 [`ReferrerError`]: https://docs.rs/type-leak/latest/type_leak/struct.ReferrerError.html
 [`ErrorItem`]: https://docs.rs/type-leak/latest/type_leak/struct.ErrorItem.html
 [`ErrorItem::emit()`]: https://docs.rs/type-leak/latest/type_leak/struct.ErrorItem.html#method.emit
