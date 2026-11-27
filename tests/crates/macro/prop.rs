@@ -42,6 +42,13 @@
 //! the Referrer's crate of the accepted items only (`accept` in the invocation, [`apply()`]), where
 //! the parts that it keeps as written resolve.
 //!
+//! With `cut = true` in the attribute (`TYPE_LEAK_PROP_CUT`, see `tests/prop_cross_crate/main.rs`) the
+//! copy is that of the item with the defaults of its parameters, the default bodies and values of
+//! its trait items and the bodies and values of its impl items cut ([`crate::cut::cut_item()`]),
+//! made by a Referrer that still has the errors of the whole item. The macro of the Referrer assumes
+//! nothing: the errors that `finish()` reports after the copy decide which Referrer's crate takes the
+//! item ([`cut_written()`], [`leak()`]).
+//!
 //! With `stages = true` in the attribute (`TYPE_LEAK_PROP_FEATURES=allow_stages`) the macro also
 //! makes two copies of the item for each [`Rule`], which the Referrer's crates of `allow_stages`
 //! build ([`rule_stage()`], [`stage_copy()`]): after the analysis without the rule, whose result is
@@ -129,6 +136,11 @@ pub(crate) struct Args {
     /// analyzed by its `intern_*` method (no `scope`, no `via`). Not written to the Referrer's
     /// macro: the copy is that of the item as written.
     fast: bool,
+    /// `TYPE_LEAK_PROP_CUT`: the copy is that of the item with what crate B's macro cuts taken out
+    /// ([`crate::cut::cut_item()`]); the Leaker's analysis is that of the whole item, and the macro
+    /// carries it with its errors. The copy is made in the Referrer's crate where the Leaker's names
+    /// resolve only if `finish()` reports an error after the cut (see [`leak()`]).
+    cut: bool,
 }
 
 impl Parse for Args {
@@ -148,6 +160,7 @@ impl Parse for Args {
             stage: 0,
             via: String::new(),
             fast: false,
+            cut: false,
         };
         for kv in Punctuated::<MetaNameValue, Token![,]>::parse_terminated(input)? {
             let key = kv
@@ -173,6 +186,7 @@ impl Parse for Args {
                 ("stage", Lit::Int(i)) => args.stage = i.base10_parse()?,
                 ("via", Lit::Str(s)) => args.via = s.value(),
                 ("fast", Lit::Bool(b)) => args.fast = b.value,
+                ("cut", Lit::Bool(b)) => args.cut = b.value,
                 ("allow", Lit::Str(s)) => {
                     for path in s.value().split(',').filter(|p| !p.trim().is_empty()) {
                         args.allow.push(parse_str(path.trim())?);
@@ -194,6 +208,7 @@ impl Args {
         let accepted = self.accepted;
         let (stages, stage) = (self.stages, self.stage);
         let via = &self.via;
+        let cut = self.cut;
         let marker = self.marker.as_ref().map(|marker| {
             let marker = quote!(#marker).to_string().replace(' ', "");
             quote!(marker = #marker,)
@@ -205,7 +220,7 @@ impl Args {
             .map(|p| quote!(#p).to_string().replace(' ', ""))
             .collect::<Vec<_>>()
             .join(",");
-        quote!(id = #id, prelude = #prelude, scope = #scope, allow = #allow, #marker primitive = #primitive, redeclare = #redeclare, values = #values, bodies = #bodies, stages = #stages, accepted = #accepted, stage = #stage, via = #via)
+        quote!(id = #id, prelude = #prelude, scope = #scope, allow = #allow, #marker primitive = #primitive, redeclare = #redeclare, values = #values, bodies = #bodies, stages = #stages, accepted = #accepted, stage = #stage, via = #via, cut = #cut)
     }
 
     /// The item is nested in `enter_generics` and has a `Self` of its own: the copy is wrapped in a
@@ -2386,6 +2401,26 @@ fn counted(what: &str, id: u64, n: usize) {
     eprintln!("TLCOUNT {} {} {}", what, id, n);
 }
 
+/// F125's counter: the relative paths that the final copy `copy` writes as written that no error of
+/// the analysis lists and that no place of the Leaker's rule vouches for
+/// ([`crate::cut::unlisted_paths()`]). `TLCOUNT <what> <id> <n>` for every copy, and, if there are
+/// any, `TLLIST <what> <crate> <id> <path>;..` that `tests/prop_cross_crate` prints with the item. Not
+/// a failure: the Leaker neither leaked those paths nor reported them, and the copy relies on them.
+fn count_unlisted(what: &str, args: &Args, errors: &[ErrorItem], copy: &Item) {
+    let fragments_only = args.scope == "impl";
+    let unlisted = crate::cut::unlisted_paths(copy, errors, &config_of(args, None), fragments_only);
+    counted(what, args.id, unlisted.len());
+    if !unlisted.is_empty() {
+        eprintln!(
+            "TLLIST {} {} {} {}",
+            what,
+            std::env::var("CARGO_PKG_NAME").unwrap_or_default(),
+            args.id,
+            unlisted.join(";")
+        );
+    }
+}
+
 /// The name of a generic parameter: `'a`, `T` or `N`.
 fn param_name(param: &GenericParam) -> String {
     match param {
@@ -3891,11 +3926,14 @@ fn shadow_check(
 /// and how many times the instantiation passed an
 /// argument that holds a lifetime to a signature that relies on elision, how many of those have
 /// a replaced entry in their inputs, and how many pairs of each kind it could have made
-/// ([`Instance::lifetime_args_in_elided_signatures()`]).
+/// ([`Instance::lifetime_args_in_elided_signatures()`]). `item` is the copy's original (the cut item
+/// with `TYPE_LEAK_PROP_CUT`), `whole` the item as the Leaker has it.
+#[allow(clippy::too_many_arguments)]
 fn instance_part(
     referrer: &Referrer,
     context: ContextId,
     item: &Item,
+    whole: &Item,
     args: &Args,
     path: &Path,
     dyn_host: bool,
@@ -3913,11 +3951,20 @@ fn instance_part(
     if generics.params.is_empty() || args.redeclare {
         return Ok((TokenStream::new(), 0, [0; 4]));
     }
+    // The Referrer knows the defaults of the whole item, which a cut item has lost.
+    let declared = match whole {
+        Item::Struct(i) => &i.generics,
+        Item::Enum(i) => &i.generics,
+        Item::Union(i) => &i.generics,
+        Item::Trait(i) => &i.generics,
+        Item::Impl(i) => &i.generics,
+        _ => generics,
+    };
     check_refusals(
         referrer,
         (!args.nested()).then_some(context),
         &Projection::new(repeater_path(path), args.repeater_id()),
-        &generics.params,
+        &declared.params,
     )?;
     // The copy of the item, with the defaults of its parameters written by their own generics, and
     // the host of the instantiation for `Self`.
@@ -4727,6 +4774,11 @@ pub(crate) enum Mode {
 ///
 /// With `Mode::Result` the same item is emitted whatever the errors, and the macro of the Referrer
 /// carries the Referrer with them in place of the recovered one.
+///
+/// With `Args::cut` (`TYPE_LEAK_PROP_CUT`) the copy is that of the cut item ([`cut_written()`]) and
+/// the macro carries the Referrer with its errors in every mode: an item whose copy writes none of
+/// them is emitted for the Referrer's crate that has none of the Leaker's names (the status `cut`,
+/// or `ok` if it had no error), the others as `acc` (or rejected, with `Mode::Plain`).
 pub(crate) fn leak(attr: TokenStream, item: TokenStream, mode: Mode) -> Result<TokenStream> {
     let accept = mode != Mode::Plain;
     let mut args: Args = parse2(attr)?;
@@ -4789,6 +4841,14 @@ pub(crate) fn leak(attr: TokenStream, item: TokenStream, mode: Mode) -> Result<T
     )?;
     // The errors of the analysis (none if it succeeded).
     let errors: Vec<ErrorItem> = result.errors().to_vec();
+    // `TYPE_LEAK_PROP_CUT`: the copy is that of the item with what crate B's macro cuts taken out
+    // ([`crate::cut::cut_item()`]): its witnesses, its positions and its copy are those of `subject`;
+    // the Leaker's crate keeps the whole item, and the analysis is that of the whole item.
+    let subject = if args.cut {
+        crate::cut::cut_item(&original)
+    } else {
+        original.clone()
+    };
     // `__tl_carry_<id>!` hands the result, with its errors, to a macro of another crate
     // ([`carry()`]), with the tokens of the errors as the Leaker has them.
     let carry_macro = {
@@ -4811,13 +4871,22 @@ pub(crate) fn leak(attr: TokenStream, item: TokenStream, mode: Mode) -> Result<T
             }
         }
     };
+    // With `cut`, an item whose errors the cut copy does not write (`finish()` reports none after
+    // it, which includes an item with no error) is copied in the Referrer's crate that has none of
+    // the Leaker's names, whatever the mode: the copy must compile there. Else the item is left
+    // alone as a rejection (`Mode::Plain`), or copied in the crate of the accepted items.
+    let cut_clean = if args.cut {
+        cut_written(&result, context, &original, &args)?.is_empty()
+    } else {
+        false
+    };
     if !errors.is_empty() {
         // With `accept`, every error is allowed by its assumptions, which must drop every error: the
         // Referrer is the recovered one either way.
         if accept {
             allow_all(result.clone(), &format!("item {}", id));
         }
-        if mode == Mode::Plain {
+        if mode == Mode::Plain && !cut_clean {
             // The item is not leaked: the Leaker's crate still has it.
             let reason = crate::messages(&errors).replace(['\n', '|'], " ");
             let report = format!("{}|{}|rej|{}", id, kind, reason);
@@ -4859,22 +4928,29 @@ pub(crate) fn leak(attr: TokenStream, item: TokenStream, mode: Mode) -> Result<T
                 macro_rules! #mac_name { (#dollar(#dollar t:tt)*) => {}; }
             });
         }
-        args.accepted = true;
+        args.accepted = !cut_clean;
     }
-    // What the macro of the Referrer carries: the result with its errors, or the Referrer.
-    let carried = (mode == Mode::Result).then(|| result.to_token_stream());
+    // What the macro of the Referrer carries: the result with its errors, or the Referrer. With
+    // `cut` the Referrer's macro decides which errors its copy writes.
+    let carried = (mode == Mode::Result || args.cut).then(|| result.to_token_stream());
     // The recovered Referrer: the parts that conflict are copied as written. `finish()` of the
     // result with every error allowed: if one stays, the macro panics (`ALLOW LEFT ERRORS`).
     let referrer = crate::recovered(result.clone());
     let carried = carried.unwrap_or_else(|| referrer.to_token_stream());
 
-    let status = if args.accepted { "acc" } else { "ok" };
+    let status = if args.accepted {
+        "acc"
+    } else if !errors.is_empty() {
+        "cut"
+    } else {
+        "ok"
+    };
     let errors = rejection_text(&errors);
     // Count what the Referrer will check, by rewriting a copy here too.
-    let counted = count_copy(&result, context, &original, &args, status, twin, &checked)?;
+    let counted = count_copy(&result, context, &subject, &args, status, twin, &checked)?;
     let mut impls = counted.impls;
     let report = counted.report;
-    let witnesses = witnesses_of(&original, &args);
+    let witnesses = witnesses_of(&subject, &args);
     let mut assertions = assertions;
     let mut stage_macros = TokenStream::new();
     for stage in stage_copies {
@@ -5520,8 +5596,10 @@ struct Counted {
 }
 
 /// Counts what the Referrer will check of the copy of `original` by rewriting a copy here too: the
-/// entries, the type positions, those that a witness compares (`status` is `ok`, or `acc` for an
-/// item accepted by `allow()`). Fails if the item has a shape that the macro cannot write.
+/// entries, the type positions, those that a witness compares (`status` is `ok`, `acc` for an
+/// item accepted by `allow()`, or `cut` for an item whose errors the cut took out). Fails if the
+/// item has a shape that the macro cannot write. With `TYPE_LEAK_PROP_CUT`, `original` is the cut
+/// item.
 fn count_copy(
     result: &Referrer,
     context: ContextId,
@@ -5540,22 +5618,36 @@ fn count_copy(
     // the whole copy reports each ([`finished_copy()`]).
     let plain: Referrer = parse2(result.to_token_stream())?;
     let copy = rewrite(&plain, context, original, args, &dummy, false);
-    finished_copy(&plain, copy.is_ok())?;
+    if args.cut {
+        // [`cut_written()`] made this copy, checked it and compared it with the whole copy.
+        let _ = plain.clone().finish();
+    } else {
+        finished_copy(&plain, copy.as_ref().ok().map(|r| &r.item), None)?;
+    }
     let report = match copy {
         Ok(rewritten) => {
+            count_unlisted(
+                if args.cut { "f125_cut" } else { "f125" },
+                args,
+                result.errors(),
+                &rewritten.item,
+            );
             let host = host_arg(&rewritten, args, &dummy);
             // The copy of an item accepted by `allow()` keeps the part that conflicts as written, and
             // so a primitive in it that the Leaker does not allow.
             if !args.accepted {
                 check_primitives_replaced(&rewritten.item, original, args, host.as_ref())?;
-                check_against_copy(
-                    referrer,
-                    checked,
-                    original,
-                    &rewritten.item,
-                    args,
-                    host.as_ref(),
-                )?;
+                // The positions that `View::check()` numbered are those of the whole item.
+                if !args.cut {
+                    check_against_copy(
+                        referrer,
+                        checked,
+                        original,
+                        &rewritten.item,
+                        args,
+                        host.as_ref(),
+                    )?;
+                }
             }
             let checks = comparable(&rewritten.item, original, args, host.as_ref());
             let headers = checks.iter().filter(|c| c.header).count();
@@ -5610,6 +5702,45 @@ struct StageCopy {
     macros: TokenStream,
 }
 
+/// What the copy of a Referrer needs of it: the entries with their contexts, and the parts that
+/// are whole, have an anchor, a mark or the position `self_type` (a part cut from the self type
+/// of an impl: the visitor writes it as written there, so the copy needs it).
+fn copy_needs(referrer: &Referrer) -> (Vec<String>, Vec<String>) {
+    use proc_macro2::{Delimiter, TokenTree};
+    let entries = referrer
+        .iter()
+        .map(|(ix, ty, context)| format!("{} {} {:?}", ix, quote!(#ty), context))
+        .collect();
+    // The parts are in the bracket group after the format tag, divided by commas.
+    let mut tokens = referrer.to_token_stream().into_iter();
+    tokens.next();
+    let mut parts = Vec::new();
+    if let Some(TokenTree::Group(group)) = tokens.next() {
+        if group.delimiter() == Delimiter::Bracket {
+            let mut part = Vec::new();
+            let mut done = |part: &mut Vec<TokenTree>| {
+                let needed = part.iter().any(|token| {
+                    matches!(token, TokenTree::Ident(word)
+                        if word == "whole" || word == "sig" || word == "self_type" || word == "in")
+                });
+                if needed {
+                    let text: TokenStream = part.drain(..).collect();
+                    parts.push(text.to_string());
+                }
+                part.clear();
+            };
+            for token in group.stream() {
+                match &token {
+                    TokenTree::Punct(punct) if punct.as_char() == ',' => done(&mut part),
+                    _ => part.push(token),
+                }
+            }
+            done(&mut part);
+        }
+    }
+    (entries, parts)
+}
+
 /// What the macro of an item makes for the rule `rule` of `allow_stages`: the two copies, and
 /// `__tl_stages_<rule>_<id>!`, which tells what the stages leave. The text of the latter is
 ///
@@ -5635,45 +5766,6 @@ fn rule_stage(original: &Item, args: &Args, rule: Rule) -> (Vec<StageCopy>, Toke
             }
             _ => panic!("test macro: an error is written as one brace group"),
         }
-    }
-
-    /// What the copy of a Referrer needs of it: the entries with their contexts, and the parts that
-    /// are whole, have an anchor or a mark (as before the parts that only an error was about went,
-    /// a part at the self type alone is left out too).
-    fn copy_needs(referrer: &Referrer) -> (Vec<String>, Vec<String>) {
-        use proc_macro2::{Delimiter, TokenTree};
-        let entries = referrer
-            .iter()
-            .map(|(ix, ty, context)| format!("{} {} {:?}", ix, quote!(#ty), context))
-            .collect();
-        // The parts are in the bracket group after the format tag, divided by commas.
-        let mut tokens = referrer.to_token_stream().into_iter();
-        tokens.next();
-        let mut parts = Vec::new();
-        if let Some(TokenTree::Group(group)) = tokens.next() {
-            if group.delimiter() == Delimiter::Bracket {
-                let mut part = Vec::new();
-                let mut done = |part: &mut Vec<TokenTree>| {
-                    let needed = part.iter().any(|token| {
-                        matches!(token, TokenTree::Ident(word)
-                            if word == "whole" || word == "sig" || word == "in")
-                    });
-                    if needed {
-                        let text: TokenStream = part.drain(..).collect();
-                        parts.push(text.to_string());
-                    }
-                    part.clear();
-                };
-                for token in group.stream() {
-                    match &token {
-                        TokenTree::Punct(punct) if punct.as_char() == ',' => done(&mut part),
-                        _ => part.push(token),
-                    }
-                }
-                done(&mut part);
-            }
-        }
-        (entries, parts)
     }
 
     let id = args.id;
@@ -6002,32 +6094,158 @@ impl Parse for ApplyInput {
     }
 }
 
-/// The errors that `finish()` reports for `referrer` after a whole copy of its item: each of its
-/// errors, or `FINISH DIFFERS` (a hook of the visitor missed an assumption that the copy writes).
-/// `whole`: the copy was made to its end; if not, the errors are those of the Referrer.
-fn finished_copy(referrer: &Referrer, whole: bool) -> Result<Vec<ErrorItem>> {
+/// The errors that `finish()` reports for `referrer` after the copy of its item, which is the final
+/// copy `copy` (`None`: the copy failed to be made, and the errors are those of the Referrer).
+///
+/// - A whole copy (`whole` is `None`) reports each error, or `FINISH DIFFERS` (a hook of the visitor
+///   missed an assumption that the copy writes).
+/// - A cut copy (`TYPE_LEAK_PROP_CUT`; `whole` has the errors that `finish()` reported after the
+///   whole copy of the same item, made on a Referrer of its own, [`whole_reported()`]) reports some
+///   of them: `FINISH DIFFERS` if it reports one that the whole copy did not.
+///
+/// Then the oracle (`ORACLE DIFFERS`, [`crate::cut::oracle()`]): an error whose assumption a scan of
+/// `copy` finds is among those that `finish()` reported. Returns the errors that `finish()`
+/// reported.
+fn finished_copy(
+    referrer: &Referrer,
+    copy: Option<&Item>,
+    whole: Option<&[ErrorItem]>,
+) -> Result<Vec<ErrorItem>> {
     let errors = referrer.errors().to_vec();
     let written = match referrer.clone().finish() {
         Ok(()) => Vec::new(),
         Err(errors) => errors.into_vec(),
     };
-    if !whole || written == errors {
+    let Some(copy) = copy else {
         return Ok(errors);
+    };
+    let differs = |what: String| Error::new(Span::call_site(), format!("FINISH DIFFERS: {}", what));
+    match whole {
+        None if written != errors => {
+            let missed: Vec<String> = errors
+                .iter()
+                .filter(|error| !written.contains(error))
+                .map(|error| error.syntax.to_string())
+                .collect();
+            return Err(differs(format!(
+                "the whole copy reports {} of the {} errors; not: {}",
+                written.len(),
+                errors.len(),
+                missed.join(" ; ")
+            )));
+        }
+        Some(whole) => {
+            let extra: Vec<String> = written
+                .iter()
+                .filter(|error| !whole.contains(error))
+                .map(|error| error.syntax.to_string())
+                .collect();
+            if !extra.is_empty() {
+                return Err(differs(format!(
+                    "the cut copy reports {} of the {} errors, and {} that the whole copy does not report: {}",
+                    written.len(),
+                    errors.len(),
+                    extra.len(),
+                    extra.join(" ; ")
+                )));
+            }
+        }
+        None => (),
     }
-    let missed: Vec<String> = errors
-        .iter()
-        .filter(|error| !written.contains(error))
+    let found = crate::cut::oracle(&errors, &written, copy);
+    if !found.misses.is_empty() {
+        return Err(Error::new(
+            Span::call_site(),
+            format!(
+                "ORACLE DIFFERS: the {} copy writes {} of its {} errors by a scan of its tokens, and finish() did not report {}: {}",
+                if whole.is_some() { "cut" } else { "whole" },
+                found.written,
+                errors.len(),
+                found.misses.len(),
+                found.misses.join(" ; ")
+            ),
+        ));
+    }
+    Ok(written)
+}
+
+/// The errors that `finish()` reports after the whole copy of `whole` (`TYPE_LEAK_PROP_CUT`), made
+/// on a Referrer of its own: a clone shares what a visitor records, so the whole copy and the cut
+/// copy do not use the same one.
+fn whole_reported(
+    result: &Referrer,
+    context: ContextId,
+    whole: &Item,
+    args: &Args,
+    path: &Path,
+    dyn_host: bool,
+) -> Result<(Vec<ErrorItem>, Option<Item>)> {
+    let fresh: Referrer = parse2(result.to_token_stream())?;
+    let copy = rewrite(&fresh, context, whole, args, path, dyn_host).ok();
+    let reported = finished_copy(&fresh, copy.as_ref().map(|r| &r.item), None)?;
+    Ok((reported, copy.map(|r| r.item)))
+}
+
+/// `TYPE_LEAK_PROP_CUT`: the errors that `finish()` reports after the copy of the cut `whole` item,
+/// checked against the whole copy and the oracle ([`finished_copy()`]). The item is routed by it:
+/// if none is reported, the copy writes nothing that no rule vouched for and must compile in the
+/// Referrer's crate that has none of the Leaker's names; if some are, it goes where they resolve
+/// and the macro assumes them. Counts the errors before the cut, those reported after it, and by
+/// reason those the cut dropped (`TLCOUNT cut_*`, read by `tests/prop_cross_crate`).
+fn cut_written(
+    result: &Referrer,
+    context: ContextId,
+    whole: &Item,
+    args: &Args,
+) -> Result<Vec<ErrorItem>> {
+    let dummy: Path = parse_quote!(::__dummy);
+    let (whole_errors, whole_copy) = whole_reported(result, context, whole, args, &dummy, false)?;
+    if let Some(copy) = &whole_copy {
+        count_unlisted("f125", args, result.errors(), copy);
+    }
+    let subject = crate::cut::cut_item(whole);
+    let fresh: Referrer = parse2(result.to_token_stream())?;
+    let copy = rewrite(&fresh, context, &subject, args, &dummy, false);
+    let made = copy.as_ref().ok().map(|rewritten| &rewritten.item);
+    let reported = finished_copy(&fresh, made, Some(&whole_errors))?;
+    let (id, errors) = (args.id, result.errors());
+    counted("cut_items", id, 1);
+    counted("cut_errors", id, errors.len());
+    counted("cut_reported", id, reported.len());
+    for error in errors.iter().filter(|error| !reported.contains(error)) {
+        counted(&format!("cut_dropped_{:?}", error.reason), id, 1);
+    }
+    if let Some(copy) = made {
+        let found = crate::cut::oracle(errors, &reported, copy);
+        counted("oracle_written", id, found.written);
+    }
+    Ok(reported)
+}
+
+/// `TYPE_LEAK_PROP_CUT`: `Referrer::assume()` of exactly what `finish()` reported (each assumption at
+/// the place of its error, [`crate::vouching()`]) drops each of the `written` errors and removes no
+/// entry: what the copy writes is what is assumed, as in the accept mode.
+fn assume_written(referrer: &Referrer, written: &[ErrorItem]) -> Result<()> {
+    let entries = referrer.iter().count();
+    let assumed = referrer.clone().assume(crate::vouching(written));
+    let left: Vec<String> = (assumed.errors().iter())
+        .filter(|error| written.contains(error))
         .map(|error| error.syntax.to_string())
         .collect();
-    Err(Error::new(
-        Span::call_site(),
-        format!(
-            "FINISH DIFFERS: the whole copy reports {} of the {} errors; not: {}",
-            written.len(),
-            errors.len(),
-            missed.join(" ; ")
-        ),
-    ))
+    if !left.is_empty() || assumed.iter().count() != entries {
+        return Err(Error::new(
+            Span::call_site(),
+            format!(
+                "CUT ASSUME: assume() of the assumptions of the {} errors that finish() reported leaves {} of them and removes {} of the {} entries: {}",
+                written.len(),
+                left.len(),
+                entries - assumed.iter().count().min(entries),
+                entries,
+                left.join(" ; ")
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// `__prop_apply!`: the Referrer's side.
@@ -6061,7 +6279,15 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
     if args.accepted != accept {
         return Ok(TokenStream::new());
     }
-    for allowed in allow {
+    // `TYPE_LEAK_PROP_CUT`: the copy is that of the cut item; the errors are not assumed here, the
+    // copy decides which it writes ([`cut_written()`]).
+    let whole_item = item.clone();
+    let item = if args.cut {
+        crate::cut::cut_item(&item)
+    } else {
+        item
+    };
+    for allowed in if args.cut { Vec::new() } else { allow } {
         result = match allowed {
             AllowArg::StdCrates => result.assume(Rules::new().std_crates()),
             AllowArg::Resolves(path) => {
@@ -6075,7 +6301,30 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
     // one): it is a whole copy, so `finish()` reports each error ([`finished_copy()`]).
     let _ = crate::recovered(result.clone());
     let rewritten = rewrite(&result, context, &item, &args, &path, dyn_host);
-    let errors = finished_copy(&result, rewritten.is_ok())?;
+    let made = rewritten.as_ref().ok().map(|r| &r.item);
+    let errors = if args.cut {
+        let (whole, _) = whole_reported(&result, context, &whole_item, &args, &path, dyn_host)?;
+        let written = finished_copy(&result, made, Some(&whole))?;
+        // The Leaker's macro routed the item by the same copy: the crate where the Leaker's names
+        // resolve takes it if the cut copy writes an error, and the macro assumes what it writes.
+        if made.is_some() && written.is_empty() == args.accepted {
+            return Err(Error::new(
+                Span::call_site(),
+                format!(
+                    "CUT ROUTING: the cut copy of item {} reports {} errors here, but the Leaker's macro routed the item {} the crate of the accepted items",
+                    args.id,
+                    written.len(),
+                    if args.accepted { "to" } else { "away from" }
+                ),
+            ));
+        }
+        if made.is_some() {
+            assume_written(&result, &written)?;
+        }
+        Vec::new()
+    } else {
+        finished_copy(&result, made, None)?
+    };
     let rewritten = rewritten?;
     let id = args.id;
 
@@ -6134,8 +6383,16 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
                 seed,
                 lifetime_args,
             };
-            let (tokens, n, [elided, entry, elided_pairs, entry_pairs]) =
-                instance_part(&referrer, context, &item, &args, &path, dyn_host, ask)?;
+            let (tokens, n, [elided, entry, elided_pairs, entry_pairs]) = instance_part(
+                &referrer,
+                context,
+                &item,
+                &whole_item,
+                &args,
+                &path,
+                dyn_host,
+                ask,
+            )?;
             more.extend(tokens);
             counted("inst", id, n);
             counted("inst_elided", id, elided);
@@ -6640,6 +6897,84 @@ mod tests {
                 }
             )),
             [("U".to_string(), vec!["inner".to_string()])]
+        );
+    }
+
+    /// `copy_needs()` reads a part cut from the self type of an impl (`self_type`) as one the copy
+    /// needs, as it reads a whole part, one with an anchor and one with a mark.
+    #[test]
+    fn the_copy_of_a_stage_needs_the_part_cut_from_the_self_type_of_an_impl() {
+        let item: ItemImpl = parse_quote!(
+            impl<T: Into<R0>> S1<T> {
+                fn m<Y: AsRef<Self>>(y: Y, x: S1<T>) {}
+            }
+        );
+        let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude());
+        leaker.intern_impl(&item);
+        let referrer = leaker.into_referrer();
+        let tokens = referrer.to_token_stream().to_string();
+        assert!(tokens.contains("self_type"), "{}", tokens);
+        let (_, parts) = copy_needs(&crate::recovered(referrer));
+        assert!(
+            parts.iter().any(|part| part.contains("self_type")),
+            "{:?}",
+            parts
+        );
+    }
+
+    /// `finished_copy()`: a whole copy reports every error, a cut copy some of those that the whole
+    /// copy reports; `FINISH DIFFERS` if it reports another, or if the whole copy misses one; the
+    /// oracle finds an error that the copy writes and `finish()` did not report.
+    #[test]
+    fn a_cut_copy_reports_some_of_the_errors_of_the_whole_copy() {
+        let item: ItemTrait = parse_quote!(
+            trait Tr {
+                fn f(&self) {
+                    rel::f();
+                }
+                fn g(&self) -> Kept<'_>;
+            }
+        );
+        let mut leaker = Leaker::new();
+        leaker.check_bodies = true;
+        let context = leaker.intern_trait(&item);
+        let result = leaker.into_referrer();
+        let all = result.errors().to_vec();
+        assert_eq!(all.len(), 2);
+        let projection = Projection::new(parse_quote!(::l::Repeater), 1);
+        // The visited copy of `copy` on a Referrer of its own, read back from its tokens.
+        let visit = |copy: &ItemTrait| -> (Referrer, Item) {
+            let referrer: Referrer = parse2(result.to_token_stream()).unwrap();
+            let mut copy = copy.clone();
+            referrer
+                .visitor(context, &projection)
+                .visit_item_trait_mut(&mut copy);
+            (referrer, Item::Trait(copy))
+        };
+        let (referrer, copy) = visit(&item);
+        assert_eq!(finished_copy(&referrer, Some(&copy), None).unwrap(), all);
+        // The copy that failed to be made has the errors of the Referrer.
+        let (referrer, _) = visit(&item);
+        assert_eq!(finished_copy(&referrer, None, None).unwrap(), all);
+        let Item::Trait(cut) = crate::cut::cut_item(&Item::Trait(item)) else {
+            unreachable!()
+        };
+        let (referrer, copy) = visit(&cut);
+        let reported = finished_copy(&referrer, Some(&copy), Some(&all)).unwrap();
+        assert_eq!(reported, &all[1..]);
+        // A whole copy that reported the other error only: the cut copy reports one it does not.
+        let (referrer, copy) = visit(&cut);
+        let error = finished_copy(&referrer, Some(&copy), Some(&all[..1])).unwrap_err();
+        assert!(error.to_string().starts_with("FINISH DIFFERS"), "{}", error);
+        // A Referrer that no visitor of the copy wrote to (a copy of another item) is the oracle's:
+        // `finish()` reports every error, so none is missed.
+        let referrer: Referrer = parse2(result.to_token_stream()).unwrap();
+        let other: Item = parse_quote!(
+            struct Unrelated;
+        );
+        assert_eq!(
+            finished_copy(&referrer, Some(&other), Some(&all)).unwrap(),
+            all
         );
     }
 

@@ -373,6 +373,12 @@
 //!   attribute on it and on each member, which the scan of the Leaker declines, and panic with `FAST
 //!   PATH DIFFERS` (the item and both outputs) if anything that a caller can see differs: see "The
 //!   fast path". The workspaces end in `-fast`.
+//! - `TYPE_LEAK_PROP_CUT`: if set (and not `0`), the macros copy each item with what a macro cuts
+//!   taken out, and the Referrer's crates build those copies: see "The cut copies". The workspaces
+//!   end in `-cut`.
+//! - `TYPE_LEAK_PROP_F125`: if set (and not `0`), the summary has F125's counter (relative paths that
+//!   the copy writes as written that no error lists and no rule vouches for) without
+//!   `TYPE_LEAK_PROP_CUT`, which prints it always.
 //! - `TYPE_LEAK_PROP_FEATURES`: a comma-separated list of constructs that `type-leak` is known to
 //!   fail on (see `gen::Features`). The generator avoids them by default, so that the test passes
 //!   on the current library, and a new failure is a new finding. A name turns a feature on and
@@ -463,6 +469,45 @@
 //! the scan took whole (`TLCOUNT fast_accepted`). Without the variable, the output of the run is
 //! unchanged.
 //!
+//! # The cut copies (`TYPE_LEAK_PROP_CUT`)
+//!
+//! A macro of crate B that copies an item often cuts first what it cannot use: the defaults of the
+//! type and const parameters, the statement blocks and the default bodies and values of the items of
+//! a trait. The errors about those parts are harmless, and `Referrer::finish()` reports only the
+//! errors that the visited copy writes (the visitor records the assumptions of what it leaves as
+//! written). With `TYPE_LEAK_PROP_CUT=1` the Leaker's macros (`Args::cut`, `cut = true` in the
+//! attribute) make the copy of each item with those parts cut (`prop.rs: cut_item()`): the item
+//! that the Leaker's crate keeps is the whole one, the analysis is that of the whole item, and the
+//! witnesses, the positions and the copy are those of the cut item. The macro carries the Referrer
+//! with its errors, and assumes nothing before the copy. After the visit:
+//!
+//! - `finish()` reports the errors that the cut copy still writes (a subset of those the whole copy
+//!   reports: `FINISH DIFFERS` otherwise), and the oracle (`ORACLE DIFFERS`, `cut.rs: oracle()`)
+//!   scans the final copy, whole or cut, for the assumptions of the errors by a scan of its own (the
+//!   paths by their names, the trait of a qualified path, the roots of a `use`, the names in a
+//!   pattern, the tokens of macros and attributes, all tokens for the assumptions that name syntax)
+//!   and fails if it finds one of an error that `finish()` did not report: a hook of the visitor
+//!   that a change leaves out, which no error of the item shows by itself;
+//! - an item with none (it has no error, or the cut took all of them out) is copied in the ordinary
+//!   Referrer's crate, which has none of the Leaker's names, so that a relative path that the copy
+//!   writes as written and no error lists does not resolve and the crate does not compile. The
+//!   report says `cut` for an item that had errors, `ok` for the others;
+//! - an item with some is copied in the crate of the accepted items (with `TYPE_LEAK_PROP_ACCEPT`;
+//!   its report says `acc`), where the names resolve, and the macro assumes exactly what `finish()`
+//!   reported, each at the place of its error; without it, the item is left rejected (`rej`).
+//!
+//! Every item is cut, so `inst` and `shadow` check the cut copy; `Referrer::complete_args()` knows
+//! the defaults of the whole item, which `check_refusals()` is given. The summary line counts the
+//! errors before the cut, those `finish()` reports after it, those the cut dropped by `Reason`, and
+//! the copies made, and a line says how many errors the oracle found written. The workspaces end in
+//! `-cut`. The mode is not combined with `allow_stages`.
+//!
+//! The summary also counts, for the whole copy of each item and, with the cut, for its cut copy,
+//! the relative paths that the copy writes as written that no error lists and no rule of the Leaker
+//! vouches for (`cut.rs: unlisted_paths()`; the class of F125: a default `U = Rel<T>` left as
+//! written although `Rel<T>` is an entry). They are counted and not failed, and printed with their
+//! items. `TYPE_LEAK_PROP_F125` prints the counter without the cut.
+//!
 //! The test is ignored by default: it is slow, as it builds the generated crates. Run it with
 //!
 //! ```text
@@ -550,6 +595,8 @@ struct Run {
     stages: bool,
     /// `TYPE_LEAK_PROP_FAST`: the macros also analyze the tagged twin of each item and compare.
     fast: bool,
+    /// `TYPE_LEAK_PROP_CUT`: the copies are those of the items with what a macro cuts taken out.
+    cut: bool,
     /// `TYPE_LEAK_PROP_CASE`.
     only: Option<usize>,
 }
@@ -567,6 +614,9 @@ impl Run {
         }
         if self.fast {
             name += "-fast";
+        }
+        if self.cut {
+            name += "-cut";
         }
         let features = self.features.trim();
         if !features.is_empty() {
@@ -599,6 +649,9 @@ impl Run {
         }
         if self.fast {
             command += " TYPE_LEAK_PROP_FAST=1";
+        }
+        if self.cut {
+            command += " TYPE_LEAK_PROP_CUT=1";
         }
         if let Some(case) = case.or(self.only) {
             write!(command, " TYPE_LEAK_PROP_CASE={}", case).unwrap();
@@ -800,6 +853,16 @@ fn write_workspace(ws: &Path, cases: &[(usize, &Case)], mode: Mode, stages: bool
                 );
             }
         }
+        if mode != Mode::Identity && cut_mode() {
+            // The copies are those of the items with what a macro cuts taken out (`prop.rs:
+            // Args::cut`).
+            for name in ["prop_leak", "prop_leak_accept", "prop_leak_result"] {
+                leaker = leaker.replace(
+                    &format!("crate::__macro::{}(", name),
+                    &format!("crate::__macro::{}(cut = true, ", name),
+                );
+            }
+        }
         let leaker = if stages {
             leaker
         } else {
@@ -947,6 +1010,17 @@ struct Build {
     /// What the macros of the Referrer's crates counted of the copies they made at an instantiation
     /// of the generics and inside a module and a block (`TLCOUNT <what> <id> <n>` on stderr).
     counts: Vec<Count>,
+    /// What the macros listed (`TLLIST <what> <crate> <id> <text>` on stderr): `f125`, the relative
+    /// paths that a final copy writes as written that no error lists and no rule vouches for.
+    lists: Vec<Listed>,
+}
+
+/// A line of `TLLIST`: what, the crate of the case (`tlp_l_NNN`), the item and the text.
+struct Listed {
+    what: String,
+    krate: String,
+    id: usize,
+    text: String,
 }
 
 /// `what` is `inst` (positions compared at an instantiation) or `shadow` (entries that a module and a
@@ -1012,8 +1086,25 @@ fn cargo_build(ws: &Path, target: &Path) -> Build {
         artifacts: HashSet::new(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         counts: Vec::new(),
+        lists: Vec::new(),
     };
     for line in build.stderr.lines() {
+        if let Some(list) = line.strip_prefix("TLLIST ") {
+            let mut words = list.splitn(4, ' ');
+            if let (Some(what), Some(krate), Some(id), Some(text)) = (
+                words.next(),
+                words.next(),
+                words.next().and_then(|w| w.parse().ok()),
+                words.next(),
+            ) {
+                build.lists.push(Listed {
+                    what: what.to_string(),
+                    krate: krate.to_string(),
+                    id,
+                    text: text.to_string(),
+                });
+            }
+        }
         if let Some(count) = line.strip_prefix("TLCOUNT ") {
             let mut words = count.split_whitespace();
             if let (Some(what), Some(_), Some(n)) = (
@@ -1140,6 +1231,10 @@ struct Report {
     /// `TYPE_LEAK_PROP_ACCEPT`: the Leaker rejected the item, and allowing the assumptions of every
     /// error dropped every error (`acc`). It is not `accepted`: the floors count it as rejected.
     allowed: bool,
+    /// `TYPE_LEAK_PROP_CUT`: the Leaker rejected the item, and `finish()` reports none of its errors
+    /// after the copy of the cut item (`cut`): the copy is built in the Referrer's crate that has none
+    /// of the Leaker's names. It is not `accepted`: the floors count it as rejected.
+    cut: bool,
     /// The reason of the rejection (the messages of its errors, on one line), or the error of the
     /// rewrite.
     detail: String,
@@ -1197,10 +1292,11 @@ fn parse_report(line: &str) -> Option<(usize, Report)> {
         kind,
         accepted: status == "ok",
         allowed: status == "acc",
+        cut: status == "cut",
         skip: status == "skip",
         ..Default::default()
     };
-    if report.accepted || report.allowed {
+    if report.accepted || report.allowed || report.cut {
         for word in rest.split(' ') {
             match word.split_once('=') {
                 Some(("entries", n)) => report.entries = n.parse().unwrap_or(0),
@@ -1716,6 +1812,13 @@ fn accept_mode() -> bool {
 /// ([`fast_summary()`]).
 fn fast_mode() -> bool {
     env_flag("TYPE_LEAK_PROP_FAST")
+}
+
+/// `TYPE_LEAK_PROP_CUT` is set (and is not `0`): the macros copy each item with the defaults of its
+/// parameters, the default bodies and values of its trait items and the bodies and values of its
+/// impl items cut, and assume only the errors that `finish()` reports ([`cut_summary()`]).
+fn cut_mode() -> bool {
+    env_flag("TYPE_LEAK_PROP_CUT")
 }
 
 /// A short reason of a rejection, for the statistics: the family of its first error (the message of
@@ -3785,6 +3888,159 @@ fn use_summary(cases: &[(usize, &Case)], build: &Build) -> (String, Vec<String>)
     (text, problems)
 }
 
+/// What `TYPE_LEAK_PROP_CUT` did: the items whose copy was that of the cut item (`TLCOUNT cut_items`,
+/// one line per item), the errors of the analysis before the cut and the ones that `finish()`
+/// reported after it, those that the cut dropped by `Reason`, and where each item was copied: the
+/// Referrer's crate that has none of the Leaker's names (an item with no error, `ok`, or one whose
+/// errors the cut took out, `cut`) or the crate of the accepted items (`acc`: `finish()` reports an
+/// error, which the macro assumed), or nowhere (`rej`: not accepted, and `finish()` reports an
+/// error). The macro panics at the first copy that does not agree with the whole copy or with the
+/// oracle (`FINISH DIFFERS`, `ORACLE DIFFERS`), and a copy that does not compile fails the run as it
+/// does without the cut. The problems: an item that the macro did not make a cut copy of, which a
+/// macro that does nothing would pass.
+fn cut_summary(
+    cases: &[(usize, &Case)],
+    reports: &BTreeMap<(usize, usize), Report>,
+    build: &Build,
+) -> (String, Vec<String>) {
+    let mut problems = Vec::new();
+    let sum = |what: &str| -> usize {
+        build
+            .counts
+            .iter()
+            .filter(|c| c.what == what)
+            .map(|c| c.n)
+            .sum()
+    };
+    let items: usize = cases.iter().map(|(_, case)| case.items.len()).sum();
+    let cut_items = build
+        .counts
+        .iter()
+        .filter(|c| c.what == "cut_items")
+        .count();
+    let (errors, reported) = (sum("cut_errors"), sum("cut_reported"));
+    let mut dropped: BTreeMap<&str, usize> = BTreeMap::new();
+    for count in &build.counts {
+        if let Some(reason) = count.what.strip_prefix("cut_dropped_") {
+            *dropped.entry(reason).or_default() += count.n;
+        }
+    }
+    let route = |pick: &dyn Fn(&Report) -> bool| -> usize {
+        reports
+            .values()
+            .filter(|report| pick(report) && report.rewrite_error.is_none())
+            .count()
+    };
+    let (ok, cut, acc) = (
+        route(&|r| r.accepted),
+        route(&|r| r.cut),
+        route(&|r| r.allowed),
+    );
+    let rejected = reports
+        .values()
+        .filter(|r| !(r.accepted || r.allowed || r.cut))
+        .count();
+    let by_reason: Vec<String> = dropped
+        .iter()
+        .map(|(reason, n)| format!("{} {}", reason, n))
+        .collect();
+    let mut text = format!(
+        "  cut copies (`TYPE_LEAK_PROP_CUT`): {} of {} items cut; errors before the cut: {}, reported by finish() after it: {}, dropped by the cut: {} ({}); copies made: {} in the Referrer's crate without the Leaker's names ({} of them with errors that the cut took out), {} in the crate of the accepted items, {} items left rejected\n",
+        cut_items,
+        items,
+        errors,
+        reported,
+        errors.saturating_sub(reported),
+        by_reason.join(", "),
+        ok + cut,
+        cut,
+        acc,
+        rejected
+    );
+    let scanned = sum("oracle_written");
+    writeln!(
+        text,
+        "  oracle: {} errors whose assumption a scan of the cut copy finds written, all of them reported by finish() (a miss is `ORACLE DIFFERS` and fails the run: 0 misses)",
+        scanned
+    )
+    .unwrap();
+    if reported > 0 && scanned == 0 {
+        problems.push(
+            "the oracle found no written error in any cut copy: the scan reads nothing".to_string(),
+        );
+    }
+    if cut_items != items {
+        problems.push(format!(
+            "the macros made a cut copy of {} of the {} items: a macro that does not cut passes the run",
+            cut_items, items
+        ));
+    }
+    if items >= 100 && errors == 0 {
+        problems.push("no item has an error before the cut: the run checks no error".to_string());
+    }
+    if errors > 0 && errors == reported {
+        text.push_str("  (the cut dropped no error)\n");
+    }
+    (text, problems)
+}
+
+/// `TYPE_LEAK_PROP_F125` is set (and is not `0`): the summary has F125's counter without
+/// `TYPE_LEAK_PROP_CUT` too.
+fn f125_mode() -> bool {
+    env_flag("TYPE_LEAK_PROP_F125")
+}
+
+/// F125's counter (`TLCOUNT f125`, `f125_cut`, one line per item, and `TLLIST` for each item that has
+/// any): the relative paths that the final copy of an item writes as written that no error of the
+/// analysis lists and that no rule of the Leaker vouches for. A default `U = Rel<T>` that the copy
+/// leaves as written although `Rel<T>` is an entry is one (F125). They are counted and not failed:
+/// each is printed with its item, as the copy of the whole item has it (`f125`) and, with
+/// `TYPE_LEAK_PROP_CUT`, as the copy of the cut item has it (`f125_cut`).
+fn f125_summary(cases: &[(usize, &Case)], build: &Build) -> String {
+    let mut text = String::new();
+    for (what, noun) in [("f125", "whole"), ("f125_cut", "cut")] {
+        let counts: Vec<&Count> = build.counts.iter().filter(|c| c.what == what).collect();
+        if counts.is_empty() {
+            continue;
+        }
+        let paths: usize = counts.iter().map(|c| c.n).sum();
+        let items = counts.iter().filter(|c| c.n > 0).count();
+        writeln!(
+            text,
+            "  F125 (relative paths that the {} copy writes as written, that no error lists and no rule vouches for): {} paths in {} of {} items",
+            noun,
+            paths,
+            items,
+            counts.len()
+        )
+        .unwrap();
+        for listed in build.lists.iter().filter(|l| l.what == what) {
+            let case = listed
+                .krate
+                .strip_prefix("tlp_l_")
+                .and_then(|n| n.parse::<usize>().ok())
+                .and_then(|n| cases.iter().find(|(i, _)| *i == n));
+            let source = case
+                .and_then(|(_, case)| case.items.iter().find(|item| item.id == listed.id))
+                .map_or(String::new(), |item| excerpt(&item.source, 12));
+            writeln!(
+                text,
+                "    {} item {}: {}\n{}",
+                listed.krate,
+                listed.id,
+                listed.text.replace(';', ", "),
+                source
+                    .lines()
+                    .map(|line| format!("      | {}", line))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )
+            .unwrap();
+        }
+    }
+    text
+}
+
 /// What `TYPE_LEAK_PROP_FAST` did: the items that the Leaker's macros compared with their tagged
 /// twins (`TLCOUNT fast_compared`, one line per item), and those that the scan took whole (`TLCOUNT
 /// fast_accepted`, one line per item, `1` if taken). The macro panics at the first difference (`FAST
@@ -4083,6 +4339,19 @@ const FAST_DIFFERS: &str = "FAST PATH DIFFERS: the item that the scan reads give
 
 /// The message of the panic of the macro when an error of an item has no assumption, so no rule
 /// drops it (`allow_every_cause()` in `tests/crates/macro/lib.rs`, F127).
+/// The messages of the panics of the macro with `TYPE_LEAK_PROP_CUT` (and of the check of the copy's
+/// errors): `finish()` reports another set than the whole copy does, a scan of the final copy finds
+/// an assumption that the visitor did not record, the macros of the Leaker and of the Referrer route
+/// an item differently, or `assume()` of what `finish()` reported leaves one of them.
+const FINISH_DIFFERS_TAG: &str = "FINISH DIFFERS";
+const FINISH_DIFFERS: &str =
+    "FINISH DIFFERS: finish() reports another set of errors after the copy than it should";
+const ORACLE_DIFFERS_TAG: &str = "ORACLE DIFFERS";
+const ORACLE_DIFFERS: &str = "ORACLE DIFFERS: the copy writes an assumption of an error by a scan of its tokens, and the visitor did not record it";
+const CUT_ROUTING_TAG: &str = "CUT ROUTING";
+const CUT_ROUTING: &str = "CUT ROUTING: the macro of the Referrer finds other errors in the cut copy than the macro of the Leaker did";
+const CUT_ASSUME_TAG: &str = "CUT ASSUME";
+const CUT_ASSUME: &str = "CUT ASSUME: assume() of what finish() reported leaves an error that it reported, or removes an entry";
 const NO_ASSUMPTIONS_TAG: &str = "ERROR WITHOUT ASSUMPTIONS";
 const NO_ASSUMPTIONS: &str = "ERROR WITHOUT ASSUMPTIONS: an error of an item has no assumption, so no rule drops it (the macro panicked, so the Leaker's crate does not build)";
 
@@ -4096,6 +4365,14 @@ fn leaker_diag_class(class: &'static str, text: &str) -> &'static str {
         FAST_DIFFERS
     } else if text.contains(NO_ASSUMPTIONS_TAG) {
         NO_ASSUMPTIONS
+    } else if text.contains(ORACLE_DIFFERS_TAG) {
+        ORACLE_DIFFERS
+    } else if text.contains(FINISH_DIFFERS_TAG) {
+        FINISH_DIFFERS
+    } else if text.contains(CUT_ROUTING_TAG) {
+        CUT_ROUTING
+    } else if text.contains(CUT_ASSUME_TAG) {
+        CUT_ASSUME
     } else {
         class
     }
@@ -4104,7 +4381,15 @@ fn leaker_diag_class(class: &'static str, text: &str) -> &'static str {
 /// The text of that diagnostic, led by the message of the panic if it is one of `ALLOW_LEFT`,
 /// `FAST_DIFFERS_TAG` or `NO_ASSUMPTIONS_TAG`.
 fn leaker_diag_text(rendered: &str) -> String {
-    for tag in [ALLOW_LEFT, FAST_DIFFERS_TAG, NO_ASSUMPTIONS_TAG] {
+    for tag in [
+        ALLOW_LEFT,
+        FAST_DIFFERS_TAG,
+        NO_ASSUMPTIONS_TAG,
+        ORACLE_DIFFERS_TAG,
+        FINISH_DIFFERS_TAG,
+        CUT_ROUTING_TAG,
+        CUT_ASSUME_TAG,
+    ] {
         if let Some(line) = rendered.lines().find(|line| line.contains(tag)) {
             return format!(
                 "{}\n\n{}",
@@ -4173,8 +4458,13 @@ fn random_items_leak_across_crates() {
         accept,
         stages: stages_on,
         fast: fast_mode(),
+        cut: cut_mode(),
         only,
     };
+    assert!(
+        !(run.cut && stages_on),
+        "TYPE_LEAK_PROP_CUT and allow_stages are not combined: the stage copies are those of the whole item"
+    );
     let numbers = selected_cases(cases, only).unwrap_or_else(|error| panic!("{}", error));
     let generated: Vec<Case> = (0..cases)
         .map(|i| generate(case_seed(seed, i), i, items_per_module, features))
@@ -4467,6 +4757,8 @@ fn random_items_leak_across_crates() {
                             Some(id),
                             if report.allowed {
                                 "ACCEPT: the rewrite of an item accepted by allow() fails"
+                            } else if report.cut {
+                                "CUT: the rewrite of the cut copy of an item fails"
                             } else {
                                 "the rewrite of an accepted item fails"
                             },
@@ -4621,6 +4913,8 @@ fn random_items_leak_across_crates() {
                 "REJECTED{} case {} item {} ({}, scope {:?}, prelude {}, tags {:?}):",
                 if report.allowed {
                     " (accepted by allow())"
+                } else if report.cut {
+                    " (its errors cut)"
                 } else {
                     ""
                 },
@@ -4672,6 +4966,19 @@ fn random_items_leak_across_crates() {
     );
     eprintln!("{}", use_text);
     floor_problems.extend(use_problems);
+    if run.cut {
+        let ran: Vec<(usize, &Case)> = selected
+            .iter()
+            .copied()
+            .filter(|(i, _)| !skipped.contains(i))
+            .collect();
+        let (cut_text, cut_problems) = cut_summary(&ran, &reports, &build);
+        eprintln!("{}", cut_text);
+        floor_problems.extend(cut_problems);
+    }
+    if run.cut || f125_mode() {
+        eprint!("{}", f125_summary(&selected, &build));
+    }
     if run.fast {
         let ran: Vec<(usize, &Case)> = selected
             .iter()
@@ -4792,6 +5099,7 @@ mod checks {
             artifacts: HashSet::new(),
             stderr: "cargo said".into(),
             counts: Vec::new(),
+            lists: Vec::new(),
         }
     }
 
@@ -5034,6 +5342,7 @@ mod checks {
             accept: false,
             stages: false,
             fast: false,
+            cut: false,
             only: None,
         };
         let summary = summarize(
@@ -6346,6 +6655,7 @@ mod checks {
             accept: false,
             stages: false,
             fast: false,
+            cut: false,
             only: None,
         };
         let without = summarize(
@@ -6690,6 +7000,7 @@ mod checks {
             accept: false,
             stages: false,
             fast: false,
+            cut: false,
             only: None,
         };
         let summary = summarize(
@@ -7573,6 +7884,7 @@ mod checks {
             accept: false,
             stages: false,
             fast: false,
+            cut: false,
             only: None,
         }
     }
@@ -7602,6 +7914,7 @@ mod checks {
             name(&|r| r.only = Some(3)),
             name(&|r| r.only = Some(4)),
             name(&|r| r.fast = true),
+            name(&|r| r.cut = true),
         ];
         let mut all: BTreeSet<&str> = names.iter().map(String::as_str).collect();
         all.insert("ws-1-60-i8");
@@ -7611,6 +7924,7 @@ mod checks {
         assert_eq!(names[8], "ws-1-60-i8-case3");
         // A run with the fast path never shares a tree with an ordinary one.
         assert_eq!(names[10], "ws-1-60-i8-fast");
+        assert_eq!(names[11], "ws-1-60-i8-cut");
         // The features, however they are spelled around the words.
         assert!(names[6].starts_with("ws-1-60-i8-f"), "{}", names[6]);
         assert_eq!(names[6], name(&|r| r.features = " values ".into()));
@@ -7632,6 +7946,7 @@ mod checks {
             !command.contains("FEATURES")
                 && !command.contains("ACCEPT")
                 && !command.contains("FAST")
+                && !command.contains("CUT")
         );
         assert!(!command.contains("TYPE_LEAK_PROP_CASE="));
         let mut other = run();
@@ -7644,6 +7959,9 @@ mod checks {
         let mut fast = run();
         fast.fast = true;
         assert!(fast.command(None).contains("TYPE_LEAK_PROP_FAST=1 cargo"));
+        let mut cut = run();
+        cut.cut = true;
+        assert!(cut.command(None).contains("TYPE_LEAK_PROP_CUT=1 cargo"));
         // A run of one case repeats that case.
         let mut one = run();
         one.only = Some(5);

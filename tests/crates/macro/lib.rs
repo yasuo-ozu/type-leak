@@ -33,6 +33,7 @@
 //! ```
 
 mod bare;
+mod cut;
 mod prop;
 mod scope;
 mod shared;
