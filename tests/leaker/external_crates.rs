@@ -3,6 +3,7 @@
 //! `Rules::external_crates()`.
 
 use crate::common;
+use crate::common::Clean;
 
 use common::{check_in, starts_with};
 use syn::parse::Parser;
@@ -50,7 +51,7 @@ fn entries(referrer: &Referrer) -> Vec<String> {
 fn entries_of(item: ItemTrait) -> Vec<String> {
     let mut leaker = leaker();
     leaker.intern_trait(&item);
-    entries(&leaker.result().finish().unwrap())
+    entries(&leaker.into_referrer().clean())
 }
 
 #[test]
@@ -136,7 +137,7 @@ fn std_and_alloc_are_nodes() {
     );
     let mut leaker = leaker_allowing(&["std", "alloc"]);
     leaker.intern_trait(&item);
-    assert_eq!(entries(&leaker.result().finish().unwrap()), vec!["Rel"]);
+    assert_eq!(entries(&leaker.into_referrer().clean()), vec!["Rel"]);
 }
 
 #[test]
@@ -151,7 +152,7 @@ fn allowed_absolute_path_is_never_a_node() {
     };
     leaker.intern_trait(&item);
     assert_eq!(
-        entries(&leaker.result().finish().unwrap()),
+        entries(&leaker.into_referrer().clean()),
         vec!["Rel", "foo::Z", "::foobar::Y",]
     );
     // An allowed relative path allows the relative paths only: an absolute one is a node.
@@ -163,7 +164,7 @@ fn allowed_absolute_path_is_never_a_node() {
         }
     };
     leaker.intern_trait(&item);
-    assert_eq!(entries(&leaker.result().finish().unwrap()), vec!["::my::Y"]);
+    assert_eq!(entries(&leaker.into_referrer().clean()), vec!["::my::Y"]);
     // The more specific path may be allowed alone.
     let config = Rules::new().or_if(starts_with(parse_quote!(::foo::inner)));
     let mut leaker = Leaker::with_rule(config);
@@ -173,10 +174,7 @@ fn allowed_absolute_path_is_never_a_node() {
         }
     };
     leaker.intern_trait(&item);
-    assert_eq!(
-        entries(&leaker.result().finish().unwrap()),
-        vec!["::foo::Y"]
-    );
+    assert_eq!(entries(&leaker.into_referrer().clean()), vec!["::foo::Y"]);
     // `check()` of the same.
     let ty: Type = parse_quote!(::foo::W<(Rel,)>);
     let config = Rules::new().or_if(starts_with(parse_quote!(::foo)));
@@ -291,7 +289,7 @@ fn a_type_which_cannot_be_leaked_is_not_an_error() {
     );
     let mut leaker = leaker();
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let err = result.errors();
     assert_eq!(err.len(), 1);
     assert_eq!(err[0].message, "use absolute path: 'Rel<'_>'");
@@ -313,10 +311,10 @@ fn the_default_leaker_merges_the_entries_of_the_one_that_allows_the_crates(
     };
     let mut leaker = leaker();
     leaker.intern_trait(&item);
-    let default = leaker.result().finish().unwrap();
+    let default = leaker.into_referrer().clean();
     let mut leaker = leaker_allowing(allowed);
     leaker.intern_trait(&item);
-    let reference = leaker.result().finish().unwrap();
+    let reference = leaker.into_referrer().clean();
     let text = |referrer: &Referrer, ix: usize| {
         squash(quote!(#{common::types(referrer).nth(ix).unwrap()}))
     };
@@ -406,7 +404,7 @@ fn the_types_of_crates_only_merge_the_entries_of_the_leaker_that_allows_the_crat
 }
 
 /// The result and the top-level context of the trait.
-fn result_with_foo() -> (LeakerResult, ContextId) {
+fn result_with_foo() -> (Referrer, ContextId) {
     let item: ItemTrait = parse_quote! {
         trait T {
             fn f(&self, a: ::foo::X) -> Rel;
@@ -414,7 +412,7 @@ fn result_with_foo() -> (LeakerResult, ContextId) {
     };
     let mut leaker = leaker();
     let context = leaker.intern_trait(&item);
-    (leaker.result(), context)
+    (leaker.into_referrer(), context)
 }
 
 /// `ty` as the Referrer expands it, with every entry replaced by `P<ix>`.
@@ -437,16 +435,16 @@ fn index_of(referrer: &Referrer, ty: &str) -> EntryId {
 #[test]
 fn allow_changes_no_entry_in_the_referrer_of_finish() {
     let (result, context) = result_with_foo();
-    let plain = result.clone().finish().unwrap();
+    let plain = result.clone().clean();
     let ix_foo = index_of(&plain, "::foo::X");
     let ix_rel = index_of(&plain, "Rel");
-    let allowed = result.clone().allow(Rules::new().external_crates());
+    let allowed = result.clone().assume(Rules::new().external_crates());
     assert_eq!(quote!(#allowed).to_string(), quote!(#result).to_string());
     // The entries are written without a mark of their kind.
     assert!(!quote!(#plain).to_string().contains('?'));
     // A serialized Referrer, or result, parses as a result without errors that has the Referrer.
-    let read = |tokens: proc_macro2::TokenStream| -> LeakerResult {
-        let parsed: LeakerResult = parse2(tokens).unwrap();
+    let read = |tokens: proc_macro2::TokenStream| -> Referrer {
+        let parsed: Referrer = parse2(tokens).unwrap();
         assert!(parsed.errors().is_empty());
         parsed
     };
@@ -455,13 +453,13 @@ fn allow_changes_no_entry_in_the_referrer_of_finish() {
         allowed.clone(),
         result
             .clone()
-            .allow(Rules::new().primitive())
-            .allow(Rules::new().external_crates()),
+            .assume(Rules::new().primitive())
+            .assume(Rules::new().external_crates()),
         read(quote!(#plain)),
-        read(quote!(#allowed)).allow(Rules::new().external_crates()),
+        read(quote!(#allowed)).assume(Rules::new().external_crates()),
     ];
     for result in results {
-        let referrer = result.finish().unwrap();
+        let referrer = result.clean();
         assert_eq!(referrer, plain);
         assert_eq!(entries(&referrer), entries(&plain));
         assert_eq!(parse2::<Referrer>(quote!(#referrer)).unwrap(), plain);
@@ -476,7 +474,7 @@ fn allow_changes_no_entry_in_the_referrer_of_finish() {
         );
     }
     // The tokens after the Referrer are left, as the macros pass `referrer , context`.
-    let (read, _) = (|input: parse::ParseStream| -> Result<(LeakerResult, Token![,])> {
+    let (read, _) = (|input: parse::ParseStream| -> Result<(Referrer, Token![,])> {
         Ok((input.parse()?, input.parse()?))
     })
     .parse2(quote!(#plain ,))
@@ -489,7 +487,7 @@ fn allow_changes_no_entry_in_the_referrer_of_finish() {
             fn f(&self, a: ::foo::Y) -> Rel;
         }
     ));
-    assert_ne!(plain, leaker.result().finish().unwrap());
+    assert_ne!(plain, leaker.into_referrer().clean());
 }
 
 #[test]
@@ -502,7 +500,7 @@ fn a_type_of_a_crate_with_a_relative_type_in_it_is_replaced_as_a_whole() {
     );
     let mut analyzer = leaker();
     let context = analyzer.intern_trait(&item);
-    let referrer = analyzer.result().finish().unwrap();
+    let referrer = analyzer.into_referrer().clean();
     assert_eq!(referrer.iter().count(), 1);
     assert_eq!(
         expand(&referrer, context, parse_quote!(::foo::W<(Rel,)>)),
@@ -522,14 +520,14 @@ fn a_type_of_a_crate_with_a_relative_type_in_it_is_replaced_as_a_whole() {
     );
     let mut analyzer = leaker();
     let context = analyzer.intern_trait(&item);
-    let referrer = analyzer.result().finish().unwrap();
+    let referrer = analyzer.into_referrer().clean();
     assert_eq!(
         expand(&referrer, context, parse_quote!(::foo::W<::bar::X>)),
         "P < 0usize >"
     );
     let mut analyzer = leaker_allowing(&["foo", "bar"]);
     let context = analyzer.intern_trait(&item);
-    let referrer = analyzer.result().finish().unwrap();
+    let referrer = analyzer.into_referrer().clean();
     assert!(referrer.is_empty());
     assert_eq!(
         expand(&referrer, context, parse_quote!(::foo::W<::bar::X>)),
@@ -557,7 +555,7 @@ fn a_type_of_a_crate_that_needs_self_is_replaced_by_the_referrer() {
     );
     let mut analyzer = leaker();
     let context = analyzer.intern_trait(&item);
-    let referrer = analyzer.result().finish().unwrap();
+    let referrer = analyzer.into_referrer().clean();
     assert_eq!(referrer.iter().count(), 2);
     assert!(referrer
         .iter()
@@ -590,8 +588,8 @@ fn std_crates_allows_the_absolute_paths_of_std_and_alloc() {
     // As a result: `::std`, `::alloc` and `::foo` all make entries.
     let mut analyzer = leaker();
     analyzer.intern_trait(&item);
-    let result = analyzer.result();
-    let plain = result.clone().finish().unwrap();
+    let result = analyzer.into_referrer();
+    let plain = result.clone().clean();
     assert_eq!(
         entries(&plain),
         [
@@ -602,13 +600,13 @@ fn std_crates_allows_the_absolute_paths_of_std_and_alloc() {
         ]
     );
     // The rule changes no entry.
-    let allowed = result.allow(Rules::new().std_crates()).finish().unwrap();
+    let allowed = result.assume(Rules::new().std_crates()).clean();
     assert_eq!(allowed, plain);
     // In the Leaker: they are no entries, and the others are.
     let mut analyzer = Leaker::with_rule(Rules::new().primitive().std_crates());
     analyzer.intern_trait(&item);
     assert_eq!(
-        entries(&analyzer.result().finish().unwrap()),
+        entries(&analyzer.into_referrer().clean()),
         ["Rel", "::foo::X"]
     );
 }
@@ -624,7 +622,7 @@ fn external_crates_makes_no_entry_of_a_crate_in_the_leaker() {
     );
     let mut analyzer = Leaker::with_rule(Rules::new().primitive().external_crates());
     analyzer.intern_trait(&item);
-    let referrer = analyzer.result().finish().unwrap();
+    let referrer = analyzer.into_referrer().clean();
     // The types in the paths are entries, and no absolute path is.
     assert!(common::types(&referrer).all(|ty| !squash(quote!(#ty)).starts_with("::")));
     assert!(entries(&referrer).iter().any(|e| e == "Rel"));
@@ -636,7 +634,7 @@ fn external_crates_makes_no_entry_of_a_crate_in_the_leaker() {
     );
     let mut analyzer = Leaker::with_rule(Rules::new().primitive().external_crates());
     analyzer.intern_trait(&item);
-    assert_eq!(analyzer.result().finish().unwrap().iter().count(), 1);
+    assert_eq!(analyzer.into_referrer().clean().iter().count(), 1);
 }
 
 #[test]
@@ -654,7 +652,7 @@ fn referrer_round_trip_keeps_the_indices() {
     };
     let mut leaker = leaker();
     leaker.intern_trait(&item);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     let before = entries(&referrer);
     assert!(common::context_ids(&referrer).len() > 2);
     // The contexts of the entries are not in ascending order: the later entries are in a context
@@ -696,7 +694,7 @@ fn raw_identifier_crates_are_serialized_back_and_allowed_by_name() {
     };
     let mut leaker = leaker();
     leaker.intern_trait(&item);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(
         entries(&referrer),
         ["::plain::Z", "::r#async::X", "::r#fn::Y",]
@@ -709,7 +707,7 @@ fn raw_identifier_crates_are_serialized_back_and_allowed_by_name() {
     let mut leaker = leaker_allowing(&["r#async"]);
     leaker.intern_trait(&item);
     assert_eq!(
-        entries(&leaker.result().finish().unwrap()),
+        entries(&leaker.into_referrer().clean()),
         ["::plain::Z", "::r#fn::Y"]
     );
 }

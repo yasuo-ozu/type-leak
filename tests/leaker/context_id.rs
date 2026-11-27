@@ -4,6 +4,7 @@
 //! `Leaker::result()`, so the Referrer may have gaps.
 
 use crate::common;
+use crate::common::Clean;
 
 use common::{id, panic_message, s, AcceptSyntax, Recovered};
 use proc_macro2::{TokenStream, TokenTree};
@@ -11,7 +12,7 @@ use std::collections::BTreeSet;
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::{quote, ToTokens};
-use type_leak::{ContextId, Leaker, LeakerResult, Projection, Referrer, SelfRequirement};
+use type_leak::{ContextId, Leaker, Projection, Referrer, SelfRequirement};
 
 fn ids(referrer: &Referrer) -> Vec<usize> {
     common::context_ids(referrer)
@@ -29,7 +30,7 @@ fn gap_referrer() -> (Referrer, ContextId) {
     let item: ItemStruct = parse_quote! { struct S<T, U> { a: Rel0, b: (Rel1, T), c: Wrap<U> } };
     let mut leaker = Leaker::new();
     let top_level = leaker.intern_struct(&item);
-    (leaker.result().finish().unwrap(), top_level)
+    (leaker.into_referrer().clean(), top_level)
 }
 
 #[test]
@@ -97,7 +98,7 @@ fn the_scopes_return_the_top_level_context() {
     let mut leaker = Leaker::new();
     let top_level = leaker.intern_trait(&tr);
     assert_eq!(top_level, id(1));
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(common::type_texts(&referrer), ["Rel"]);
     assert_eq!(common::entry_id(&referrer, 0), id(0));
     assert_eq!(ids(&referrer), [0, 1]);
@@ -122,7 +123,7 @@ fn the_scopes_return_the_top_level_context() {
     };
     let mut leaker = Leaker::new();
     leaker.intern_trait(&tr);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     let generics = &common::entry(&referrer, 0).generics;
     let where_clause = &generics.where_clause;
     assert_eq!(
@@ -141,7 +142,7 @@ fn top_level_context_is_its_own_apart_from_the_entries() {
     let mut leaker = Leaker::new();
     let top_level = leaker.intern_struct(&item);
     assert_eq!(top_level, id(1));
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(common::entry_id(&referrer, 0), id(0));
     assert_ne!(common::entry_id(&referrer, 0), top_level);
     assert_eq!(ids(&referrer), [0, 1]);
@@ -158,7 +159,7 @@ fn top_level_context_is_its_own_apart_from_the_entries() {
         parse_quote! { struct S<T> where T: ::core::clone::Clone { a: Rel, b: Wrap<T> } };
     let mut leaker = Leaker::new();
     let top_level = leaker.intern_struct(&item);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(common::type_texts(&referrer), ["Rel", "Wrap < T >"]);
     assert_eq!(top_level, id(2));
     assert_eq!(common::entry_id(&referrer, 0), id(0));
@@ -205,7 +206,7 @@ fn calls_with_the_same_declared_generics_return_the_same_id() {
         call(parse_quote! { struct C3<T = ::core::primitive::u8> { y: Wrap<T> } }),
         defaulted
     );
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(common::type_texts(&referrer), ["Rel", "RelB", "Wrap < T >"]);
     assert_eq!(common::entry_id(&referrer, 2), id(8));
     assert_eq!(ids(&referrer), [0, 1, 2, 3, 4, 5, 6, 7, 8]);
@@ -213,7 +214,7 @@ fn calls_with_the_same_declared_generics_return_the_same_id() {
 
 /// The calls of `a_failed_call_takes_the_ids_it_would_if_its_causes_were_accepted()`: the ids they
 /// return and the result.
-fn failed_calls() -> (Vec<ContextId>, LeakerResult) {
+fn failed_calls() -> (Vec<ContextId>, Referrer) {
     let mut leaker = Leaker::new();
     let a: ItemStruct = parse_quote! { struct A { x: RelA } };
     let mut ids = vec![leaker.intern_struct(&a)];
@@ -231,7 +232,7 @@ fn failed_calls() -> (Vec<ContextId>, LeakerResult) {
     ids.push(context);
     let c: ItemStruct = parse_quote! { struct C<V> { y: Wrap<V> } };
     ids.push(leaker.intern_struct(&c));
-    (ids, leaker.result())
+    (ids, leaker.into_referrer())
 }
 
 #[test]
@@ -248,7 +249,7 @@ fn a_failed_call_takes_the_ids_it_would_if_its_causes_were_accepted() {
     // Accepting the causes drops the errors, and neither the ids nor the Referrer change.
     let accepted = result.clone().accept_syntax(&quote!(RelB<'_>));
     assert!(accepted.errors().is_empty());
-    let accepted_referrer = accepted.finish().unwrap();
+    let accepted_referrer = accepted.clean();
     assert_eq!(referrer, accepted_referrer);
     assert_eq!(
         referrer.to_token_stream().to_string(),
@@ -273,7 +274,7 @@ fn a_failed_call_takes_the_ids_it_would_if_its_causes_were_accepted() {
 #[test]
 fn the_intern_methods_return_the_top_level_context() {
     fn check(leaker: Leaker, top_level: ContextId, expected: &[&str]) {
-        let referrer = leaker.result().finish().unwrap();
+        let referrer = leaker.into_referrer().clean();
         assert_eq!(common::type_texts(&referrer), expected);
         assert!(common::context_ids(&referrer)
             .into_iter()
@@ -307,7 +308,7 @@ fn the_intern_methods_return_the_top_level_context() {
     // A call with an error returns its id as well, and the error is in the result.
     let mut leaker = Leaker::new();
     let top_level = leaker.intern_struct(&parse_quote! { struct S { a: RelB<'_> } });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(result.errors().len(), 1);
     assert!(common::context_ids(&result.recovered()).contains(&top_level));
 }
@@ -342,7 +343,7 @@ fn ids_of_dropped_contexts_are_gaps() {
     let mut leaker = Leaker::new();
     let top_level = leaker.intern_struct(&item);
     assert_eq!(top_level, id(0));
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert!(referrer.is_empty());
     assert_eq!(ids(&referrer), [0]);
     assert_eq!(
@@ -452,7 +453,7 @@ fn serialization_of_a_single_context_has_no_count_and_no_id() {
     let mut leaker = Leaker::new();
     let top_level = leaker.intern_struct(&item);
     assert_eq!(top_level, id(1));
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(common::entry_id(&referrer, 0), id(0));
     let tokens = referrer.to_token_stream();
     assert_eq!(
@@ -471,7 +472,7 @@ fn serialization_of_a_single_context_has_no_count_and_no_id() {
     let item: ItemStruct = parse_quote! { struct S<T, U> { a: A, b: Wrap<T>, c: Wrap<U> } };
     let mut leaker = Leaker::new();
     leaker.intern_struct(&item);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     let tokens = referrer.to_token_stream();
     assert_eq!(
         tokens.to_string(),
@@ -484,7 +485,7 @@ fn serialization_of_a_single_context_has_no_count_and_no_id() {
 
     // Neither has a Referrer without any call: there is the context of the types which use no
     // generics.
-    let referrer = Leaker::new().result().finish().unwrap();
+    let referrer = Leaker::new().into_referrer().clean();
     assert_eq!(ids(&referrer), [0]);
     assert_eq!(
         referrer.to_token_stream().to_string(),
@@ -513,7 +514,7 @@ fn serialization_with_gaps() {
     let item: ItemStruct = parse_quote! { struct S<T, U> { a: (Rel, T) } };
     let mut leaker = Leaker::new();
     leaker.intern_struct(&item);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     let tokens = referrer.to_token_stream();
     assert_eq!(
         tokens.to_string(),
@@ -528,7 +529,7 @@ fn serialization_with_gaps() {
     let item: ItemStruct = parse_quote! { struct S<T> { a: (Rel, T) } };
     let mut leaker = Leaker::new();
     let top_level = leaker.intern_struct(&item);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(top_level, id(2));
     assert_eq!(
         referrer.to_token_stream().to_string(),
@@ -573,8 +574,8 @@ fn serialization_with_gaps_keeps_the_requirements() {
          (Wrap < T , Self >) # 6 Self = W ; (Rel2 < Self >) # 9 (Rel3)",
         common::format_tag()
     );
-    let result: LeakerResult = parse_str(&text).unwrap();
-    let referrer = result.finish().unwrap();
+    let result: Referrer = parse_str(&text).unwrap();
+    let referrer = result.clean();
     assert_eq!(ids(&referrer), [1, 4, 6, 9]);
     assert_eq!(referrer.to_token_stream().to_string(), text);
     assert_eq!(
@@ -604,7 +605,7 @@ fn serialization_with_gaps_keeps_the_requirements() {
     };
     let mut leaker = Leaker::new();
     let top_level = leaker.intern_trait(&tr);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     // `Rel<Self>` uses `Self`, `T` and `U` (the context 0), the tuple uses `T` (the context 1),
     // and `RelB` nothing (2). The top-level context (3) has the generics of the trait as
     // declared and, as an entry names `Self`, what `Self` is: it is not the context 0.
@@ -660,8 +661,8 @@ fn the_top_level_generics_do_not_have_the_bounds_the_entries_imply() {
     };
     let mut leaker = Leaker::new();
     let top_level = leaker.intern_trait(&tr);
-    let result = leaker.result();
-    let referrer = result.clone().finish().unwrap();
+    let result = leaker.into_referrer();
+    let referrer = result.clone().clean();
     let ix = common::types(&referrer)
         .position(|ty| s(ty) == "& 'a Rel < T >")
         .unwrap();
@@ -760,7 +761,7 @@ fn the_ids_read_from_the_serialized_form_agree_with_the_referrer() {
     // The first id is not 0.
     let mut leaker = Leaker::new();
     let top_level = leaker.intern_struct(&parse_quote! { struct S<T, U> { a: (Rel, T) } });
-    let first_dropped = leaker.result().finish().unwrap();
+    let first_dropped = leaker.into_referrer().clean();
     check_serialized_ids("first dropped", &first_dropped, &[top_level], true);
     assert_eq!(ids(&first_dropped), [1, 2]);
     assert_eq!(entries_of(&first_dropped), [1]);
@@ -777,7 +778,7 @@ fn the_ids_read_from_the_serialized_form_agree_with_the_referrer() {
     };
     let mut leaker = Leaker::new();
     let top_level = leaker.intern_struct(&item);
-    let interleaved = leaker.result().finish().unwrap();
+    let interleaved = leaker.into_referrer().clean();
     assert_eq!(
         interleaved.to_token_stream().to_string(),
         format!(
@@ -842,7 +843,7 @@ fn the_ids_read_from_the_serialized_form_agree_with_the_referrer() {
             (Item::Struct(item), _) => leaker.intern_struct(item),
             _ => unreachable!(),
         };
-        let referrer = leaker.result().finish().unwrap();
+        let referrer = leaker.into_referrer().clean();
         assert!(referrer.iter().count() > 0, "{}", shape);
         let text = referrer.to_token_stream().to_string();
         match shape {
@@ -859,7 +860,7 @@ fn the_ids_read_from_the_serialized_form_agree_with_the_referrer() {
     check_serialized_ids("parts", &parts, &[], false);
     assert_eq!(ids(&parts), [0]);
     assert_eq!(entries_of(&parts), [0]);
-    let empty = Leaker::new().result().finish().unwrap();
+    let empty = Leaker::new().into_referrer().clean();
     check_serialized_ids("empty", &empty, &[], false);
     assert_eq!(ids(&empty), [0]);
 }

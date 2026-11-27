@@ -9,22 +9,23 @@
 //! is fine. See [Bounds that name leaked types](type_leak#bounds-that-name-leaked-types).
 
 use crate::common;
+use crate::common::Finished;
 
 use common::{
     entries_with_generics as entries, intern_item, leaker_allowing, messages, s, Recovered,
 };
 use syn::*;
-use type_leak::{Allow, Assumption, Leaker, LeakerResultError, Referrer};
+use type_leak::{Allow, Assumption, Leaker, Referrer, ReferrerError};
 
 fn leaker() -> Leaker<impl Allow> {
     leaker_allowing(&[])
 }
 
 /// Analyzes `item` with the matching `intern_*`.
-fn leak(item: Item) -> std::result::Result<Referrer, LeakerResultError> {
+fn leak(item: Item) -> std::result::Result<Referrer, ReferrerError> {
     let mut leaker = leaker();
     intern_item(&mut leaker, &item);
-    leaker.result().finish()
+    leaker.into_referrer().finished()
 }
 
 /// The error, with its headline.
@@ -565,7 +566,7 @@ fn the_cycle_of_self_in_a_tuple_of_a_predicate_is_an_error() {
     );
     let mut leaker = leaker();
     leaker.intern_impl(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let err = result.errors();
     assert_eq!(err.len(), 1, "{}", messages(err));
     assert!(
@@ -589,7 +590,7 @@ fn a_scope_that_fails_leaves_no_trace_of_its_cycle() {
         view.visit_type(&parse_quote!(Wrap<T>));
     });
     // The first scope has the only error, and the entry is that of the second.
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(result.errors().len(), 1);
     assert_eq!(common::type_texts(&result.recovered()), ["Wrap < T >"]);
 }
@@ -884,8 +885,8 @@ fn the_standard_traits_do_not_define_an_associated_type() {
         let mut leaker = leaker_allowing(&[name]);
         intern_item(&mut leaker, &item);
         let referrer = leaker
-            .result()
-            .finish()
+            .into_referrer()
+            .finished()
             .unwrap_or_else(|e| panic!("{}: {}", name, messages(&e)));
         assert_eq!(common::type_texts(&referrer), ["Rel < T >"], "{}", name);
     }
@@ -910,8 +911,8 @@ fn the_standard_traits_do_not_define_an_associated_type() {
         let mut leaker = leaker_allowing(&["MyTrait", "p::Tr", "::p"]);
         intern_item(&mut leaker, &item);
         let referrer = leaker
-            .result()
-            .finish()
+            .into_referrer()
+            .finished()
             .unwrap_or_else(|e| panic!("{}: {}", name, messages(&e)));
         assert_eq!(
             entries(&referrer),
@@ -932,7 +933,7 @@ fn the_standard_traits_do_not_define_an_associated_type() {
         .unwrap();
         let mut leaker = leaker_allowing(&["MyTrait", "p::Tr", "::p"]);
         intern_item(&mut leaker, &item);
-        let result = leaker.result();
+        let result = leaker.into_referrer();
         let err = result.errors();
         assert!(
             messages(err).contains("names `T::Item`"),

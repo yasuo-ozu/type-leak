@@ -1,20 +1,20 @@
 //! The errors of the analysis by the [`Leaker`](crate::Leaker): an [`ErrorItem`] for each part of
 //! an item that cannot be interned ([recovery](crate::Leaker#errors-and-recovery)).
 
-use crate::analysis::{Checked, Part};
+use crate::analysis::Checked;
 use crate::result::Place;
 use crate::util::{
     absolute_example, has_lifetime_bound, ident_name, is_bare_self, or_list, path_type, same_name,
     self_head, tidy, unwrap_type_group, without_arguments, KNOWN_NAMES,
 };
-use proc_macro2::{Delimiter, Literal, Span, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 use std::hash::{Hash, Hasher};
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::{
-    braced, bracketed, parenthesized, token, Expr, ExprPath, Ident, Lifetime, LitInt, LitStr, Path,
+    braced, bracketed, parenthesized, token, Expr, ExprPath, Ident, Lifetime, LitStr, Path,
     PathArguments, Token, Type, TypeGroup, TypeParamBound, TypeParen, TypePath,
 };
 use template_quote::{quote, ToTokens};
@@ -305,9 +305,9 @@ impl Hash for Syntax {
 /// # use syn::*;
 /// let mut leaker = Leaker::new();
 /// leaker.intern_trait(&parse_quote!(trait Tr { fn f(&self, a: MyType<'_, Rel>); }));
-/// let result = leaker.result();
+/// let referrer = leaker.into_referrer();
 /// // The copy writes `MyType` as written, and leaks `Rel`.
-/// let error = &result.errors()[0];
+/// let error = &referrer.errors()[0];
 /// assert_eq!(error.assumptions, [Assumption::Resolves(parse_quote!(MyType))]);
 /// assert!(error.assumptions[0].starts_with(&parse_quote!(MyType)));
 /// ```
@@ -621,7 +621,7 @@ impl Reason {
 
 /// One error of the analysis: a part of an item that cannot be leaked.
 ///
-/// [`LeakerResult::errors()`](crate::LeakerResult::errors) lists them in the order found.
+/// [`Referrer::errors()`](crate::Referrer::errors) lists them in the order found.
 /// `message` says what is wrong, `notes` say why, and `help` says what to write instead. Each note
 /// and the help come with the tokens that they are about, so a macro can report them at their own
 /// spans.
@@ -631,8 +631,8 @@ impl Reason {
 /// # use syn::*;
 /// let mut leaker = Leaker::new();
 /// leaker.intern_trait(&parse_quote!(trait Tr { fn f(&self, a: MyType<'_>); }));
-/// let result = leaker.result();
-/// let item = &result.errors()[0];
+/// let referrer = leaker.into_referrer();
+/// let item = &referrer.errors()[0];
 /// assert_eq!(item.message, "use absolute path: 'MyType<'_>'");
 /// assert_eq!(item.reason, Reason::ElidedLifetime);
 /// assert_eq!(item.syntax.to_string(), "MyType < '_ >"); // the whole `MyType<'_>`
@@ -693,44 +693,6 @@ pub struct ErrorItem {
     /// [`Leaker::enter_impl()`](crate::Leaker::enter_impl) gives such an error
     /// ([`Reason::BoundCycle`]).
     pub assumptions: Vec<Assumption>,
-    /// What the error is about in the Referrer, for
-    /// [`LeakerResult::ignore()`](crate::LeakerResult::ignore).
-    pub(crate) link: Link,
-}
-
-/// What an error is about, for [`LeakerResult::ignore()`](crate::LeakerResult::ignore): the
-/// analysis gives `raw`, which the Leaker resolves to indices. Serialized after the assumptions,
-/// each word if it is set: `id N`, `part N`, `inner [N, ..]`.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Link {
-    /// The number that the errors held in `inner` are known by: set only for an error that some
-    /// other error holds. It counts the errors of the Leaker in the order found, also those that a
-    /// rule dropped, so it stays the same when errors are dropped.
-    pub(crate) id: Option<usize>,
-    /// The index in the parts of the Referrer of the part that the copy writes as written for
-    /// this error.
-    pub(crate) part: Option<usize>,
-    /// The errors revealed inside its part, by `id`.
-    pub(crate) inner: Vec<usize>,
-    /// What the analysis knows, until the Leaker makes the result.
-    pub(crate) raw: Raw,
-}
-
-/// What the analysis knows of what an error is about.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Raw {
-    /// The part that the copy writes as written.
-    pub(crate) part: Option<Part>,
-}
-
-impl Link {
-    /// Counts `by` more errors before these: for an error recorded after others.
-    pub(crate) fn shift(&mut self, by: usize) {
-        self.id = self.id.map(|id| id + by);
-        for id in &mut self.inner {
-            *id += by;
-        }
-    }
 }
 
 impl ErrorItem {
@@ -812,8 +774,7 @@ impl ErrorItem {
 }
 
 /// Two errors are equal if all their fields are equal. Tokens are compared by their text, not by
-/// span or spacing. The part of the Referrer that the error is about (hidden, for
-/// [`LeakerResult::ignore()`](crate::LeakerResult::ignore)) must be equal too.
+/// span or spacing.
 impl PartialEq for ErrorItem {
     fn eq(&self, other: &Self) -> bool {
         let same_at = |a: &(TokenStream, String), b: &(TokenStream, String)| {
@@ -835,7 +796,6 @@ impl PartialEq for ErrorItem {
             }
             && self.place == other.place
             && self.assumptions == other.assumptions
-            && self.link == other.link
     }
 }
 
@@ -863,7 +823,7 @@ impl std::error::Error for ErrorItem {}
 /// # use syn::*;
 /// let mut leaker = Leaker::new();
 /// leaker.intern_trait(&parse_quote!(trait Tr { fn f(&self, a: MyType<'_>); }));
-/// let error: Error = leaker.result().errors()[0].clone().into();
+/// let error: Error = leaker.into_referrer().errors()[0].clone().into();
 /// assert_eq!(
 ///     error.to_string(),
 ///     concat!(
@@ -915,7 +875,6 @@ impl Parse for ErrorItem {
             None
         };
         let (mut place, mut assumptions) = (Place::default(), Vec::new());
-        let mut link = Link::default();
         // Each word may be written once.
         let mut written: Vec<String> = Vec::new();
         while !item.is_empty() {
@@ -929,16 +888,6 @@ impl Parse for ErrorItem {
             }
             written.push(name.clone());
             match name.as_str() {
-                "id" => link.id = Some(item.parse::<LitInt>()?.base10_parse()?),
-                "part" => link.part = Some(item.parse::<LitInt>()?.base10_parse()?),
-                "inner" => {
-                    let list;
-                    bracketed!(list in item);
-                    let ids = Punctuated::<LitInt, Token![,]>::parse_terminated(&list)?;
-                    for id in ids {
-                        link.inner.push(id.base10_parse()?);
-                    }
-                }
                 "value" => place.in_value = true,
                 "default" => place.in_default = true,
                 "assumptions" => {
@@ -964,7 +913,6 @@ impl Parse for ErrorItem {
             help,
             place,
             assumptions,
-            link,
         })
     }
 }
@@ -1001,25 +949,9 @@ impl ToTokens for ErrorItem {
                 .collect();
             quote!(assumptions [#(for assumption in &assumptions), { #assumption }])
         });
-        let link = &self.link;
-        let number = |n: usize| Literal::usize_unsuffixed(n);
-        // `name N`, if the number is set.
-        let word = |name: &str, n: Option<usize>| {
-            let name = Ident::new(name, Span::call_site());
-            n.map(|n| {
-                let n = number(n);
-                quote!(#name #n)
-            })
-        };
-        let id = word("id", link.id);
-        let part = word("part", link.part);
-        let inner = (!link.inner.is_empty()).then(|| {
-            let ids: Vec<Literal> = link.inner.iter().map(|&id| number(id)).collect();
-            quote!(inner [#(for id in &ids), { #id }])
-        });
         tokens.extend(quote!({
             (#syntax) #reason #message [#(for note in &notes), { #note }] #help #value #default
-            #assumptions #id #part #inner
+            #assumptions
         }));
     }
 }
@@ -1087,12 +1019,6 @@ pub(crate) fn report(conflict: &Checked) -> Option<ErrorItem> {
         notes,
         help: Some(help),
         place: conflict.place,
-        link: Link {
-            raw: Raw {
-                part: conflict.part.clone(),
-            },
-            ..Link::default()
-        },
     })
 }
 

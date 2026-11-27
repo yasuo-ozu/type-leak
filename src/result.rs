@@ -1,5 +1,5 @@
-//! What a [`Leaker`] found, the [`LeakerResult`], and what it may write as it is:
-//! the [`Allow`] trait, the [`Rules`] that build one, and the filter that applies it to errors.
+//! What the copy may write as it is: the [`Allow`] trait, the [`Rules`] that build one, and the
+//! filter that applies it to errors; and the [`ReferrerError`] that [`Referrer::finish()`] returns.
 
 #[cfg(doc)]
 use crate::error::Reason;
@@ -7,17 +7,14 @@ use crate::error::{Assumption, ErrorItem, Syntax};
 #[cfg(doc)]
 use crate::leaker::Leaker;
 #[cfg(doc)]
-use crate::referrer::EntryId;
 use crate::referrer::Referrer;
-use crate::repeater::{Projection, RepeaterImpl};
 use crate::util::{is_std_crate_path, known_head, self_head, without_arguments, Known};
-use proc_macro2::{Span, TokenStream};
-use std::collections::{HashMap, HashSet};
+use proc_macro2::TokenStream;
+use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
-use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Pair;
 use syn::*;
-use template_quote::{quote, ToTokens};
+use template_quote::ToTokens;
 
 /// Where in an item a path or an error is: [`Allow::allow()`] is asked at a place, and
 /// [`ErrorItem::place`] is the place of an error. See the example there.
@@ -35,8 +32,7 @@ pub struct Place {
 }
 
 /// A rule that says what the copy may assume where crate B writes it. Give it to
-/// [`Leaker::with_rule()`](crate::Leaker::with_rule) or to
-/// [`LeakerResult::allow()`](crate::LeakerResult::allow).
+/// [`Leaker::with_rule()`](crate::Leaker::with_rule) or to [`Referrer::assume()`].
 ///
 /// `allow(assumption, place)` returns `true` if the rule vouches for `assumption` at `place`: you
 /// promise that it holds in the copy. For [`Assumption::Resolves`] of an absolute path, that the
@@ -54,10 +50,9 @@ pub struct Place {
 /// may leave out a question whose answer cannot change the result. If the rule panics, the call to
 /// the Leaker is rolled back and panics.
 ///
-/// [`LeakerResult::allow()`](crate::LeakerResult::allow) asks the rule at the
-/// [`place`](ErrorItem::place) of each error, about each of its
-/// [`assumptions`](ErrorItem::assumptions) (never about a path that starts with `Self`). It drops
-/// an error if the rule vouches for each; else the error stays without them. It never drops an
+/// [`Referrer::assume()`] asks the rule at the [`place`](ErrorItem::place) of each error, about
+/// each of its [`assumptions`](ErrorItem::assumptions) (never about a path that starts with
+/// `Self`). It drops an error if the rule vouches for each; else the error stays without them. It never drops an
 /// error without assumptions, which only a `Self` in a scope entered with
 /// [`Leaker::enter_impl()`](crate::Leaker::enter_impl) gives ([`Reason::BoundCycle`]). The Leaker
 /// drops errors in the same way when its outermost call returns.
@@ -75,7 +70,7 @@ pub struct Place {
 /// let mut leaker = Leaker::with_rule(rule);
 /// leaker.intern_struct(&parse_quote!(struct S { a: ::serde::Value, b: MyType }));
 /// // Only `MyType` is leaked.
-/// assert_eq!(leaker.result().finish().unwrap().iter().count(), 1);
+/// assert_eq!(leaker.into_referrer().iter().count(), 1);
 /// ```
 pub trait Allow {
     /// Returns `true` if the rule vouches for `assumption` at `place`.
@@ -445,7 +440,7 @@ fn vouches(
 /// Drops the errors whose assumptions `ask` (a rule) vouches for, each of them; an error without
 /// assumptions stays. An error that stays loses the assumptions that the rule vouches for, so that
 /// rules given one after the other add up as they do in one set (also in the serialized error,
-/// which carries its assumptions), and the errors inside its part that are dropped.
+/// which carries its assumptions).
 pub(crate) fn filter(
     ask: &mut impl FnMut(&Assumption, Place) -> bool,
     errors: &mut Vec<ErrorItem>,
@@ -464,416 +459,12 @@ pub(crate) fn filter(
             .assumptions
             .retain(|assumption| !vouches(ask, assumption, place));
     }
-    forget_dropped(errors);
 }
 
-/// Makes each error hold only the errors inside its part that are in `errors`: after errors were
-/// dropped, the others do not hold them.
-fn forget_dropped(errors: &mut [ErrorItem]) {
-    let present: HashSet<usize> = errors.iter().filter_map(|error| error.link.id).collect();
-    for error in errors {
-        error.link.inner.retain(|id| present.contains(id));
-    }
-}
-
-/// The errors that [`LeakerResult::ignore()`] drops, one ignored error after the other, found by
-/// lookups; they are dropped from the list at the end.
-struct Ignoring {
-    /// `dropped[ix]`: `errors[ix]` goes.
-    dropped: Vec<bool>,
-    /// The errors by the part and the id that they have.
-    by_part: HashMap<usize, Vec<usize>>,
-    by_id: HashMap<usize, Vec<usize>>,
-    /// How many errors that stay have each id.
-    present: HashMap<usize, usize>,
-    /// An error was ignored, so the ids of those dropped are forgotten.
-    ignored: bool,
-}
-
-impl Ignoring {
-    fn new(errors: &[ErrorItem]) -> Self {
-        let mut ignoring = Ignoring {
-            dropped: vec![false; errors.len()],
-            by_part: HashMap::new(),
-            by_id: HashMap::new(),
-            present: HashMap::new(),
-            ignored: false,
-        };
-        for (ix, error) in errors.iter().enumerate() {
-            let link = &error.link;
-            if let Some(part) = link.part {
-                ignoring.by_part.entry(part).or_default().push(ix);
-            }
-            if let Some(id) = link.id {
-                ignoring.by_id.entry(id).or_default().push(ix);
-                *ignoring.present.entry(id).or_default() += 1;
-            }
-        }
-        ignoring
-    }
-
-    /// Forgets in `error` the errors held inside it that are dropped, as `forget_dropped()` does.
-    fn forget(&self, error: &mut ErrorItem) {
-        if self.ignored {
-            let present = &self.present;
-            error
-                .link
-                .inner
-                .retain(|id| present.get(id).map_or(false, |&count| count > 0));
-        }
-    }
-
-    /// Ignores `errors[at]`, which stays so far, and what goes with it.
-    fn ignore(&mut self, errors: &[ErrorItem], referrer: &mut Referrer, at: usize) {
-        let part = errors[at].link.part;
-        // The errors about the same part go together.
-        let mut together = vec![at];
-        let empty = Vec::new();
-        together.extend(part.map_or(&empty, |part| &self.by_part[&part]));
-        together.sort_unstable();
-        together.dedup();
-        together.retain(|&ix| !self.dropped[ix]);
-        let mut inside = Vec::new();
-        for &ix in &together {
-            let link = &errors[ix].link;
-            if let Some(part) = link.part {
-                referrer.make_whole(part);
-            }
-            inside.extend(link.inner.iter().copied());
-        }
-        for ix in together {
-            self.drop(errors, ix);
-        }
-        for id in inside {
-            for ix in self.by_id.get(&id).cloned().unwrap_or_default() {
-                if !self.dropped[ix] {
-                    self.drop(errors, ix);
-                }
-            }
-        }
-        self.ignored = true;
-    }
-
-    fn drop(&mut self, errors: &[ErrorItem], ix: usize) {
-        self.dropped[ix] = true;
-        if let Some(id) = errors[ix].link.id {
-            if let Some(count) = self.present.get_mut(&id) {
-                *count -= 1;
-            }
-        }
-    }
-
-    /// Drops the errors that go from `errors`, and forgets them in the others.
-    fn finish(self, errors: &mut Vec<ErrorItem>) {
-        if self.ignored {
-            let mut dropped = self.dropped.iter();
-            errors.retain(|_| dropped.next() != Some(&true));
-            forget_dropped(errors);
-        }
-    }
-}
-
-/// What a [`Leaker`] found: the [`Referrer`] and the errors that remain.
-///
-/// [`finish()`](LeakerResult::finish) returns the Referrer only when no error remains. First
-/// accept the errors that you can, and report the others ([`ErrorItem::emit()`]):
-///
-/// - [`allow()`](LeakerResult::allow) drops the errors whose assumptions an [`Allow`] rule vouches
-///   for.
-/// - [`ignore()`](LeakerResult::ignore) drops one error, and the copy writes its whole part as
-///   written. [`ignore_if()`](LeakerResult::ignore_if) does this for each error that a closure
-///   chooses.
-///
-/// [`repeater_impls()`](LeakerResult::repeater_impls) returns the Repeater impls for crate A.
-///
-/// ```
-/// # use {syn::*, type_leak::*};
-/// let mut leaker = Leaker::new();
-/// leaker.intern_struct(&parse_quote!(struct S(::p::W<'_, dyn RelTr>);));
-/// let result = leaker.result();
-/// let rel_tr = Assumption::Resolves(parse_quote!(RelTr));
-/// assert_eq!(result.errors()[0].assumptions, [rel_tr.clone()]);
-/// // Allowing the error copies the part as written, and `finish()` is `Ok`.
-/// let result = result.allow(|assumption: &Assumption, _: Place| *assumption == rel_tr);
-/// assert!(result.finish().is_ok());
-/// ```
-#[derive(Clone, Debug)]
-pub struct LeakerResult {
-    /// The Referrer of the analysis.
-    pub(crate) referrer: Referrer,
-    /// The errors that remain.
-    pub(crate) errors: Vec<ErrorItem>,
-}
-
-impl LeakerResult {
-    /// Drops the errors whose [`assumptions`](ErrorItem::assumptions) `rule` vouches for, each of
-    /// them, and keeps the others in order, without the assumptions that it vouches for. The copy
-    /// writes the part of each dropped error as written. An error without assumptions stays.
-    ///
-    /// See [`Allow`]. Compare an assumption with `==`, which compares the variant and the tokens,
-    /// not the spans. A closure needs the type of its first parameter, also when written in the
-    /// call. You promise that the part compiles as written in the copy.
-    ///
-    /// - The part may be larger than the syntax of the error: in `[u8; { let c = |a: u8| a; 3
-    ///   }]`, the error is about `u8`, and the copy writes the whole array as written.
-    /// - Allowing some errors does not make the copy compile ([`Reason::BoundCycle`]).
-    /// - It changes no entry. An absolute path is never an error, so a rule for `::serde` here
-    ///   changes nothing. To have the copy write a type of another crate as written, give
-    ///   [`Rules::external_crates()`](crate::Rules::external_crates) to [`Leaker::with_rule()`].
-    /// - A rule here only approximates the same rule given to the Leaker: more errors may remain,
-    ///   and the copy may fail to compile. Give rules to the Leaker when you can.
-    ///
-    /// To have the copy write the whole part as written, use [`ignore()`](LeakerResult::ignore).
-    pub fn allow(mut self, rule: impl Allow) -> Self {
-        filter(
-            &mut |assumption, place| rule.allow(assumption, place),
-            &mut self.errors,
-        );
-        self
-    }
-
-    /// Accepts `error`, one of [`errors()`](LeakerResult::errors): the copy writes the whole part
-    /// of the error as written, and finds no entry in it.
-    ///
-    /// The errors about the same part go too, and so do the errors found inside the part. For
-    /// `MyType<'_, Rel>`, [`allow()`](LeakerResult::allow) has the copy write `MyType` as written
-    /// and replace the entry `Rel`; `ignore()` has it write all of `MyType<'_, Rel>` as written.
-    /// An entry that is also used at another place is still replaced there. You promise that the
-    /// part compiles as written.
-    ///
-    /// It changes no entry, so you can call it before or after you write the impls.
-    ///
-    /// - An error about no part (a path in a value) is only dropped.
-    /// - If `error` is not one of the errors, nothing changes.
-    /// - Call it before [`allow()`](LeakerResult::allow) for the same error.
-    ///
-    /// ```
-    /// # use {syn::*, type_leak::*};
-    /// # use syn::visit_mut::VisitMut;
-    /// let item: ItemStruct = parse_quote!(struct S<'a>(MyType<'_, Inner<'_>, Rel>, Rel, &'a u8););
-    /// let mut leaker = Leaker::new();
-    /// let top_level = leaker.intern_struct(&item);
-    /// let result = leaker.result();
-    /// // `MyType` and, inside it, `Inner<'_>`.
-    /// assert_eq!(result.errors().len(), 2);
-    ///
-    /// let error = result.errors()[0].clone();
-    /// let result = result.ignore(&error);
-    /// assert!(result.errors().is_empty());
-    /// let referrer = result.finish().unwrap();
-    ///
-    /// let projection = Projection::new(parse_quote!(::a::__repeater), 7);
-    /// let mut copy = item.clone();
-    /// referrer.visitor(top_level, &projection).visit_item_struct_mut(&mut copy);
-    /// // `Rel` is replaced in the second field only.
-    /// let (e0, e1) = (projection.key(parse_quote!(0)), projection.key(parse_quote!(1)));
-    /// assert_eq!(copy, parse_quote! {
-    ///     struct S<'a>(
-    ///         MyType<'_, Inner<'_>, Rel>,
-    ///         ::a::__repeater_proj!(3 0 5 4 () #e0 ()),
-    ///         ::a::__repeater_proj!(0 4 3 5 () #e1 (&'a (),))
-    ///     );
-    /// });
-    /// ```
-    pub fn ignore(mut self, error: &ErrorItem) -> Self {
-        if let Some(at) = self.errors.iter().position(|known| known == error) {
-            self.ignore_at(at);
-        }
-        self
-    }
-
-    /// Calls `f` for each error that remains, in the order found, and ignores each error for which
-    /// it returns `true`, as [`ignore()`](LeakerResult::ignore) does.
-    ///
-    /// `f` is not called for the errors that go with an ignored one (about the same part, or
-    /// inside its part).
-    ///
-    /// ```
-    /// # use {syn::*, type_leak::*};
-    /// let item: ItemTrait = parse_quote!(
-    ///     trait Tr { fn f(&self, a: MyType<'_>, b: Other<impl ::p::Tr>); }
-    /// );
-    /// let mut leaker = Leaker::new();
-    /// leaker.intern_trait(&item);
-    /// let result = leaker.result();
-    /// assert_eq!(result.errors().len(), 2);
-    ///
-    /// // `MyType<'_>` is written as written, and its error goes.
-    /// let result = result.ignore_if(|error| error.reason == Reason::ElidedLifetime);
-    /// assert_eq!(result.errors().len(), 1);
-    /// assert_eq!(result.errors()[0].reason, Reason::ImplTrait);
-    /// ```
-    pub fn ignore_if<F: FnMut(&ErrorItem) -> bool>(mut self, mut f: F) -> Self {
-        // The errors that remain keep their order, and `f` sees each as if those dropped before
-        // were gone.
-        let mut ignoring = Ignoring::new(&self.errors);
-        for at in 0..self.errors.len() {
-            if ignoring.dropped[at] {
-                continue;
-            }
-            ignoring.forget(&mut self.errors[at]);
-            if f(&self.errors[at]) {
-                ignoring.ignore(&self.errors, &mut self.referrer, at);
-            }
-        }
-        ignoring.finish(&mut self.errors);
-        self
-    }
-
-    /// Ignores `errors[at]` and what goes with it.
-    fn ignore_at(&mut self, at: usize) {
-        let mut ignoring = Ignoring::new(&self.errors);
-        ignoring.ignore(&self.errors, &mut self.referrer, at);
-        ignoring.finish(&mut self.errors);
-    }
-
-    /// Returns the errors that remain, in the order found.
-    pub fn errors(&self) -> &[ErrorItem] {
-        &self.errors
-    }
-
-    /// Returns the Referrer if no error remains, else the errors that remain, in the order found.
-    ///
-    /// It is the only way to get the Referrer: first drop the errors that you accept with
-    /// [`allow()`](LeakerResult::allow) or [`ignore()`](LeakerResult::ignore), and report the
-    /// others. In a proc macro, `?` turns the errors into one [`syn::Error`] that holds them all.
-    ///
-    /// ```
-    /// # use {syn::*, type_leak::*};
-    /// let mut leaker = Leaker::new();
-    /// leaker.intern_struct(&parse_quote!(struct S(MyType<'_>);));
-    /// let result = leaker.result();
-    /// let expected = result.errors().to_vec();
-    ///
-    /// let errors = result.finish().unwrap_err();
-    /// assert_eq!(errors.into_vec(), expected);
-    /// ```
-    pub fn finish(self) -> std::result::Result<Referrer, LeakerResultError> {
-        if self.errors.is_empty() {
-            Ok(self.referrer)
-        } else {
-            Err(LeakerResultError(self.errors))
-        }
-    }
-
-    /// Returns the Repeater impl of each entry, for crate A.
-    ///
-    /// Write one impl for every entry, next to the analyzed items. The impls come in the order of
-    /// [`Referrer::iter()`]. Each has its [`EntryId`] in [`RepeaterImpl::entry`].
-    ///
-    /// Give the `projection` of the same id that crate B gives to [`Projection::of()`], with the
-    /// path of the Repeater module in crate A (`crate::__repeater`, the path that
-    /// [`repeater_definition()`](crate::repeater_definition) got). Its
-    /// [`path`](Projection::path) and [`id`](Projection::id) give the trait and the `KEY` of each
-    /// impl ([`RepeaterImpl`]). Each impl is for `()` if the call of its entry has the host `()`
-    /// ([`Projection::of()`]): the entry needs no `Self`, or it is of a `pub` item's own `Self`
-    /// ([`SelfRequirement::Public`](crate::SelfRequirement::Public)), whose impl writes the item's
-    /// type for `Self`. Else it is for the item's type if its `Self` is a struct, an enum or a
-    /// union ([`SelfRequirement::Type`](crate::SelfRequirement::Type)), else for a parameter
-    /// `__S`, which has the trait as its bound for the `Self` of a trait.
-    ///
-    /// It cannot fail: the analysis finds what an impl cannot have, as an error of the result
-    /// ([`errors()`](LeakerResult::errors)).
-    ///
-    /// # Panics
-    ///
-    /// If the path of `projection` has arguments (`crate::__repeater<u8>`): it must name the module
-    /// alone, or with an empty `<>`. Also if `projection` is [`Projection::unused()`] and there is
-    /// an entry.
-    ///
-    /// ```
-    /// # use type_leak::*;
-    /// # use syn::*;
-    /// let mut leaker = Leaker::new();
-    /// leaker.intern_struct(&parse_quote!(struct S<T>(Wrap<T>);));
-    /// let result = leaker.result();
-    ///
-    /// let projection = Projection::new(parse_quote!(crate::__repeater), 7);
-    /// let impls = result.repeater_impls(&projection);
-    /// assert_eq!(impls[0].ty, parse_quote!(Wrap<T>));
-    /// // `Wrap<T>` needs no `Self`: its impl is for `()`.
-    /// assert_eq!(impls[0].self_ty, parse_quote!(()));
-    /// // `path` names the trait of the entry, without the `KEY`: `ToTokens` writes the one of the
-    /// // id 7.
-    /// assert_eq!(impls[0].path, parse_quote!(crate::__repeater::Repeater9<(T,)>));
-    /// ```
-    #[must_use]
-    pub fn repeater_impls(&self, projection: &Projection) -> Vec<RepeaterImpl> {
-        self.referrer.repeater_impls(projection)
-    }
-}
-
-/// Writes the [`Referrer`], then, if errors remain, `@ [ {error} {error} .. ]`: an `@` and one
-/// bracket group with a brace group for each [`ErrorItem`], in the order found.
-impl ToTokens for LeakerResult {
-    fn to_tokens(&self, tokens: &mut TokenStream) {
-        self.referrer.to_tokens(tokens);
-        if !self.errors.is_empty() {
-            tokens.extend(quote! {
-                @ [#(for error in &self.errors) { #error }]
-            });
-        }
-    }
-}
-
-/// Reads a [`Referrer`], then the errors of `@ [ {error} .. ]` if they follow, and leaves any
-/// other tokens (a brace group, for example). A Referrer alone reads as a result with no errors.
-/// Fails as the [`Referrer`] does (a missing or different format tag), on an `@ [ .. ]` that holds
-/// something else than errors, and on an error that names a part, an entry or an error that is
-/// not there.
-impl Parse for LeakerResult {
-    fn parse(input: ParseStream) -> syn::Result<Self> {
-        let referrer: Referrer = input.parse()?;
-        let mut errors = Vec::new();
-        let mut spans = Vec::new();
-        if input.peek(Token![@]) && input.peek2(token::Bracket) {
-            input.parse::<Token![@]>()?;
-            let list;
-            bracketed!(list in input);
-            while !list.is_empty() {
-                if !list.peek(token::Brace) {
-                    return Err(list.error("expected an error `{ .. }` in `@ [ .. ]`"));
-                }
-                spans.push(list.span());
-                errors.push(list.parse()?);
-            }
-        }
-        check_links(&referrer, &errors, &spans)?;
-        Ok(LeakerResult { referrer, errors })
-    }
-}
-
-/// Fails at the span of the first error that is about a part, an entry or an error that is not
-/// there, or has the `id` of another.
-fn check_links(referrer: &Referrer, errors: &[ErrorItem], spans: &[Span]) -> syn::Result<()> {
-    let mut ids = HashSet::new();
-    for (error, span) in errors.iter().zip(spans) {
-        let link = &error.link;
-        if let Some(part) = link.part.filter(|&part| part >= referrer.part_count()) {
-            let message = format!("the part {} of an error is not one of the parts", part);
-            return Err(syn::Error::new(*span, message));
-        }
-        if let Some(id) = link.id.filter(|&id| !ids.insert(id)) {
-            let message = format!("the id {} is the id of another error", id);
-            return Err(syn::Error::new(*span, message));
-        }
-    }
-    for (error, span) in errors.iter().zip(spans) {
-        if let Some(id) = error.link.inner.iter().find(|id| !ids.contains(id)) {
-            let message = format!(
-                "an error inside an error has the id {}: no error has it",
-                id
-            );
-            return Err(syn::Error::new(*span, message));
-        }
-    }
-    Ok(())
-}
-
-/// The errors that [`LeakerResult::finish()`] returns: at least one, in the order found.
+/// The errors that [`Referrer::finish()`] returns: at least one, in the order found.
 ///
 /// - It reads as a slice of [`ErrorItem`]s (`len()`, `[0]`, `iter()`), or as a `Vec` with
-///   [`into_vec()`](LeakerResultError::into_vec).
+///   [`into_vec()`](ReferrerError::into_vec).
 /// - It is a `std::error::Error` whose text is the messages of the errors, one per line.
 /// - [`ToTokens`] writes a `compile_error!` for each error.
 /// - `From` makes one [`syn::Error`] of them, so a proc macro can use `?`.
@@ -884,7 +475,9 @@ fn check_links(referrer: &Referrer, errors: &[ErrorItem], spans: &[Span]) -> syn
 /// fn analyze(item: &ItemStruct) -> Result<Referrer> {
 ///     let mut leaker = Leaker::new();
 ///     leaker.intern_struct(item);
-///     Ok(leaker.result().finish()?)
+///     let referrer = leaker.into_referrer();
+///     referrer.clone().finish()?;
+///     Ok(referrer)
 /// }
 ///
 /// let item = parse_quote!(struct S(MyType<'_>, Other<'_>););
@@ -894,7 +487,7 @@ fn check_links(referrer: &Referrer, errors: &[ErrorItem], spans: &[Span]) -> syn
 ///
 /// let mut leaker = Leaker::new();
 /// leaker.intern_struct(&item);
-/// let errors = leaker.result().finish().unwrap_err();
+/// let errors = leaker.into_referrer().finish().unwrap_err();
 /// assert_eq!(errors.len(), 2);
 /// assert_eq!(errors[0].syntax.to_string(), "MyType < '_ >");
 /// assert_eq!(
@@ -905,16 +498,16 @@ fn check_links(referrer: &Referrer, errors: &[ErrorItem], spans: &[Span]) -> syn
 /// assert_eq!(errors.to_token_stream().to_string().matches("compile_error").count(), 2);
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LeakerResultError(Vec<ErrorItem>);
+pub struct ReferrerError(pub(crate) Vec<ErrorItem>);
 
-impl LeakerResultError {
+impl ReferrerError {
     /// Returns the errors, in the order found. The vector is never empty.
     ///
     /// ```
     /// # use {syn::*, type_leak::*};
     /// let mut leaker = Leaker::new();
     /// leaker.intern_struct(&parse_quote!(struct S(MyType<'_>);));
-    /// let errors: Vec<ErrorItem> = leaker.result().finish().unwrap_err().into_vec();
+    /// let errors: Vec<ErrorItem> = leaker.into_referrer().finish().unwrap_err().into_vec();
     /// assert_eq!(errors.len(), 1);
     /// ```
     pub fn into_vec(self) -> Vec<ErrorItem> {
@@ -929,12 +522,12 @@ impl LeakerResultError {
 /// # use {syn::*, type_leak::*};
 /// let mut leaker = Leaker::new();
 /// leaker.intern_struct(&parse_quote!(struct S(MyType<'_>);));
-/// let errors = leaker.result().finish().unwrap_err();
+/// let errors = leaker.into_referrer().finish().unwrap_err();
 /// let slice: &[ErrorItem] = &errors;
 /// assert_eq!(slice.len(), 1);
 /// assert_eq!(errors[0].reason, Reason::ElidedLifetime);
 /// ```
-impl std::ops::Deref for LeakerResultError {
+impl std::ops::Deref for ReferrerError {
     type Target = [ErrorItem];
 
     fn deref(&self) -> &[ErrorItem] {
@@ -948,11 +541,11 @@ impl std::ops::Deref for LeakerResultError {
 /// # use {syn::*, type_leak::*};
 /// let mut leaker = Leaker::new();
 /// leaker.intern_struct(&parse_quote!(struct S(MyType<'_>);));
-/// let errors = leaker.result().finish().unwrap_err();
+/// let errors = leaker.into_referrer().finish().unwrap_err();
 /// let assumptions: Vec<Vec<Assumption>> = errors.into_iter().map(|e| e.assumptions).collect();
 /// assert_eq!(assumptions, [[Assumption::Resolves(parse_quote!(MyType))]]);
 /// ```
-impl IntoIterator for LeakerResultError {
+impl IntoIterator for ReferrerError {
     type Item = ErrorItem;
     type IntoIter = std::vec::IntoIter<ErrorItem>;
 
@@ -967,7 +560,7 @@ impl IntoIterator for LeakerResultError {
 /// # use {syn::*, type_leak::*};
 /// let mut leaker = Leaker::new();
 /// leaker.intern_struct(&parse_quote!(struct S(MyType<'_>);));
-/// let errors = leaker.result().finish().unwrap_err();
+/// let errors = leaker.into_referrer().finish().unwrap_err();
 /// let mut count = 0;
 /// for error in &errors {
 ///     assert_eq!(error.reason, Reason::ElidedLifetime);
@@ -975,7 +568,7 @@ impl IntoIterator for LeakerResultError {
 /// }
 /// assert_eq!(count, 1);
 /// ```
-impl<'a> IntoIterator for &'a LeakerResultError {
+impl<'a> IntoIterator for &'a ReferrerError {
     type Item = &'a ErrorItem;
     type IntoIter = std::slice::Iter<'a, ErrorItem>;
 
@@ -990,13 +583,13 @@ impl<'a> IntoIterator for &'a LeakerResultError {
 /// # use {syn::*, type_leak::*};
 /// let mut leaker = Leaker::new();
 /// leaker.intern_struct(&parse_quote!(struct S(MyType<'_>, Other<'_>);));
-/// let errors = leaker.result().finish().unwrap_err();
+/// let errors = leaker.into_referrer().finish().unwrap_err();
 /// assert_eq!(
 ///     errors.to_string(),
 ///     "use absolute path: 'MyType<'_>'\nuse absolute path: 'Other<'_>'"
 /// );
 /// ```
-impl std::fmt::Display for LeakerResultError {
+impl std::fmt::Display for ReferrerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         for (ix, error) in self.0.iter().enumerate() {
             if ix > 0 {
@@ -1015,12 +608,14 @@ impl std::fmt::Display for LeakerResultError {
 /// fn analyze(item: &ItemStruct) -> std::result::Result<Referrer, Box<dyn std::error::Error>> {
 ///     let mut leaker = Leaker::new();
 ///     leaker.intern_struct(item);
-///     Ok(leaker.result().finish()?)
+///     let referrer = leaker.into_referrer();
+///     referrer.clone().finish()?;
+///     Ok(referrer)
 /// }
 /// let error = analyze(&parse_quote!(struct S(MyType<'_>);)).unwrap_err();
 /// assert_eq!(error.to_string(), "use absolute path: 'MyType<'_>'");
 /// ```
-impl std::error::Error for LeakerResultError {}
+impl std::error::Error for ReferrerError {}
 
 /// Writes the [`ErrorItem::to_compile_error()`] of each error, in the order found. To report the
 /// errors from a proc macro with the nightly diagnostic, call [`ErrorItem::emit()`] for each.
@@ -1030,12 +625,12 @@ impl std::error::Error for LeakerResultError {}
 /// # use template_quote::ToTokens;
 /// let mut leaker = Leaker::new();
 /// leaker.intern_struct(&parse_quote!(struct S(MyType<'_>, Other<'_>);));
-/// let errors = leaker.result().finish().unwrap_err();
+/// let errors = leaker.into_referrer().finish().unwrap_err();
 /// let written: proc_macro2::TokenStream =
 ///     errors.iter().map(|error| error.to_compile_error()).collect();
 /// assert_eq!(errors.to_token_stream().to_string(), written.to_string());
 /// ```
-impl ToTokens for LeakerResultError {
+impl ToTokens for ReferrerError {
     fn to_tokens(&self, tokens: &mut TokenStream) {
         for error in &self.0 {
             tokens.extend(error.to_compile_error());
@@ -1050,20 +645,20 @@ impl ToTokens for LeakerResultError {
 /// # use {syn::*, type_leak::*};
 /// let mut leaker = Leaker::new();
 /// leaker.intern_struct(&parse_quote!(struct S(MyType<'_>, Other<'_>);));
-/// let errors = leaker.result().finish().unwrap_err();
+/// let errors = leaker.into_referrer().finish().unwrap_err();
 /// let error = Error::from(errors);
 /// let messages: Vec<String> = error.into_iter().map(|error| error.to_string()).collect();
 /// assert_eq!(messages.len(), 2);
 /// assert!(messages[0].contains("MyType"));
 /// assert!(messages[1].contains("Other"));
 /// ```
-impl From<LeakerResultError> for syn::Error {
-    fn from(errors: LeakerResultError) -> Self {
+impl From<ReferrerError> for syn::Error {
+    fn from(errors: ReferrerError) -> Self {
         let mut errors = errors.0.into_iter().map(syn::Error::from);
-        // `LeakerResultError` is never empty.
+        // `ReferrerError` is never empty.
         let mut combined = errors
             .next()
-            .expect("a LeakerResultError holds at least one error");
+            .expect("a ReferrerError holds at least one error");
         for error in errors {
             combined.combine(error);
         }

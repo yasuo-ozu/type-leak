@@ -1,4 +1,4 @@
-//! `Allow`, `Rules` and `LeakerResult::allow()`.
+//! `Allow`, `Rules` and `Referrer::assume()`.
 //!
 //! The rules: closures, tuples and the flags, which the convenience methods are made of. The tests
 //! are about what the rule is asked (each path as `Assumption::Resolves`, never `Self` or a
@@ -34,6 +34,8 @@
 //! `Rules::prelude()` allow, one by one.
 
 use crate::common;
+use crate::common::Clean;
+use crate::common::Finished;
 
 use common::{
     allow_every_cause, analyze_trait, bare_path, s, starts_with, AcceptSyntax, Recovered,
@@ -69,10 +71,10 @@ fn texts(items: &[ErrorItem]) -> Vec<String> {
 }
 
 /// The result of the analysis of the struct `item` with `config`.
-fn analyze<A: Allow>(item: &ItemStruct, config: A) -> LeakerResult {
+fn analyze<A: Allow>(item: &ItemStruct, config: A) -> Referrer {
     let mut leaker = Leaker::with_rule(config);
     leaker.intern_struct(item);
-    leaker.result()
+    leaker.into_referrer()
 }
 
 #[test]
@@ -87,7 +89,7 @@ fn a_path_rule_leaves_the_paths_it_accepts_as_written() {
     let result = analyze(&item, Rules::new());
     assert!(result.errors().is_empty());
     assert_eq!(
-        common::type_texts(&result.finish().unwrap()),
+        common::type_texts(&result.clean()),
         ["Vec < u8 >".to_string(), ":: serde :: W".to_string()]
     );
     // A rule for each of them: nothing is leaked, and there is no error.
@@ -97,7 +99,7 @@ fn a_path_rule_leaves_the_paths_it_accepts_as_written() {
         .or_if(starts_with(parse_quote!(::serde)));
     let result = analyze(&item, config);
     assert!(result.errors().is_empty());
-    assert!(common::type_texts(&result.finish().unwrap()).is_empty());
+    assert!(common::type_texts(&result.clean()).is_empty());
 }
 
 #[test]
@@ -116,15 +118,15 @@ fn rules_add_up_on_a_result() {
         ["Rel", "Send", "std :: fmt :: Debug"]
     );
     // The rules take the paths off one by one, as the rule of one call that accepts them all.
-    let result = result.allow(Rules::new().prelude());
+    let result = result.assume(Rules::new().prelude());
     assert_eq!(
         common::path_texts(&result.errors()[0]),
         ["Rel", "std :: fmt :: Debug"]
     );
-    let result = result.allow(Rules::new().std_crates());
+    let result = result.assume(Rules::new().std_crates());
     assert_eq!(common::path_texts(&result.errors()[0]), ["Rel"]);
     // The error goes with the last.
-    let result = result.allow(starts_with(parse_quote!(Rel)));
+    let result = result.assume(starts_with(parse_quote!(Rel)));
     assert!(result.errors().is_empty());
 }
 
@@ -144,7 +146,7 @@ fn an_error_is_accepted_by_its_assumptions() {
     let seen = Rc::new(Seen::default());
     let syntax = Assumption::SameTokens(error.syntax.clone());
     let seen_rule = seen.rule();
-    let by_syntax = result.clone().allow(move |a: &Assumption, place: Place| {
+    let by_syntax = result.clone().assume(move |a: &Assumption, place: Place| {
         seen_rule(a, place);
         *a == syntax
     });
@@ -158,10 +160,10 @@ fn an_error_is_accepted_by_its_assumptions() {
     assert!(seen.paths().iter().all(|p| p == "Base" || p == "Local"));
     // A rule that allows some of the paths trims them: the error stays with those that are not
     // allowed.
-    let some = result.clone().allow(starts_with(parse_quote!(Base)));
+    let some = result.clone().assume(starts_with(parse_quote!(Base)));
     assert_eq!(paths_of(&some), [["Local"]]);
     // It goes when all the paths are allowed, by whatever rule.
-    let all = some.allow(starts_with(parse_quote!(Local)));
+    let all = some.assume(starts_with(parse_quote!(Local)));
     assert!(all.errors().is_empty());
     let whole = error.syntax.clone();
     assert!(result.accept_syntax(&whole).errors().is_empty());
@@ -181,7 +183,7 @@ fn the_rules_may_borrow_what_is_around() {
         .collect();
     let left = result
         .clone()
-        .allow(|assumption: &Assumption, _: Place| first_two.contains(assumption));
+        .assume(|assumption: &Assumption, _: Place| first_two.contains(assumption));
     assert_eq!(left.errors().len(), 1);
     assert_eq!(s(&left.errors()[0].syntax), syntax[2]);
     // So does a rule of a config, which the Leaker keeps while it analyzes.
@@ -238,7 +240,7 @@ fn a_rule_is_asked_each_question_once_in_a_call() {
     // The next call asks again.
     leaker.intern_struct(&item);
     assert_eq!(foo_calls.get(), 2);
-    assert!(leaker.result().errors().is_empty());
+    assert!(leaker.into_referrer().errors().is_empty());
 }
 
 /// A question to the rule, as `resolves(path) in value in default`: what the answers are kept by.
@@ -546,7 +548,7 @@ fn a_rule_is_asked_apart_the_questions_that_differ_in_spelling_or_place() {
             Item::Impl(item) => leaker.intern_impl(item),
             _ => unreachable!(),
         };
-        let result = leaker.result();
+        let result = leaker.into_referrer();
         // The other names of the items (`S`, `u8`) are no part of the question.
         let ours = |text: &String| text.contains("Foo");
         let mut asked = asked.into_inner();
@@ -637,13 +639,13 @@ fn three_errors_item() -> ItemStruct {
 }
 
 /// Three errors, each of a relative trait or type, with the paths `Rel`, `MyType` and `Other`.
-fn three_errors() -> LeakerResult {
+fn three_errors() -> Referrer {
     let result = analyze(&three_errors_item(), Rules::new());
     assert_eq!(paths_of(&result), [["Rel"], ["MyType"], ["Other"]]);
     result
 }
 
-fn paths_of(result: &LeakerResult) -> Vec<Vec<String>> {
+fn paths_of(result: &Referrer) -> Vec<Vec<String>> {
     result.errors().iter().map(common::path_texts).collect()
 }
 
@@ -655,7 +657,7 @@ fn a_rule_that_panics_on_a_result_panics_the_call_and_loses_that_result() {
     // A rule that accepts the first assumption and panics on the second.
     let calls = Cell::new(0);
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        result.clone().allow(|_: &Assumption, _: Place| {
+        result.clone().assume(|_: &Assumption, _: Place| {
             calls.set(calls.get() + 1);
             if calls.get() == 2 {
                 panic!("the rule on assumptions");
@@ -668,7 +670,7 @@ fn a_rule_that_panics_on_a_result_panics_the_call_and_loses_that_result() {
     // The result that the call took is gone with the panic; the one it was cloned from is as it was.
     assert_eq!(texts(result.errors()), before);
     let all: FnRule = |_, _| true;
-    assert!(result.clone().allow(all).errors().is_empty());
+    assert!(result.clone().assume(all).errors().is_empty());
 
     // A rule on paths, which accepts `Rel` and panics on `MyType`.
     let rel_or_panic: FnRule = |assumption, _| {
@@ -678,7 +680,7 @@ fn a_rule_that_panics_on_a_result_panics_the_call_and_loses_that_result() {
         }
         path.map_or(false, |path| path.is_ident("Rel"))
     };
-    let outcome = catch_unwind(AssertUnwindSafe(|| result.clone().allow(rel_or_panic)));
+    let outcome = catch_unwind(AssertUnwindSafe(|| result.clone().assume(rel_or_panic)));
     assert!(outcome.is_err());
     assert_eq!(texts(result.errors()), before);
     assert!(result.clone().finish().is_err());
@@ -687,7 +689,7 @@ fn a_rule_that_panics_on_a_result_panics_the_call_and_loses_that_result() {
             path.is_ident("MyType") || path.is_ident("Other")
         })
     };
-    let by_path = result.allow(not_rel);
+    let by_path = result.assume(not_rel);
     assert_eq!(paths_of(&by_path), [["Rel"]]);
 }
 
@@ -720,7 +722,7 @@ fn the_rule_is_not_asked_about_self_or_a_generic() {
         leaker.check_values = check_values;
         leaker.check_bodies = check_values;
         leaker.intern_trait(&own_names());
-        let result = leaker.result();
+        let result = leaker.into_referrer();
         let what = format!("check_values {}", check_values);
         assert!(seen.contains("Rel"), "{}: {:?}", what, seen.paths());
         for head in ["Self", "T", "Vec", "Iterator"] {
@@ -753,11 +755,11 @@ fn the_rule_is_not_asked_about_self_or_a_generic() {
 fn a_rule_that_accepts_self_does_not_hide_an_error_about_it() {
     // `Self::A` of a struct cannot be written in the Repeater's impl, so a type that names it cannot
     // be an entry.
-    fn by<A: Allow>(source: &str, allow: A) -> LeakerResult {
+    fn by<A: Allow>(source: &str, allow: A) -> Referrer {
         let item: ItemStruct = parse_str(source).unwrap();
         let mut leaker = Leaker::with_rule(allow);
         leaker.intern_struct(&item);
-        leaker.result()
+        leaker.into_referrer()
     }
     for (source, relative) in [
         ("struct S { a: Rel<Self::A>, b: Self }", "Rel"),
@@ -787,7 +789,7 @@ fn a_rule_that_accepts_self_does_not_hide_an_error_about_it() {
                 .and_then(|path| path.segments.first())
                 .map_or(false, |seg| seg.ident == "Self")
         };
-        let on_result = plain.clone().allow(paths_of_self);
+        let on_result = plain.clone().assume(paths_of_self);
         assert_eq!(
             texts(on_result.errors()),
             texts(plain.errors()),
@@ -805,15 +807,15 @@ fn the_filter_does_not_ask_the_rule_about_a_path_of_self() {
     error.assumptions = vec![Assumption::Resolves(parse_quote!(Self::A))];
     let mut tokens = base.recovered().to_token_stream();
     tokens.extend(quote!(@ [#error]));
-    let result: LeakerResult = parse2(tokens).unwrap();
+    let result: Referrer = parse2(tokens).unwrap();
     assert_eq!(paths_of(&result), [["Self :: A"]]);
     let seen = Rc::new(Seen::default());
-    let result = result.allow(seen.rule());
+    let result = result.assume(seen.rule());
     // The path of `Self` is not asked about.
     assert!(seen.asked.borrow().is_empty(), "{:?}", seen.paths());
     // A rule that accepts everything does not accept it either.
     let all: FnRule = |_, _| true;
-    let result = result.allow(all);
+    let result = result.assume(all);
     assert_eq!(paths_of(&result), [["Self :: A"]]);
 }
 
@@ -862,7 +864,7 @@ fn the_rule_sees_a_path_without_arguments_in_both_forms() {
             what
         );
         // `Rel` in the arguments is still analyzed: it is the one entry.
-        let (by_exact, by_prefix) = (by_exact.finish().unwrap(), by_prefix.finish().unwrap());
+        let (by_exact, by_prefix) = (by_exact.clean(), by_prefix.clean());
         assert_eq!(
             common::type_texts(&by_exact),
             ["Rel".to_string()],
@@ -890,7 +892,7 @@ fn the_rule_sees_a_path_without_arguments_in_both_forms() {
     assert!(seen.contains("m :: Bound") && seen.contains("helper :: f"));
     assert!(!seen.with_arguments(), "{:?}", seen.paths());
     seen.asked.borrow_mut().clear();
-    let _ = result.allow(seen.rule());
+    let _ = result.assume(seen.rule());
     assert!(!seen.asked.borrow().is_empty());
     assert!(!seen.with_arguments(), "{:?}", seen.paths());
 }
@@ -941,12 +943,9 @@ fn a_rule_that_panics_is_a_panic_of_the_closure() {
         }
     );
     leaker.intern_struct(&fine);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert!(result.errors().is_empty());
-    assert_eq!(
-        common::type_texts(&result.finish().unwrap()),
-        ["Rel2".to_string()]
-    );
+    assert_eq!(common::type_texts(&result.clean()), ["Rel2".to_string()]);
 }
 
 // ── each path is asked about as `Assumption::Resolves` ──────────────────────────────────────
@@ -958,7 +957,7 @@ fn asked_as(item: &ItemTrait, values: bool) -> Vec<String> {
     leaker.check_values = values;
     leaker.check_bodies = values;
     leaker.intern_trait(item);
-    let _ = leaker.result();
+    let _ = leaker.into_referrer();
     let mut found: Vec<String> = Vec::new();
     for (assumption, _) in seen.asked.borrow().iter() {
         let text = common::kinded(assumption);
@@ -1080,9 +1079,9 @@ fn a_path_of_unknown_kind_is_asked_once() {
         .errors()
         .is_empty());
     // And on the result, also after a round trip through the serialization.
-    let serialized: LeakerResult = parse2(plain.to_token_stream()).unwrap();
+    let serialized: Referrer = parse2(plain.to_token_stream()).unwrap();
     for result in [plain.clone(), serialized] {
-        assert!(result.clone().allow(rule).errors().is_empty());
+        assert!(result.clone().assume(rule).errors().is_empty());
     }
 }
 
@@ -1298,9 +1297,7 @@ fn values_writes_every_relative_path_in_a_value_as_it_is() {
     // the primitive types are not allowed).
     let by_flag = analyze_trait(&item, Rules::new().values(), true);
     assert!(by_flag.errors().is_empty());
-    let kept: Vec<String> = common::type_texts(&by_flag.finish().unwrap())
-        .into_iter()
-        .collect();
+    let kept: Vec<String> = common::type_texts(&by_flag.clean()).into_iter().collect();
     assert_eq!(kept, ["Sig", "usize"]);
     // Only the values of the item are read: without `check_values` the flag changes nothing.
     let without = analyze_trait(&item, Rules::new().values(), false);
@@ -1310,9 +1307,9 @@ fn values_writes_every_relative_path_in_a_value_as_it_is() {
         plain_without.to_token_stream().to_string()
     );
     // After the analysis it only drops the errors, and leaves the entries.
-    let on_result = plain.allow(Rules::new().values());
+    let on_result = plain.assume(Rules::new().values());
     assert!(on_result.errors().is_empty());
-    assert!(common::type_texts(&on_result.finish().unwrap())
+    assert!(common::type_texts(&on_result.clean())
         .iter()
         .any(|ty| ty == "Local < Arg >"));
 }
@@ -1327,9 +1324,7 @@ fn defaults_writes_every_relative_path_in_a_default_as_it_is() {
         }
     );
     let plain = analyze(&item, Rules::new());
-    let leaked: Vec<String> = common::type_texts(&plain.finish().unwrap())
-        .into_iter()
-        .collect();
+    let leaked: Vec<String> = common::type_texts(&plain.clean()).into_iter().collect();
     assert!(
         leaked.contains(&"Rel < Other >".to_string()),
         "{:?}",
@@ -1338,9 +1333,7 @@ fn defaults_writes_every_relative_path_in_a_default_as_it_is() {
     // The types of the defaults are written as they are, and the field `c` is an entry still.
     let by_flag = analyze(&item, Rules::new().defaults());
     assert!(by_flag.errors().is_empty());
-    let kept: Vec<String> = common::type_texts(&by_flag.finish().unwrap())
-        .into_iter()
-        .collect();
+    let kept: Vec<String> = common::type_texts(&by_flag.clean()).into_iter().collect();
     assert_eq!(kept, ["Plain"]);
 }
 
@@ -1458,12 +1451,12 @@ fn a_rule_built_by_flags_closures_tuples_or_or_is_one_rule() {
                 );
                 // On the result of the analysis without it: the same errors, however it is built.
                 let plain = analyze_trait(item, Rules::new(), values);
-                let on_result = plain.clone().allow(flag.clone());
+                let on_result = plain.clone().assume(flag.clone());
                 let inner = flag.clone();
                 let by_closure = plain
                     .clone()
-                    .allow(move |a: &Assumption, place: Place| inner.allow(a, place));
-                let by_tuple = plain.allow(((), flag.clone()));
+                    .assume(move |a: &Assumption, place: Place| inner.allow(a, place));
+                let by_tuple = plain.assume(((), flag.clone()));
                 assert_eq!(
                     on_result.to_token_stream().to_string(),
                     by_closure.to_token_stream().to_string(),
@@ -1521,7 +1514,7 @@ fn a_run_time_choice_through_rules_keeps_one_type() {
     if item.supertraits.len() == 1 {
         config = config.prelude();
     }
-    let result = analyze_trait(&item, Rules::new(), false).allow(config.primitive());
+    let result = analyze_trait(&item, Rules::new(), false).assume(config.primitive());
     assert!(result.errors().is_empty());
 }
 
@@ -1539,7 +1532,7 @@ fn or_if_takes_a_closure_without_annotations_and_or_takes_any_rule() {
         false,
     );
     assert_eq!(
-        common::type_texts(&by_closure.finish().unwrap()),
+        common::type_texts(&by_closure.clean()),
         ["Other".to_string()]
     );
     // Rules add up, in any order, and a struct of the user is a rule.
@@ -1555,24 +1548,24 @@ fn or_if_takes_a_closure_without_annotations_and_or_takes_any_rule() {
         .primitive();
     let result = analyze_trait(&item, both, false);
     assert!(result.errors().is_empty());
-    assert!(result.finish().unwrap().is_empty());
+    assert!(result.clean().is_empty());
     // And on a result: an annotated closure, a function, a tuple, `()`.
     let errored: ItemTrait = parse_quote!(
         trait Tr: Rel {}
     );
     let result = analyze_trait(&errored, Rules::new(), false);
     assert_eq!(result.errors().len(), 1);
-    assert_eq!(result.clone().allow(()).errors().len(), 1);
+    assert_eq!(result.clone().assume(()).errors().len(), 1);
     fn trait_rel(assumption: &Assumption, _: Place) -> bool {
         assumption.starts_with(&parse_quote!(Rel))
     }
-    assert!(result.clone().allow(trait_rel).errors().is_empty());
+    assert!(result.clone().assume(trait_rel).errors().is_empty());
     assert!(result
         .clone()
-        .allow(|a: &Assumption, _: Place| a.starts_with(&parse_quote!(Rel)))
+        .assume(|a: &Assumption, _: Place| a.starts_with(&parse_quote!(Rel)))
         .errors()
         .is_empty());
-    assert!(result.allow((OnlyOther, trait_rel)).errors().is_empty());
+    assert!(result.assume((OnlyOther, trait_rel)).errors().is_empty());
 }
 
 // ── accepting a conflict ─────────────────────────────────────────────────────────────────────
@@ -1583,14 +1576,14 @@ fn rel_tr() -> TokenStream {
 }
 
 /// The result of the analysis of an impl.
-fn analyzed(item: &ItemImpl) -> LeakerResult {
+fn analyzed(item: &ItemImpl) -> Referrer {
     let mut leaker = Leaker::new();
     leaker.intern_impl(item);
-    leaker.result()
+    leaker.into_referrer()
 }
 
 /// `result` with the errors of this syntax allowed, by their assumptions.
-fn allowing(mut result: LeakerResult, syntax: &[TokenStream]) -> LeakerResult {
+fn allowing(mut result: Referrer, syntax: &[TokenStream]) -> Referrer {
     for syntax in syntax {
         result = result.accept_syntax(syntax);
     }
@@ -1659,7 +1652,7 @@ fn the_tokens_of_the_syntax_count() {
     // A wrong one beside the right one accepts it all the same.
     let wrong = quote!(OtherTr);
     assert!(allowing(analyzed(&f_and_g()), &[wrong, rel_tr()])
-        .finish()
+        .finished()
         .is_ok());
 }
 
@@ -1679,7 +1672,7 @@ fn allowed_paths_would_change_more() {
     let config = Rules::new().or_if(starts_with(parse_quote!(RelTr)));
     let mut leaker = Leaker::with_rule(config);
     leaker.intern_impl(&f_and_g());
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert!(common::types(&referrer).all(|ty| *ty != parse_quote!(dyn RelTr)));
     // `g` loses its entry too: only the types of the crate `p` are left.
     let left: Vec<&Type> = common::types(&referrer).collect();
@@ -1700,10 +1693,7 @@ fn a_syntax_that_matches_no_conflict_changes_nothing() {
     ];
     let result = allowing(analyzed(&g_only()), &causes);
     assert!(result.errors().is_empty());
-    assert_eq!(
-        result.finish().unwrap(),
-        analyzed(&g_only()).finish().unwrap()
-    );
+    assert_eq!(result.clean(), analyzed(&g_only()).clean());
     let result = allowing(analyzed(&f_and_g()), &causes);
     assert_eq!(result.errors().len(), 1);
     assert_eq!(s(&result.errors()[0].syntax), s(&rel_tr()));
@@ -1717,11 +1707,11 @@ fn a_syntax_that_matches_no_conflict_changes_nothing() {
     let analyze = || {
         let mut leaker = Leaker::new();
         leaker.intern_struct(&item);
-        leaker.result()
+        leaker.into_referrer()
     };
     let causes = [quote!(Rel), quote!(Other)];
     let result = allowing(analyze(), &causes);
-    assert_eq!(result.finish().unwrap(), analyze().finish().unwrap());
+    assert_eq!(result.clean(), analyze().clean());
 }
 
 #[test]
@@ -1777,7 +1767,7 @@ fn the_syntax_of_an_array_with_a_closure_is_the_type_in_it() {
     let causes = [quote!(u8)];
     let accepted = allowing(result.clone(), &causes);
     assert!(accepted.errors().is_empty());
-    let referrer = accepted.finish().unwrap();
+    let referrer = accepted.clean();
     // `::p::V<u8>` is an entry, as it is without the array, and nothing is for `h`; so is the self
     // type.
     let found: Vec<&Type> = common::types(&referrer).collect();
@@ -1798,7 +1788,7 @@ fn conflict() -> Type {
 
 /// A Leaker that has visited `conflict()` and `Rel<T>` in a scope inside the scope of no generics,
 /// and `::core::marker::PhantomData<dyn RelTr>` too, whose `dyn RelTr` is an entry.
-fn conflict_in_an_inner_scope() -> (LeakerResult, ContextId) {
+fn conflict_in_an_inner_scope() -> (Referrer, ContextId) {
     let mut leaker = Leaker::new();
     let (_, inner) = leaker.enter_generics(&Generics::default(), |view| {
         view.enter_generics(&parse_quote!(<T>), |inner| {
@@ -1808,7 +1798,7 @@ fn conflict_in_an_inner_scope() -> (LeakerResult, ContextId) {
         })
         .0
     });
-    (leaker.result(), inner)
+    (leaker.into_referrer(), inner)
 }
 
 #[test]
@@ -1845,20 +1835,20 @@ fn an_error_in_an_inner_scope_is_recovered_and_recorded_once() {
     // Allowing the cause drops the error, and the scope stays, with the entries that it also holds.
     let (result, _) = conflict_in_an_inner_scope();
     let recovered = result.clone().recovered();
-    assert_eq!(result.accept_syntax(&rel_tr()).finish().unwrap(), recovered);
+    assert_eq!(result.accept_syntax(&rel_tr()).clean(), recovered);
 }
 
 // ── `Self` without meaning ───────────────────────────────────────────────────────────────────
 
 /// The result of the scope in which `Self` has no meaning, with these types in it.
-fn without_self(types: &[Type]) -> LeakerResult {
+fn without_self(types: &[Type]) -> Referrer {
     let mut leaker = Leaker::new();
     leaker.enter_generics(&Generics::default(), |view| {
         for ty in types {
             view.visit_type(ty);
         }
     });
-    leaker.result()
+    leaker.into_referrer()
 }
 
 /// The reasons and the causes of the errors, as text.
@@ -1909,12 +1899,7 @@ fn a_self_without_meaning_is_no_error_beside_the_other_errors() {
         let recovered = result.clone().recovered();
         assert_eq!(common::type_texts(&recovered), entries, "{}", case);
         // Accepting the conflict accepts the scope, with the recovered Referrer.
-        assert_eq!(
-            allowing(result, &[rel_tr()]).finish().unwrap(),
-            recovered,
-            "{}",
-            case
-        );
+        assert_eq!(allowing(result, &[rel_tr()]).clean(), recovered, "{}", case);
     }
 }
 
@@ -1966,7 +1951,7 @@ fn a_type_without_a_self_beside_one_that_has_it_stays_an_entry() {
         view.visit_item(&Item::Fn(item.clone()))
     });
     assert_eq!(
-        common::type_texts(&leaker.result().recovered()),
+        common::type_texts(&leaker.into_referrer().recovered()),
         ["Rel".to_string()]
     );
     // A type that is no entry, as it names a generic of the method: its parts are, those that do not
@@ -1978,7 +1963,7 @@ fn a_type_without_a_self_beside_one_that_has_it_stays_an_entry() {
     leaker.enter_generics(&Generics::default(), |view| {
         view.visit_item(&Item::Fn(item.clone()))
     });
-    let mut found = common::type_texts(&leaker.result().recovered());
+    let mut found = common::type_texts(&leaker.into_referrer().recovered());
     found.sort();
     assert_eq!(found, ["Rel".to_string(), "Vec < U >".to_string()]);
 }
@@ -1997,7 +1982,7 @@ fn an_entry_whose_bounds_name_a_self_without_meaning_is_copied_whole() {
             // An optional entry has the same bound.
             view.visit_type(&parse_quote!(::p::Opt<T>));
         });
-        let result = leaker.result();
+        let result = leaker.into_referrer();
         // No error: rustc reports the `Self`.
         assert_eq!(described(result.errors()), []);
         // `Rel<T>` would carry the bound with `Self`; `Other<U>` has nothing to do with it. The
@@ -2023,7 +2008,7 @@ fn an_entry_whose_bounds_name_a_self_without_meaning_is_copied_whole() {
         ];
         assert_eq!(copy, expected, "{}", generics.to_token_stream());
         assert!(allowing(result, std::slice::from_ref(&rel_t))
-            .finish()
+            .finished()
             .is_ok());
     }
     // The scope that names `Self` in a bound is an outer one.
@@ -2034,7 +2019,7 @@ fn an_entry_whose_bounds_name_a_self_without_meaning_is_copied_whole() {
             inner.visit_type(&parse_quote!(Other<U>));
         });
     });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert!(result.errors().is_empty());
     assert_eq!(
         common::type_texts(&result.recovered()),
@@ -2048,7 +2033,7 @@ fn a_default_with_a_self_without_meaning_is_copied_whole() {
     let generics: Generics = parse_quote!(<T = Rel<Self>, U = Rel2>);
     let mut leaker = Leaker::new();
     leaker.enter_generics(&generics, |_| ());
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert!(result.errors().is_empty());
     assert_eq!(
         common::type_texts(&result.recovered()),
@@ -2058,7 +2043,7 @@ fn a_default_with_a_self_without_meaning_is_copied_whole() {
     leaker.enter_generics(&Generics::default(), |view| {
         view.enter_generics(&generics, |_| ());
     });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert!(result.errors().is_empty());
     assert_eq!(
         common::type_texts(&result.recovered()),
@@ -2081,13 +2066,10 @@ fn a_value_with_a_self_without_meaning_is_copied_whole() {
     leaker.enter_generics(&Generics::default(), |view| {
         view.visit_item(&Item::Fn(item.clone()))
     });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     // `Self::make()` and `Rel<Self>` are no error: rustc reports the `Self`.
     assert_eq!(described(result.errors()), []);
-    assert_eq!(
-        common::type_texts(&result.finish().unwrap()),
-        ["Rel2".to_string()]
-    );
+    assert_eq!(common::type_texts(&result.clean()), ["Rel2".to_string()]);
 }
 
 // ── the other kinds of cause ─────────────────────────────────────────────────────────────────
@@ -2109,7 +2091,7 @@ fn unreadable_syntax_in_a_body_is_accepted_with_check_values() {
         leaker.check_values = true;
         leaker.check_bodies = true;
         leaker.intern_trait(&item);
-        leaker.result()
+        leaker.into_referrer()
     };
     let result = analyze();
     assert_eq!(result.errors().len(), 2);
@@ -2151,12 +2133,12 @@ fn the_default_that_names_self_is_accepted_by_the_whole_default() {
     );
     let mut leaker = Leaker::new();
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(result.errors().len(), 1);
     assert_eq!(result.errors()[0].reason, Reason::DefaultNeedsItself);
     assert_eq!(s(&result.errors()[0].syntax), "Wrap < Self >");
     assert!(allowing(result.clone(), &[quote!(Wrap<Self>)])
-        .finish()
+        .finished()
         .is_ok());
     // `Self` in it is a note, not the syntax of the error.
     let left = allowing(result, &[quote!(Self)]);
@@ -2172,7 +2154,7 @@ fn every_type_that_leaves_the_lifetime_unconstrained_is_copied_whole() {
     );
     let mut leaker = Leaker::new();
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(
         described(result.errors()),
         [
@@ -2187,14 +2169,14 @@ fn every_type_that_leaves_the_lifetime_unconstrained_is_copied_whole() {
     let both = allowing(result, &[one, quote!(Other<'b>)]);
     // `Rel` and the optional `::p::Out` do not hold the lifetime.
     assert_eq!(
-        common::type_texts(&both.finish().unwrap()),
+        common::type_texts(&both.clean()),
         ["Rel".to_string(), ":: p :: Out".to_string()]
     );
 }
 
 // ── what accepting does not make compile ─────────────────────────────────────────────────────
 
-/// The documented limit of `LeakerResult::allow()`: accepting `Self::A0` in a predicate copies only
+/// The documented limit of `Referrer::assume()`: accepting `Self::A0` in a predicate copies only
 /// that, as written. The bound `T: Into<R0>` of its context names a leaked type, and stays so:
 /// `R0` is a required entry, and the copy fails with E0277 until `R0` is written with an absolute
 /// path or allowed.
@@ -2213,14 +2195,14 @@ fn accepting_self_in_a_predicate_leaves_the_bound_of_its_context_leaked() {
     );
     let mut leaker = Leaker::with_rule(common::std_config());
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(
         described(result.errors()),
         [(Reason::BoundCycle, "Self :: A0".to_string())]
     );
     let syntax = result.errors()[0].syntax.clone();
     assert_eq!(
-        common::type_texts(&allowing(result, &[syntax]).finish().unwrap()),
+        common::type_texts(&allowing(result, &[syntax]).clean()),
         ["R0".to_string()]
     );
 }
@@ -2244,7 +2226,7 @@ fn accepting_a_predicate_in_an_impl_leaves_the_bound_of_its_context_leaked() {
     );
     let mut leaker = Leaker::with_rule(common::std_config());
     leaker.intern_impl(&on_self);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(
         described(result.errors()),
         [(Reason::BoundCycle, "S1 < T >".to_string())]
@@ -2257,10 +2239,7 @@ fn accepting_a_predicate_in_an_impl_leaves_the_bound_of_its_context_leaked() {
     let left = allowing(result, &[syntax]);
     assert!(left.errors().is_empty());
     // `S1<T>` is written as written: it is no entry, and `R0` still is.
-    assert_eq!(
-        common::type_texts(&left.finish().unwrap()),
-        ["R0".to_string()]
-    );
+    assert_eq!(common::type_texts(&left.clean()), ["R0".to_string()]);
     // A predicate on another type: its own cause is accepted, and `R0` is as before.
     let on_other: ItemImpl = parse_quote!(
         impl<T: Into<R0>> S1<T> {
@@ -2273,13 +2252,13 @@ fn accepting_a_predicate_in_an_impl_leaves_the_bound_of_its_context_leaked() {
     );
     let mut leaker = Leaker::with_rule(common::std_config());
     leaker.intern_impl(&on_other);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(
         described(result.errors()),
         [(Reason::BoundCycle, "R1 < T >".to_string())]
     );
     let syntax = result.errors()[0].syntax.clone();
-    let entries = common::type_texts(&allowing(result, &[syntax]).finish().unwrap());
+    let entries = common::type_texts(&allowing(result, &[syntax]).clean());
     assert!(entries.contains(&"R0".to_string()));
     assert!(!entries.iter().any(|ty| ty.starts_with("R1")));
 }
@@ -2308,7 +2287,7 @@ fn an_assumption_is_equal_whatever_the_spacing_of_its_punctuation() {
     leaker.check_values = true;
     leaker.check_bodies = true;
     leaker.intern_trait(&item);
-    let mut result = leaker.result();
+    let mut result = leaker.into_referrer();
     assert_eq!(result.errors().len(), 1);
     let lexed = Assumption::SameTokens("use ::inner::*;".parse().unwrap());
     let made = result.errors()[0].assumptions[0].clone();
@@ -2319,7 +2298,7 @@ fn an_assumption_is_equal_whatever_the_spacing_of_its_punctuation() {
     assert_eq!(made, lexed);
     assert_eq!(hash_of(&made), hash_of(&lexed));
     // The one that was lexed accepts the conflict.
-    result = result.allow(move |a: &Assumption, _: Place| *a == lexed);
+    result = result.assume(move |a: &Assumption, _: Place| *a == lexed);
     assert!(result.finish().is_ok());
 }
 
@@ -2409,10 +2388,10 @@ fn paths() -> ItemTrait {
     )
 }
 
-fn result_of_paths() -> LeakerResult {
+fn result_of_paths() -> Referrer {
     let mut leaker = Leaker::new();
     leaker.intern_trait(&paths());
-    leaker.result()
+    leaker.into_referrer()
 }
 
 #[test]
@@ -2421,7 +2400,7 @@ fn allow_std_crates_chains_with_allow() {
     let referrer = result.clone().recovered();
     // `Clone` and `Vec<..>` are prelude names, not paths of a crate. `Rel<'_>` is the error of the
     // type in `Vec<Rel<'_>>`, and of the one in the absolute `::std::vec::Vec<Rel<'_>>`.
-    result = result.allow(Rules::new().std_crates());
+    result = result.assume(Rules::new().std_crates());
     assert_eq!(
         common::syntax_of(&result),
         [
@@ -2439,7 +2418,7 @@ fn allow_std_crates_chains_with_allow() {
         .accept_syntax(&quote!(Rel<'_>))
         .accept_syntax(&quote!(MyType<'_>));
     assert!(result.errors().is_empty());
-    assert_eq!(result.finish().unwrap(), referrer);
+    assert_eq!(result.clean(), referrer);
 }
 
 /// The path of a type, a trait, a macro or a value is a path to resolve.
@@ -2461,7 +2440,7 @@ fn allow_std_crates_reads_the_path_of_a_trait_a_macro_and_a_value() {
         leaker.check_values = true;
         leaker.check_bodies = true;
         leaker.intern_trait(&item);
-        leaker.result()
+        leaker.into_referrer()
     };
     let result = analyze();
     let syntax = common::syntax_of(&result);
@@ -2475,7 +2454,7 @@ fn allow_std_crates_reads_the_path_of_a_trait_a_macro_and_a_value() {
         "{:?}",
         syntax
     );
-    let left = analyze().allow(Rules::new().std_crates());
+    let left = analyze().assume(Rules::new().std_crates());
     // Only `inner::make` is left: the macro and the value of `core` are dropped.
     assert_eq!(common::syntax_of(&left), ["inner :: make"]);
     // Allowing the assumptions drops each of them, whatever its kind.
@@ -2506,7 +2485,7 @@ fn no_built_in_flag_drops_an_error_whose_paths_it_does_not_allow() {
     );
     let results = [
         ("Self", without_self(&[parse_quote!(Rel<'_, Self>)])),
-        ("macro_rules! in a body", leaker.result()),
+        ("macro_rules! in a body", leaker.into_referrer()),
         (
             "Wrap<Self> in a default",
             leak_trait(Rules::new(), &in_a_default).0,
@@ -2522,9 +2501,9 @@ fn no_built_in_flag_drops_an_error_whose_paths_it_does_not_allow() {
         ];
         let mut all = result.clone();
         for (flag, rules) in flags {
-            let left = result.clone().allow(rules.clone());
+            let left = result.clone().assume(rules.clone());
             assert_eq!(left.errors().len(), 1, "{} with {}", name, flag);
-            all = all.allow(rules);
+            all = all.assume(rules);
         }
         assert_eq!(all.errors().len(), 1, "{} with all the flags", name);
     }
@@ -2543,21 +2522,17 @@ fn the_errors_of_the_calls_are_one_list_in_the_order_found_each_once() {
         view.visit_type(&conflict());
         view.visit_type(&parse_quote!(Rel<'_>));
     });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     // Every conflict is an error, in the order found.
     let found = common::syntax_of(&result);
     assert_eq!(found, [rel.clone(), rel_tr(), rel_tr(), rel.clone()]);
     // The parts are distinct: the same tokens in the same place are one. `Rel<'_>` holds its own
-    // lifetime and is the same conflict wherever it is, so it is a part only because its error is
-    // about it (the last, after those that the Referrer needs), whereas the trait object is in a
-    // path that owns the cause, which tells it from the entry of the same tokens.
+    // lifetime and is the same conflict wherever it is, so it is no part, whereas the trait object
+    // is in a path that owns the cause, which tells it from the entry of the same tokens.
     let referrer = result.recovered();
     assert_eq!(
         common::parts_of(&referrer),
-        [
-            "type (dyn RelTr) 0 in (:: p :: W < '_ , dyn RelTr >) 0",
-            "type (Rel < '_ >) 0"
-        ]
+        ["type (dyn RelTr) 0 in (:: p :: W < '_ , dyn RelTr >) 0"]
     );
     // Two outermost calls are one list, in the order of the calls.
     let mut leaker = Leaker::new();
@@ -2565,7 +2540,7 @@ fn the_errors_of_the_calls_are_one_list_in_the_order_found_each_once() {
         leaker.enter_generics(&Generics::default(), |view| view.visit_type(&ty));
     }
     leaker.enter_generics(&Generics::default(), |view| view.visit_type(&conflict()));
-    let found = common::syntax_of(&leaker.result());
+    let found = common::syntax_of(&leaker.into_referrer());
     assert_eq!(found, [rel, rel_tr(), rel_tr()]);
 }
 
@@ -2585,7 +2560,7 @@ fn nested_scopes_record_each_error_once_in_the_order_found() {
             inner.visit_type(&parse_quote!(::p::Z<'_, dyn Unknown>));
         });
     });
-    let mut result = leaker.result();
+    let mut result = leaker.into_referrer();
     let found = common::syntax_of(&result);
     assert_eq!(found, [s(&rel_tr()), s(&rel_tr()), s(&other), s(&unknown)]);
     let referrer = result.clone().recovered();
@@ -2597,7 +2572,7 @@ fn nested_scopes_record_each_error_once_in_the_order_found() {
     assert_eq!(s(&result.errors()[0].syntax), s(&unknown));
     assert_eq!(result.clone().recovered(), referrer);
     result = result.accept_syntax(&unknown);
-    assert_eq!(result.finish().unwrap(), referrer);
+    assert_eq!(result.clean(), referrer);
 }
 
 // ── the parts that the Referrer carries ──────────────────────────────────────────────────────
@@ -2619,10 +2594,10 @@ fn elided_and_bare() -> ItemTrait {
 }
 
 /// The result of the analysis of `item` and its context.
-fn leak_trait<A: Allow>(config: A, item: &ItemTrait) -> (LeakerResult, ContextId) {
+fn leak_trait<A: Allow>(config: A, item: &ItemTrait) -> (Referrer, ContextId) {
     let mut leaker = Leaker::with_rule(config);
     let context = leaker.intern_trait(item);
-    (leaker.result(), context)
+    (leaker.into_referrer(), context)
 }
 
 /// The Referrer of `item` and its context.
@@ -2667,10 +2642,8 @@ fn the_referrer_carries_the_part_that_is_copied_and_the_entries_beside_it() {
             fn f(&self) -> Rel;
         }
     ));
-    assert!(common::parts_of(&leaker.result().finish().unwrap()).is_empty());
-    assert!(
-        common::parts_of(&Leaker::with_rule(Rules::new()).result().finish().unwrap()).is_empty()
-    );
+    assert!(common::parts_of(&leaker.into_referrer().clean()).is_empty());
+    assert!(common::parts_of(&Leaker::with_rule(Rules::new()).into_referrer().clean()).is_empty());
 }
 
 #[test]
@@ -2685,7 +2658,7 @@ fn the_visitor_leaves_a_part_as_written_and_replaces_the_entry_with_the_same_tok
             fn g(&self, x: ::core::marker::PhantomData<Entry<0usize>>);
         }
     );
-    let allowed = result.clone().allow(Rules::new().external_crates());
+    let allowed = result.clone().assume(Rules::new().external_crates());
     assert_eq!(rewritten(&allowed.recovered(), context, &item), expected);
     assert_eq!(rewritten(&result.recovered(), context, &item), expected);
 }
@@ -2704,7 +2677,7 @@ fn an_item_beside_the_conflict_in_the_same_context_is_still_replaced() {
     let in_struct = leaker.intern_struct(&st);
     let in_trait = leaker.intern_trait(&tr);
     assert_eq!(in_struct, in_trait);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(result.errors().len(), 1);
     let referrer = result.recovered();
     assert_eq!(common::parts_of(&referrer).len(), 1);
@@ -2820,7 +2793,7 @@ fn a_self_without_meaning_and_a_signature_make_parts_that_are_copied_as_written(
         view.visit_type(&parse_quote!(Rel));
         view.visit_type(&parse_quote!(Wrap<Self>));
     });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(described(result.errors()), []);
     let referrer = result.recovered();
     let mut copy: Vec<Type> = vec![parse_quote!(Rel), parse_quote!(Wrap<Self>)];
@@ -2856,7 +2829,7 @@ fn the_part_is_the_type_that_conflicts_and_the_types_beside_it_stay_entries() {
         let mut leaker = Leaker::with_rule(common::std_config());
         let (context, ()) =
             leaker.enter_generics(&Generics::default(), |view| view.visit_type(&ty));
-        let result = leaker.result();
+        let result = leaker.into_referrer();
         let referrer = result.recovered();
         let entries = common::type_texts(&referrer);
         let mut copy = ty;
@@ -2987,7 +2960,7 @@ fn a_path_of_a_value_that_conflicts_is_written_as_it_is_and_the_types_in_it_are_
         leaker.check_values = true;
         leaker.check_bodies = true;
         let context = leaker.intern_trait(&item);
-        (leaker.result(), context)
+        (leaker.into_referrer(), context)
     };
     assert_eq!(
         described(leak().0.errors()),
@@ -3095,7 +3068,7 @@ fn a_referrer_without_parts_writes_no_list_of_parts() {
             a: Rel,
         }
     ));
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert!(common::parts_of(&referrer).is_empty());
     let tag = format!("\"type-leak-format-{}\"", Referrer::FORMAT_VERSION);
     assert_eq!(
@@ -3110,7 +3083,7 @@ fn a_referrer_without_parts_writes_no_list_of_parts() {
             fn g(&self, x: ::core::marker::PhantomData<dyn RelTr>);
         }
     ));
-    let without = leaker.result().finish().unwrap();
+    let without = leaker.into_referrer().clean();
     assert!(common::parts_of(&without).is_empty());
     assert_ne!(with, without);
 }
@@ -3122,18 +3095,18 @@ fn the_parts_are_checked_when_they_are_read() {
         parse_str::<Referrer>(&format!("{} {}", tag, text)).map_err(|error| error.to_string())
     };
     // What is written is read, and what is read is written the same: a trait and a type in the
-    // context 0 (the only one), in a predicate or not, with an anchor or not.
+    // context 0 (the only one), in a predicate or not, whole, with an anchor or at the self type.
     for (text, parts) in [
         (
-            "[trait (RelTr) 0 predicate, type (Elided<'_, dyn RelTr>) 0] (Rel)",
+            "[trait (RelTr) 0 whole predicate, type (Elided<'_, dyn RelTr>) 0 whole] (Rel)",
             2,
         ),
-        ("[type (R1<Y>) 0 predicate] (Rel)", 1),
+        ("[type (R1<Y>) 0 whole predicate] (Rel)", 1),
         (
             "[type (R) 0 predicate in (Elided<'_, R>) 0, type (R) 0 in (&R) 0] (Rel)",
             2,
         ),
-        ("[type (R) 0] (Rel)", 1),
+        ("[type (R) 0 self_type] (Rel)", 1),
     ] {
         let good = read(text).unwrap_or_else(|error| panic!("{}: {}", text, error));
         assert_eq!(common::parts_of(&good).len(), parts, "{}", text);
@@ -3157,7 +3130,7 @@ fn the_parts_are_checked_when_they_are_read() {
     );
     // The tokens of a cause are all of the parentheses; a trailing comma is accepted. (F43 has more
     // refusals.)
-    assert!(read("[trait (RelTr) 0,] (Rel)").is_ok());
+    assert!(read("[trait (RelTr) 0 whole,] (Rel)").is_ok());
     assert!(read("[type (R) 0 whole sig ('a) predicate in (&R) 0] (Rel)").is_ok());
     assert!(read("[] (Rel)").is_ok());
     for (text, message) in [
@@ -3168,9 +3141,15 @@ fn the_parts_are_checked_when_they_are_read() {
         ("[nope (R) 0] (Rel)", "unknown kind `nope`"),
         ("[type (R R) 0] (Rel)", "unexpected token in the cause"),
         (
-            "[type (R) 3] (Rel)",
+            "[type (R) 3 whole] (Rel)",
             "the context 3 of a part is not one of the contexts",
         ),
+        // A type whose head alone conflicts is no part.
+        (
+            "[type (R) 0] (Rel)",
+            "a part needs `whole`, `sig (..)`, `self_type` or `in (..)`",
+        ),
+        ("[trait (RelTr) 0 predicate] (Rel)", "a part needs `whole`"),
         // The anchor is a type in parentheses, with its context.
         ("[type (R) 0 in &R 0] (Rel)", "expected parentheses"),
         ("[type (R) 0 in (&R R) 0] (Rel)", "unexpected token"),
@@ -3293,7 +3272,7 @@ fn an_anchor_in_a_method_with_other_generics_does_not_activate() {
 /// compile, instead of being suggested to a user. The table of the library is private, so the help
 /// of each name is asserted, and fails for a name whose path differs from the one here.
 mod names {
-    use crate::common::to_syn_error;
+    use crate::common::{to_syn_error, Finished};
     use std::collections::BTreeSet;
     use syn::*;
     use type_leak::*;
@@ -3473,10 +3452,10 @@ mod names {
     }
 
     /// The result of the analysis of the trait or struct `source` with `config`.
-    fn leak<A: Allow>(config: A, source: &str) -> LeakerResult {
+    fn leak<A: Allow>(config: A, source: &str) -> Referrer {
         let mut leaker = Leaker::with_rule(config);
         crate::common::intern_item(&mut leaker, &parse_str(source).unwrap());
-        leaker.result()
+        leaker.into_referrer()
     }
 
     /// The entries of the Referrer, or the headline of the error, with the options of `options`.
@@ -3496,7 +3475,7 @@ mod names {
         config: A,
         source: &str,
     ) -> std::result::Result<Vec<String>, String> {
-        let referrer = leak(config, source).finish().map_err(|err| {
+        let referrer = leak(config, source).finished().map_err(|err| {
             err.iter()
                 .map(|item| item.message.as_str())
                 .collect::<Vec<_>>()

@@ -1,21 +1,27 @@
-//! `LeakerResult` as tokens: the `Referrer`, then, if errors remain, `@ [ {error} {error} .. ]`.
+//! The `Referrer` with its errors: as tokens, the entries, then, if errors remain,
+//! `@ [ {error} {error} .. ]`; `assume()`, `finish()` and `ReferrerError`.
 //!
-//! A Leaker's macro emits the result and the Referrer's macro reads it and decides what to allow.
+//! A Leaker's macro emits the Referrer and the Referrer's macro reads it and decides what to
+//! assume. (A "result" below is a Referrer with its errors, as `Leaker::into_referrer()` gives it.)
 //!
-//! - Without errors: the tokens are the Referrer's own.
-//! - With errors: the errors, the Referrer and the tokens that are written again are the same.
-//! - `allow*` drops the same errors before and after the trip.
-//! - The tokens after the result are not consumed (a brace group among them is no error: only an
+//! - Without errors: the tokens are those of the entries alone.
+//! - With errors: the errors, the entries and the tokens that are written again are the same.
+//! - `assume()` drops the same errors before and after the trip.
+//! - The tokens after the Referrer are not consumed (a brace group among them is no error: only an
 //!   `@` and a bracket group are read), a wrong format tag fails as the Referrer's `Parse` does,
 //!   and a malformed `@ [ .. ]` fails with a message of its own.
-//! - `finish()` gives the Referrer, or a `LeakerResultError` with the errors that remain: it reads
-//!   as a slice, is a `std::error::Error`, writes a `compile_error!` for each error as tokens (not
-//!   the serialized result), and becomes one `syn::Error` for `?`.
+//! - `finish()` is `Ok`, or a `ReferrerError` with the errors that remain: it reads as a slice, is
+//!   a `std::error::Error`, writes a `compile_error!` for each error as tokens (not the serialized
+//!   Referrer), and becomes one `syn::Error` for `?`.
+//! - The errors of every kind: assuming them changes no entry and no part, and the Referrer reads
+//!   back the same (the tests that `ignore()` had and that were not about it).
 //!
 //! The spans of the errors that are read back are checked by `tests/crates/spans`
 //! (`a_serialized_leaker_result_keeps_its_spans`).
 
 use crate::common;
+use crate::common::Clean;
+use crate::common::Finished;
 
 use common::{allow_every_cause, s, starts_with, AcceptSyntax, Recovered};
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
@@ -28,7 +34,7 @@ use type_leak::*;
 /// A trait and a struct that go wrong in several ways: a trait in a bound, a path of the standard
 /// library in a bound, a type with an elided lifetime, a path of the prelude with one, a trait
 /// object, and a trait in an argument. There are entries, a required one and an optional one.
-fn with_errors() -> LeakerResult {
+fn with_errors() -> Referrer {
     let tr: ItemTrait = parse_quote!(
         trait Tr<T>: Clone + core::fmt::Debug {
             fn f(&self, a: MyType<'_>, b: Vec<Rel<'_>>, c: Box<dyn RelA + RelB<'_>>) -> Wrap<T>;
@@ -44,11 +50,11 @@ fn with_errors() -> LeakerResult {
     let mut leaker = Leaker::new();
     leaker.intern_trait(&tr);
     leaker.intern_struct(&st);
-    leaker.result()
+    leaker.into_referrer()
 }
 
 /// An item with entries and no error.
-fn without_errors() -> LeakerResult {
+fn without_errors() -> Referrer {
     let item: ItemTrait = parse_quote!(
         trait Tr<T> {
             fn f(&self, t: T) -> Wrap<T>;
@@ -57,11 +63,11 @@ fn without_errors() -> LeakerResult {
     );
     let mut leaker = Leaker::new();
     leaker.intern_trait(&item);
-    leaker.result()
+    leaker.into_referrer()
 }
 
 /// Parses a result.
-fn read(tokens: TokenStream) -> Result<LeakerResult> {
+fn read(tokens: TokenStream) -> Result<Referrer> {
     parse2(tokens)
 }
 
@@ -91,7 +97,7 @@ fn describe(item: &ErrorItem) -> String {
     )
 }
 
-fn describe_all(result: &LeakerResult) -> Vec<String> {
+fn describe_all(result: &Referrer) -> Vec<String> {
     result.errors().iter().map(describe).collect()
 }
 
@@ -101,14 +107,14 @@ fn describe_all(result: &LeakerResult) -> Vec<String> {
 fn a_result_without_errors_is_written_and_read_back() {
     let result = without_errors();
     assert!(result.errors().is_empty());
-    let referrer = result.clone().finish().unwrap();
+    let referrer = result.clone().clean();
     assert_eq!(referrer.iter().count(), 2);
     let tokens = result.to_token_stream();
     assert_eq!(s(&tokens), s(&referrer));
     let read = read(tokens.clone()).unwrap();
     assert!(read.errors().is_empty());
     assert_eq!(s(&read), s(&tokens));
-    assert_eq!(read.finish().unwrap(), referrer);
+    assert_eq!(read.clean(), referrer);
 }
 
 /// A result with several errors is the tokens of its Referrer, then `@` and one bracket group with
@@ -187,8 +193,8 @@ fn allowing_after_the_round_trip_drops_the_same_errors() {
         assert_eq!(describe_all(&after), describe_all(&before));
     }
     let (mut before, mut after) = (result.clone(), read_back.clone());
-    before = before.allow(Rules::new().std_crates());
-    after = after.allow(Rules::new().std_crates());
+    before = before.assume(Rules::new().std_crates());
+    after = after.assume(Rules::new().std_crates());
     // `core::fmt::Debug` is the only path that starts with the name of a crate of the library.
     let remaining: Vec<String> = before.errors().iter().map(|e| s(&e.syntax)).collect();
     assert_eq!(remaining.len(), result.errors().len() - 1);
@@ -202,7 +208,7 @@ fn allowing_after_the_round_trip_drops_the_same_errors() {
 
     let (all, _) = allow_every_cause(read_back);
     assert!(all.errors().is_empty());
-    assert_eq!(all.finish().unwrap(), referrer);
+    assert_eq!(all.clean(), referrer);
 }
 
 /// The path, value and default rules (`Rules::or_if()` and the others) give the same
@@ -223,7 +229,7 @@ fn the_path_value_and_default_rules_give_the_same_errors_after_the_round_trip() 
     leaker.check_values = true;
     leaker.check_bodies = true;
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert!(result
         .errors()
         .iter()
@@ -232,15 +238,15 @@ fn the_path_value_and_default_rules_give_the_same_errors_after_the_round_trip() 
     let read_back = read(result.to_token_stream()).unwrap();
     assert_eq!(describe_all(&read_back), describe_all(&result));
 
-    type Rule = fn(LeakerResult) -> LeakerResult;
+    type Rule = fn(Referrer) -> Referrer;
     let rules: [(&str, Rule); 7] = [
-        ("path", |r| r.allow(starts_with(parse_quote!(my)))),
-        ("prelude", |r| r.allow(Rules::new().prelude())),
-        ("std crates", |r| r.allow(Rules::new().std_crates())),
-        ("crate", |r| r.allow(Rules::new().crate_paths())),
-        ("primitive", |r| r.allow(Rules::new().primitive())),
-        ("values", |r| r.allow(Rules::new().values())),
-        ("default", |r| r.allow(Rules::new().defaults())),
+        ("path", |r| r.assume(starts_with(parse_quote!(my)))),
+        ("prelude", |r| r.assume(Rules::new().prelude())),
+        ("std crates", |r| r.assume(Rules::new().std_crates())),
+        ("crate", |r| r.assume(Rules::new().crate_paths())),
+        ("primitive", |r| r.assume(Rules::new().primitive())),
+        ("values", |r| r.assume(Rules::new().values())),
+        ("default", |r| r.assume(Rules::new().defaults())),
     ];
     let mut dropped_something = 0;
     for (name, rule) in rules {
@@ -279,7 +285,7 @@ fn allowing_every_error_gives_the_referrer_of_the_analysis() {
     let written = result.to_token_stream().to_string();
     let (all, _) = allow_every_cause(result.clone());
     assert!(all.errors().is_empty());
-    let referrer = all.clone().finish().unwrap();
+    let referrer = all.clone().clean();
     let own = referrer.to_token_stream().to_string();
     assert!(
         written.starts_with(&own) && written[own.len()..].trim_start().starts_with('@'),
@@ -292,9 +298,9 @@ fn allowing_every_error_gives_the_referrer_of_the_analysis() {
     for error in result.errors() {
         let rest = result
             .clone()
-            .allow(common::accepting(result.errors(), &error.syntax));
+            .assume(common::accepting(result.errors(), &error.syntax));
         let (rest, _) = allow_every_cause(rest);
-        assert_eq!(rest.finish().unwrap(), referrer);
+        assert_eq!(rest.clean(), referrer);
     }
 }
 
@@ -307,17 +313,17 @@ fn the_rules_chain_and_a_rule_may_count() {
     let seen = RefCell::new(Vec::new());
     let chained = result
         .clone()
-        .allow(|_: &Assumption, _: Place| {
+        .assume(|_: &Assumption, _: Place| {
             asked.set(asked.get() + 1);
             false
         })
-        .allow(|assumption: &Assumption, _: Place| {
+        .assume(|assumption: &Assumption, _: Place| {
             if let Some(path) = assumption.path() {
                 seen.borrow_mut().push(s(path));
             }
             false
         })
-        .allow(Rules::new().std_crates());
+        .assume(Rules::new().std_crates());
     // The rule is asked about the assumptions of each error: the counting rule saw at least one
     // question for each error.
     assert!(asked.get() >= result.errors().len());
@@ -326,8 +332,8 @@ fn the_rules_chain_and_a_rule_may_count() {
     // `allow_changes_no_entry_in_the_referrer_of_finish` of `tests/leaker/external_crates.rs`).
     let one_by_one = result
         .clone()
-        .allow(Rules::new().std_crates())
-        .allow(Rules::new().external_crates());
+        .assume(Rules::new().std_crates())
+        .assume(Rules::new().external_crates());
     assert_eq!(describe_all(&chained), describe_all(&one_by_one));
 }
 
@@ -339,18 +345,18 @@ fn the_rules_chain_and_a_rule_may_count() {
 #[test]
 fn the_tokens_after_the_result_are_left_to_the_caller() {
     /// A result, then the rest.
-    fn then_rest(input: parse::ParseStream) -> Result<(LeakerResult, String)> {
-        let result: LeakerResult = input.parse()?;
+    fn then_rest(input: parse::ParseStream) -> Result<(Referrer, String)> {
+        let result: Referrer = input.parse()?;
         let rest: TokenStream = input.parse()?;
         Ok((result, rest.to_string()))
     }
     // The errors and the Referrer that are read back.
     struct Expected(Vec<String>, Referrer);
-    let of_result = |result: LeakerResult| {
+    let of_result = |result: Referrer| {
         let tokens = result.to_token_stream();
         (tokens, Expected(describe_all(&result), result.recovered()))
     };
-    let of_referrer = |result: LeakerResult| {
+    let of_referrer = |result: Referrer| {
         let referrer = result.recovered();
         (referrer.to_token_stream(), Expected(Vec::new(), referrer))
     };
@@ -455,7 +461,7 @@ fn the_tokens_after_the_result_are_left_to_the_caller() {
     let (first, second) = (without_errors(), with_errors());
     let mut tokens = first.to_token_stream();
     tokens.extend(second.to_token_stream());
-    let (a, b) = (|input: parse::ParseStream| -> Result<(LeakerResult, LeakerResult)> {
+    let (a, b) = (|input: parse::ParseStream| -> Result<(Referrer, Referrer)> {
         Ok((input.parse()?, input.parse()?))
     })
     .parse2(tokens)
@@ -505,7 +511,7 @@ fn a_referrer_parses_as_a_result_without_errors() {
     let read = read(tokens.clone()).unwrap();
     assert!(read.errors().is_empty());
     assert_eq!(s(&read), s(&tokens));
-    assert_eq!(read.finish().unwrap(), referrer);
+    assert_eq!(read.clean(), referrer);
 }
 
 /// An `@ [ .. ]` that holds a token which is not a brace group fails with a message that says what
@@ -561,7 +567,7 @@ fn finish_gives_the_errors_of_the_result_in_order() {
     let result = with_errors();
     let expected = result.errors().to_vec();
     assert!(expected.len() > 1);
-    let errors: LeakerResultError = result.finish().unwrap_err();
+    let errors: ReferrerError = result.finish().unwrap_err();
     assert_eq!(&*errors, &expected[..]);
     assert_eq!(errors, errors.clone());
 
@@ -570,7 +576,7 @@ fn finish_gives_the_errors_of_the_result_in_order() {
     leaker.intern_struct(&parse_quote!(
         struct S(MyType<'_>);
     ));
-    let one = leaker.result().finish().unwrap_err();
+    let one = leaker.into_referrer().finish().unwrap_err();
     assert_eq!(one.len(), 1);
 }
 
@@ -624,7 +630,7 @@ fn a_result_error_displays_the_messages_one_per_line() {
     leaker.intern_struct(&parse_quote!(
         struct S(MyType<'_>);
     ));
-    let one = leaker.result().finish().unwrap_err();
+    let one = leaker.into_referrer().finish().unwrap_err();
     assert_eq!(one.to_string(), "use absolute path: 'MyType<'_>'");
 }
 
@@ -634,22 +640,22 @@ fn a_result_error_is_a_std_error() {
     let errors = with_errors().finish().unwrap_err();
     let boxed: Box<dyn std::error::Error> = Box::new(errors.clone());
     assert_eq!(boxed.to_string(), errors.to_string());
-    assert_eq!(boxed.downcast_ref::<LeakerResultError>(), Some(&errors));
+    assert_eq!(boxed.downcast_ref::<ReferrerError>(), Some(&errors));
     assert!(boxed.source().is_none());
 
     fn analyze() -> std::result::Result<Referrer, Box<dyn std::error::Error>> {
-        Ok(with_errors().finish()?)
+        Ok(with_errors().finished()?)
     }
     let boxed = analyze().unwrap_err();
     assert_eq!(boxed.to_string(), errors.to_string());
     assert_eq!(
-        boxed.downcast_ref::<LeakerResultError>().map(|e| e.len()),
+        boxed.downcast_ref::<ReferrerError>().map(|e| e.len()),
         Some(errors.len())
     );
 }
 
 /// `ToTokens` writes each error's `to_compile_error()`, in order: not the serialized result, which
-/// `LeakerResult` writes.
+/// `Referrer` writes.
 #[test]
 fn a_result_error_writes_the_compile_errors_as_tokens() {
     let result = with_errors();
@@ -695,6 +701,515 @@ fn a_result_error_becomes_one_syn_error_with_an_item_for_each() {
     assert_eq!(combined.into_iter().count(), result.errors().len());
     // `?` in a function that returns `syn::Result` is issue nine
     // (`tests/findings/downstream_findings.rs`); `map_err(Error::from)` is the same.
-    let error = with_errors().finish().map_err(Error::from).unwrap_err();
+    let error = with_errors().finished().map_err(Error::from).unwrap_err();
     assert_eq!(error.into_iter().count(), result.errors().len());
+}
+
+// ── the errors of every kind: the copy, the entries and the tokens ──────────────────────────────
+
+/// Takes the trailing comma off the fields and the where predicates, which rustfmt adds to an item
+/// in a macro: the copies are compared without it.
+struct NoTrailing;
+
+impl syn::visit_mut::VisitMut for NoTrailing {
+    fn visit_fields_named_mut(&mut self, fields: &mut FieldsNamed) {
+        fields.named.pop_punct();
+        syn::visit_mut::visit_fields_named_mut(self, fields);
+    }
+    fn visit_fields_unnamed_mut(&mut self, fields: &mut FieldsUnnamed) {
+        fields.unnamed.pop_punct();
+        syn::visit_mut::visit_fields_unnamed_mut(self, fields);
+    }
+    fn visit_where_clause_mut(&mut self, clause: &mut WhereClause) {
+        clause.predicates.pop_punct();
+        syn::visit_mut::visit_where_clause_mut(self, clause);
+    }
+}
+
+/// `item` without the trailing commas that rustfmt may have added.
+fn plain(mut item: Item) -> Item {
+    syn::visit_mut::VisitMut::visit_item_mut(&mut NoTrailing, &mut item);
+    item
+}
+
+/// The copy of `item` with `E<ix>` for an entry.
+fn copy_of(referrer: &Referrer, top: ContextId, item: &Item) -> Item {
+    let mut copy = item.clone();
+    let mut visitor = common::visitor(referrer, top, |_, ix, _| {
+        parse_str(&format!("E{}", ix.index())).unwrap()
+    });
+    syn::visit_mut::VisitMut::visit_item_mut(&mut visitor, &mut copy);
+    plain(copy)
+}
+
+/// The Referrer of `item` and the context of its scope.
+fn analyze(item: &Item) -> (Referrer, ContextId) {
+    let mut leaker = Leaker::new();
+    let top = common::intern_item(&mut leaker, item);
+    (leaker.into_referrer(), top)
+}
+
+/// The reason and the syntax of each error.
+fn errors_of(referrer: &Referrer) -> Vec<(Reason, String)> {
+    referrer
+        .errors()
+        .iter()
+        .map(|error| (error.reason, s(&error.syntax)))
+        .collect()
+}
+
+/// The syntax of the errors.
+fn causes(referrer: &Referrer) -> Vec<String> {
+    referrer.errors().iter().map(|e| s(&e.syntax)).collect()
+}
+
+/// The `EntryId` and the type of each entry.
+fn live(referrer: &Referrer) -> Vec<(usize, Type)> {
+    referrer
+        .iter()
+        .map(|(ix, ty, _)| (ix.index(), ty.clone()))
+        .collect()
+}
+
+/// The Repeater impls, for the Leaker 1, as text.
+fn impl_texts(referrer: &Referrer) -> Vec<String> {
+    let repeater: Path = parse_quote!(Repeater);
+    referrer
+        .repeater_impls(&Projection::new(repeater, 1))
+        .iter()
+        .map(|r| r.to_token_stream().to_string())
+        .collect()
+}
+
+/// The Referrer as the tokens of another macro read it back.
+fn trip(referrer: &Referrer) -> Referrer {
+    parse2(referrer.to_token_stream()).unwrap()
+}
+
+/// The text of the type `tokens`, as the syntax of an error prints it.
+fn ty(tokens: TokenStream) -> String {
+    s(&parse2::<Type>(tokens).unwrap())
+}
+
+/// `(reason, a type)`.
+fn rt(reason: Reason, ty: Type) -> (Reason, String) {
+    (reason, s(&ty))
+}
+
+/// `(reason, a trait)`.
+fn rtr(reason: Reason, path: Path) -> (Reason, String) {
+    (reason, s(&path))
+}
+
+/// An item, the errors of its analysis, its entries, and its copy once every error is assumed.
+struct Row {
+    name: &'static str,
+    item: Item,
+    errors: Vec<(Reason, String)>,
+    live: Vec<(usize, Type)>,
+    /// The copy, with `E<ix>` for an entry: assuming the errors changes no entry and no part.
+    copy: Item,
+}
+
+fn rows() -> Vec<Row> {
+    use Reason::*;
+    vec![
+        // A flat conflict: `MyType` is written as it is, `Inner<'_>` has an error of its own, and
+        // `Rel` is an entry that the other field uses too.
+        Row {
+            name: "a flat conflict",
+            item: parse_quote!(
+                struct S<'a>(MyType<'_, Inner<'_>, Rel>, Rel, &'a u8);
+            ),
+            errors: vec![
+                rt(ElidedLifetime, parse_quote!(MyType<'_, Inner<'_>, Rel>)),
+                rt(ElidedLifetime, parse_quote!(Inner<'_>)),
+            ],
+            live: vec![(0, parse_quote!(Rel)), (1, parse_quote!(&'a u8))],
+            copy: parse_quote!(
+                struct S<'a>(MyType<'_, Inner<'_>, E0>, E0, E1);
+            ),
+        },
+        // The part has an anchor: the trait object is written as it is inside `::p::W` only.
+        Row {
+            name: "a part with an anchor",
+            item: parse_quote!(
+                struct S(::p::W<'_, dyn RelTr<Rel2>, Rel>, ::p::B<dyn RelTr<Rel2>>);
+            ),
+            errors: vec![rtr(ElidedLifetime, parse_quote!(RelTr<Rel2>))],
+            live: vec![
+                (0, parse_quote!(::p::B<dyn RelTr<Rel2>>)),
+                (1, parse_quote!(Rel)),
+                (2, parse_quote!(Rel2)),
+            ],
+            copy: parse_quote!(
+                struct S(::p::W<'_, dyn RelTr<E2>, E1>, E0);
+            ),
+        },
+        // A part that is whole (a trait bound): nothing in it is an entry.
+        Row {
+            name: "a trait bound",
+            item: parse_quote!(
+                trait Tr<T: RelTr<Rel>> {
+                    fn f(&self) -> Rel;
+                }
+            ),
+            errors: vec![rtr(NotAType, parse_quote!(RelTr<Rel>))],
+            live: vec![(0, parse_quote!(Rel))],
+            copy: parse_quote!(
+                trait Tr<T: RelTr<Rel>> {
+                    fn f(&self) -> E0;
+                }
+            ),
+        },
+        Row {
+            name: "a name that may be a const",
+            item: parse_quote!(
+                struct S {
+                    a: ::p::W<Self::A, LEN>,
+                    b: Rel,
+                }
+            ),
+            errors: vec![rt(UnknownKind, parse_quote!(LEN))],
+            live: vec![(0, parse_quote!(Rel))],
+            copy: parse_quote!(
+                struct S {
+                    a: ::p::W<Self::A, LEN>,
+                    b: E0,
+                }
+            ),
+        },
+        // A part that a signature made: it is left as written where the copy would leave the
+        // lifetime of the method unconstrained, `f`, and `g` has the entry. (`Rel<u8>`: a bare
+        // identifier there would make the part whole, F122.)
+        Row {
+            name: "a part made by a signature",
+            item: parse_quote!(
+                trait Tr {
+                    fn f<'b>(&self, x: Wrap<'b, Rel<u8>>) -> &'b u8;
+                    fn g<'b>(&self, x: Wrap<'b, Rel<u8>>);
+                }
+            ),
+            errors: vec![rt(UnconstrainedLifetime, parse_quote!(Wrap<'b, Rel<u8>>))],
+            live: vec![
+                (0, parse_quote!(Wrap<'b, Rel<u8>>)),
+                (1, parse_quote!(Rel<u8>)),
+                (2, parse_quote!(u8)),
+            ],
+            copy: parse_quote!(
+                trait Tr {
+                    fn f<'b>(&self, x: Wrap<'b, E1>) -> &'b E2;
+                    fn g<'b>(&self, x: E0);
+                }
+            ),
+        },
+        Row {
+            name: "a projection of Self",
+            item: parse_quote!(
+                impl ::p::Tr for u8 {
+                    type A = u8;
+                    fn f(&self, x: Wrap<Self::A, Rel<u8>>, y: Rel<u8>) {}
+                }
+            ),
+            errors: vec![rt(UnknownTrait, parse_quote!(Wrap<Self::A, Rel<u8>>))],
+            live: vec![(0, parse_quote!(Rel<u8>)), (1, parse_quote!(u8))],
+            copy: parse_quote!(
+                impl ::p::Tr for E1 {
+                    type A = E1;
+                    fn f(&self, x: Wrap<Self::A, E0>, y: E0) {}
+                }
+            ),
+        },
+        Row {
+            name: "Self in a default",
+            item: parse_quote!(
+                trait Tr<T, U = Rel<Self, Other<u8>>> {
+                    fn f(&self, x: Rel2, y: Other<u8>);
+                }
+            ),
+            errors: vec![rt(DefaultNeedsItself, parse_quote!(Rel<Self, Other<u8>>))],
+            live: vec![(0, parse_quote!(Other<u8>)), (1, parse_quote!(Rel2))],
+            copy: parse_quote!(
+                trait Tr<T, U = Rel<Self, E0>> {
+                    fn f(&self, x: E1, y: E0);
+                }
+            ),
+        },
+        Row {
+            name: "Self in a predicate of a trait",
+            item: parse_quote!(
+                trait Tr: ::p::Sup<::p::m!(Self)> {
+                    fn f(&self, x: Rel2);
+                }
+            ),
+            errors: vec![rt(BoundCycle, parse_quote!(::p::m!(Self)))],
+            live: vec![(0, parse_quote!(Rel2))],
+            copy: parse_quote!(
+                trait Tr: ::p::Sup<::p::m!(Self)> {
+                    fn f(&self, x: E0);
+                }
+            ),
+        },
+        Row {
+            name: "an unprovable bound",
+            item: parse_quote!(
+                trait Tr<T: ::p::BT1<String>> {
+                    type A0;
+                    fn m<X>(&self, r: Rel)
+                    where
+                        X: ::core::convert::Into<Self::A0>;
+                }
+            ),
+            errors: vec![rt(BoundCycle, parse_quote!(Self::A0))],
+            live: vec![(0, parse_quote!(Rel)), (1, parse_quote!(String))],
+            copy: parse_quote!(
+                trait Tr<T: ::p::BT1<E1>> {
+                    type A0;
+                    fn m<X>(&self, r: E0)
+                    where
+                        X: ::core::convert::Into<Self::A0>;
+                }
+            ),
+        },
+        // The self type of an impl, which a bound that names `Self` cuts: one error (the `Self` of
+        // the bound has none, F127). `Other` may be a const, so the self type is whole from the
+        // start, with it (F123).
+        Row {
+            name: "the self type of an impl",
+            item: parse_quote!(
+                impl<T> S<T, Other>
+                where
+                    T: ::core::convert::AsRef<::core::option::Option<Self>>,
+                {
+                    fn g(&self, y: Other) {}
+                }
+            ),
+            errors: vec![rt(BoundCycle, parse_quote!(S<T, Other>))],
+            live: vec![(0, parse_quote!(Other))],
+            copy: parse_quote!(
+                impl<T> S<T, Other>
+                where
+                    T: ::core::convert::AsRef<::core::option::Option<Self>>,
+                {
+                    fn g(&self, y: E0) {}
+                }
+            ),
+        },
+        // Parts inside parts: each head is written as it is, with an error of its own, and the
+        // `Deep<'_>` of the other field has an error of its own too.
+        Row {
+            name: "parts inside parts",
+            item: parse_quote!(
+                struct S(Outer<'_, Middle<'_, Deep<'_>>>, Deep<'_>);
+            ),
+            errors: vec![
+                rt(
+                    ElidedLifetime,
+                    parse_quote!(Outer<'_, Middle<'_, Deep<'_>>>),
+                ),
+                rt(ElidedLifetime, parse_quote!(Middle<'_, Deep<'_>>)),
+                rt(ElidedLifetime, parse_quote!(Deep<'_>)),
+                rt(ElidedLifetime, parse_quote!(Deep<'_>)),
+            ],
+            live: vec![],
+            copy: parse_quote!(
+                struct S(Outer<'_, Middle<'_, Deep<'_>>>, Deep<'_>);
+            ),
+        },
+        // `N` has no slot, so `Rel` is written as it is with `Local` leaked inside it. The error of
+        // `N` has no part and no entry.
+        Row {
+            name: "a const without a slot",
+            item: parse_quote!(
+                trait Tr<const N: ::p::Size> {
+                    fn f(&self) -> Rel<N, Local>;
+                    fn g(&self) -> Other;
+                }
+            ),
+            errors: vec![
+                rt(ConstWithoutSlot, parse_quote!(Rel<N, Local>)),
+                rt(ConstWithoutSlot, parse_quote!(::p::Size)),
+            ],
+            live: vec![(0, parse_quote!(Local)), (1, parse_quote!(Other))],
+            copy: parse_quote!(
+                trait Tr<const N: ::p::Size> {
+                    fn f(&self) -> Rel<N, E0>;
+                    fn g(&self) -> E1;
+                }
+            ),
+        },
+    ]
+}
+
+/// Assuming the errors changes no entry and no part: the copy writes each part as written, and
+/// what is inside a part that is not whole is analyzed (`Rel` in `MyType<'_, Inner<'_>, Rel>`).
+#[test]
+fn assuming_the_errors_leaves_the_entries_and_the_parts_of_the_table() {
+    for row in rows() {
+        let (referrer, top) = analyze(&row.item);
+        assert_eq!(errors_of(&referrer), row.errors, "{}", row.name);
+        assert_eq!(live(&referrer), row.live, "{}", row.name);
+        // The assumptions of the errors, and every assumption.
+        let recovered = referrer.clone().recovered();
+        let all = referrer.assume(|_: &Assumption, _: Place| true);
+        assert!(all.errors().is_empty(), "{}", row.name);
+        for assumed in [recovered, all] {
+            assert_eq!(live(&assumed), row.live, "{}", row.name);
+            assert_eq!(
+                copy_of(&assumed, top, &row.item),
+                plain(row.copy.clone()),
+                "{}",
+                row.name
+            );
+        }
+    }
+}
+
+/// The head of a type with an elided lifetime is written as written once its error is assumed,
+/// and the entry inside it is replaced.
+#[test]
+fn assuming_an_error_replaces_the_entries_inside_its_part() {
+    let item: Item = parse_quote!(
+        struct S<'a>(MyType<'_, Rel>, Rel, &'a u8);
+    );
+    let (referrer, top) = analyze(&item);
+    assert_eq!(causes(&referrer), [ty(quote!(MyType<'_, Rel>))]);
+    assert_eq!(
+        copy_of(&referrer.recovered(), top, &item),
+        parse_quote!(
+            struct S<'a>(MyType<'_, E0>, E0, E1);
+        )
+    );
+}
+
+/// `Rel<Self>` and `Other<Self>` are conflicts that rustc reports in crate A (E0411): no error.
+/// `MyType<'_, ..>` around the first is one.
+#[test]
+fn a_conflict_with_a_self_without_meaning_inside_a_part_is_no_error() {
+    let mut leaker = Leaker::new();
+    leaker.enter_generics(&Generics::default(), |view| {
+        view.visit_type(&parse_quote!(MyType<'_, Rel<Self>>));
+        view.visit_type(&parse_quote!(Other<Self>));
+    });
+    let referrer = leaker.into_referrer();
+    assert_eq!(
+        errors_of(&referrer),
+        [rt(
+            Reason::ElidedLifetime,
+            parse_quote!(MyType<'_, Rel<Self>>)
+        )]
+    );
+    assert!(live(&referrer.recovered()).is_empty());
+}
+
+/// The Referrer of each row reads back with the same errors, entries, impls and copy.
+#[test]
+fn each_row_reads_back_the_same() {
+    for row in rows() {
+        let (referrer, top) = analyze(&row.item);
+        let back = trip(&referrer);
+        assert_eq!(back, referrer, "{}", row.name);
+        assert_eq!(
+            back.to_token_stream().to_string(),
+            referrer.to_token_stream().to_string(),
+            "{}",
+            row.name
+        );
+        assert_eq!(back.errors(), referrer.errors(), "{}", row.name);
+        assert_eq!(live(&back), live(&referrer), "{}", row.name);
+        assert_eq!(impl_texts(&back), impl_texts(&referrer), "{}", row.name);
+        assert_eq!(
+            copy_of(&back.recovered(), top, &row.item),
+            copy_of(&referrer.recovered(), top, &row.item),
+            "{}",
+            row.name
+        );
+    }
+}
+
+/// Each error reads back as itself, and errors about different syntax differ.
+#[test]
+fn an_error_reads_back_as_itself() {
+    for row in rows() {
+        let (referrer, _) = analyze(&row.item);
+        for error in referrer.errors() {
+            let read: ErrorItem = parse2(error.to_token_stream()).unwrap();
+            assert_eq!(&read, error, "{}", row.name);
+        }
+    }
+    let (referrer, _) = analyze(&parse_quote!(
+        struct S(Rel<'_>, Rel<'_, u8>);
+    ));
+    assert_ne!(referrer.errors()[0], referrer.errors()[1]);
+}
+
+/// Assuming the path of the inner error drops it alone: the outer error stays, and reads back the
+/// same.
+#[test]
+fn assuming_the_inner_error_keeps_the_outer_one() {
+    let item: Item = parse_quote!(
+        struct S(Outer<'_, Inner<'_>, Rel>, Rel);
+    );
+    let (referrer, _) = analyze(&item);
+    assert_eq!(referrer.errors().len(), 2);
+    let assumed =
+        referrer.assume(|a: &Assumption, _: Place| *a == Assumption::Resolves(parse_quote!(Inner)));
+    assert_eq!(causes(&assumed), [ty(quote!(Outer<'_, Inner<'_>, Rel>))]);
+    let again = trip(&assumed);
+    assert_eq!(
+        again.to_token_stream().to_string(),
+        assumed.to_token_stream().to_string()
+    );
+}
+
+/// The parser refuses what format 16 wrote for `ignore()`: an entry it removed (`- Type`), the links
+/// of an error (`id N`, `part N`, `inner [..]`, `entry N`), and a part whose head alone conflicts.
+#[test]
+fn the_parser_refuses_the_words_of_ignore() {
+    let tag = format!("\"type-leak-format-{}\"", Referrer::FORMAT_VERSION);
+    let message = |text: String| -> String {
+        parse_str::<Referrer>(&text)
+            .err()
+            .unwrap_or_else(|| panic!("read: {}", text))
+            .to_string()
+    };
+    assert!(parse_str::<Referrer>(&format!("{} (A, -B, C)", tag)).is_err());
+    // An error written as the Leaker writes it reads; with a link, it does not.
+    let (referrer, _) = analyze(&parse_quote!(
+        struct S(MyType<'_, Inner<'_>>);
+    ));
+    let text = referrer.to_token_stream().to_string();
+    assert_eq!(referrer.errors().len(), 2);
+    assert!(
+        text.ends_with("assumptions [resolves (Inner)] }]"),
+        "{}",
+        text
+    );
+    assert_eq!(trip(&referrer), referrer);
+    for (link, word) in [
+        ("id 1", "id"),
+        ("part 0", "part"),
+        ("inner [1]", "inner"),
+        ("entry 0", "entry"),
+    ] {
+        let linked = text.replacen(
+            "assumptions [resolves (Inner)] }",
+            &format!("assumptions [resolves (Inner)] {} }}", link),
+            1,
+        );
+        assert_eq!(
+            message(linked),
+            format!("unknown field `{}`", word),
+            "{}",
+            link
+        );
+    }
+    // A part needs `whole`, a mark, `self_type` or an anchor.
+    assert_eq!(
+        message(format!("{} [type (MyType<'_>) 0] (Rel)", tag)),
+        "a part needs `whole`, `sig (..)`, `self_type` or `in (..)`"
+    );
+    assert!(
+        parse_str::<Referrer>(&format!("{} [type (MyType<'_>) 0 self_type] (Rel)", tag)).is_ok()
+    );
 }

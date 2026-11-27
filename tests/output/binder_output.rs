@@ -22,12 +22,14 @@
 //! The module `elided` has the same for an output with an elided lifetime (E0106).
 
 use crate::common;
+use crate::common::Clean;
+use crate::common::Finished;
 
 use common::{check_in, e, leaker_allowing, leaker_with, messages, s, to_syn_error};
 use syn::punctuated::Punctuated;
 use syn::*;
 use template_quote::quote;
-use type_leak::{Allow, ContextId, Leaker, LeakerResultError, Referrer};
+use type_leak::{Allow, ContextId, Leaker, Referrer, ReferrerError};
 
 /// A Leaker which allows `::p`, standing for an external crate which the Referrer's crate is known
 /// to have as the Leaker's: its types may be an anchor. The types of the other external crates may
@@ -36,14 +38,14 @@ fn leaker() -> Leaker<impl Allow> {
     leaker_with(&[parse_quote!(::p)])
 }
 
-fn analyze(item: &ItemTrait) -> std::result::Result<Referrer, LeakerResultError> {
+fn analyze(item: &ItemTrait) -> std::result::Result<Referrer, ReferrerError> {
     analyze_with(leaker(), item)
 }
 
 fn analyze_with<A: Allow>(
     leaker: Leaker<A>,
     item: &ItemTrait,
-) -> std::result::Result<Referrer, LeakerResultError> {
+) -> std::result::Result<Referrer, ReferrerError> {
     analyze_in(leaker, item).map(|(referrer, _)| referrer)
 }
 
@@ -51,9 +53,9 @@ fn analyze_with<A: Allow>(
 fn analyze_in<A: Allow>(
     mut leaker: Leaker<A>,
     item: &ItemTrait,
-) -> std::result::Result<(Referrer, ContextId), LeakerResultError> {
+) -> std::result::Result<(Referrer, ContextId), ReferrerError> {
     let context = leaker.intern_trait(item);
-    Ok((leaker.result().finish()?, context))
+    Ok((leaker.into_referrer().finished()?, context))
 }
 
 /// The leaked types of a trait with the generics each uses.
@@ -243,7 +245,7 @@ fn the_type_holding_the_binder_is_leaked_as_a_whole() {
     let item: ItemStruct = parse_quote! { struct S { f: for<'x> fn(Rel<'x>) -> &'x u8 } };
     let mut leaker = leaker();
     leaker.intern_struct(&item);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(
         common::type_texts(&referrer),
         ["for < 'x > fn (Rel < 'x >) -> & 'x u8"]
@@ -1463,7 +1465,7 @@ fn the_copy_keeps_what_anchors_with_external_crate_types() {
     };
     let mut leaker = leaker_allowing_nothing();
     let context = leaker.intern_trait(&item);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     let mut replaced = item.clone();
     syn::visit_mut::VisitMut::visit_item_trait_mut(
         &mut common::visitor(&referrer, context, common::placeholder),
@@ -1516,10 +1518,11 @@ mod elided {
     //! show.
 
     use super::{e, messages, s, to_syn_error};
+    use crate::common::{Clean, Finished};
     use syn::*;
-    use type_leak::{LeakerResultError, Referrer};
+    use type_leak::{Referrer, ReferrerError};
 
-    fn analyze(item: &ItemTrait) -> std::result::Result<Referrer, LeakerResultError> {
+    fn analyze(item: &ItemTrait) -> std::result::Result<Referrer, ReferrerError> {
         super::analyze_with(crate::common::std_leaker(), item)
     }
 
@@ -1684,7 +1687,7 @@ mod elided {
         };
         let mut leaker = crate::common::std_leaker();
         leaker.intern_struct(&item);
-        let referrer = leaker.result().finish().unwrap();
+        let referrer = leaker.into_referrer().clean();
         let mut found: Vec<String> = crate::common::type_texts(&referrer);
         found.sort();
         assert_eq!(
@@ -1926,7 +1929,7 @@ mod elided {
             view.visit_item(&Item::Fn(item.clone()))
         });
         assert_eq!(
-            fn_leaker.result().errors()[0]
+            fn_leaker.into_referrer().errors()[0]
                 .notes
                 .first()
                 .map(|(_, n)| n.as_str()),
@@ -1939,7 +1942,7 @@ mod elided {
         let mut impl_leaker = crate::common::std_leaker();
         impl_leaker.intern_impl(&item);
         assert_eq!(
-            impl_leaker.result().errors()[0]
+            impl_leaker.into_referrer().errors()[0]
                 .notes
                 .first()
                 .map(|(_, n)| n.as_str()),
@@ -2058,7 +2061,7 @@ mod elided {
         };
         let mut leaker = crate::common::std_leaker();
         let context = leaker.intern_trait(&item);
-        let referrer = leaker.result().finish().unwrap();
+        let referrer = leaker.into_referrer().clean();
         // The entries are ordered by context and then by their tokens.
         assert_eq!(
             crate::common::type_texts(&referrer),
@@ -2090,7 +2093,7 @@ mod elided {
         let mut leaker = crate::common::std_leaker();
         leaker.enter_generics(&generics, |view| view.visit_signature(&sig));
         assert_eq!(
-            leaker.result().errors()[0]
+            leaker.into_referrer().errors()[0]
                 .notes
                 .first()
                 .map(|(_, n)| n.as_str()),
@@ -2102,8 +2105,8 @@ mod elided {
         leaker.enter_generics(&generics, |view| view.visit_type(&ty));
         assert_eq!(
             leaker
-                .result()
-                .finish()
+                .into_referrer()
+                .finished()
                 .unwrap()
                 .iter()
                 .map(|(_, ty, _)| s(ty))

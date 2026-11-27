@@ -595,7 +595,7 @@ macro_rules! as_ref {
 
 /// What a `#[prop_leak]` macro reported: `<id>|<kind>|ok|entries=E positions=P checked=C`, or
 /// `<id>|<kind>|rej|<message>`. A `#[prop_leak_accept]` macro reports `acc` for an item that the
-/// Leaker rejected and accepted with `LeakerResult::allow()` of the causes of its errors.
+/// Leaker rejected and accepted with `Referrer::assume()` of the causes of its errors.
 #[derive(Debug, PartialEq)]
 enum Reported {
     Accepted {
@@ -1602,7 +1602,7 @@ fn a_trait_with_an_unsized_implementor() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Conflicts accepted with `LeakerResult::allow()` (`#[prop_leak_accept]`).
+// Conflicts accepted with `Referrer::assume()` (`#[prop_leak_accept]`).
 // ---------------------------------------------------------------------------------------------
 
 /// The Leaker rejects an item whose part cannot be leaked, and accepts it when the cause of the
@@ -1709,7 +1709,7 @@ fn accepted_conflicts_are_copied_as_written() {
     same(&copy.me, &l::Wrap::<l::NoSelfMeaning>(PhantomData));
 }
 
-/// The Leaker's macro passes its errors on (`#[prop_leak_result]`: the serialized `LeakerResult`),
+/// The Leaker's macro passes its errors on (`#[prop_leak_result]`: the serialized `Referrer`),
 /// and the Referrer's macro, in the crate `accepted` of `tests/crates/referrer`, drops them by what
 /// they are: `allow(trait Clone)`, `allow(std_crates)`, and the causes written out,
 /// `allow(trait PlainTr, type Held<'_>)`. If one remained, the macro would report it and the crate
@@ -2800,24 +2800,23 @@ fn const_generics_of_type_u64_and_u128_use_the_slots() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// `LeakerResult::ignore()`.
+// Errors that the Referrer's macro allows, and an absolute path.
 // ---------------------------------------------------------------------------------------------
 
-/// `LeakerResult::ignore()` in the macros of both crates (fixtures 9260 and 9261).
+/// The errors that the Referrer's macro allows, and an absolute path (fixtures 9260 and 9261).
 ///
-/// 9260: the Referrer's macro says `ignore(type Two<Leaf, Held<'_>>)`. That one call drops the
-/// error of the type and the error inside it (`Held<'_>`), and the copy writes the whole type as it
-/// is, `Leaf` in it too, while `y: Leaf` is an entry: the host implements the trait only if the
-/// signature has the types of the original.
+/// 9260: the Referrer's macro says `allow(type Two, type Held)`. That drops the error of
+/// `Two<Leaf, Held<'_>>` and the error inside it (`Held<'_>`), and the copy writes `Two` and
+/// `Held<'_>` as written and replaces `Leaf` in it, while `y: Leaf` is an entry too: the host
+/// implements the trait only if the signature has the types of the original.
 ///
 /// 9261: the field names the `Self` of a nested struct and uses a generic whose bound names it, and
 /// the type of the field needs `Clone` of its first parameter. The entry for any type would have an
 /// impl that does not prove it (E0277 in the Leaker's crate, a limitation of the Leaker). The field
 /// writes the type with an absolute path, so it is no entry and has no impl, and the copy has the
-/// field as written, with the `Self` of the copy. (It was `ignore()` of the error of the risk,
-/// which is gone.)
+/// field as written, with the `Self` of the copy.
 #[test]
-fn ignore_writes_a_whole_part_as_written_and_an_absolute_path_is_no_entry() {
+fn allow_writes_the_heads_as_written_and_an_absolute_path_is_no_entry() {
     use type_leak_test_leaker::kinds as l;
     use type_leak_test_leaker::*;
     use type_leak_test_referrer::accepted as r;
@@ -2834,20 +2833,20 @@ fn ignore_writes_a_whole_part_as_written_and_an_absolute_path_is_no_entry() {
             error("ElidedLifetime", "Type", "Held<'_>")
         ]
     );
-    fn ignored_flat<T: l::IgnoredFlat>() {}
-    ignored_flat::<r::Host9260>();
+    fn assumed_flat<T: l::AssumedFlat>() {}
+    assumed_flat::<r::Host9260>();
 
     // One entry, `rel`.
     assert_reported!(9261, __tl_report_9261!(), ok("struct", 1, 2, 2));
     // The fields of the copy are the original types, with the `Self` of the copy: this compiles.
     #[allow(dead_code)]
-    fn field<T: AsRef<r::IgnoredEntry<T>>>(
-        copy: &r::IgnoredEntry<T>,
-    ) -> &l::NeedsClone<r::IgnoredEntry<T>, T> {
+    fn field<T: AsRef<r::AbsoluteField<T>>>(
+        copy: &r::AbsoluteField<T>,
+    ) -> &l::NeedsClone<r::AbsoluteField<T>, T> {
         &copy.needs
     }
     #[allow(dead_code)]
-    fn rel<T: AsRef<r::IgnoredEntry<T>>>(copy: &r::IgnoredEntry<T>) -> &l::Rel {
+    fn rel<T: AsRef<r::AbsoluteField<T>>>(copy: &r::AbsoluteField<T>) -> &l::Rel {
         &copy.rel
     }
 }

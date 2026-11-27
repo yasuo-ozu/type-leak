@@ -10,9 +10,7 @@ use common::{compact, s};
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::quote;
-use type_leak::{
-    ContextId, Leaker, LeakerResult, Projection, Referrer, RepeaterImpl, Rules, SelfRequirement,
-};
+use type_leak::{ContextId, Leaker, Projection, Referrer, RepeaterImpl, Rules, SelfRequirement};
 
 /// Analyzes the struct, enum or union `item` with `intern_*`, with the primitive and prelude names
 /// allowed.
@@ -27,14 +25,9 @@ fn leak(item: &Item) -> (Leaker<Rules>, ContextId) {
     (leaker, top_level)
 }
 
-/// The Referrer of `result`, with its errors (of other parts) ignored.
-fn referrer(result: LeakerResult) -> Referrer {
-    result.ignore_if(|_| true).finish().unwrap()
-}
-
 /// The requirement of the entry `Rel<Self>` of `item`, as text (`common::self_text()`).
 fn self_of_rel(item: &Item) -> String {
-    let referrer = referrer(leak(item).0.result());
+    let referrer = leak(item).0.into_referrer();
     let ix = common::entry_index(&referrer, "Rel < Self >");
     common::self_of(&referrer, ix)
 }
@@ -43,7 +36,7 @@ fn self_of_rel(item: &Item) -> String {
 /// outlives bounds that rustc infers for the type (`Context::implied`), or `None` if `Self` is not
 /// `pub`.
 fn implied_of(item: &Item) -> Option<String> {
-    let referrer = referrer(leak(item).0.result());
+    let referrer = leak(item).0.into_referrer();
     let text = s(&quote!(#referrer));
     let at = text.find("Self pub =")?;
     let declaration = &text[at..at + text[at..].find(';').unwrap()];
@@ -56,7 +49,7 @@ fn implied_of(item: &Item) -> Option<String> {
 /// The impls of `item`, with the Repeater module at `crate::__repeater` and the id 7.
 fn impls_of(item: &Item) -> Vec<RepeaterImpl> {
     let projection = Projection::new(parse_quote!(crate::__repeater), 7);
-    leak(item).0.result().repeater_impls(&projection)
+    leak(item).0.into_referrer().repeater_impls(&projection)
 }
 
 /// The impl `r` with `TRAIT` for its trait and `KEY` for its key, as text.
@@ -99,7 +92,7 @@ fn calls_in(item: &Item) -> Vec<String> {
 /// each as `HOST;ARGS` (no digits, no key).
 fn calls_in_copy(item: &Item, copy: &mut Item, host: Option<Type>) -> Vec<String> {
     let (leaker, top_level) = leak(item);
-    let referrer = referrer(leaker.result());
+    let referrer = leaker.into_referrer();
     let projection = Projection::new(parse_quote!(::a::__repeater), 7);
     let visitor = referrer.visitor(top_level, &projection);
     let mut visitor = match host {
@@ -152,7 +145,7 @@ fn only_a_pub_item_of_intern_has_a_public_self() {
         pub struct N(Rel<Self>);
     );
     leaker.enter_generics(&Generics::default(), |view| view.visit_item(&nested));
-    let referrer = referrer(leaker.result());
+    let referrer = leaker.into_referrer();
     assert_eq!(
         common::selfs(&referrer),
         // `W<U>`, the relative self type of the impl, is an entry too.
@@ -392,9 +385,8 @@ fn the_call_of_a_pub_item_matches_its_impl() {
         pub enum E<'a, 'b, T: ?Sized, const B: bool> { A(&'a &'b T), B(&'b Wrap<Self>) }
     };
     let (leaker, _) = leak(&item);
-    let result = leaker.result();
-    let impls = result.repeater_impls(&Projection::new(parse_quote!(crate::__repeater), 7));
-    let referrer = referrer(result);
+    let referrer = leaker.into_referrer();
+    let impls = referrer.repeater_impls(&Projection::new(parse_quote!(crate::__repeater), 7));
     assert!(referrer.has_self());
     let projection = Projection::new(parse_quote!(crate::__repeater), 7);
     for (entry, _, context) in referrer.iter() {
@@ -442,7 +434,7 @@ fn the_format_keeps_a_public_self_and_its_inferred_bounds() {
     let item: Item = parse_quote!(
         pub struct S<'a, T>(&'a T, &'a Wrap<Self>);
     );
-    let outlived = referrer(leak(&item).0.result());
+    let outlived = leak(&item).0.into_referrer();
     let text = s(&quote!(#outlived));
     assert!(
         text.contains("Self pub = S < 'a , T > where T : 'a ; Self : 'a ;"),
@@ -455,7 +447,7 @@ fn the_format_keeps_a_public_self_and_its_inferred_bounds() {
     let item: Item = parse_quote!(
         pub struct S<'a, T>(&'a T, Rel<Self>);
     );
-    let referrer = referrer(leak(&item).0.result());
+    let referrer = leak(&item).0.into_referrer();
     let text = s(&quote!(#referrer));
     assert!(
         text.contains("Self pub = S < 'a , T > where T : 'a ;"),
@@ -489,7 +481,7 @@ fn a_copy_of_a_pub_item_in_a_module_writes_its_entries() {
     ] {
         let item: Item = parse_str(item).unwrap();
         let (leaker, top_level) = leak(&item);
-        let referrer = referrer(leaker.result());
+        let referrer = leaker.into_referrer();
         let projection = Projection::new(parse_quote!(::a::__repeater), 7);
         for wrapped in [quote!(mod w { #item }), quote!(fn w() { #item })] {
             let mut copy: Item = parse2(wrapped).unwrap();
@@ -569,7 +561,7 @@ fn a_pub_item_whose_type_breaks_an_elision_keeps_its_type() {
     for (item, public) in cases {
         let item: Item = parse_str(item).unwrap();
         // The top-level context of the item has its `Self`, whatever its entries are.
-        let referrer = referrer(leak(&item).0.result());
+        let referrer = leak(&item).0.into_referrer();
         let text = s(&quote!(#referrer));
         assert_eq!(
             text.contains("Self pub ="),

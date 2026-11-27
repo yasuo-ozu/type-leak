@@ -20,6 +20,8 @@
 //! need `span-locations` (tests/crates/spans compares them).
 
 use crate::common;
+use crate::common::Clean;
+use crate::common::Finished;
 
 use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -237,7 +239,7 @@ fn observe<R: Allow + Clone>(
         });
         ids.push(id.to_string());
         let assertions = leaker.assertions().to_string();
-        let result = leaker.result();
+        let result = leaker.into_referrer();
         let impls = result
             .repeater_impls(common::test_projection())
             .iter()
@@ -251,7 +253,7 @@ fn observe<R: Allow + Clone>(
             .iter()
             .map(|error| format!("{:?}", error))
             .collect();
-        let finish = match result.finish() {
+        let finish = match result.finished() {
             Ok(referrer) => referrer.to_token_stream().to_string(),
             Err(errors) => errors.to_token_stream().to_string(),
         };
@@ -460,8 +462,8 @@ fn the_scan_takes_most_items_without_entries_and_errors() {
                 asked: asked.clone(),
             });
             common::intern_item(&mut leaker, item);
-            let result = leaker.result();
-            if result.errors().is_empty() && result.finish().unwrap().iter().next().is_none() {
+            let result = leaker.into_referrer();
+            if result.errors().is_empty() && result.clean().iter().next().is_none() {
                 clean += 1;
                 taken += usize::from(asked.borrow().is_empty());
             }
@@ -648,10 +650,8 @@ fn the_scan_leaves_the_rest_to_the_analysis() {
             leaker.check_bodies = flags.bodies;
             common::intern_item(&mut leaker, &item);
             let assumed = !leaker.assertions().is_empty();
-            let result = leaker.result();
-            let found = assumed
-                || !result.errors().is_empty()
-                || result.finish().unwrap().iter().count() > 0;
+            let result = leaker.into_referrer();
+            let found = assumed || !result.errors().is_empty() || result.clean().iter().count() > 0;
             assert!(!read[0].is_empty() || found, "{}: {}", form, source);
         }
     }
@@ -1080,7 +1080,7 @@ fn time(item: &Item, runs: usize) -> Duration {
             let start = Instant::now();
             common::intern_item(&mut leaker, item);
             let elapsed = start.elapsed();
-            assert!(leaker.result().finish().is_ok());
+            assert!(leaker.into_referrer().finish().is_ok());
             elapsed
         })
         .min()

@@ -47,7 +47,7 @@ fn reduced() -> ItemTrait {
 }
 
 /// The assumptions of the errors as `kind(path)`, those of an error in a list.
-fn paths_of(result: &LeakerResult) -> Vec<Vec<String>> {
+fn paths_of(result: &Referrer) -> Vec<Vec<String>> {
     result
         .errors()
         .iter()
@@ -137,8 +137,8 @@ fn every_rule_that_drops_the_first_error_leaves_the_second() {
     // The syntax, the path, and the prelude (which has `Into`) drop the bound; the entry `String` is
     // there all the same, and the error left is the one inside the bound.
     let by_cause = analyze(&reduced(), Rules::new()).accept_syntax(&into_cause());
-    let by_path = analyze(&reduced(), Rules::new()).allow(starts_with(parse_quote!(Into)));
-    let by_prelude = analyze(&reduced(), Rules::new()).allow(Rules::new().prelude());
+    let by_path = analyze(&reduced(), Rules::new()).assume(starts_with(parse_quote!(Into)));
+    let by_prelude = analyze(&reduced(), Rules::new()).assume(Rules::new().prelude());
     for left in [&by_cause, &by_path, &by_prelude] {
         assert_eq!(shape(left.errors()), "Self :: A0 [BoundCycle]");
         assert_eq!(
@@ -148,8 +148,8 @@ fn every_rule_that_drops_the_first_error_leaves_the_second() {
     }
     // A rule that drops nothing leaves both.
     let other = analyze(&reduced(), Rules::new())
-        .allow(Rules::new().primitive())
-        .allow(Rules::new().std_crates());
+        .assume(Rules::new().primitive())
+        .assume(Rules::new().std_crates());
     assert_eq!(
         shape(other.errors()),
         "Into < Self :: A0 > [NotAType], Self :: A0 [BoundCycle]"
@@ -172,9 +172,9 @@ fn every_rule_that_drops_the_first_error_leaves_the_second() {
     assert_eq!(rounds, 1);
     assert!(all.errors().is_empty());
     // A result takes the rules after the trip as before it.
-    let trip = parse2::<LeakerResult>(analyze(&reduced(), Rules::new()).to_token_stream()).unwrap();
+    let trip = parse2::<Referrer>(analyze(&reduced(), Rules::new()).to_token_stream()).unwrap();
     assert_eq!(
-        shape(trip.allow(Rules::new().prelude()).errors()),
+        shape(trip.assume(Rules::new().prelude()).errors()),
         "Self :: A0 [BoundCycle]"
     );
 }
@@ -184,10 +184,10 @@ fn the_rules_add_up_in_any_order() {
     // What a rule accepts is accepted whatever the other rules did before.
     let result = analyze(&reduced(), Rules::new()).accept_syntax(&a0_cause());
     assert_eq!(shape(result.errors()), "Into < Self :: A0 > [NotAType]");
-    let result = result.allow(Rules::new().prelude());
+    let result = result.assume(Rules::new().prelude());
     assert!(result.errors().is_empty());
     let other = analyze(&reduced(), Rules::new())
-        .allow(Rules::new().prelude())
+        .assume(Rules::new().prelude())
         .accept_syntax(&a0_cause());
     assert!(other.errors().is_empty());
     // And in one set, as a config has them.
@@ -231,7 +231,7 @@ fn the_place_rules_are_the_same_before_and_after_the_analysis() {
     ] {
         let before = rule.analyze_with(&item, base.clone(), true);
         let after = rule.on_result(analyze_values(&item, base.clone()));
-        let both = |result: &LeakerResult| {
+        let both = |result: &Referrer| {
             result
                 .errors()
                 .iter()
@@ -252,7 +252,7 @@ fn the_place_rules_are_the_same_before_and_after_the_analysis() {
         }
     }
     // `Rules::values()` drops the error in the body, and the bound stays with the error inside it.
-    let result = analyze_values(&item, base.clone()).allow(Rules::new().values());
+    let result = analyze_values(&item, base.clone()).assume(Rules::new().values());
     assert_eq!(
         shape(result.errors()),
         "Into < Self :: A0 > [NotAType], Self :: A0 [BoundCycle]"
@@ -322,14 +322,14 @@ fn an_error_about_a_self_has_the_path_of_the_type_around_it() {
     leaker.enter_generics(&Generics::default(), |view| {
         view.visit_type(&parse_quote!(Wrap<Self>));
     });
-    assert!(leaker.result().errors().is_empty());
+    assert!(leaker.into_referrer().errors().is_empty());
     let mut leaker = Leaker::new();
     leaker.enter_generics(&Generics::default(), |view| {
         view.visit_type(&parse_quote!(Self));
         view.visit_type(&parse_quote!(Self::Item));
         view.visit_type(&parse_quote!(::p::W<Self>));
     });
-    assert!(leaker.result().errors().is_empty());
+    assert!(leaker.into_referrer().errors().is_empty());
 }
 
 /// What a visit of types in `enter_generics()` finds: the errors as `cause [reason]` with the
@@ -345,7 +345,7 @@ fn found_in<A: Allow>(leaker: Leaker<A>, generics: &Generics, types: &[Type]) ->
             view.visit_type(ty);
         }
     });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let errors = shape(result.errors());
     let paths = result
         .errors()
@@ -544,7 +544,7 @@ fn a_type_with_a_self_without_meaning_is_written_as_it_is_with_the_entries_besid
             Whole::Type(ty) => view.visit_type(ty),
             Whole::Predicate(predicate) => view.visit_where_clause(predicate),
         });
-        let result = leaker.result();
+        let result = leaker.into_referrer();
         // No error: rustc reports the `Self`.
         assert_eq!(shape(result.errors()), "", "{}", written);
         let referrer = result.recovered();
@@ -591,7 +591,7 @@ fn a_type_that_cannot_be_leaked_has_what_is_wrong_inside_it_listed_after_it() {
     assert_eq!(common::path_texts(&result.errors()[0]), ["Rel"]);
     // The config that allows `Rel` has the second error and not the first, as the result does
     // after the rule.
-    let result_after = result.clone().allow(starts_with(parse_quote!(Rel)));
+    let result_after = result.clone().assume(starts_with(parse_quote!(Rel)));
     assert_eq!(shape(result_after.errors()), "Self :: A0 [BoundCycle]");
     let config = Rules::new().or_if(starts_with(parse_quote!(Rel)));
     assert_eq!(
@@ -628,16 +628,16 @@ fn the_arguments_of_a_value_path_are_analyzed_on_their_own() {
     assert_eq!(common::path_texts(&result.errors()[2]), ["Wrap"]);
     assert_eq!(common::path_texts(&result.errors()[3]), ["Rel2"]);
     // The rules drop the errors one by one, each with its own path.
-    let result = result.allow(starts_with(parse_quote!(inner)));
+    let result = result.assume(starts_with(parse_quote!(inner)));
     assert_eq!(result.errors().len(), 3);
-    let result = result.allow(starts_with(parse_quote!(Rel)));
+    let result = result.assume(starts_with(parse_quote!(Rel)));
     assert_eq!(
         common::syntax_texts(result.errors()),
         ["Wrap < Rel2 < '_ > >", "Rel2 < '_ >"]
     );
-    let result = result.allow(starts_with(parse_quote!(Wrap)));
+    let result = result.assume(starts_with(parse_quote!(Wrap)));
     assert_eq!(common::syntax_texts(result.errors()), ["Rel2 < '_ >"]);
-    let result = result.allow(starts_with(parse_quote!(Rel2)));
+    let result = result.assume(starts_with(parse_quote!(Rel2)));
     assert!(result.errors().is_empty());
     // The config that allows the path leaves the types in the arguments: the same errors.
     let config = Rules::new().or_if(starts_with(parse_quote!(inner)));
@@ -668,7 +668,7 @@ type SlotOutcome = (String, Vec<String>, String, usize);
 fn slot_outcome<A: Allow>(mut leaker: Leaker<A>, item: &Item) -> SlotOutcome {
     use syn::visit_mut::VisitMut;
     let top = common::intern_item(&mut leaker, item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let impls = result.repeater_impls(common::test_projection()).len();
     let referrer = result.clone().recovered();
     let mut copy = item.clone();
@@ -975,7 +975,7 @@ fn an_optional_entry_a_reference_and_a_bare_identifier() {
     for (item, errors, paths, entries) in cases {
         let mut leaker = Leaker::with_rule(common::std_config());
         common::intern_item(&mut leaker, &item);
-        let result = leaker.result();
+        let result = leaker.into_referrer();
         // The declaration of `N` is an error too: `Size` is relative.
         let mut found = paths_of(&result);
         assert_eq!(found.remove(0), ["resolves(Size)"], "{}", s(&item));
@@ -987,13 +987,13 @@ fn an_optional_entry_a_reference_and_a_bare_identifier() {
     }
 }
 
-/// The error of the const has no part and no entry: `allow()` of its type drops it, and so does
-/// `ignore()`, with nothing else changed. It is written and read back with the result.
+/// The error of the const has no part and no entry: `allow()` of its type drops it, with nothing
+/// else changed. It is written and read back with the result.
 #[test]
-fn the_error_of_a_const_without_a_slot_is_allowed_ignored_and_read_back() {
+fn the_error_of_a_const_without_a_slot_is_allowed_and_read_back() {
     let mut leaker = Leaker::new();
     common::intern_item(&mut leaker, &sized());
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let error = result.errors()[2].clone();
     assert_eq!(error.reason, Reason::ConstWithoutSlot);
     assert_eq!(s(&error.syntax), "Size");
@@ -1001,8 +1001,7 @@ fn the_error_of_a_const_without_a_slot_is_allowed_ignored_and_read_back() {
         error.assumptions,
         [Assumption::Resolves(parse_quote!(Size))]
     );
-    let others = shape(&result.errors()[..2]);
-    // The tokens have no link: no part, no entry.
+    // The tokens end with the assumptions.
     let tokens = error.to_token_stream().to_string();
     assert!(
         tokens.ends_with("assumptions [resolves (Size)] }"),
@@ -1010,28 +1009,15 @@ fn the_error_of_a_const_without_a_slot_is_allowed_ignored_and_read_back() {
         tokens
     );
     let entries = common::type_texts(&result.clone().recovered());
-    for (name, after) in [
-        (
-            "allow()",
-            result.clone().allow(starts_with(parse_quote!(Size))),
-        ),
-        ("ignore()", result.clone().ignore(&error)),
-    ] {
-        // The error of the declaration is also about `Size`: `allow()` drops it too.
-        let left = match name {
-            "allow()" => "Rel < N , Local > [ConstWithoutSlot]".to_string(),
-            _ => others.clone(),
-        };
-        assert_eq!(shape(after.errors()), left, "{}", name);
-        assert_eq!(
-            common::type_texts(&after.clone().recovered()),
-            entries,
-            "{}",
-            name
-        );
-    }
+    let after = result.clone().assume(starts_with(parse_quote!(Size)));
+    // The error of the declaration is also about `Size`: `allow()` drops it too.
+    assert_eq!(
+        shape(after.errors()),
+        "Rel < N , Local > [ConstWithoutSlot]"
+    );
+    assert_eq!(common::type_texts(&after.recovered()), entries);
     // Read back, the result is the same.
-    let read: LeakerResult = parse2(result.to_token_stream()).unwrap();
+    let read: Referrer = parse2(result.to_token_stream()).unwrap();
     assert_eq!(read.errors(), result.errors());
     assert_eq!(
         read.to_token_stream().to_string(),
@@ -1043,8 +1029,8 @@ fn the_error_of_a_const_without_a_slot_is_allowed_ignored_and_read_back() {
 // ── a list of errors, written by hand ───────────────────────────────────────────────────────
 
 /// A result with the errors `errors`, written by hand in the serialization.
-fn with_errors(errors: &str) -> LeakerResult {
-    let referrer = Leaker::new().result().to_token_stream();
+fn with_errors(errors: &str) -> Referrer {
+    let referrer = Leaker::new().into_referrer().to_token_stream();
     let mut all = referrer;
     all.extend(quote!(@ [#{errors.parse::<proc_macro2::TokenStream>().unwrap()}]));
     parse2(all).unwrap()
@@ -1071,16 +1057,16 @@ fn a_rule_drops_the_errors_it_accepts_and_leaves_the_others_in_order() {
         outer("O"),
         plain("C")
     ))
-    .allow(starts_with(parse_quote!(P)));
+    .assume(starts_with(parse_quote!(P)));
     assert_eq!(
         shape(result.errors()),
         "A [BoundCycle], C [BoundCycle], T [BoundCycle], S [BoundCycle]"
     );
     // Errors that are identical are kept both: nothing is merged.
     let result =
-        with_errors(&format!("{s} {s} {}", outer("O"))).allow(starts_with(parse_quote!(P)));
+        with_errors(&format!("{s} {s} {}", outer("O"))).assume(starts_with(parse_quote!(P)));
     assert_eq!(shape(result.errors()), "S [BoundCycle], S [BoundCycle]");
-    let result = with_errors(&format!("{s} {s}")).allow(starts_with(parse_quote!(P)));
+    let result = with_errors(&format!("{s} {s}")).assume(starts_with(parse_quote!(P)));
     assert_eq!(result.errors().len(), 2);
     // The analysis reports two identical errors side by side: both stay, with a rule that drops
     // nothing and with one that drops something else.
@@ -1097,7 +1083,7 @@ fn a_rule_drops_the_errors_it_accepts_and_leaves_the_others_in_order() {
     );
     let other = result
         .clone()
-        .allow(Rules::new().prelude())
+        .assume(Rules::new().prelude())
         .accept_syntax(&quote!(Other));
     assert_eq!(other.errors().len(), 2);
 }
@@ -1107,24 +1093,24 @@ fn a_path_rule_trims_the_paths_it_allows_from_the_errors_that_stay() {
     // An error with several paths stays until every path is allowed, by whatever rules, and keeps
     // those that are not.
     let several = r#"{ ( K ) NotAType "o" [] assumptions [ resolves ( P ) , resolves ( Q ) , resolves ( R ) ] }"#;
-    let result = with_errors(several).allow(starts_with(parse_quote!(P)));
+    let result = with_errors(several).assume(starts_with(parse_quote!(P)));
     assert_eq!(common::path_texts(&result.errors()[0]), ["Q", "R"]);
-    let result = result.allow(starts_with(parse_quote!(R)));
+    let result = result.assume(starts_with(parse_quote!(R)));
     assert_eq!(common::path_texts(&result.errors()[0]), ["Q"]);
-    let result = result.allow(starts_with(parse_quote!(Q)));
+    let result = result.assume(starts_with(parse_quote!(Q)));
     assert!(result.errors().is_empty());
     // In one set, in any order, as a config has them.
     let first = with_errors(several)
-        .allow(starts_with(parse_quote!(Q)))
-        .allow(starts_with(parse_quote!(P)));
+        .assume(starts_with(parse_quote!(Q)))
+        .assume(starts_with(parse_quote!(P)));
     let second = with_errors(several)
-        .allow(starts_with(parse_quote!(P)))
-        .allow(starts_with(parse_quote!(Q)));
+        .assume(starts_with(parse_quote!(P)))
+        .assume(starts_with(parse_quote!(Q)));
     assert_eq!(shape(first.errors()), shape(second.errors()));
     assert_eq!(common::path_texts(&first.errors()[0]), ["R"]);
     // A rule on the place drops an error of that place, whatever its assumptions.
     let in_value = r#"{ ( K ) NotAType "o" [] value assumptions [ resolves ( P ) ] }"#;
-    let result = with_errors(&format!("{in_value} {}", outer("O"))).allow(Rules::new().values());
+    let result = with_errors(&format!("{in_value} {}", outer("O"))).assume(Rules::new().values());
     assert_eq!(shape(result.errors()), "O [NotAType]");
 }
 
@@ -1155,7 +1141,7 @@ fn the_trait_of_a_bound_and_of_a_trait_object_and_its_arguments_are_paths_to_res
     );
     let mut leaker = Leaker::new();
     leaker.intern_struct(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     // The bound is a predicate, so it is copied whole, `Arg` in it too: it is a path of its error. The
     // trait object is written as it is, and its argument is an entry.
     assert_eq!(
@@ -1179,7 +1165,7 @@ fn the_qualified_path_in_the_arguments_of_what_conflicts_is_leaked() {
     );
     let mut leaker = Leaker::new();
     leaker.intern_struct(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(paths_of(&result), [vec!["resolves(Wrap)"]]);
     let entries: Vec<String> = result
         .recovered()
@@ -1198,7 +1184,7 @@ fn the_macro_of_a_type_is_no_path_of_the_error() {
     );
     let mut leaker = Leaker::new();
     leaker.intern_struct(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     // The type macro is a type of its own, leaked whole: no `macro` path (that of a value is one,
     // see `tests/errors/error_items.rs`).
     assert_eq!(paths_of(&result), [vec!["resolves(Wrap)"]]);
@@ -1213,7 +1199,7 @@ fn a_path_in_a_value_is_an_expression_and_its_arguments_are_leaked() {
     leaker.enter_generics(&Generics::default(), |view| {
         view.visit_item(&Item::Const(item));
     });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(paths_of(&result), [vec!["resolves(rel :: f)"]]);
     let entries: Vec<String> = result
         .recovered()

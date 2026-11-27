@@ -3,6 +3,7 @@
 //! of a method.
 
 use crate::common;
+use crate::common::Clean;
 
 use common::{entries_with_generics as entries, finish_as_strings, s};
 
@@ -24,7 +25,7 @@ fn leak_traits_in(traits: &[ItemTrait]) -> (Referrer, Vec<ContextId>) {
         .iter()
         .map(|item| leaker.intern_trait(item))
         .collect();
-    (leaker.result().finish().unwrap(), contexts)
+    (leaker.into_referrer().clean(), contexts)
 }
 
 fn leak_trait(item: ItemTrait) -> Referrer {
@@ -51,7 +52,7 @@ fn types_are_shared_by_calls() {
         .iter()
         .map(|item| leaker.intern_struct(item))
         .collect();
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(
         common::type_texts(&referrer),
         ["Rel", "RelA", "RelB < u8 >"]
@@ -83,7 +84,7 @@ fn equal_requirements_are_shared_and_different_ones_are_not() {
         for item in items {
             leaker.intern_struct(item);
         }
-        leaker.result().finish().unwrap()
+        leaker.into_referrer().clean()
     };
     // The same `<T>` (here with other generics unused by the type).
     let referrer = leak(&[call("<T>"), call("<T, U>"), call("<U, T>")]);
@@ -139,7 +140,7 @@ fn equal_lifetime_bounds_give_equal_contexts() {
                 parse_str(&format!("struct S{} {{ a: Wrap<'a, 'b, 'c> }}", generics)).unwrap();
             leaker.intern_struct(&item);
         }
-        leaker.result().finish().unwrap()
+        leaker.into_referrer().clean()
     };
     // The order of the bounds of a lifetime.
     let referrer = leak(&["<'a, 'b, 'c: 'a + 'b>", "<'a, 'b, 'c: 'b + 'a>"]);
@@ -175,7 +176,7 @@ fn the_output_of_the_fn_sugar_is_parenthesized_only_where_needed() {
                 parse_str(&format!("struct S<F: {}> {{ a: Wrap<F> }}", bound)).unwrap();
             leaker.intern_struct(&item);
         }
-        leaker.result().finish().unwrap()
+        leaker.into_referrer().clean()
     };
     // Alone, with the parentheses of the source or without: no parentheses, one context. Its
     // entries are `Wrap<F>` and the trait object in the bound, which is the same type twice.
@@ -241,7 +242,7 @@ fn the_gats_are_part_of_the_identity_of_the_top_level_context() {
     assert_eq!(with_gat, again);
     // The context of `Rel<Self>`, which names no GAT, and the three top-level contexts.
     assert_eq!(
-        common::context_ids(&leaker.result().finish().unwrap()).len(),
+        common::context_ids(&leaker.into_referrer().clean()).len(),
         4
     );
 }
@@ -466,7 +467,7 @@ fn self_of_a_struct_enum_union_and_impl() {
         }
     };
     leaker.intern_impl(&im);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(
         entries(&referrer),
         [
@@ -504,7 +505,7 @@ fn nested_items_have_a_self_of_their_own() {
             view.visit_item(item);
         }
     });
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(common::selfs(&referrer), ["Self = S < T >", "Self: Tr"]);
     assert_eq!(
         entries(&referrer),
@@ -646,7 +647,7 @@ fn matching_with_the_generics_of_each_scope() {
     // No entry has these generics.
     let other: Generics = parse_quote!(<T>);
     let (other, ()) = leaker.enter_generics(&other, |_| ());
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(referrer.iter().count(), 2);
     let sig = "fn f(&self) -> Wrap<T>";
     for (context, ix) in [(contexts[0], 0usize), (contexts[1], 1)] {
@@ -666,7 +667,7 @@ fn matching_with_the_generics_of_each_scope() {
     let mut leaker = Leaker::new();
     leaker.intern_trait(&c);
     let (other, ()) = leaker.enter_generics(&parse_quote!(<T>), |_| ());
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(
         rewrite(
             common::visitor(&referrer, other, common::placeholder),
@@ -700,7 +701,7 @@ fn matching_self() {
         .map(|tr| leaker.intern_trait(tr))
         .collect();
     let (generics, ()) = leaker.enter_generics(&parse_quote!(<T>), |_| ());
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     // `Rel<Self>` of X, `Rel2`, `Wrap<T>` and `Rel<Self>` of Y.
     assert_eq!(
         common::type_texts(&referrer),
@@ -771,7 +772,7 @@ fn serialization_with_self() {
         }
     );
     leaker.intern_struct(&plain);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     let tokens = quote!(#referrer);
     assert_eq!(
         tokens.to_string(),
@@ -889,14 +890,14 @@ fn test_const_generic_param_ty_not_interned() {
     let item: ItemStruct = parse_quote! { struct S<const N: usize, const B: bool>; };
     let mut leaker = Leaker::new();
     leaker.intern_struct(&item);
-    assert!(leaker.result().finish().unwrap().is_empty());
+    assert!(leaker.into_referrer().clean().is_empty());
 
     let item: ItemTrait = parse_quote! {
         trait MyTrait { fn f<const M: ::core::primitive::u8>(&self); }
     };
     let mut leaker = Leaker::new();
     leaker.intern_trait(&item);
-    assert!(leaker.result().finish().unwrap().is_empty());
+    assert!(leaker.into_referrer().clean().is_empty());
 }
 
 #[test]
@@ -940,7 +941,7 @@ fn test_local_generics_leaked() {
     };
     let mut leaker = Leaker::new();
     leaker.intern_trait(&item);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     let actual: BTreeSet<(String, String)> = entries(&referrer).into_iter().collect();
     let expected = common::entry_with_generics;
     let g_generics: Generics =
@@ -1109,7 +1110,7 @@ fn test_binder_in_type() {
     // Where the Leaker allows the crates, `Rel<L>` is the entry, with `L` only.
     let mut leaker = Leaker::with_rule(Rules::new().external_crates());
     let context = leaker.intern_trait(&item);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(
         entries(&referrer),
         [common::entry_with_generics(
@@ -1146,7 +1147,7 @@ fn the_self_of_an_item_is_its_name_with_its_parameters() {
             } else {
                 leaker.intern_struct(&parse_str(&source).unwrap());
             }
-            let referrer = leaker.result().finish().unwrap();
+            let referrer = leaker.into_referrer().clean();
             let found = referrer
                 .iter()
                 .find_map(|(_, _, context)| context.self_ty.clone());

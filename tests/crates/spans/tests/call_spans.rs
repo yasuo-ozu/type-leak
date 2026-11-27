@@ -36,7 +36,8 @@ fn written_input(source: &str, copy: &str) -> Type {
     let item: ItemTrait = parse_str(source).unwrap();
     let mut leaker = Leaker::new();
     let context = leaker.intern_trait(&item);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer();
+    assert!(referrer.errors().is_empty());
     let mut copied: Item = parse_str(copy).unwrap();
     let projection = projection();
     referrer
@@ -162,7 +163,8 @@ fn the_call_of_a_default_is_at_the_default() {
     let item: ItemTrait = parse_str(source).unwrap();
     let mut leaker = Leaker::new();
     let context = leaker.intern_trait(&item);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer();
+    assert!(referrer.errors().is_empty());
     let args: AngleBracketedGenericArguments = parse_quote!(<u16>);
     let mut substitute = referrer
         .complete_args(context, &args.args, &projection())
@@ -189,7 +191,7 @@ fn the_type_item_of_an_impl_is_at_the_leaked_type() {
     let item: ItemStruct = parse_str(source).unwrap();
     let mut leaker = Leaker::new();
     leaker.intern_struct(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let impls = result.repeater_impls(&projection());
     assert_eq!(impls.len(), 1);
     // The first `Wrap<u8>`: the entry is the type of the first field that the Leaker met.

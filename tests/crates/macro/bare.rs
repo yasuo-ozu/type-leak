@@ -333,7 +333,7 @@ fn messages(error: &[ErrorItem]) -> Vec<String> {
 
 /// The result of an analysis, as `prop::analyze()` returns it.
 pub(crate) type Analysis =
-    std::result::Result<(Referrer, ContextId, proc_macro2::TokenStream), LeakerResultError>;
+    std::result::Result<(Referrer, ContextId, proc_macro2::TokenStream), ReferrerError>;
 
 fn disagree(why: String) -> Error {
     Error::new(
@@ -457,6 +457,7 @@ pub(crate) fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Finished;
 
     /// The Referrer of the structs, analyzed by one Leaker.
     fn referrer(items: &[Item]) -> Referrer {
@@ -467,7 +468,7 @@ mod tests {
                 _ => unreachable!("not a struct"),
             };
         }
-        leaker.result().finish().unwrap()
+        leaker.into_referrer().finished().unwrap()
     }
 
     /// Two items spell the same bound differently, so the bare items have two contexts with the

@@ -22,7 +22,8 @@ fn args_error(generics: &str, args: &str) -> EncodeError {
     // The scope of the generics, where every path is written as it is: the defaults are what they say.
     let mut leaker = Leaker::with_rule(|_: &Assumption, _: Place| true);
     let (context, ()) = leaker.enter_generics(&generics, |_| ());
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer();
+    assert!(referrer.errors().is_empty());
     referrer
         .complete_args(context, &args.args, &projection())
         .unwrap_err()
@@ -38,7 +39,8 @@ fn unbounded_self_error(source: &str) -> EncodeError {
     );
     let mut leaker = Leaker::new();
     leaker.intern_trait(&item);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer();
+    assert!(referrer.errors().is_empty());
     let self_ty: Type = parse_str(source).unwrap();
     let (ix, _, context) = referrer.iter().next().unwrap();
     projection().of(&self_ty, context, ix).unwrap_err()
@@ -50,7 +52,8 @@ fn params_error(generics: &str) -> EncodeError {
     leaker.enter_generics(&parse_quote!(<const N: u8>), |view| {
         view.visit_type(&parse_quote!(Wrap<{ N }>))
     });
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer();
+    assert!(referrer.errors().is_empty());
     let (entry, _, context) = referrer.iter().next().unwrap();
     // The analysis gives no entry a const without a slot: the context is changed for one.
     let mut context = context.clone();

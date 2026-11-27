@@ -29,7 +29,7 @@ use template_quote::quote;
 /// # use syn::*;
 /// let mut leaker = Leaker::new();
 /// leaker.intern_struct(&parse_quote!(struct S<const N: u8>(Wrap<{ N }>);));
-/// let referrer = leaker.result().finish().unwrap();
+/// let referrer = leaker.into_referrer();
 /// let (entry, _, context) = referrer.iter().next().unwrap();
 ///
 /// // `Alias` may be an alias of any primitive type, so its const slot cannot be known. No entry of
@@ -1023,7 +1023,7 @@ fn substitute_in<F: FnMut(&Ident, Kind) -> Option<GenericArgument>>(
 /// };
 /// let mut leaker = Leaker::new();
 /// let top_level = leaker.intern_trait(&item);
-/// let referrer = leaker.result().finish().unwrap();
+/// let referrer = leaker.into_referrer();
 ///
 /// // `impl Tr<'static, u8> for Host`: the lifetime outside a type is written too.
 /// let given: Vec<GenericArgument> = vec![parse_quote!('static), parse_quote!(u8)];

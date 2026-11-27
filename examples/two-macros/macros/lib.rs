@@ -37,7 +37,7 @@
 //!   hash of the name of the crate and of the trait. A proc macro does not know the path of the
 //!   item, and it needs only a number that no other exported trait of the crate has. It is written
 //!   into both the impls and the macro of A, so both sides agree.
-//! - The Repeater impls are written for all the entries (`LeakerResult::repeater_impls()`): crate
+//! - The Repeater impls are written for all the entries (`Referrer::repeater_impls()`): crate
 //!   B's macro replaces every one. A type of another crate (`::foo::X`) is an entry too; to have
 //!   the copy write it as it is, give the Leaker `Rules::external_crates()` (the crate must be the
 //!   same crate on both sides).
@@ -78,25 +78,21 @@ pub fn export_trait(_attr: TokenStream, item: TokenStream) -> TokenStream {
     //    needs it to rewrite a copy. A type that names `Self` is leaked whole.
     let mut leaker = Leaker::new();
     let top_level = leaker.intern_trait(&item_trait);
-    let result = leaker.result();
-    // This macro accepts no error (`allow()` or `ignore()` would drop it), so `finish()` is the
-    // Referrer or the errors. The Referrer goes to crate B.
-    let referrer = match result.clone().finish() {
-        Ok(referrer) => referrer,
-        Err(errors) => {
-            // Each path that cannot be leaked, at its own span, with the notes and the help. The
-            // trait is still written as it is, which the crate needs. No copy is made of it: crate
-            // B gets neither the impls nor the macro.
-            let errors: TokenStream2 = errors.iter().map(ErrorItem::emit).collect();
-            return quote!(#item_trait #errors).into();
-        }
-    };
+    let referrer = leaker.into_referrer();
+    // This macro accepts no error (`assume()` would drop it). The Referrer goes to crate B.
+    if !referrer.errors().is_empty() {
+        // Each path that cannot be leaked, at its own span, with the notes and the help. The
+        // trait is still written as it is, which the crate needs. No copy is made of it: crate B
+        // gets neither the impls nor the macro.
+        let errors: TokenStream2 = referrer.errors().iter().map(ErrorItem::emit).collect();
+        return quote!(#item_trait #errors).into();
+    }
 
     // 2. One Repeater impl for each entry, written next to the trait, where the relative paths of
     //    the entries mean what they mean in the trait. `ToTokens` of each writes its `KEY`.
     let id = id_of(&item_trait);
     let projection = Projection::new(parse_quote!(crate::__repeater), id);
-    let impls = result.repeater_impls(&projection);
+    let impls = referrer.repeater_impls(&projection);
 
     // 3. The macro that crate B calls. `$crate` is crate A, whatever the name B gives it.
     let macro_name = format_ident!("__tl_{}", item_trait.ident);

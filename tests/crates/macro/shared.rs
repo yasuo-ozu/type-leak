@@ -32,6 +32,8 @@ use syn::*;
 use template_quote::{quote, ToTokens};
 use type_leak::*;
 
+use crate::Finished;
+
 fn ident(name: &str) -> Ident {
     Ident::new(name, Span::call_site())
 }
@@ -83,7 +85,7 @@ pub(crate) fn leak(input: TokenStream) -> Result<TokenStream> {
             other => return Err(Error::new_spanned(other, "unsupported item")),
         });
     }
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let errors: Vec<ErrorItem> = result.errors().to_vec();
     let result = crate::allow_every_cause(result);
     if let Some(error) = result.errors().first() {
@@ -94,7 +96,7 @@ pub(crate) fn leak(input: TokenStream) -> Result<TokenStream> {
     for r in result.repeater_impls(&projection) {
         impls.extend(r.to_token_stream());
     }
-    let referrer = result.finish().unwrap();
+    let referrer = result.finished().unwrap();
     let reasons: Vec<String> = errors.iter().map(|e| format!("{:?}", e.reason)).collect();
     let report = format!(
         "{}|entries={}|errors={}",
@@ -139,8 +141,8 @@ impl Parse for Apply {
     fn parse(input: ParseStream) -> Result<Self> {
         let content;
         braced!(content in input);
-        let result: LeakerResult = content.parse()?;
-        let referrer = result.finish().map_err(syn::Error::from)?;
+        let result: Referrer = content.parse()?;
+        let referrer = result.finished().map_err(syn::Error::from)?;
         let content;
         braced!(content in input);
         let contexts = content

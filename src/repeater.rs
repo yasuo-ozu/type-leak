@@ -166,9 +166,8 @@ fn macro_name(module: &Ident) -> Ident {
 
 /// How both crates reach the Repeater module of one Leaker: the module's path and the Leaker's id.
 ///
-/// The macro of crate A gives it to
-/// [`LeakerResult::repeater_impls()`](crate::LeakerResult::repeater_impls), with the path that it
-/// gave [`repeater_definition()`]. The macro of crate B gives it to [`Referrer::visitor()`] and
+/// The macro of crate A gives it to [`Referrer::repeater_impls()`], with the path that it gave
+/// [`repeater_definition()`]. The macro of crate B gives it to [`Referrer::visitor()`] and
 /// [`Referrer::complete_args()`]. Both must use the same `id`, and a `path` that names the same
 /// module, as each crate names it. The `path` must have no arguments: the methods panic otherwise.
 ///
@@ -177,11 +176,11 @@ fn macro_name(module: &Ident) -> Ident {
 /// # use syn::*;
 /// let mut leaker = Leaker::new();
 /// leaker.intern_trait(&parse_quote!(trait Tr { fn f(&self) -> Rel; }));
-/// let result = leaker.result();
+/// let referrer = leaker.into_referrer();
 ///
 /// // Crate A writes one impl for each entry...
 /// let projection = Projection::new(parse_quote!(crate::__repeater), 7);
-/// let impls = result.repeater_impls(&projection);
+/// let impls = referrer.repeater_impls(&projection);
 /// let key = projection.key(impls[0].entry);
 /// assert_eq!(ItemImpl::from(impls[0].clone()), parse_quote! {
 ///     impl crate::__repeater::Repeater9<(), #key> for () {
@@ -191,7 +190,6 @@ fn macro_name(module: &Ident) -> Ident {
 ///
 /// // ...and crate B a call of the macro of crate A that stands for it.
 /// let projection = Projection::new(parse_quote!(::a::__repeater), 7);
-/// let referrer = result.finish().unwrap();
 /// let (entry, _, context) = referrer.iter().next().unwrap();
 /// let written = projection.of(&parse_quote!(Self), context, entry).unwrap();
 /// assert_eq!(written, parse_quote!(::a::__repeater_proj!(3 0 5 4 () #key ())));
@@ -250,8 +248,7 @@ impl Projection {
     /// path `__repeater` and the id `0`.
     ///
     /// With this projection, [`Referrer::visitor()`], [`Referrer::complete_args()`] and
-    /// [`LeakerResult::repeater_impls()`](crate::LeakerResult::repeater_impls) panic if the
-    /// Referrer has an entry. [`of()`](Projection::of) and [`key()`](Projection::key) always
+    /// [`Referrer::repeater_impls()`] panic if the Referrer has an entry. [`of()`](Projection::of) and [`key()`](Projection::key) always
     /// panic.
     ///
     /// ```
@@ -262,11 +259,10 @@ impl Projection {
     /// let item: ItemTrait = parse_quote!(trait Tr<K, D = u8> { fn get(&self, key: K) -> D; });
     /// let mut leaker = Leaker::with_rule(Rules::new().primitive());
     /// let top_level = leaker.intern_trait(&item);
-    /// let result = leaker.result();
-    /// let referrer = result.clone().finish().unwrap();
+    /// let referrer = leaker.into_referrer();
     /// assert!(referrer.is_empty());
     /// let projection = Projection::unused();
-    /// assert!(result.repeater_impls(&projection).is_empty());
+    /// assert!(referrer.repeater_impls(&projection).is_empty());
     ///
     /// // `impl Tr<char> for W`: the default `D` is `u8`.
     /// let given: Vec<GenericArgument> = vec![parse_quote!(char)];
@@ -388,7 +384,7 @@ impl Projection {
     /// leaker.intern_trait(&parse_quote! {
     ///     trait Tr<T, const B: bool> { fn f(&self) -> Wrap<T, B>; fn g(&self) -> Rel<Self>; }
     /// });
-    /// let referrer = leaker.result().finish().unwrap();
+    /// let referrer = leaker.into_referrer();
     /// let projection = Projection::new(parse_quote!(::a::__repeater), 42);
     /// let mut entries = referrer.iter();
     ///
@@ -1049,7 +1045,7 @@ pub(crate) fn fold_call<F: Fold>(mac: Macro, folder: &mut F) -> std::result::Res
 
 /// The Repeater impl of one entry, in parts.
 ///
-/// [`LeakerResult::repeater_impls()`](crate::LeakerResult::repeater_impls) returns them.
+/// [`Referrer::repeater_impls()`] returns them.
 /// [`ToTokens`] and `ItemImpl::from()` write the whole impl:
 /// `impl #generics #path for #self_ty #where { type Type = #ty; }`. They add the `KEY`
 /// ([`Projection::key()`] of [`entry`](RepeaterImpl::entry)) as the last argument of
@@ -1061,10 +1057,10 @@ pub(crate) fn fold_call<F: Fold>(mac: Macro, folder: &mut F) -> std::result::Res
 /// # use syn::*;
 /// let mut leaker = Leaker::new();
 /// leaker.intern_struct(&parse_quote!(struct S(Rel);));
-/// let result = leaker.result();
+/// let referrer = leaker.into_referrer();
 ///
 /// let projection = Projection::new(parse_quote!(crate::__repeater), 7);
-/// let r = result.repeater_impls(&projection).remove(0);
+/// let r = referrer.repeater_impls(&projection).remove(0);
 ///
 /// // `ToTokens` writes the `KEY` of the entry 0 of the id 7.
 /// let key = projection.key(r.entry);
@@ -1157,9 +1153,9 @@ impl RepeaterImpl {
 /// # use syn::*;
 /// let mut leaker = Leaker::new();
 /// leaker.intern_struct(&parse_quote!(struct S(Wrap<Self>);));
-/// let result = leaker.result();
+/// let referrer = leaker.into_referrer();
 /// let projection = Projection::new(parse_quote!(crate::__repeater), 7);
-/// let r = result.repeater_impls(&projection).remove(0);
+/// let r = referrer.repeater_impls(&projection).remove(0);
 /// let key = projection.key(r.entry);
 /// // `Self` is `S`: the impl is for it.
 /// let expected: ItemImpl = parse_quote! {

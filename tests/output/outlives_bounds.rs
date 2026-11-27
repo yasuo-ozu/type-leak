@@ -10,6 +10,7 @@
 //! outlive, and `self_outlives` those of `Self: 'a`.
 
 use crate::common;
+use crate::common::Clean;
 
 use common::{e, entries_with_generics as entries, s};
 
@@ -21,7 +22,7 @@ use type_leak::{Context, ContextId, EntryId, Leaker, Referrer, Rules};
 fn leaked(item: ItemTrait) -> Vec<(String, String)> {
     let mut leaker = Leaker::new();
     leaker.intern_trait(&item);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     entries(&referrer)
 }
 
@@ -29,7 +30,7 @@ fn leaked(item: ItemTrait) -> Vec<(String, String)> {
 fn leaked_allowing_crates(item: ItemTrait) -> Vec<(String, String)> {
     let mut leaker = Leaker::with_rule(Rules::new().external_crates());
     leaker.intern_trait(&item);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     entries(&referrer)
 }
 
@@ -268,7 +269,7 @@ fn the_gat_of_another_trait_records_the_predicate_only() {
     let mut leaker = Leaker::new();
     leaker.intern_trait(&item);
     assert_eq!(
-        with_self_outlives(&leaker.result().finish().unwrap()),
+        with_self_outlives(&leaker.into_referrer().clean()),
         [(
             "Rel < & 'x < Self as :: p :: Other > :: G < 'x > >".to_string(),
             "< 'x > where < Self as :: p :: Other > :: G < 'x > : 'x".to_string(),
@@ -291,7 +292,7 @@ fn the_gats_of_a_nested_trait_are_read() {
     let mut leaker = Leaker::new();
     leaker.enter_generics(&Generics::default(), |view| view.visit_item(&item));
     assert_eq!(
-        with_self_outlives(&leaker.result().finish().unwrap()),
+        with_self_outlives(&leaker.into_referrer().clean()),
         [(
             "Rel < & 'x Self :: G < 'x > >".to_string(),
             "< 'x > where Self :: G < 'x > : 'x".to_string(),
@@ -423,7 +424,7 @@ fn bounds_are_part_of_the_context() {
     for (item, generics) in &items {
         let mut leaker = Leaker::new();
         let top_level = common::intern_item(&mut leaker, item);
-        let referrer = leaker.result().finish().unwrap();
+        let referrer = leaker.into_referrer().clean();
         assert_ne!(common::entry_id(&referrer, 0), top_level, "{}", s(item));
         assert_eq!(s(&common::entry(&referrer, 0).generics), *generics);
         assert!(
@@ -438,7 +439,7 @@ fn bounds_are_part_of_the_context() {
     let contexts = |item: &ItemTrait| -> Vec<ContextId> {
         let mut leaker = Leaker::new();
         leaker.intern_trait(item);
-        let referrer = leaker.result().finish().unwrap();
+        let referrer = leaker.into_referrer().clean();
         vec![common::entry_id(&referrer, 0)]
     };
     assert_eq!(contexts(&a), contexts(&b));
@@ -454,7 +455,7 @@ fn bounds_are_part_of_the_context() {
     let mut leaker = Leaker::new();
     leaker.intern_trait(&written);
     leaker.intern_trait(&implied);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(referrer.iter().count(), 1);
     assert_eq!(s(&common::entry(&referrer, 0).generics), "< 'a , T : 'a >");
     assert_eq!(leaked(written), leaked(implied));
@@ -481,7 +482,7 @@ fn the_referrer_finds_the_entries_with_the_generics_it_sees_declared() {
         let tr: ItemTrait = tr;
         let mut leaker = Leaker::new();
         let context = leaker.intern_trait(&tr);
-        let referrer = leaker.result().finish().unwrap();
+        let referrer = leaker.into_referrer().clean();
         let rewrite = |visitor: &mut dyn syn::visit_mut::VisitMut| {
             let mut copy = tr.clone();
             visitor.visit_item_trait_mut(&mut copy);
@@ -501,7 +502,7 @@ fn the_referrer_finds_the_entries_with_the_generics_it_sees_declared() {
     let found = |tr: ItemTrait, sig: Signature| {
         let mut leaker = Leaker::new();
         let context = leaker.intern_trait(&tr);
-        let referrer = leaker.result().finish().unwrap();
+        let referrer = leaker.into_referrer().clean();
         let mut sig = sig;
         syn::visit_mut::VisitMut::visit_signature_mut(
             &mut crate::common::visitor(&referrer, context, crate::common::placeholder),
@@ -548,6 +549,7 @@ mod ancestors {
     //! generics are declared by the copy or are those of the context (the scope of the copy).
 
     use super::s;
+    use crate::common::Clean;
     use syn::visit_mut::VisitMut;
     use syn::*;
     use template_quote::{quote, ToTokens};
@@ -575,14 +577,14 @@ mod ancestors {
     fn referrer_with_optional_entries(item: &ItemTrait) -> Referrer {
         let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude());
         leaker.intern_trait(item);
-        leaker.result().finish().unwrap()
+        leaker.into_referrer().clean()
     }
 
     /// The Referrer, with the top-level context of the trait: the scope of its copies.
     fn referrer_in(item: &ItemTrait) -> (Referrer, ContextId) {
         let mut leaker = leaker();
         let context = leaker.intern_trait(item);
-        (leaker.result().finish().unwrap(), context)
+        (leaker.into_referrer().clean(), context)
     }
 
     /// The generics (and the where clause) of each leaked type, by its tokens.
@@ -1712,18 +1714,17 @@ mod self_outlives {
 
     use super::s;
     use crate::common;
+    use crate::common::Clean;
     use syn::visit_mut::VisitMut;
     use syn::*;
     use template_quote::{quote, ToTokens};
-    use type_leak::{
-        Context, ContextId, Leaker, LeakerResult, Projection, Referrer, SelfRequirement,
-    };
+    use type_leak::{Context, ContextId, Leaker, Projection, Referrer, SelfRequirement};
 
     fn of_trait(item: ItemTrait) -> Referrer {
         {
             let mut leaker = Leaker::new();
             leaker.intern_trait(&item);
-            leaker.result().finish().unwrap()
+            leaker.into_referrer().clean()
         }
     }
 
@@ -1919,8 +1920,8 @@ mod self_outlives {
         let item: ItemStruct = parse_quote! { struct MyStruct<'a, T> { f: &'a Rel<Self> } };
         let mut leaker = Leaker::new();
         leaker.intern_struct(&item);
-        let result = leaker.result();
-        let referrer = result.clone().finish().unwrap();
+        let result = leaker.into_referrer();
+        let referrer = result.clone().clean();
         match common::entry(&referrer, 0).self_ty.as_ref() {
             Some(SelfRequirement::Type(ty)) => assert_eq!(s(ty), "MyStruct < 'a , T >"),
             other => panic!("{:?}", other),
@@ -1999,8 +2000,8 @@ mod self_outlives {
         )
         .parse()
         .unwrap();
-        let result: LeakerResult = parse2(tokens).unwrap();
-        let parsed = result.finish().unwrap();
+        let result: Referrer = parse2(tokens).unwrap();
+        let parsed = result.clean();
         assert_eq!(
             common::entry(&parsed, 0).self_outlives.as_slice(),
             lifetimes(&["'a"])
@@ -2044,7 +2045,7 @@ mod self_outlives {
             let tr: ItemTrait = tr;
             let mut leaker = Leaker::new();
             let top_level = leaker.intern_trait(&tr);
-            let referrer = leaker.result().finish().unwrap();
+            let referrer = leaker.into_referrer().clean();
             // The copy of each method is rewritten, with the lifetimes declared there or not (`'t` is
             // a generic of the trait, which the signature does not declare).
             let mut copy = tr.clone();
@@ -2084,7 +2085,7 @@ mod self_outlives {
         let first = leaker.intern_trait(&written);
         let second = leaker.intern_trait(&implied);
         assert_eq!(first, second);
-        let referrer = leaker.result().finish().unwrap();
+        let referrer = leaker.into_referrer().clean();
         assert_eq!(referrer.iter().count(), 1);
         assert_eq!(
             common::entry(&referrer, 0).self_outlives.as_slice(),
@@ -2133,7 +2134,7 @@ mod self_outlives {
         for item in [&written_path, &implied] {
             leaker.intern_trait(item);
         }
-        let referrer = leaker.result().finish().unwrap();
+        let referrer = leaker.into_referrer().clean();
         assert_eq!(referrer.iter().count(), 2);
         assert_eq!(
             common::entry_id(&referrer, 0),
@@ -2414,7 +2415,7 @@ mod self_outlives {
             let tr: ItemTrait = tr;
             let mut leaker = Leaker::new();
             let top_level = leaker.intern_trait(&tr);
-            let referrer = leaker.result().finish().unwrap();
+            let referrer = leaker.into_referrer().clean();
             assert_eq!(referrer.iter().count(), 1, "{}", s(&tr));
             for how in ["declared", "leakers"] {
                 assert_eq!(
@@ -2455,7 +2456,7 @@ mod self_outlives {
         };
         let mut leaker = Leaker::new();
         let top_level = leaker.intern_trait(&other);
-        let referrer = leaker.result().finish().unwrap();
+        let referrer = leaker.into_referrer().clean();
         assert_eq!(
             common::entry(&referrer, 0).self_outlives.as_slice(),
             lifetimes(&["'a", "'z"])
@@ -2468,7 +2469,7 @@ mod self_outlives {
         };
         let mut leaker = Leaker::new();
         let top_level = leaker.intern_trait(&implied);
-        let referrer = leaker.result().finish().unwrap();
+        let referrer = leaker.into_referrer().clean();
         for how in ["declared", "leakers"] {
             assert_eq!(found(&other, &referrer, top_level, how), 0, "{}", how);
         }
@@ -2478,7 +2479,7 @@ mod self_outlives {
         };
         let mut leaker = Leaker::new();
         let top_level = leaker.intern_trait(&path);
-        let referrer = leaker.result().finish().unwrap();
+        let referrer = leaker.into_referrer().clean();
         assert_eq!(
             common::entry(&referrer, 0).self_outlives.as_slice(),
             lifetimes(&["'z"])
@@ -2495,7 +2496,7 @@ mod self_outlives {
         let leak = |items: proc_macro2::TokenStream| {
             let mut leaker = Leaker::new();
             common::intern_fns(&mut leaker, &Generics::default(), items);
-            leaker.result().finish().unwrap()
+            leaker.into_referrer().clean()
         };
         let referrer = leak(quote! { fn f<'a, T>(&self, x: Rel<'a, T>) where Self: 'a; });
         assert_eq!(

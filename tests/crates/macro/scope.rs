@@ -44,6 +44,8 @@ use syn::*;
 use template_quote::{quote, ToTokens};
 use type_leak::*;
 
+use crate::Finished;
+
 /// Which scope the analysis enters.
 #[derive(Clone, Copy, PartialEq)]
 enum Scope {
@@ -150,7 +152,7 @@ impl ScopeInput {
     }
 
     /// The analysis, as `coinduction` does it: a scope, in which the arguments are visited.
-    fn analyze(&self) -> std::result::Result<(LeakerResult, ContextId), Vec<ErrorItem>> {
+    fn analyze(&self) -> std::result::Result<(Referrer, ContextId), Vec<ErrorItem>> {
         let mut config = Rules::new();
         if self.primitive {
             config = config.primitive();
@@ -167,7 +169,7 @@ impl ScopeInput {
     fn analyze_with<A: Allow>(
         &self,
         config: A,
-    ) -> std::result::Result<(LeakerResult, ContextId), Vec<ErrorItem>> {
+    ) -> std::result::Result<(Referrer, ContextId), Vec<ErrorItem>> {
         let mut leaker = Leaker::with_rule(config);
         let visit = |view: &mut View<'_, '_, A>| {
             for arguments in self.fragments() {
@@ -178,7 +180,7 @@ impl ScopeInput {
             Scope::Impl => leaker.enter_impl(&self.item.generics, &self.item.self_ty, None, visit),
             Scope::Generics => leaker.enter_generics(&self.item.generics, visit),
         };
-        let result = leaker.result();
+        let result = leaker.into_referrer();
         if result.errors().is_empty() {
             Ok((result, context))
         } else {
@@ -215,7 +217,7 @@ fn position(item: &ItemImpl, self_ty: &Type, ty: Type) -> Position {
 pub(crate) fn leak(input: TokenStream) -> Result<TokenStream> {
     let input: ScopeInput = parse2(input)?;
     let (result, context) = input.analyze().map_err(|errors| to_syn_error(&errors))?;
-    let referrer = result.clone().finish().unwrap();
+    let referrer = result.clone().finished().unwrap();
     let ScopeInput {
         id, marker, item, ..
     } = &input;
@@ -326,7 +328,7 @@ pub(crate) fn errors(input: TokenStream) -> Result<TokenStream> {
 }
 
 struct ApplyInput {
-    result: LeakerResult,
+    result: Referrer,
     context: ContextId,
     scope: ScopeInput,
     path: Path,
@@ -383,7 +385,7 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
         scope,
         path,
     } = parse2(input)?;
-    let referrer = result.finish().map_err(syn::Error::from)?;
+    let referrer = result.finished().map_err(syn::Error::from)?;
     let krate = path
         .segments
         .first()

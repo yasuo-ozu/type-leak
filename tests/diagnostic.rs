@@ -45,7 +45,7 @@
 //! them: it reports nothing, on any toolchain.
 //!
 //! `tests/crates/diagnostic_result` is a Referrer's crate whose macro got the errors of the Leaker's
-//! macro in another crate (the serialized `LeakerResult`), allowed some, and reports the others. By
+//! macro in another crate (the serialized `Referrer`), allowed some, and reports the others. By
 //! default rustc points an error at the invocation, as it does for every span inside a macro of
 //! another crate; on nightly with `-Zmacro-backtrace` it points at the cause, in the Leaker's crate,
 //! and its notes and help at their own tokens.

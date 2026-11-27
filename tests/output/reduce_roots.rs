@@ -1,6 +1,7 @@
 //! Behavioral tests for `Leaker::reduce_roots()`.
 
 use crate::common;
+use crate::common::Clean;
 
 use common::{check_in, finish_as_strings, s, to_syn_error};
 use quote::format_ident;
@@ -17,12 +18,12 @@ fn test_reduce_roots_small_cuts() {
     // A fresh Leaker with nothing interned produces an empty Referrer.
     let mut leaker = Leaker::new();
     leaker.reduce_roots();
-    assert!(leaker.result().finish().unwrap().is_empty());
+    assert!(leaker.into_referrer().clean().is_empty());
 
     fn entries<A: type_leak::Allow>(mut leaker: Leaker<A>, item: &Item) -> Vec<String> {
         common::intern_item(&mut leaker, item);
         leaker.reduce_roots();
-        let referrer = leaker.result().finish().unwrap();
+        let referrer = leaker.into_referrer().clean();
         let mut entries: Vec<String> = common::type_texts(&referrer);
         entries.sort();
         entries
@@ -232,7 +233,7 @@ fn test_reduce_roots_inner_entry_is_rewritten_in_the_copy() {
     };
     let mut leaker = Leaker::new();
     let context = leaker.intern_struct(&item);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     // `&'static Rel` is not rebuilt around `Rel` (`Rel: 'static` is not known of the entry). The
     // type of an external crate is an entry (old: none), after the others.
     let strings: Vec<String> = common::type_texts(&referrer);
@@ -270,7 +271,7 @@ fn test_reduce_roots_inner_entry_is_rewritten_in_the_copy() {
 fn leaked_trait(item: &ItemTrait) -> Vec<(String, String)> {
     let mut leaker = quiet();
     leaker.intern_trait(item);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     common::entries_with_generics(&referrer)
 }
 
@@ -279,7 +280,7 @@ fn leaked_trait(item: &ItemTrait) -> Vec<(String, String)> {
 fn entries_trait(item: &ItemTrait) -> Vec<(String, String)> {
     let mut leaker = Leaker::new();
     leaker.intern_trait(item);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     common::entries_with_generics(&referrer)
 }
 
@@ -287,7 +288,7 @@ fn entries_trait(item: &ItemTrait) -> Vec<(String, String)> {
 fn error_of(item: &ItemTrait) -> String {
     let mut leaker = Leaker::new();
     leaker.intern_trait(item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert!(!result.errors().is_empty(), "expected an error");
     to_syn_error(result.errors()).to_string()
 }
@@ -297,7 +298,7 @@ fn error_of(item: &ItemTrait) -> String {
 fn rewritten(item: &ItemTrait) -> String {
     let mut leaker = quiet();
     let context = leaker.intern_trait(item);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     let mut copy = item.clone();
     syn::visit_mut::VisitMut::visit_item_trait_mut(
         &mut common::visitor(&referrer, context, common::placeholder),
@@ -772,7 +773,7 @@ fn test_reduce_roots_trait_object_inheriting_a_local_lifetime() {
         let item: ItemTrait = item;
         let mut leaker = Leaker::new();
         leaker.intern_trait(&item);
-        assert!(leaker.result().errors().is_empty());
+        assert!(leaker.into_referrer().errors().is_empty());
     }
     // Its components can still be leaked, as for a reference.
     let leaked = leaked_trait(&parse_quote! {
@@ -1315,7 +1316,7 @@ fn test_reduce_roots_bare_identifier_is_a_type_if_the_path_cannot_be_interned() 
             fn c(&self, x: ::p::W<T, SIZE>);
         ),
     );
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(common::type_texts(&referrer), [":: p :: W < T , SIZE >"]);
 }
 
@@ -1517,7 +1518,7 @@ fn test_reduce_roots_large_item() {
     let item: ItemStruct = syn::parse2(quote! { struct S { #(#fields),* } }).unwrap();
     let mut leaker = Leaker::new();
     leaker.intern_struct(&item);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(referrer.iter().count(), n);
     // The inner types are leaked.
     assert!(common::types(&referrer).all(|ty| quote!(#ty).to_string().starts_with("Rel")));
@@ -1533,7 +1534,7 @@ fn test_reduce_roots_large_item() {
     let item: ItemStruct = syn::parse2(quote! { struct S { #(#fields),* } }).unwrap();
     let mut leaker = Leaker::new();
     leaker.intern_struct(&item);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     // The tuple (1) is cheaper than `Ri` and `Qi` (2).
     assert_eq!(referrer.iter().count(), n);
     assert!(common::types(&referrer)
@@ -1774,7 +1775,7 @@ fn is_the_minimum_cut_closest_to_the_sink(external: bool) {
         let mut got = if external {
             let mut leaker = Leaker::new();
             leaker.intern_struct(&item);
-            let referrer = leaker.result().finish().unwrap();
+            let referrer = leaker.into_referrer().clean();
             common::type_texts(&referrer)
         } else {
             leaked_of(item.clone())
@@ -1790,7 +1791,7 @@ fn is_the_minimum_cut_closest_to_the_sink(external: bool) {
 fn all_entries(item: &ItemTrait) -> Vec<String> {
     let mut leaker = Leaker::new();
     leaker.intern_trait(item);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     common::type_texts(&referrer)
 }
 
@@ -1856,7 +1857,7 @@ fn test_reduce_roots_a_forbidden_type_has_its_components_as_entries() {
         leaker.enter_generics(&Generics::default(), |view| {
             view.visit_item(&Item::Struct(item.clone()))
         });
-        let referrer = leaker.result().finish().unwrap();
+        let referrer = leaker.into_referrer().clean();
         common::type_texts(&referrer)
     };
     // `Self` of a nested struct is the copy's own type, which no entry can name, so a type that
@@ -1995,7 +1996,7 @@ fn referrer_after(item: &Item, reductions: usize) -> Referrer {
     for _ in 0..reductions {
         leaker.reduce_roots();
     }
-    leaker.result().finish().unwrap()
+    leaker.into_referrer().clean()
 }
 
 /// `reduce_roots()` is idempotent, and calling it changes nothing for `result()`: the Referrer is
@@ -2050,7 +2051,7 @@ fn test_reduce_roots_then_interning_adds_to_the_kept_entries() {
     let c1 = leaker.intern_struct(&s1);
     leaker.reduce_roots();
     let c2 = leaker.intern_struct(&s2);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(kept(&referrer), ["(R1 , R2) 0", "R1 0", "R2 0"]);
     // The copies of both items have no relative path left.
     let (copy1, copy2): (ItemStruct, ItemStruct) = (
@@ -2064,7 +2065,7 @@ fn test_reduce_roots_then_interning_adds_to_the_kept_entries() {
     let mut leaker = Leaker::new();
     let c1 = leaker.intern_struct(&s1);
     let c2 = leaker.intern_struct(&s2);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(kept(&referrer), ["R1 0", "R2 0"]);
     let (copy1, copy2): (ItemStruct, ItemStruct) = (
         parse_quote! { struct S1 { a: (P<0usize>, P<1usize>) } },
@@ -2087,7 +2088,7 @@ fn test_reduce_roots_kept_entries_keep_their_kind() {
     leaker.intern_struct(&s2);
     leaker.reduce_roots();
     leaker.intern_struct(&s3);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     // The tuple comes first, though what made it so was pruned in the first reduction, and
     // `String` comes after the others, though kept before `Rel`.
     assert_eq!(
@@ -2104,7 +2105,7 @@ fn test_reduce_roots_kept_entries_keep_their_kind() {
     for item in [&s1, &s2, &s3] {
         leaker.intern_struct(item);
     }
-    let at_once = leaker.result().finish().unwrap();
+    let at_once = leaker.into_referrer().clean();
     assert_eq!(
         kept(&at_once),
         [
@@ -2129,7 +2130,7 @@ fn test_reduce_roots_a_later_parent_of_a_kept_entry() {
     let c1 = leaker.intern_struct(&s1);
     leaker.reduce_roots();
     let c2 = leaker.intern_struct(&s2);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(
         kept(&referrer),
         [
@@ -2151,7 +2152,7 @@ fn test_reduce_roots_a_later_parent_of_a_kept_entry() {
     let mut leaker = Leaker::new();
     leaker.intern_struct(&s1);
     leaker.intern_struct(&s2);
-    assert_eq!(kept(&leaker.result().finish().unwrap()), kept(&referrer));
+    assert_eq!(kept(&leaker.into_referrer().clean()), kept(&referrer));
 }
 
 /// The result does not depend on the hash order of the sets that the Leaker keeps.
@@ -2165,7 +2166,7 @@ fn test_reduce_roots_interning_after_it_is_deterministic() {
                 leaker.reduce_roots();
             }
         }
-        let referrer = leaker.result().finish().unwrap();
+        let referrer = leaker.into_referrer().clean();
         quote!(#referrer).to_string()
     };
     let first = run();
@@ -2200,7 +2201,7 @@ fn test_reduce_roots_a_kept_entry_stays_when_a_later_scope_forbids_it() {
             leaker.reduce_roots();
         }
         let context = leaker.intern_impl(&item);
-        let referrer = leaker.result().finish().unwrap();
+        let referrer = leaker.into_referrer().clean();
         let mut copy = item.clone();
         let mut visitor = common::visitor(&referrer, context, common::placeholder);
         syn::visit_mut::VisitMut::visit_item_impl_mut(&mut visitor, &mut copy);
@@ -2260,7 +2261,7 @@ fn test_reduce_roots_a_part_that_many_entries_hold_is_not_quadratic() {
                 let start = Instant::now();
                 let mut leaker = Leaker::new();
                 leaker.intern_struct(item);
-                let referrer = leaker.result().finish().unwrap();
+                let referrer = leaker.into_referrer().clean();
                 (start.elapsed(), referrer)
             })
             .min_by_key(|(elapsed, _)| *elapsed)

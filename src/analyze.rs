@@ -1,11 +1,11 @@
 //! The analysis of items and types by the [`Leaker`].
 
 use crate::analysis::{
-    adopt, ambiguous_types, anchor_parts, as_written, block_optional, correct_effects,
-    each_pending, each_pending_mut, has_error, has_optional_candidate, input_type, kept_lifetimes,
-    names_self, optional_keys, part_names_self, primitive_effects, primitive_names, scan_anchors,
-    scan_inputs, scope_errors, unconstrained_in_output, written_paths, Anchoring, Checked, Effect,
-    Lifetimes, Obstacle, Origin, OutputUse, Part, PendingType, SignatureFacts, SignatureMark,
+    ambiguous_types, anchor_parts, as_written, block_optional, correct_effects, each_pending_mut,
+    has_error, has_optional_candidate, input_type, kept_lifetimes, names_self, optional_keys,
+    part_names_self, primitive_effects, primitive_names, scan_anchors, scan_inputs, scope_errors,
+    unconstrained_in_output, written_paths, Anchoring, Checked, Effect, Lifetimes, Obstacle,
+    OutputUse, Part, PendingType, SignatureFacts, SignatureMark,
 };
 use crate::context::{Context, ContextId, Contexts, Enclosing, Gat, Scope, SelfRequirement};
 use crate::elided::Elision;
@@ -1734,8 +1734,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 if bare {
                     // The copy writes what is in it as written: the relative paths of the entries
                     // that it holds are paths of the error too.
-                    let mut inside = as_written(effects, &mut conflict.paths);
-                    adopt(&mut inside, &conflict.origin.token);
+                    let inside = as_written(effects, &mut conflict.paths);
                     self.frame.effects.extend(inside);
                     return self.push_error(conflict);
                 }
@@ -2214,12 +2213,11 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// conflicts stay.
     fn conflict_inside(&mut self, mut conflict: Checked, whole: bool, effects: Vec<Effect>) {
         conflict.place = self.place();
-        let mut effects = if whole {
+        let effects = if whole {
             as_written(effects, &mut conflict.paths)
         } else {
             effects
         };
-        adopt(&mut effects, &conflict.origin.token);
         self.frame.effects.push(Effect::Error(Box::new(conflict)));
         self.frame.effects.extend(effects);
     }
@@ -3198,7 +3196,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         let mut conflicts =
             self.unconstrained_conflicts(sig, &facts, &leaked, &risky, &mut kept_optional);
         let made = self.correct_leaked(start, &facts, &leaked, &conflicts);
-        link_unconstrained(&mut conflicts, &made);
+        give_parts(&mut conflicts, &made);
         // After the types copied as written are corrected: the optional types in them are among
         // the effects now.
         if !kept_optional.is_empty() {
@@ -3249,8 +3247,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 } = &leaked[&ty];
                 if has_lifetime(named, lifetime) {
                     let mut conflict = conflict.clone();
-                    // Each conflict is one of its own, though the type is the same.
-                    conflict.origin = Origin::default();
                     let cause = Syntax::Lifetime(lifetime.clone());
                     conflict
                         .insert_impossible(cause, Obstacle::hard(Reason::UnconstrainedLifetime));
@@ -3281,14 +3277,14 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Copies as written the types of the signature (its effects from `start`) that the reported
     /// `conflicts` are about: whole if they hold a bare identifier, else by their own paths. Returns
-    /// the part that each is made, and the types inside it, by address.
+    /// the part that each is made, by address.
     fn correct_leaked(
         &mut self,
         start: usize,
         facts: &SignatureFacts,
         leaked: &HashMap<usize, LeakedType>,
         conflicts: &[(usize, Checked)],
-    ) -> HashMap<usize, (Part, Vec<usize>)> {
+    ) -> HashMap<usize, Part> {
         // The types that the conflicts are about, by address.
         let corrected: HashSet<usize> = conflicts
             .iter()
@@ -3314,11 +3310,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 let leaked = &leaked[&pending.address];
                 let mut part = pending.part(leaked.bare.is_some());
                 part.mark = Some(facts.unconstrained_mark(&leaked.named));
-                let mut inside = Vec::new();
-                let mut note = |inner: &PendingType| inside.push(inner.address);
-                each_pending(&pending.inside, &mut note);
-                each_pending(&pending.components, &mut note);
-                made.insert(pending.address, (part.clone(), inside));
+                made.insert(pending.address, part.clone());
                 Some(part)
             }));
         made
@@ -4649,9 +4641,8 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
                 Effect::Error(head) => head,
                 _ => unreachable!("check_bound_path() pushed the error of the path"),
             };
-            let mut inside = as_written(inside, &mut head.paths);
+            let inside = as_written(inside, &mut head.paths);
             head.part = part;
-            adopt(&mut inside, &head.origin.token);
             self.frame.effects.extend(inside);
         }
     }
@@ -5133,36 +5124,14 @@ fn unconstraining_types(
     }
 }
 
-/// Links the conflicts of `check_leaked_lifetimes()`: each gets the part that `made` has for its
-/// type (without the primitive names), and as its outer conflict that of the innermost type in
-/// `made` that holds its type.
-fn link_unconstrained(
-    conflicts: &mut [(usize, Checked)],
-    made: &HashMap<usize, (Part, Vec<usize>)>,
-) {
+/// Gives each conflict of `check_leaked_lifetimes()` the part that `made` has for its type (without
+/// the primitive names).
+fn give_parts(conflicts: &mut [(usize, Checked)], made: &HashMap<usize, Part>) {
     for (ty, conflict) in conflicts.iter_mut() {
-        conflict.part = made.get(ty).map(|(part, _)| Part {
+        conflict.part = made.get(ty).map(|part| Part {
             primitives: Vec::new(),
             ..part.clone()
         });
-    }
-    let tokens: Vec<(usize, Rc<()>)> = conflicts
-        .iter()
-        .map(|(ty, conflict)| (*ty, conflict.origin.token.clone()))
-        .collect();
-    for (ty, conflict) in conflicts.iter_mut() {
-        // The type with the fewest types inside it among those that hold this one.
-        let around = made
-            .iter()
-            .filter(|(outer, (_, inside))| *outer != ty && inside.contains(ty))
-            .min_by_key(|(outer, (_, inside))| (inside.len(), **outer));
-        let token = around.and_then(|(outer, _)| {
-            tokens
-                .iter()
-                .find(|(candidate, _)| candidate == outer)
-                .map(|(_, token)| token.clone())
-        });
-        conflict.origin.outer = token;
     }
 }
 
@@ -5197,12 +5166,11 @@ fn cut_conflicts(
                 error.part = Some(part);
                 error.place = place;
                 let inner = pending.into_inner();
-                let mut inner = if whole {
+                let inner = if whole {
                     as_written(inner, &mut error.paths)
                 } else {
                     cut_conflicts(inner, place, not_optional, conflict)
                 };
-                adopt(&mut inner, &error.origin.token);
                 found.push(Effect::Error(Box::new(error)));
                 found.extend(inner);
                 continue;

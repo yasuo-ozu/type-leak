@@ -11,6 +11,8 @@
 //! are not relative. Most of the tests below are tables of bodies, each accepted or rejected.
 
 use crate::common;
+use crate::common::Clean;
+use crate::common::Finished;
 
 use common::{s, starts_with, to_syn_error, Recovered};
 use syn::*;
@@ -173,7 +175,7 @@ fn entries_of<A: Allow>(config: A, values: bool, bodies: bool, item: &ItemTrait)
     leaker.check_values = values;
     leaker.check_bodies = bodies;
     leaker.intern_trait(item);
-    let referrer = (leaker.result().finish())
+    let referrer = (leaker.into_referrer().finished())
         .unwrap_or_else(|err| panic!("{}: {}", s(item), to_syn_error(&err)));
     let mut entries: Vec<String> = common::type_texts(&referrer);
     entries.sort();
@@ -344,7 +346,7 @@ fn a_primitive_name_in_a_value_is_assumed() {
         "{}",
         leaker.assertions()
     );
-    assert!(leaker.result().errors().is_empty());
+    assert!(leaker.into_referrer().errors().is_empty());
 }
 
 // ── macros ───────────────────────────────────────────────────────────────────────────────────
@@ -560,7 +562,7 @@ fn the_note_says_which_value() {
                 }
             }
         }
-        let result = leaker.result();
+        let result = leaker.into_referrer();
         assert!(!result.errors().is_empty(), "accepted: {}", source);
         result
             .errors()
@@ -609,7 +611,7 @@ fn an_impl_is_read() {
     leaker.check_values = true;
     leaker.check_bodies = true;
     leaker.intern_impl(&item);
-    assert!(leaker.result().errors().is_empty());
+    assert!(leaker.into_referrer().errors().is_empty());
 
     let item: ItemImpl = parse_quote! {
         impl ::p::Tr for ::p::S {
@@ -622,7 +624,7 @@ fn an_impl_is_read() {
     leaker.check_bodies = true;
     leaker.intern_impl(&item);
     assert_eq!(
-        common::messages(leaker.result().errors()),
+        common::messages(leaker.into_referrer().errors()),
         "use absolute path: 'Rel::N'\nuse absolute path: 'Rel::f'"
     );
 }
@@ -642,7 +644,7 @@ fn a_nested_item_is_read_through_the_view() {
             }
         ));
     });
-    assert!(leaker.result().errors().is_empty());
+    assert!(leaker.into_referrer().errors().is_empty());
     let mut leaker = Leaker::with_rule(common::std_config());
     leaker.check_values = true;
     leaker.check_bodies = true;
@@ -654,7 +656,7 @@ fn a_nested_item_is_read_through_the_view() {
         ));
     });
     assert_eq!(
-        common::messages(leaker.result().errors()),
+        common::messages(leaker.into_referrer().errors()),
         "use absolute path: 'Rel::f::<T, V>'"
     );
 }
@@ -674,7 +676,7 @@ fn a_bad_value_is_an_error_of_its_scope_and_the_one_around_it() {
             ));
         });
     });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(result.errors().len(), 1);
     assert_eq!(result.errors()[0].message, "use absolute path: 'rel'");
     // `Other<u8>` of the scope with the bad value stays, like `Wrap<u8>`.
@@ -761,7 +763,7 @@ fn ordinary_bodies_are_accepted() {
     });
     // The types of the signatures are in the prelude: nothing is leaked.
     let result = common::analyze_trait(&item, config, true);
-    assert_eq!(result.finish().unwrap().iter().count(), 0);
+    assert_eq!(result.clean().iter().count(), 0);
 }
 
 /// `check_values` and `check_bodies` are off by default, whatever rules the Leaker is given.
@@ -778,14 +780,14 @@ fn check_values_is_off_by_default() {
     let mut leaker = Leaker::new();
     assert!(!leaker.check_values && !leaker.check_bodies);
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert!(result.finish().is_ok());
     // Nothing is leaked where the types are allowed: like method bodies, the defaults of associated
     // consts are not analyzed.
     let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude());
     assert!(!leaker.check_values && !leaker.check_bodies);
     leaker.intern_trait(&item);
-    assert!(leaker.result().finish().unwrap().is_empty());
+    assert!(leaker.into_referrer().clean().is_empty());
     let result = common::analyze_trait(&item, Rules::new(), true);
     assert!(result.finish().is_err());
 }
@@ -820,7 +822,7 @@ fn check_values_is_read_by_each_call() {
     leaker.enter_generics(&Generics::default(), |view| {
         view.visit_item(&Item::Trait(item("OffInGenerics", "E")));
     });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     // Only the two calls that read the values have errors and entries of them.
     let mut errors: Vec<String> = result
         .errors()
@@ -860,7 +862,7 @@ fn notes_with(source: &str, values: bool, bodies: bool) -> Vec<String> {
             }
         }
     }
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     result
         .errors()
         .iter()
@@ -971,7 +973,7 @@ fn what_a_type_holds_is_read_with_neither_switch() {
         leaker.check_bodies = bodies;
         leaker.intern_struct(&item);
         leaker.intern_enum(&enum_item);
-        let result = leaker.result();
+        let result = leaker.into_referrer();
         let messages: Vec<&str> = result.errors().iter().map(|e| e.message.as_str()).collect();
         let what = format!("values {}, bodies {}", values, bodies);
         // Only the discriminant is an error: the array is the entry, with no error.
@@ -995,7 +997,7 @@ fn the_values_rule_allows_the_bodies_too() {
         leaker.check_values = values;
         leaker.check_bodies = bodies;
         leaker.intern_trait(&item);
-        leaker.result().errors().len()
+        leaker.into_referrer().errors().len()
     };
     for (values, bodies, read) in [
         (false, false, 0),

@@ -46,7 +46,7 @@ use syn::*;
 ///     view.visit_type(&parse_quote!(Rel<T>)); // the type of `x`
 ///     view.visit_where_clause(sig.generics.where_clause.as_ref().unwrap());
 /// });
-/// assert_eq!(leaker.result().finish().unwrap().iter().count(), 2);
+/// assert_eq!(leaker.into_referrer().iter().count(), 2);
 /// ```
 pub struct View<'v, 'a, A = ()> {
     visitor: &'v mut AnalyzeVisitor<'a, A>,

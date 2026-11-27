@@ -21,6 +21,8 @@
 //! impls and the copies are compiled: `tests/crates/referrer/tests/cross_crate.rs`.
 
 use crate::common;
+use crate::common::Clean;
+use crate::common::Finished;
 
 use common::{messages, s};
 
@@ -132,7 +134,7 @@ fn round_trip(source: &str, scope: Scope) {
         }
         _ => unreachable!(),
     };
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let errors = result.errors();
     assert!(
         errors.is_empty(),
@@ -141,7 +143,7 @@ fn round_trip(source: &str, scope: Scope) {
         source,
         messages(errors)
     );
-    let referrer = through_tokens(result.finish().unwrap());
+    let referrer = through_tokens(result.clean());
     assert!(!all_entries(&referrer).is_empty(), "{:?} {}", scope, source);
     let mut copy = item.clone();
     let found = replace(&referrer, context, |visitor| match scope {
@@ -265,7 +267,7 @@ fn the_context_of_a_path_named_like_a_generic_has_only_what_the_type_names() {
         let item: ItemStruct = parse_str(&format!("struct S<U>(U, {0}, {0}<U>);", path)).unwrap();
         let mut leaker = Leaker::with_rule(common::std_config());
         let context = leaker.intern_struct(&item);
-        let referrer = through_tokens(leaker.result().finish().unwrap());
+        let referrer = through_tokens(leaker.into_referrer().clean());
         let alone = index(&referrer, path, "");
         let with_generic = index(&referrer, &format!("{} < U >", path), "< U >");
         let mut copy = item.clone();
@@ -288,7 +290,7 @@ fn the_copy_of_an_impl_has_the_entry_of_the_path_named_like_a_generic() {
             parse_str(&format!("impl<U> S<U> {{ fn f(b: {}) {{}} }}", path)).unwrap();
         let mut leaker = Leaker::with_rule(common::std_config());
         let context = leaker.intern_impl(&item);
-        let referrer = through_tokens(leaker.result().finish().unwrap());
+        let referrer = through_tokens(leaker.into_referrer().clean());
         let self_ty = index(&referrer, "S < U >", "< U >");
         let arg = index(&referrer, path, "");
         let mut copy = item.clone();
@@ -318,7 +320,7 @@ fn a_path_named_like_a_generic_is_replaced_in_the_arguments_of_an_impl() {
                 view.visit_path_arguments(&seg.arguments);
             }
         });
-        let referrer = through_tokens(leaker.result().finish().unwrap());
+        let referrer = through_tokens(leaker.into_referrer().clean());
         let mut copy = trait_path.clone();
         let found = replace(&referrer, context, |visitor| {
             visitor.visit_path_mut(&mut copy)
@@ -353,7 +355,7 @@ fn a_file_that_declares_the_name_of_a_generic_keeps_the_entry_of_the_generic() {
             view.visit_item(item);
         }
     });
-    let referrer = through_tokens(leaker.result().finish().unwrap());
+    let referrer = through_tokens(leaker.into_referrer().clean());
     let mut file = File {
         shebang: None,
         attrs: Vec::new(),
@@ -383,7 +385,7 @@ fn a_declared_name_still_hides_the_entries_that_do_not_name_a_generic() {
     );
     let mut leaker = Leaker::with_rule(common::std_config());
     let context = leaker.intern_trait(&item);
-    let referrer = through_tokens(leaker.result().finish().unwrap());
+    let referrer = through_tokens(leaker.into_referrer().clean());
     let items = |declare: bool| {
         let mut items = vec![Item::Trait(item.clone())];
         if declare {
@@ -477,7 +479,7 @@ fn outcome(item: &Item, scope: Scope) -> Outcome {
         }
         _ => unreachable!(),
     };
-    match leaker.result().finish() {
+    match leaker.into_referrer().finished() {
         Ok(referrer) => Outcome::Accepted {
             entries: referrer
                 .iter()

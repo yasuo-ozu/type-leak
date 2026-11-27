@@ -481,7 +481,7 @@ pub mod kinds {
     type_leak_test_leaker::__tl_prop_9236!(path = ::type_leak_test_leaker::kinds);
 }
 
-/// Items that the Leaker rejects and accepts with `LeakerResult::allow()` of the causes of their
+/// Items that the Leaker rejects and accepts with `Referrer::assume()` of the causes of their
 /// errors: the part that conflicts is copied as written, so this module names what the copies name
 /// (`Held`, `ElidedTr`, `SharedTr`, `Wrap`) and invokes them with `accept`. Everything else is
 /// replaced as usual.
@@ -570,17 +570,17 @@ pub mod accepted {
     // type in a method.
     type_leak_test_leaker::__tl_prop_9293!(path = ::type_leak_test_leaker::kinds, accept);
 
-    // `LeakerResult::ignore()`: one call drops the error of `Two<Leaf, Held<'_>>` and the error
-    // inside it, and the copy writes the whole type as it is. `IgnoredEntry` writes its field with
-    // an absolute path: it is copied as written (no entry, no impl), with the `Self` of the copy,
-    // which needs the `Clone` that its type has no bound for.
+    // The paths of the errors of `Two<Leaf, Held<'_>>` and of the error inside it are allowed: the
+    // copy writes `Two` and `Held<'_>` as written, and replaces `Leaf`. `AbsoluteField` writes its
+    // field with an absolute path: it is copied as written (no entry, no impl), with the `Self` of
+    // the copy, which needs the `Clone` that its type has no bound for.
     type_leak_test_leaker::__tl_prop_9260!(
         path = ::type_leak_test_leaker::kinds,
         accept,
-        ignore(type Two<Leaf, Held<'_>>)
+        allow(type Two, type Held)
     );
     type_leak_test_leaker::__tl_prop_9261!(path = ::type_leak_test_leaker::kinds);
-    impl<T: ::core::convert::AsRef<IgnoredEntry<T>>> ::core::clone::Clone for IgnoredEntry<T> {
+    impl<T: ::core::convert::AsRef<AbsoluteField<T>>> ::core::clone::Clone for AbsoluteField<T> {
         fn clone(&self) -> Self {
             unimplemented!()
         }

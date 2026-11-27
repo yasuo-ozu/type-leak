@@ -6,7 +6,7 @@ use syn::*;
 use template_quote::{quote, ToTokens};
 use type_leak::{
     substitute_args, Allow, Assumption, CheckResult, Context, ContextId, EncodeError, EntryId,
-    ErrorItem, Leaker, LeakerResult, Place, Projection, Referrer, RepeaterImpl, Rules,
+    ErrorItem, Leaker, Place, Projection, Referrer, ReferrerError, RepeaterImpl, Rules,
     SelfRequirement, Substitute, View, Visitor,
 };
 
@@ -53,7 +53,7 @@ pub fn panic_message(f: impl FnOnce()) -> String {
 /// Converts the types of a `Referrer` to a `BTreeSet<String>` for order-independent comparison.
 #[allow(dead_code)]
 pub fn finish_as_strings<A: Allow>(leaker: Leaker<A>) -> BTreeSet<String> {
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     referrer
         .iter()
         .map(|(_, t, _)| quote!(#t).to_string())
@@ -327,7 +327,7 @@ pub fn p_leaker() -> Leaker<impl Allow> {
 pub fn leak_with(f: impl FnOnce(&mut Leaker)) -> Referrer {
     let mut leaker = Leaker::new();
     f(&mut leaker);
-    leaker.result().finish().unwrap()
+    leaker.into_referrer().clean()
 }
 
 /// Runs `analyze` on `leaker` and returns its result.
@@ -335,9 +335,9 @@ pub fn leak_with(f: impl FnOnce(&mut Leaker)) -> Referrer {
 pub fn run<A: Allow, R>(
     mut leaker: Leaker<A>,
     analyze: impl FnOnce(&mut Leaker<A>) -> R,
-) -> LeakerResult {
+) -> Referrer {
     analyze(&mut leaker);
-    leaker.result()
+    leaker.into_referrer()
 }
 
 /// The errors that `leaker` has after `analyze` ran on it.
@@ -795,7 +795,7 @@ pub fn slot(repeater: &Path, value: &Expr, ty: &Type) -> std::result::Result<Typ
     leaker.enter_generics(&parse_quote!(<const N: u8>), |view| {
         view.visit_type(&parse_quote!(Wrap<{ N }>))
     });
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     let (entry, _, context) = referrer.iter().next().expect("the entry Wrap<{ N }>");
     // The analysis gives no entry a const without a slot: the context is changed for one.
     let mut context = context.clone();
@@ -1064,7 +1064,7 @@ pub fn substitute_for(
 ) -> std::result::Result<Substitute, EncodeError> {
     let mut leaker = Leaker::with_rule(|_: &Assumption, _: Place| true);
     let (context, ()) = leaker.enter_generics(generics, |_| ());
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     referrer.complete_args(
         context,
         given,
@@ -1445,29 +1445,29 @@ pub fn starts_with(prefix: Path) -> impl Fn(&Assumption, Place) -> bool + Clone 
 
 /// Analyzes the trait `item` with `config`; `check_values` reads the values too.
 #[allow(dead_code)]
-pub fn analyze_trait<A: Allow>(item: &ItemTrait, config: A, check_values: bool) -> LeakerResult {
+pub fn analyze_trait<A: Allow>(item: &ItemTrait, config: A, check_values: bool) -> Referrer {
     let mut leaker = Leaker::with_rule(config);
     leaker.check_values = check_values;
     leaker.check_bodies = check_values;
     leaker.intern_trait(item);
-    leaker.result()
+    leaker.into_referrer()
 }
 
 /// Analyzes the trait `item` with `config`.
 #[allow(dead_code)]
-pub fn analyze<A: Allow>(item: &ItemTrait, config: A) -> LeakerResult {
+pub fn analyze<A: Allow>(item: &ItemTrait, config: A) -> Referrer {
     analyze_trait(item, config, false)
 }
 
 /// [`analyze()`] with `check_values`: the values are read too.
 #[allow(dead_code)]
-pub fn analyze_values<A: Allow>(item: &ItemTrait, config: A) -> LeakerResult {
+pub fn analyze_values<A: Allow>(item: &ItemTrait, config: A) -> Referrer {
     analyze_trait(item, config, true)
 }
 
 /// The syntax of the errors of the result, as text.
 #[allow(dead_code)]
-pub fn syntax_of(result: &LeakerResult) -> Vec<String> {
+pub fn syntax_of(result: &Referrer) -> Vec<String> {
     syntax_texts(result.errors())
 }
 
@@ -1501,25 +1501,25 @@ pub fn accepting(
     move |a: &Assumption, _: Place| allowed.contains(a)
 }
 
-/// `result.accept_syntax(&syntax)`: `result.allow(accepting(result.errors(), &syntax))`.
+/// `referrer.accept_syntax(&syntax)`: `referrer.assume(accepting(referrer.errors(), &syntax))`.
 #[allow(dead_code)]
 pub trait AcceptSyntax {
     fn accept_syntax(self, syntax: &impl ToTokens) -> Self;
 }
 
-impl AcceptSyntax for LeakerResult {
+impl AcceptSyntax for Referrer {
     fn accept_syntax(self, syntax: &impl ToTokens) -> Self {
         let rule = accepting(self.errors(), syntax);
-        self.allow(rule)
+        self.assume(rule)
     }
 }
 
-/// Panics if an error of `result` has no assumption: no rule drops it, and only a change of the
+/// Panics if an error of `referrer` has no assumption: no rule drops it, and only a change of the
 /// item clears it. An item analyzed whole gives none (F127).
 #[allow(dead_code)]
 #[track_caller]
-pub fn assert_assumptions(result: &LeakerResult) {
-    if let Some(error) = result
+pub fn assert_assumptions(referrer: &Referrer) {
+    if let Some(error) = referrer
         .errors()
         .iter()
         .find(|error| error.assumptions.is_empty())
@@ -1531,44 +1531,92 @@ pub fn assert_assumptions(result: &LeakerResult) {
     }
 }
 
-/// Allows every error that remains, until none does, and returns how many rounds it took: each by
+/// Assumes every error that remains, until none does, and returns how many rounds it took: each by
 /// its assumptions. The errors are a flat list, so one round is enough. Panics for an error
 /// without an assumption ([`assert_assumptions()`]).
 #[allow(dead_code)]
 #[track_caller]
-pub fn allow_every_cause(mut result: LeakerResult) -> (LeakerResult, usize) {
+pub fn allow_every_cause(mut referrer: Referrer) -> (Referrer, usize) {
     let mut rounds = 0;
-    assert_assumptions(&result);
-    while !result.errors().is_empty() {
-        let each: Vec<Vec<Assumption>> = result
+    assert_assumptions(&referrer);
+    while !referrer.errors().is_empty() {
+        let each: Vec<Vec<Assumption>> = referrer
             .errors()
             .iter()
             .map(|error| error.assumptions.clone())
             .collect();
         for allowed in each {
-            result = result.allow(move |a: &Assumption, _: Place| allowed.contains(a));
+            referrer = referrer.assume(move |a: &Assumption, _: Place| allowed.contains(a));
         }
         rounds += 1;
     }
-    (result, rounds)
+    (referrer, rounds)
 }
 
-/// `result.recovered()`: the Referrer of a result after every error is allowed: the part of each
-/// is copied as written. An error that no rule drops (it has no assumption) is a panic
-/// ([`assert_assumptions()`]). `allow()` drops errors and changes no entry, so it is the Referrer
-/// that the analysis made.
+/// The rule that vouches for exactly the assumptions of `errors`, each at the place of its error,
+/// and for nothing else.
+#[allow(dead_code)]
+pub fn vouching(errors: &[ErrorItem]) -> impl Fn(&Assumption, Place) -> bool + Clone {
+    let pairs: Vec<(Assumption, Place)> = errors
+        .iter()
+        .flat_map(|error| {
+            (error.assumptions.iter()).map(move |assumption| (assumption.clone(), error.place))
+        })
+        .collect();
+    move |assumption: &Assumption, place: Place| {
+        (pairs.iter()).any(|(known, at)| known == assumption && *at == place)
+    }
+}
+
+/// `referrer.recovered()`: the Referrer after `assume()` of exactly the assumptions of its errors
+/// ([`vouching()`]): the part of each is copied as written. An error that no rule drops (it has no
+/// assumption) is a panic ([`assert_assumptions()`]), and so is an error left. `assume()` drops
+/// errors and changes no entry, so it is the Referrer that the analysis made.
 #[allow(dead_code)]
 pub trait Recovered {
     fn recovered(self) -> Referrer;
 }
 
-impl Recovered for LeakerResult {
+impl Recovered for Referrer {
     #[track_caller]
     fn recovered(self) -> Referrer {
         assert_assumptions(&self);
-        self.allow(|_: &Assumption, _: Place| true)
-            .finish()
-            .unwrap_or_else(|errors| panic!("errors left: {}", messages(&errors)))
+        let rule = vouching(self.errors());
+        let referrer = self.assume(rule);
+        if !referrer.errors().is_empty() {
+            panic!("errors left: {}", messages(referrer.errors()));
+        }
+        referrer
+    }
+}
+
+/// `referrer.finished()`: the Referrer if no error remains, else the errors (`finish()`), as the
+/// tests that read the Referrer after a check of its errors rely on.
+#[allow(dead_code)]
+pub trait Finished {
+    fn finished(self) -> std::result::Result<Referrer, ReferrerError>;
+}
+
+impl Finished for Referrer {
+    fn finished(self) -> std::result::Result<Referrer, ReferrerError> {
+        self.clone().finish().map(|()| self)
+    }
+}
+
+/// `referrer.clean()`: the Referrer, which must have no error (`finish()` is `Ok`), as the tests
+/// that read its entries rely on.
+#[allow(dead_code)]
+pub trait Clean {
+    fn clean(self) -> Referrer;
+}
+
+impl Clean for Referrer {
+    #[track_caller]
+    fn clean(self) -> Referrer {
+        if let Err(errors) = self.clone().finish() {
+            panic!("errors: {}", messages(&errors));
+        }
+        self
     }
 }
 
@@ -1612,13 +1660,13 @@ impl Rule {
         item: &ItemTrait,
         config: A,
         check_values: bool,
-    ) -> LeakerResult {
+    ) -> Referrer {
         analyze_trait(item, (config, self.clone()), check_values)
     }
 
-    /// Gives the rule to the result: it is applied after the analysis.
-    pub fn on_result(&self, result: LeakerResult) -> LeakerResult {
-        result.allow(self.clone())
+    /// Gives the rule to the Referrer: it is applied after the analysis.
+    pub fn on_result(&self, referrer: Referrer) -> Referrer {
+        referrer.assume(self.clone())
     }
 }
 
@@ -1916,7 +1964,7 @@ fn check_paths<A: Allow + Clone>(rule: A, item: &Item, bare: bool) -> Vec<String
     use syn::visit::Visit;
     let mut leaker = Leaker::with_rule(rule.clone());
     let context = intern_item(&mut leaker, item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let mut listed: Vec<String> = Vec::new();
     for path in result.errors().iter().flat_map(|error| &error.assumptions) {
         // An absolute path that an error lists is one that the rule does not allow (the type of a
@@ -1930,10 +1978,10 @@ fn check_paths<A: Allow + Clone>(rule: A, item: &Item, bare: bool) -> Vec<String
         }
     }
     let (allowed, _) = allow_every_cause(result);
-    let referrer = match allowed.finish() {
-        Ok(referrer) => referrer,
-        Err(errors) => return vec![format!("errors left: {}", messages(&errors))],
-    };
+    if let Err(errors) = allowed.clone().finish() {
+        return vec![format!("errors left: {}", messages(&errors))];
+    }
+    let referrer = allowed;
     let mut copy = item.clone();
     let place = |_: Type, ix: EntryId, _: &Context| -> Type {
         let name = Ident::new(ENTRY_NAME, proc_macro2::Span::call_site());

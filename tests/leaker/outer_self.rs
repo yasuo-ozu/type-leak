@@ -4,6 +4,7 @@
 //! entry: it is copied as written, with no error. The Referrer finds no context there either.
 
 use crate::common;
+use crate::common::Clean;
 
 use common::{messages, s, to_syn_error, Recovered};
 
@@ -82,10 +83,10 @@ fn a_bound_on_the_self_of_another_scope_makes_no_entry() {
                     leaker.enter_trait(&common::ident("Tr"), &generics, visit);
                 }
             }
-            let result = leaker.result();
+            let result = leaker.into_referrer();
             assert_eq!(messages(result.errors()), "", "{} {}", kind, name);
             assert_eq!(
-                entries(&result.finish().unwrap()),
+                entries(&result.clean()),
                 [e("Rel2", "", "-")],
                 "{} {}",
                 kind,
@@ -104,7 +105,7 @@ fn a_scope_which_no_entry_depends_on_does_not_record_self() {
             v.visit_type(&parse_quote!(Rel))
         })
     });
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(entries(&referrer), [e("Rel", "", "-")]);
     assert_ne!(common::entry_id(&referrer, 0), outer);
 }
@@ -120,7 +121,7 @@ fn the_same_type_in_the_scope_itself_keeps_self() {
             v.visit_type(&parse_quote!(Rel<T>))
         });
     });
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(
         entries(&referrer),
         [e(
@@ -164,7 +165,7 @@ fn the_self_of_a_trait_has_no_name() {
         let item: Item = item;
         let mut leaker = Leaker::new();
         leaker.enter_trait(&common::ident("Tr"), &generics, |v| v.visit_item(&item));
-        let result = leaker.result();
+        let result = leaker.into_referrer();
         assert_eq!(messages(result.errors()), "", "{}", s(&item));
         let referrer = result.recovered();
         assert!(
@@ -200,7 +201,7 @@ fn an_unnameable_self_is_no_error_beside_another_conflict() {
     );
     assert!(checked.is_own && !checked.optional);
     assert!(checked.headline.is_none());
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(messages(result.errors()), "use absolute path: 'Other<'_>'");
     let message = to_syn_error(result.errors()).to_string();
     assert!(!message.contains("Rel<T>"), "{}", message);
@@ -225,7 +226,7 @@ fn the_same_self_changes_nothing() {
         ));
     });
     assert_eq!(
-        entries(&leaker.result().finish().unwrap()),
+        entries(&leaker.into_referrer().clean()),
         [
             e("Rel < T >", "< T : :: p :: Tr < Self > >", "Self: Tr < T >"),
             e(
@@ -252,7 +253,7 @@ fn the_same_self_changes_nothing() {
         ));
     });
     assert_eq!(
-        entries(&leaker.result().finish().unwrap()),
+        entries(&leaker.into_referrer().clean()),
         [
             e("Rel < T >", "< T : :: p :: Tr < Self > >", "Self = S < T >"),
             e(
@@ -298,9 +299,9 @@ fn the_items_nested_in_a_struct_scope_cannot_use_its_bound() {
             }
         ));
     });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(messages(result.errors()), "");
-    let referrer = result.finish().unwrap();
+    let referrer = result.clean();
     assert_eq!(
         entries(&referrer),
         [
@@ -337,10 +338,10 @@ fn a_default_in_a_nested_scope_has_no_self() {
         v.enter_generics(&parse_quote!(<U = Rel2<T>>), |_| ());
         v.visit_type(&parse_quote!(Rel3<T>));
     });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(messages(result.errors()), "");
     assert_eq!(
-        entries(&result.finish().unwrap()),
+        entries(&result.clean()),
         [e(
             "Rel3 < T >",
             "< T : :: p :: Tr < Self > >",
@@ -357,7 +358,7 @@ fn a_default_with_an_outer_bound_on_the_self_of_a_trait_is_no_entry() {
     leaker.enter_trait(&common::ident("Tr"), &bound(), |v| {
         v.enter_impl(&parse_quote!(<U = Rel<T>>), &parse_quote!(W), None, |_| ())
     });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(messages(result.errors()), "");
     assert_eq!(result.recovered().iter().count(), 0);
     // A scope that declares no `Self` keeps the one of the trait, but a default has none.
@@ -365,7 +366,7 @@ fn a_default_with_an_outer_bound_on_the_self_of_a_trait_is_no_entry() {
     leaker.enter_trait(&common::ident("Tr"), &bound(), |v| {
         v.enter_generics(&parse_quote!(<U = Rel<T>>), |_| ())
     });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(messages(result.errors()), "");
     assert_eq!(result.recovered().iter().count(), 0);
 }
@@ -383,7 +384,7 @@ fn the_referrer_writes_the_type_of_a_nested_scope_as_written() {
         });
         v.visit_type(&parse_quote!(Rel<T>));
     });
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(referrer.iter().count(), 1);
     let copy: ItemImpl = parse_quote!(
         impl<T: ::p::Tr<Self>> Foo for S<T> {
@@ -458,7 +459,7 @@ fn the_referrer_takes_the_self_of_each_nested_item() {
             v.visit_item(item);
         }
     });
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(entries(&referrer), [e(":: p :: W", "", "-")]);
     let mut copy: ItemImpl = parse_quote!(
         impl<T: ::p::Tr<Self>> Foo for S<T> {
@@ -511,7 +512,7 @@ fn the_referrer_finds_the_default_of_a_nested_scope_as_written() {
         v.enter_generics(&parse_quote!(<U = Rel3<T>>), |_| ());
         v.visit_type(&parse_quote!(Rel4<T>));
     });
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(referrer.iter().count(), 1);
     let copy: ItemImpl = parse_quote!(
         impl<T: ::p::Tr<Self>> Foo for S<T> {
@@ -547,7 +548,7 @@ fn the_referrer_finds_a_default_that_uses_a_bound_of_its_own_scope() {
             |_| (),
         );
     });
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(
         entries(&referrer),
         [e("Rel < T >", "< T : :: p :: Bar < Self > >", "-")]

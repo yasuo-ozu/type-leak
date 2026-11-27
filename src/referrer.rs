@@ -4,11 +4,12 @@ use crate::analysis::{Anchoring, PartItem, SignatureFacts, SignatureMark};
 use crate::context::{Context, ContextId, Enclosing, Gat, Scope, SelfRequirement};
 use crate::elided::{after_fold, before_fold, FnSig};
 use crate::encode::{complete_params, encode_self_outlives, EncodeError, Substitute};
-use crate::error::Syntax;
+use crate::error::{ErrorItem, Syntax};
 use crate::graph::TypeKey;
 #[cfg(doc)]
 use crate::repeater::repeater_definition;
 use crate::repeater::{check_repeater_path, located_at, Projection, RepeaterImpl};
+use crate::result::{filter, Allow, Answers, ReferrerError};
 use crate::util::{
     bound_cause, declared_names, generic_param_name, has_lifetime, ident_name, mentions_idents,
     parenthesize_bounded, parenthesize_leading_qualified_path, path_type, tidy, type_mentions_self,
@@ -26,18 +27,21 @@ use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::{quote, ToTokens};
 
-/// The entries of the analyzed items: the leaked types, each with its [`Context`].
+/// What a [`Leaker`](crate::Leaker) found: the leaked types, each with its [`Context`], and the
+/// errors that remain.
 ///
-/// [`LeakerResult::finish()`](crate::LeakerResult::finish) returns it.
+/// [`Leaker::into_referrer()`](crate::Leaker::into_referrer) returns it.
 ///
 /// - Crate A writes one Repeater impl for each entry
-///   ([`LeakerResult::repeater_impls()`](crate::LeakerResult::repeater_impls)).
+///   ([`repeater_impls()`](Referrer::repeater_impls)).
 /// - Crate B rewrites its copy of the item with [`visitor()`](Referrer::visitor): each entry
 ///   becomes a call of the projection macro of crate A
 ///   ([`Projection::of()`](crate::Projection::of)).
+/// - [`assume()`](Referrer::assume) drops the errors that a rule vouches for, and
+///   [`finish()`](Referrer::finish) reports the others ([`errors()`](Referrer::errors)).
 ///
-/// The macro of crate A passes the Referrer and the [`ContextId`] of the item to the macro of
-/// crate B as tokens ([`ToTokens`], [`Parse`]). Both macros must use the same
+/// The macro of crate A passes the Referrer, with its errors, and the [`ContextId`] of the item to
+/// the macro of crate B as tokens ([`ToTokens`], [`Parse`]). Both macros must use the same
 /// [format version](Referrer::FORMAT_VERSION). `examples/two-macros` is a complete pair.
 ///
 /// ```
@@ -46,8 +50,9 @@ use template_quote::{quote, ToTokens};
 /// use quote::ToTokens;
 ///
 /// let mut leaker = Leaker::new();
-/// leaker.intern_struct(&parse_quote!(struct S<T>(Wrap<T>);));
-/// let referrer = leaker.result().finish().unwrap();
+/// leaker.intern_struct(&parse_quote!(struct S<T>(Wrap<T>, MyType<'_>);));
+/// let referrer = leaker.into_referrer();
+/// assert_eq!(referrer.errors().len(), 1); // `MyType<'_>`
 ///
 /// // Crate A writes the Referrer into the input of the macro of crate B, which reads it back.
 /// let tokens = referrer.to_token_stream();
@@ -62,19 +67,20 @@ pub struct Referrer {
     /// The indices of the entries, keyed by tokens as in the Leaker, so a type in an invisible
     /// group is found too.
     by_tokens: Sorted<HashMap<TypeKey, Vec<usize>>>,
-    /// The types and bounds copied as written ([`PartItem`]). A part that is not whole, with no
-    /// anchor, no mark and no place (`self_type`), is there for an error and inert until
-    /// `LeakerResult::ignore()`.
-    /// Serialized after the format tag.
+    /// The types and bounds copied as written ([`PartItem`]): each is whole, or has an anchor, a
+    /// mark or the place `self_type`. Serialized after the format tag.
     parts: Vec<PartItem>,
     /// The indices in `parts`, by the part.
     parts_by_cause: Sorted<HashMap<Syntax, Vec<usize>>>,
     /// The indices in `parts` of the parts with an anchor (`within`), by the anchor, as a
     /// `Syntax::Type`.
     parts_by_anchor: Sorted<HashMap<Syntax, Vec<usize>>>,
+    /// The errors that remain, in the order found. Serialized after the groups.
+    pub(crate) errors: Vec<ErrorItem>,
 }
 
-/// Two Referrers are equal if they have the same entries, contexts and parts copied as written.
+/// Two Referrers are equal if they have the same entries, contexts, parts copied as written and
+/// errors.
 impl PartialEq for Referrer {
     fn eq(&self, other: &Self) -> bool {
         // The maps are made from the entries and the parts (`Referrer::new()`): not compared.
@@ -82,6 +88,7 @@ impl PartialEq for Referrer {
             entries,
             contexts,
             parts,
+            errors,
             ..
         } = self;
         // `Context::implied` is not part of the identity of a context, but of what it holds.
@@ -95,6 +102,7 @@ impl PartialEq for Referrer {
             && *contexts == other.contexts
             && implied(contexts) == implied(&other.contexts)
             && *parts == other.parts
+            && *errors == other.errors
     }
 }
 
@@ -253,11 +261,12 @@ struct Lookup<'a> {
 
 impl Referrer {
     /// Adds the context 0 if there is none: the serialized form needs a group
-    /// (`Leaker::new().result()` writes `"tag" ()`).
+    /// (`Leaker::new().into_referrer()` writes `"tag" ()`).
     pub(crate) fn new(
         entries: impl IntoIterator<Item = (ContextId, Type)>,
         mut contexts: BTreeMap<ContextId, Context>,
         parts: Vec<PartItem>,
+        errors: Vec<ErrorItem>,
     ) -> Self {
         if contexts.is_empty() {
             contexts.insert(ContextId::new(0), Context::none());
@@ -269,6 +278,7 @@ impl Referrer {
             parts,
             parts_by_cause: Sorted::default(),
             parts_by_anchor: Sorted::default(),
+            errors,
         };
         for (ix, item) in referrer.parts.iter().enumerate() {
             let PartItem { part, within, .. } = item;
@@ -308,16 +318,80 @@ impl Referrer {
     /// # use syn::*;
     /// let mut leaker = Leaker::new();
     /// let context = leaker.intern_struct(&parse_quote!(struct S<T>(Rel<T>);));
-    /// let referrer = leaker.result().finish().unwrap();
+    /// let referrer = leaker.into_referrer();
     /// assert!(referrer.has_context(context));
     /// ```
     pub fn has_context(&self, context: ContextId) -> bool {
         self.contexts.contains_key(&context)
     }
 
-    /// The number of parts, which the indices of the parts that an error is about are below.
-    pub(crate) fn part_count(&self) -> usize {
-        self.parts.len()
+    /// Returns the errors that remain, in the order found.
+    pub fn errors(&self) -> &[ErrorItem] {
+        &self.errors
+    }
+
+    /// Drops the errors whose [`assumptions`](ErrorItem::assumptions) `rule` vouches for, each of
+    /// them, and keeps the others in order, without the assumptions that it vouches for. The copy
+    /// writes the part of each dropped error as written. An error without assumptions stays.
+    ///
+    /// See [`Allow`]: in one call, the rule is asked each question at most once. Compare an
+    /// assumption with `==`, which compares the variant and the tokens, not the spans. A closure
+    /// needs the type of its first parameter, also when written in the call. You promise that the
+    /// part compiles as written in the copy.
+    ///
+    /// - The part may be larger than the syntax of the error: in `[u8; { let c = |a: u8| a; 3
+    ///   }]`, the error is about `u8`, and the copy writes the whole array as written.
+    /// - Allowing some errors does not make the copy compile
+    ///   ([`Reason::BoundCycle`](crate::Reason::BoundCycle)).
+    /// - It changes no entry. An absolute path is never an error, so a rule for `::serde` here
+    ///   changes nothing. To have the copy write a type of another crate as written, give
+    ///   [`Rules::external_crates()`](crate::Rules::external_crates) to
+    ///   [`Leaker::with_rule()`](crate::Leaker::with_rule).
+    /// - A rule here only approximates the same rule given to the Leaker: more errors may remain,
+    ///   and the copy may fail to compile. Give rules to the Leaker when you can.
+    ///
+    /// ```
+    /// # use {syn::*, type_leak::*};
+    /// let mut leaker = Leaker::new();
+    /// leaker.intern_struct(&parse_quote!(struct S(::p::W<'_, dyn RelTr>);));
+    /// let referrer = leaker.into_referrer();
+    /// let rel_tr = Assumption::Resolves(parse_quote!(RelTr));
+    /// assert_eq!(referrer.errors()[0].assumptions, [rel_tr.clone()]);
+    /// // The copy writes the part as written, and `finish()` is `Ok`.
+    /// let referrer = referrer.assume(|assumption: &Assumption, _: Place| *assumption == rel_tr);
+    /// assert!(referrer.finish().is_ok());
+    /// ```
+    pub fn assume(mut self, rule: impl Allow) -> Self {
+        let mut answers = Answers::default();
+        filter(
+            &mut |assumption, place| answers.allow_assumption(&rule, assumption, place),
+            &mut self.errors,
+        );
+        self
+    }
+
+    /// Returns `Ok` if no error remains, else the errors that remain, in the order found.
+    ///
+    /// Drop the errors that you accept with [`assume()`](Referrer::assume), and report the others.
+    /// In a proc macro, `?` turns the errors into one [`syn::Error`] that holds them all. It takes
+    /// the Referrer: call it last, or on a clone.
+    ///
+    /// ```
+    /// # use {syn::*, type_leak::*};
+    /// let mut leaker = Leaker::new();
+    /// leaker.intern_struct(&parse_quote!(struct S(MyType<'_>);));
+    /// let referrer = leaker.into_referrer();
+    /// let expected = referrer.errors().to_vec();
+    ///
+    /// let errors = referrer.finish().unwrap_err();
+    /// assert_eq!(errors.into_vec(), expected);
+    /// ```
+    pub fn finish(self) -> std::result::Result<(), ReferrerError> {
+        if self.errors.is_empty() {
+            Ok(())
+        } else {
+            Err(ReferrerError(self.errors))
+        }
     }
 
     /// The context `id`. Panics if there is none, as the methods that take a [`ContextId`] say.
@@ -333,12 +407,6 @@ impl Referrer {
         (ty, self.context(*context))
     }
 
-    /// Makes the part `ix` whole: nothing is looked up in it
-    /// ([`LeakerResult::ignore()`](crate::LeakerResult::ignore)).
-    pub(crate) fn make_whole(&mut self, ix: usize) {
-        self.parts[ix].whole = true;
-    }
-
     /// Returns the id, the type and the [`Context`] of each entry, in order.
     ///
     /// Entries with the same needs share one context.
@@ -348,7 +416,7 @@ impl Referrer {
     /// # use syn::*;
     /// let mut leaker = Leaker::new();
     /// leaker.intern_struct(&parse_quote!(struct S<T>(Wrap<T>);));
-    /// let referrer = leaker.result().finish().unwrap();
+    /// let referrer = leaker.into_referrer();
     ///
     /// let (ix, ty, context) = referrer.iter().next().unwrap();
     /// assert_eq!(ix.index(), 0);
@@ -381,7 +449,7 @@ impl Referrer {
     ///
     /// `context` is the [`ContextId`] that an `intern_*` or `enter_*` method returned for the item.
     /// `projection` is the one that crate A gave to
-    /// [`repeater_impls()`](crate::LeakerResult::repeater_impls). The visitor writes each entry as
+    /// [`repeater_impls()`](Referrer::repeater_impls). The visitor writes each entry as
     /// `projection.of(Self, context, entry)` ([`Projection::of()`]). See [`Visitor`] for where it
     /// finds the entries, and for how to visit an impl. An entry that needs the `Self` of a struct,
     /// enum or union that is not `pub`, or of an impl, needs [`Visitor::with_self()`] where the
@@ -412,7 +480,7 @@ impl Referrer {
     /// let item: ItemTrait = parse_quote!(trait Tr<T> { fn f(&self, t: T) -> Wrap<T>; });
     /// let mut leaker = Leaker::new();
     /// let top_level = leaker.intern_trait(&item);
-    /// let referrer = leaker.result().finish().unwrap();
+    /// let referrer = leaker.into_referrer();
     /// let projection = Projection::new(parse_quote!(::a::__repeater), 7);
     ///
     /// // `impl Tr<u8> for W`: write the entries, then the arguments of the impl.
@@ -462,7 +530,7 @@ impl Referrer {
     /// usually a trait. A trait nested in an analyzed item has none: analyze it with
     /// [`View::enter_trait()`](crate::View::enter_trait). `given` are the arguments of the impl
     /// (`'static, u8` in `impl Tr<'static, u8> for W`). `projection` is the one that crate A gave
-    /// to [`repeater_impls()`](crate::LeakerResult::repeater_impls).
+    /// to [`repeater_impls()`](Referrer::repeater_impls).
     ///
     /// - Lifetimes go to the lifetime parameters, and the other arguments to the type and const
     ///   parameters, each in the declared order. Bindings (`Item = u8`) are skipped.
@@ -499,7 +567,7 @@ impl Referrer {
     /// };
     /// let mut leaker = Leaker::new();
     /// let top_level = leaker.intern_trait(&item);
-    /// let referrer = leaker.result().finish().unwrap();
+    /// let referrer = leaker.into_referrer();
     ///
     /// // `impl Tr<u8> for Host`: `D` is `Wrap<u8>`, which the copy writes through the Repeater.
     /// let projection = Projection::new(parse_quote!(::a::__repeater), 7);
@@ -613,8 +681,7 @@ impl Referrer {
 
     /// Whether `ty` is copied whole ([`PartItem::whole`]), if it is a part: one with its tokens, in
     /// a predicate and in the self type of an impl as `at` says, with its context in `scopes`, and
-    /// with an `active` anchor ([`Referrer::anchors()`]), or without one a mark, `whole` or
-    /// `self_type`.
+    /// with an `active` anchor ([`Referrer::anchors()`]) if it has one.
     ///
     /// A part cut from the self type of an impl (`self_type`) matches there only: the same tokens
     /// and context elsewhere are an entry. It matches the self type of any impl with that header in
@@ -640,11 +707,6 @@ impl Referrer {
                 whole,
                 ..
             } = &self.parts[ix];
-            // A head-only part is inert until `LeakerResult::ignore()` (see `PartItem`), unless it
-            // is cut from the self type of an impl.
-            if !*whole && within.is_none() && mark.is_none() && !*self_type {
-                continue;
-            }
             let matches = *in_predicate == at.place.in_predicate
                 && (!*self_type || at.place.in_self_type)
                 && (within.is_none() || active.contains(&ix))
@@ -805,9 +867,48 @@ impl Referrer {
 
 // The Repeater impls of the entries.
 impl Referrer {
-    /// The Repeater impls of the entries, in order (`LeakerResult::repeater_impls()`), after the
-    /// check of the path.
-    pub(crate) fn repeater_impls(&self, projection: &Projection) -> Vec<RepeaterImpl> {
+    /// Returns the Repeater impl of each entry, for crate A.
+    ///
+    /// Write one impl for every entry, next to the analyzed items. The impls come in the order of
+    /// [`Referrer::iter()`]. Each has its [`EntryId`] in [`RepeaterImpl::entry`].
+    ///
+    /// Give the `projection` of the same id that crate B gives to [`Projection::of()`], with the
+    /// path of the Repeater module in crate A (`crate::__repeater`, the path that
+    /// [`repeater_definition()`] got). Its [`path`](Projection::path) and [`id`](Projection::id)
+    /// give the trait and the `KEY` of each impl ([`RepeaterImpl`]). Each impl is for `()` if the
+    /// call of its entry has the host `()` ([`Projection::of()`]): the entry needs no `Self`, or it
+    /// is of a `pub` item's own `Self` ([`SelfRequirement::Public`]), whose impl writes the item's
+    /// type for `Self`. Else it is for the item's type if its `Self` is a struct, an enum or a
+    /// union ([`SelfRequirement::Type`]), else for a parameter `__S`, which has the trait as its
+    /// bound for the `Self` of a trait.
+    ///
+    /// It cannot fail: the analysis finds what an impl cannot have, as an error
+    /// ([`errors()`](Referrer::errors)).
+    ///
+    /// # Panics
+    ///
+    /// If the path of `projection` has arguments (`crate::__repeater<u8>`): it must name the module
+    /// alone, or with an empty `<>`. Also if `projection` is [`Projection::unused()`] and there is
+    /// an entry.
+    ///
+    /// ```
+    /// # use type_leak::*;
+    /// # use syn::*;
+    /// let mut leaker = Leaker::new();
+    /// leaker.intern_struct(&parse_quote!(struct S<T>(Wrap<T>);));
+    /// let referrer = leaker.into_referrer();
+    ///
+    /// let projection = Projection::new(parse_quote!(crate::__repeater), 7);
+    /// let impls = referrer.repeater_impls(&projection);
+    /// assert_eq!(impls[0].ty, parse_quote!(Wrap<T>));
+    /// // `Wrap<T>` needs no `Self`: its impl is for `()`.
+    /// assert_eq!(impls[0].self_ty, parse_quote!(()));
+    /// // `path` names the trait of the entry, without the `KEY`: `ToTokens` writes the one of the
+    /// // id 7.
+    /// assert_eq!(impls[0].path, parse_quote!(crate::__repeater::Repeater9<(T,)>));
+    /// ```
+    #[must_use]
+    pub fn repeater_impls(&self, projection: &Projection) -> Vec<RepeaterImpl> {
         projection.check_entries(!self.is_empty());
         check_repeater_path(&projection.path);
         (0..self.entries.len())
@@ -1065,7 +1166,7 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> Fold for EntryFolder<'a
 /// Other rules:
 ///
 /// - The parts that the Leaker copies as written because of an error
-///   ([`ErrorItem`](crate::ErrorItem)) stay as they are. A part of the self type of an impl stays
+///   ([`ErrorItem`]) stay as they are. A part of the self type of an impl stays
 ///   so only there, not where an entry has the same tokens and context (`x: S<T>` in a method), and
 ///   the Visitor knows it is there only if it visits the impl with `visit_item_impl_mut()`. Visit
 ///   an impl through it, or leave its header alone (write it by hand, as the README does). The self
@@ -1089,7 +1190,7 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> Fold for EntryFolder<'a
 /// let mut item: ItemTrait = parse_quote!(trait Tr { fn f(&self) -> Rel<Self>; });
 /// let mut leaker = Leaker::new();
 /// let top_level = leaker.intern_trait(&item);
-/// let referrer = leaker.result().finish().unwrap();
+/// let referrer = leaker.into_referrer();
 /// let projection = Projection::new(parse_quote!(::a::__repeater), 7);
 ///
 /// // Rewrite the whole trait, with the `ContextId` that the Leaker returned for it.
@@ -1252,7 +1353,7 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
     /// };
     /// let mut leaker = Leaker::new();
     /// let top_level = leaker.intern_trait(&item);
-    /// let referrer = leaker.result().finish().unwrap();
+    /// let referrer = leaker.into_referrer();
     /// let projection = Projection::new(parse_quote!(::a::__repeater), 7);
     ///
     /// // `dyn Shape` has no lifetime bound, which `Self: 'a` needs.
@@ -1303,7 +1404,7 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
     /// let mut leaker = Leaker::new();
     /// let (scope, ()) =
     ///     leaker.enter_generics(&Generics::default(), |view| view.visit_item(&nested));
-    /// let referrer = leaker.result().finish().unwrap();
+    /// let referrer = leaker.into_referrer();
     /// let projection = Projection::new(parse_quote!(::a::__repeater), 7);
     ///
     /// // The copy nests it in a module. The impl of `Wrap<Self>` is for crate A's `N<T>`, which is
@@ -1773,10 +1874,11 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
 
 // The serialized form of a Referrer, as its `ToTokens` writes it and its `Parse` reads it:
 //
-//     referrer    = tag [parts] [count] group ..
+//     referrer    = tag [parts] [count] group .. [errors]
 //     tag         = "type-leak-format-N"        (N is `FORMAT_VERSION`)
 //     parts       = [ part , .. ]               (only if there is a part)
 //     part        = KIND ( CAUSE ) id [whole] [sig ( mark )] [predicate] [self_type] [in ( Type ) id]
+//                                               (with `whole`, `sig`, `self_type` or `in`)
 //     mark        = elided | 'x , ..
 //     count       = the number of groups        (only if it is not 1)
 //     group       = [# id] [declaration] ( Type , .. )
@@ -1784,6 +1886,8 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
 //                   [Self : path ; | Self = Type ; | Self pub = Type [where ..] ; | Self ;]
 //                   [Self : 'a + 'b ;]
 //                   [type G < 'b > where Self : 'b ; ..]
+//     errors      = @ [ { error } .. ]          (only if there is an error)
+//     error       = ( SYNTAX ) Reason "message" notes [help] [value] [default] [assumptions [..]]
 //
 // - The groups hold the entries in the order of their indices: a group is a run of the entries of
 //   one context. A context is declared by its first group. Its other groups (the entries of a
@@ -1806,17 +1910,14 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
 //   `parts` needs no marker. The count lets other tokens follow the Referrer.
 // - `self_type` is a part cut from the self type of an impl: the visitor leaves it as written only
 //   while it visits the self type (`visit_item_impl_mut()`), whole or not, and finds the same
-//   tokens and context elsewhere an entry. Any other head-only part is inert.
-// - A `LeakerResult` writes the errors after the Referrer: `@ [ { error } .. ]`, each error
-//   `( SYNTAX ) Reason "message" notes [help] [value] [default] [assumptions [..]] [id N]
-//   [part N] [inner [N, ..]]`, where `notes` is `[ ( tokens ) "note" , .. ]`, even if empty,
-//   `Reason` is one of `NotAType`, `ElidedLifetime`, `ImplTrait`, `Inferred`, `UnknownTrait`,
-//   `UnconstrainedLifetime`, `UnknownKind`, `BoundCycle`, `DefaultNeedsItself`,
-//   `ConstWithoutSlot`, `Unreadable`, and each assumption is `resolves ( PATH )`,
-//   `is_type ( PATH )`, `projection ( Type )` or `tokens ( .. )`. `part N` is an index of
-//   `parts`: what `LeakerResult::ignore()` changes for the error. An error that another error
-//   holds inside its part has an `id`, which the `inner` of the other lists. The parser refuses an
-//   index that is not there.
+//   tokens and context elsewhere an entry. A type whose head alone conflicts, with no anchor, mark
+//   or place, is no part (no entry has its tokens and context), and the parser refuses it.
+// - The errors that remain follow the groups, in the order found. In an error, `notes` is
+//   `[ ( tokens ) "note" , .. ]`, even if empty, `Reason` is one of `NotAType`, `ElidedLifetime`,
+//   `ImplTrait`, `Inferred`, `UnknownTrait`, `UnconstrainedLifetime`, `UnknownKind`, `BoundCycle`,
+//   `DefaultNeedsItself`, `ConstWithoutSlot`, `Unreadable`, and each assumption is
+//   `resolves ( PATH )`, `is_type ( PATH )`, `projection ( Type )` or `tokens ( .. )`. The parser
+//   refuses any other word in an error (`id`, `part` and `inner` too).
 
 const FORMAT_TAG_PREFIX: &str = "type-leak-format-";
 
@@ -1966,6 +2067,12 @@ impl Referrer {
     //      word `self_type` after `predicate`, and the visitor leaves it as written only at the
     //      self type of an impl: the same tokens and context in a method are an entry (a head-only
     //      part was inert, and the visitor replaced the self type with that entry).
+    //    - Serialized: the errors are part of the Referrer (`LeakerResult` is gone): they follow
+    //      the groups as `@ [ { error } .. ]`, as `LeakerResult` wrote them, and a Referrer
+    //      without errors is written as before. An error has no `id N`, `part N` or
+    //      `inner [N, ..]` (`LeakerResult::ignore()` is gone), and a type whose head alone
+    //      conflicts is no part (16 wrote it for the `part N` of an error, inert): the parser
+    //      refuses those words and such a part.
     //
     // Not serialized, but both macros must agree on it: the hash and its digits, the grammar of
     // the call, the layout of `Projection::key()`, and the slots of `repeater_definition()` and
@@ -1976,11 +2083,12 @@ impl Referrer {
     pub const FORMAT_VERSION: u32 = 17;
 }
 
-/// Reads a [`Referrer`] that [`ToTokens`] wrote. The entries keep their [`EntryId`]s.
+/// Reads a [`Referrer`] that [`ToTokens`] wrote, with its errors. The entries keep their
+/// [`EntryId`]s.
 ///
-/// It reads only the Referrer, and leaves the tokens after it. Fails if the format tag
-/// ([`Referrer::FORMAT_VERSION`]) is missing or different, or if the tokens are not a valid
-/// Referrer.
+/// It reads only the Referrer, and leaves the tokens after it (a brace group, for example). Fails
+/// if the format tag ([`Referrer::FORMAT_VERSION`]) is missing or different, or if the tokens are
+/// not a valid Referrer.
 impl Parse for Referrer {
     fn parse(input: parse::ParseStream) -> Result<Self> {
         read_tag(input)?;
@@ -1995,8 +2103,26 @@ impl Parse for Referrer {
             reader.group(input)?;
         }
         reader.check(&part_contexts)?;
-        Ok(Self::new(reader.entries, reader.contexts, parts))
+        let errors = read_errors(input)?;
+        Ok(Self::new(reader.entries, reader.contexts, parts, errors))
     }
+}
+
+/// Reads the errors of `@ [ {error} .. ]` if they follow.
+fn read_errors(input: parse::ParseStream) -> Result<Vec<ErrorItem>> {
+    let mut errors = Vec::new();
+    if input.peek(Token![@]) && input.peek2(token::Bracket) {
+        input.parse::<Token![@]>()?;
+        let list;
+        bracketed!(list in input);
+        while !list.is_empty() {
+            if !list.peek(token::Brace) {
+                return Err(list.error("expected an error `{ .. }` in `@ [ .. ]`"));
+            }
+            errors.push(list.parse()?);
+        }
+    }
+    Ok(errors)
 }
 
 /// Returns `true` if the next token is the identifier `word`.
@@ -2233,6 +2359,7 @@ impl Reader {
 /// Reads a part written by its [`ToTokens`] implementation.
 impl Parse for PartItem {
     fn parse(input: parse::ParseStream) -> Result<Self> {
+        let span = input.span();
         let kind = input.call(Ident::parse_any)?;
         let cause;
         parenthesized!(cause in input);
@@ -2284,6 +2411,13 @@ impl Parse for PartItem {
             let anchor;
             parenthesized!(anchor in input);
             within = Some((anchor.parse()?, input.parse()?));
+        }
+        // A type whose head alone conflicts is no part: no entry has its tokens and context.
+        if !whole && mark.is_none() && !self_type && within.is_none() {
+            return Err(Error::new(
+                span,
+                "a part needs `whole`, `sig (..)`, `self_type` or `in (..)`",
+            ));
         }
         Ok(PartItem {
             part,
@@ -2359,7 +2493,7 @@ impl ToTokens for SignatureMark {
     }
 }
 
-/// Writes the [`Referrer`] as tokens, for [`Parse`].
+/// Writes the [`Referrer`] as tokens, with its errors, for [`Parse`].
 ///
 /// The tokens start with the format tag ([`Referrer::FORMAT_VERSION`]). Do not depend on the
 /// rest: it may change in another version.
@@ -2389,6 +2523,11 @@ impl ToTokens for Referrer {
                 (#(for ix in run), { #{&self.entries[ix].0} })
             });
             next = context.index() + 1;
+        }
+        if !self.errors.is_empty() {
+            tokens.extend(quote! {
+                @ [#(for error in &self.errors) { #error }]
+            });
         }
     }
 }

@@ -128,7 +128,7 @@
 //! The Leaker copies what conflicts as written and goes on: of a type that cannot be leaked, the
 //! path of its head (what is in its arguments is analyzed on its own, see
 //! `tests/errors/flat_errors.rs`), and whole the trait bounds, the types in predicates, the
-//! references and the holders of a bare name that may be a const. `LeakerResult::allow()` of its
+//! references and the holders of a bare name that may be a const. `Referrer::assume()` of its
 //! assumptions accepts the conflict by dropping its error, and `finish()` then gives the Referrer, which has
 //! the correction. This test did not compile those corrections. With `TYPE_LEAK_PROP_ACCEPT=1` it
 //! compiles them, by accepting the causes of the errors:
@@ -188,7 +188,7 @@
 //!
 //! # The copies after the analysis without a rule (`TYPE_LEAK_PROP_FEATURES=allow_stages`)
 //!
-//! `Rules` given to the Leaker and to `LeakerResult::allow()` are one rule, but the result judges an
+//! `Rules` given to the Leaker and to `Referrer::assume()` are one rule, but the result judges an
 //! analysis made without it, so for a path rule it can leave other errors and other entries (see
 //! `tests/allow/allow_stages.rs`). With `allow_stages` the macro of each item takes each rule of
 //! `gen::rules()` in turn and makes two copies, and the test builds them, to see whether the
@@ -282,7 +282,7 @@
 //! - **Unique names**: each copy is in a module of its own (`c<id>`), so a relative path that it keeps by
 //!   mistake cannot resolve to the copy of another item.
 //! - **The carried errors** (`prop.rs: carry()`, `gen::errors_crate()`): the crate `tlp_e_NNN` reads the
-//!   result of each item back from tokens (`LeakerResult`, the `@[..]` list), the errors must be the
+//!   result of each item back from tokens (`Referrer`, the `@[..]` list), the errors must be the
 //!   Leaker's, `allow()` drops none, the first or all, and the rest is reported with
 //!   `ErrorItem::emit()`: the crate does not compile, and its diagnostics are matched with the
 //!   Leaker's errors (`carry_failures()`). With `TYPE_LEAK_PROP_ACCEPT` a fifth of the items are leaked
@@ -367,13 +367,8 @@
 //! - `TYPE_LEAK_PROP_REJECTIONS`: if set (and not `0`), the rejections are printed with the tags of
 //!   their items, and with the `Reason` and the kind of the cause of each error.
 //! - `TYPE_LEAK_PROP_ACCEPT`: if set (and not `0`), the Leaker accepts the items it rejects by
-//!   `LeakerResult::allow()` of the assumptions of every error (and `ignore()` of an error without
-//!   one), and the test compiles the result: see
-//!   "Accepting the rejections".
-//! - `TYPE_LEAK_PROP_IGNORE`: if set (and not `0`), the same as `TYPE_LEAK_PROP_ACCEPT` with
-//!   `LeakerResult::ignore()` of every error, in turn, in place of `allow()`: the parts are whole.
-//!   The failures of the copies are the
-//!   same ones (`accept_families()`); the workspaces end in `-ignore`.
+//!   `Referrer::assume()` of the assumptions of every error, and the test compiles the result:
+//!   see "Accepting the rejections".
 //! - `TYPE_LEAK_PROP_FAST`: if set (and not `0`), the macros also analyze each item with a raw
 //!   attribute on it and on each member, which the scan of the Leaker declines, and panic with `FAST
 //!   PATH DIFFERS` (the item and both outputs) if anything that a caller can see differs: see "The
@@ -454,7 +449,7 @@
 //!   scan decline every part: the macro asserts that the analysis asked about every tag.
 //!
 //! Everything that the macro can see is compared between the item as written, the item with probes
-//! and the twin: the `ContextId`, `assertions()` (the tokens and their spans), the `LeakerResult` as
+//! and the twin: the `ContextId`, `assertions()` (the tokens and their spans), the `Referrer` as
 //! tokens, each error (its text, notes, help, place, paths and the spans of its diagnostic), the
 //! result after `allow()`, `finish()` (the Referrer with `==`, or the errors), `complete_args()`
 //! for the item's own generics, and `repeater_impls()`; then a second call on the same Leaker (the
@@ -483,7 +478,7 @@
 //!
 //! The sources of every case stay in `target/tmp/prop/<workspace>/`, and each is a workspace member
 //! that builds on its own (`cargo build` there, with `CARGO_TARGET_DIR` as the test has it). The
-//! workspace is `ws-<seed>-<cases>-i<items>`, then `-accept`, `-ignore`, `-stages`, `-fast`, `-f<hash of
+//! workspace is `ws-<seed>-<cases>-i<items>`, then `-accept`, `-stages`, `-fast`, `-f<hash of
 //! TYPE_LEAK_PROP_FEATURES>` and `-case<n>` as they apply (`workspace_name()`), so that two runs
 //! that differ in any of them do not delete each other's sources. Next to it, if a Leaker's crate
 //! does not compile:
@@ -552,8 +547,6 @@ struct Run {
     /// `TYPE_LEAK_PROP_FEATURES` as it is.
     features: String,
     accept: bool,
-    /// `TYPE_LEAK_PROP_IGNORE`: `accept` with `LeakerResult::ignore()` in place of `allow()`.
-    ignore: bool,
     stages: bool,
     /// `TYPE_LEAK_PROP_FAST`: the macros also analyze the tagged twin of each item and compare.
     fast: bool,
@@ -568,9 +561,6 @@ impl Run {
         let mut name = format!("ws-{}-{}-i{}", self.seed, self.cases, self.items);
         if self.accept {
             name += "-accept";
-        }
-        if self.ignore {
-            name += "-ignore";
         }
         if self.stages {
             name += "-stages";
@@ -604,11 +594,8 @@ impl Run {
             )
             .unwrap();
         }
-        if self.accept && !self.ignore {
+        if self.accept {
             command += " TYPE_LEAK_PROP_ACCEPT=1";
-        }
-        if self.ignore {
-            command += " TYPE_LEAK_PROP_IGNORE=1";
         }
         if self.fast {
             command += " TYPE_LEAK_PROP_FAST=1";
@@ -803,13 +790,6 @@ fn write_workspace(ws: &Path, cases: &[(usize, &Case)], mode: Mode, stages: bool
             }
         }
         let mut leaker = leaker.replace(gen::ATTR, attr);
-        if mode == Mode::Accept && ignore_mode() {
-            // The items that are accepted are accepted by `ignore()` (`prop.rs: Args::ignore`).
-            leaker = leaker.replace(
-                "crate::__macro::prop_leak_accept(",
-                "crate::__macro::prop_leak_accept(ignore = true, ",
-            );
-        }
         if mode != Mode::Identity && fast_mode() {
             // The macros also analyze the tagged twin of each item and compare (`prop.rs:
             // Args::fast`).
@@ -1726,16 +1706,9 @@ impl RuleResult {
     }
 }
 
-/// `TYPE_LEAK_PROP_ACCEPT` is set (and is not `0`), or `TYPE_LEAK_PROP_IGNORE`, which is the same
-/// with `LeakerResult::ignore()` in place of `allow()`.
+/// `TYPE_LEAK_PROP_ACCEPT` is set (and is not `0`).
 fn accept_mode() -> bool {
-    env_flag("TYPE_LEAK_PROP_ACCEPT") || ignore_mode()
-}
-
-/// `TYPE_LEAK_PROP_IGNORE` is set (and is not `0`): the Leaker's and the Referrer's macros accept the
-/// errors of an item with `LeakerResult::ignore()` of each.
-fn ignore_mode() -> bool {
-    env_flag("TYPE_LEAK_PROP_IGNORE")
+    env_flag("TYPE_LEAK_PROP_ACCEPT")
 }
 
 /// `TYPE_LEAK_PROP_FAST` is set (and is not `0`): the Leaker's macros also analyze the tagged twin
@@ -3647,7 +3620,7 @@ impl Floors {
 
 /// The errors that the Leaker carries to the crate `tlp_e_NNN` (`gen::Case::errors_referrer`,
 /// `prop.rs: carry()`), where the macro reads them back from tokens, checks that they are the Leaker's,
-/// lets `LeakerResult::allow()` drop some by the number of its invocation, and reports the others with
+/// lets `Referrer::assume()` drop some by the number of its invocation, and reports the others with
 /// `ErrorItem::emit()`: the crate does not compile, and its diagnostics are what remains.
 ///
 /// - each diagnostic is one of the Leaker's errors of the case (its first line is the message, or the
@@ -4036,14 +4009,8 @@ fn summarize(
             .collect();
         writeln!(
             s,
-            "  accept mode ({}): {} items rejected at the first analysis were accepted by {} of the causes of their errors ({}); entries: {}; type positions: {}, witnesses checked: {}",
-            if ignore_mode() {
-                "TYPE_LEAK_PROP_IGNORE"
-            } else {
-                "TYPE_LEAK_PROP_ACCEPT"
-            },
+            "  accept mode (TYPE_LEAK_PROP_ACCEPT): {} items rejected at the first analysis were accepted by allow() of the causes of their errors ({}); entries: {}; type positions: {}, witnesses checked: {}",
             allowed,
-            if ignore_mode() { "ignore()" } else { "allow()" },
             by_kind.join(", "),
             stats.allowed_entries,
             stats.allowed_positions,
@@ -4204,7 +4171,6 @@ fn random_items_leak_across_crates() {
         items: items_per_module,
         features: features_env,
         accept,
-        ignore: ignore_mode(),
         stages: stages_on,
         fast: fast_mode(),
         only,
@@ -5066,7 +5032,6 @@ mod checks {
             items: 8,
             features: String::new(),
             accept: false,
-            ignore: false,
             stages: false,
             fast: false,
             only: None,
@@ -6379,7 +6344,6 @@ mod checks {
             items: 8,
             features: String::new(),
             accept: false,
-            ignore: false,
             stages: false,
             fast: false,
             only: None,
@@ -6724,7 +6688,6 @@ mod checks {
             items: 8,
             features: String::new(),
             accept: false,
-            ignore: false,
             stages: false,
             fast: false,
             only: None,
@@ -7608,7 +7571,6 @@ mod checks {
             items: 8,
             features: String::new(),
             accept: false,
-            ignore: false,
             stages: false,
             fast: false,
             only: None,

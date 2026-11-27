@@ -40,9 +40,9 @@ crate A that expands to `<Self as ::a::__repeater::Repeater9<..>>::Type`.
   relative path is an entry, even `u8`, and so is a type of another crate (`::serde::Value`). Give
   the Leaker [`Rules`] to have the copy write such paths as they are, if they mean the same in
   crate B.
-- The **Leaker** analyzes the item in crate A. Its result holds the **Referrer**, the list of the
-  entries. Crate A's macro writes one Repeater impl for each entry, and passes the Referrer to
-  crate B as tokens. There, the Referrer rewrites the copy.
+- The **Leaker** analyzes the item in crate A, and gives the **Referrer**: the list of the entries,
+  and the errors. Crate A's macro writes one Repeater impl for each entry, and passes the Referrer
+  to crate B as tokens. There, the Referrer rewrites the copy.
 - The **Repeater module** is the one thing that both crates see. Define it once in crate A
   ([`repeater_definition()`] writes it). It cannot be in the proc-macro crate: its impls are for
   `()` or for any type, and only a local trait allows that.
@@ -91,12 +91,13 @@ let item: ItemTrait = parse_quote! {
 // Crate A: analyze the trait. Keep its `ContextId`: crate B needs it.
 let mut leaker = Leaker::new();
 let top_level = leaker.intern_trait(&item);
-let result = leaker.result();
+let referrer = leaker.into_referrer();
+assert!(referrer.errors().is_empty());
 
 // Write one Repeater impl for each entry. The Repeater module is `crate::__repeater`, and `42` is
 // the id of this Leaker (each Leaker of crate A needs its own).
 let projection = Projection::new(parse_quote!(crate::__repeater), 42);
-let impls: Vec<ItemImpl> = result
+let impls: Vec<ItemImpl> = referrer
     .repeater_impls(&projection)
     .into_iter()
     .map(|r| parse_quote!(#r))
@@ -110,8 +111,6 @@ assert_eq!(impls[1], parse_quote! {
         type Type = MyType;
     }
 });
-let referrer = result.finish().unwrap(); // `Ok`: there are no errors.
-
 // Crate B: copy the methods into `impl<U> MyTrait<U> for Foo`. It reaches crate `a`'s module.
 let projection = Projection::new(parse_quote!(::a::__repeater), 42);
 let mut imp: ItemImpl = parse_quote! {
@@ -151,12 +150,12 @@ Some parts cannot be leaked. `MyType<'_>` is one: its path depends on where it i
 elided lifetime cannot be leaked. The Leaker records an error for it and goes on, and the copy
 writes that part as written. Each error has a help that says what to write instead.
 
-[`finish()`] returns the Referrer only when no error remains. So your macro either:
+The Referrer carries the errors ([`errors()`]). [`finish()`] is `Err` while an error remains. So
+your macro either:
 
 - reports the errors, with `finish()?` (one `syn::Error` for all of them) or with
   [`ErrorItem::emit()`] for each error; or
-- accepts them first, with [`allow()`], [`ignore()`] or [`ignore_if()`]. You promise that the part
-  compiles as written in crate B.
+- accepts them first, with [`assume()`]. You promise that the part compiles as written in crate B.
 
 See [errors and recovery] and the [limitations] in the docs of the `Leaker`.
 
@@ -178,11 +177,11 @@ crate B's macro.
 
 - [`Leaker`]: the `intern_*` methods analyze a whole item ([`intern_trait()`]), and the `enter_*`
   methods parts of one ([`enter_impl()`]). [`Leaker::with_rule()`] takes the [`Rules`].
-- [`LeakerResult`]: [`repeater_impls()`] in crate A, and [`finish()`] for the Referrer.
-- [`Referrer`]: its [`Visitor`] rewrites the copy. [`complete_args()`], [`Substitute`] and
-  [`substitute_args()`] write the arguments of an impl.
+- [`Referrer`]: [`repeater_impls()`] in crate A; its [`Visitor`] rewrites the copy.
+  [`complete_args()`], [`Substitute`] and [`substitute_args()`] write the arguments of an impl.
+  [`assume()`] and [`finish()`] for the errors.
 - [`Projection`] and [`repeater_definition()`]: the Repeater module.
-- [`ErrorItem`] and [`LeakerResultError`]: the errors.
+- [`ErrorItem`] and [`ReferrerError`]: the errors.
 - [`examples/two-macros`]: a complete, tested pair of proc macros.
 
 [`Leaker`]: https://docs.rs/type-leak/latest/type_leak/struct.Leaker.html
@@ -192,13 +191,11 @@ crate B's macro.
 [errors and recovery]: https://docs.rs/type-leak/latest/type_leak/struct.Leaker.html#errors-and-recovery
 [limitations]: https://docs.rs/type-leak/latest/type_leak/struct.Leaker.html#limitations
 [`Rules`]: https://docs.rs/type-leak/latest/type_leak/struct.Rules.html
-[`LeakerResult`]: https://docs.rs/type-leak/latest/type_leak/struct.LeakerResult.html
-[`repeater_impls()`]: https://docs.rs/type-leak/latest/type_leak/struct.LeakerResult.html#method.repeater_impls
-[`finish()`]: https://docs.rs/type-leak/latest/type_leak/struct.LeakerResult.html#method.finish
-[`allow()`]: https://docs.rs/type-leak/latest/type_leak/struct.LeakerResult.html#method.allow
-[`ignore()`]: https://docs.rs/type-leak/latest/type_leak/struct.LeakerResult.html#method.ignore
-[`ignore_if()`]: https://docs.rs/type-leak/latest/type_leak/struct.LeakerResult.html#method.ignore_if
-[`LeakerResultError`]: https://docs.rs/type-leak/latest/type_leak/struct.LeakerResultError.html
+[`repeater_impls()`]: https://docs.rs/type-leak/latest/type_leak/struct.Referrer.html#method.repeater_impls
+[`errors()`]: https://docs.rs/type-leak/latest/type_leak/struct.Referrer.html#method.errors
+[`finish()`]: https://docs.rs/type-leak/latest/type_leak/struct.Referrer.html#method.finish
+[`assume()`]: https://docs.rs/type-leak/latest/type_leak/struct.Referrer.html#method.assume
+[`ReferrerError`]: https://docs.rs/type-leak/latest/type_leak/struct.ReferrerError.html
 [`ErrorItem`]: https://docs.rs/type-leak/latest/type_leak/struct.ErrorItem.html
 [`ErrorItem::emit()`]: https://docs.rs/type-leak/latest/type_leak/struct.ErrorItem.html#method.emit
 [`Referrer`]: https://docs.rs/type-leak/latest/type_leak/struct.Referrer.html

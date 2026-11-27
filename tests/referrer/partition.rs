@@ -8,6 +8,8 @@ use std::collections::HashMap;
 use syn::*;
 use type_leak::*;
 
+use crate::common::Clean;
+
 /// One token of the matcher of an arm.
 #[derive(Debug, PartialEq)]
 enum Pat {
@@ -294,8 +296,8 @@ fn the_call_of_each_string_of_digits_reaches_the_trait_of_the_impl() {
     leaker.intern_struct(&parse_quote!(
         struct S<T>(Rel<T>);
     ));
-    let result = leaker.result();
-    let referrer = result.clone().finish().unwrap();
+    let result = leaker.into_referrer();
+    let referrer = result.clone().clean();
     let (entry, _, context) = referrer.iter().next().unwrap();
     // The id changes the hash: ids 0, 1, .. until every string of digits is seen.
     let mut seen: HashMap<Vec<u8>, usize> = HashMap::new();
@@ -345,7 +347,7 @@ fn the_const_arms_write_the_slot_types_of_the_impls() {
     let item: ItemStruct = parse_quote!(struct S<#(#params),*>(Rel<#(#names),*>););
     let mut leaker = Leaker::new();
     leaker.intern_struct(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let imp = result
         .repeater_impls(&Projection::new(parse_quote!(crate::__repeater), 1))
         .remove(0);
@@ -377,7 +379,7 @@ fn the_const_arms_write_the_slot_types_of_the_impls() {
         assert_eq!(expanded, elem, "{}", prim);
     }
     // The call writes each const as `@const PRIM NAME`, which these arms match.
-    let referrer = result.finish().unwrap();
+    let referrer = result.clean();
     let (entry, _, context) = referrer.iter().next().unwrap();
     let call = Projection::new(parse_quote!(::a::__repeater), 1)
         .of(&parse_quote!(Self), context, entry)

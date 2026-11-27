@@ -1,7 +1,7 @@
-//! The `allow*()` operations of `Allow` and `LeakerResult` mean the same thing.
+//! The `allow*()` operations of `Allow` and `Referrer` mean the same thing.
 //!
-//! `Leaker::with_rule(config.allow_X()).result()` and
-//! `Leaker::with_rule(config).result().allow_X()`:
+//! `Leaker::with_rule(config.allow_X()).into_referrer()` and
+//! `Leaker::with_rule(config).into_referrer().allow_X()`:
 //!
 //! - the cause, value and default rules give the same errors and an equal Referrer
 //!   (`tests/errors/error_items.rs` checks every trigger of the errors; the cases of a value and of a default
@@ -29,7 +29,7 @@ use template_quote::ToTokens;
 use type_leak::*;
 
 /// The entries of the Referrer, as text.
-fn entries(result: &LeakerResult) -> Vec<String> {
+fn entries(result: &Referrer) -> Vec<String> {
     let referrer = result.clone().recovered();
     common::type_texts(&referrer)
 }
@@ -40,7 +40,7 @@ fn stages<A: Allow>(
     item: &ItemTrait,
     base: impl Fn(Rules) -> A,
     rule: Rule,
-) -> (LeakerResult, LeakerResult) {
+) -> (Referrer, Referrer) {
     let before = rule.analyze_with(item, base(Rules::new()), false);
     let after = rule.on_result(analyze(item, base(Rules::new())));
     (before, after)
@@ -70,7 +70,7 @@ fn allow_prelude_reports_the_same_error_before_and_after() {
     assert!(entries(&before).is_empty());
     assert_eq!(entries(&after), ["Vec < u8 >"]);
     // The result with the same rule once more, and with the config's, is the same result.
-    let twice = after.clone().allow(Rules::new().prelude());
+    let twice = after.clone().assume(Rules::new().prelude());
     assert_eq!(common::syntax_of(&twice), common::syntax_of(&after));
 }
 
@@ -142,7 +142,7 @@ fn allow_std_crates_reports_the_same_error_before_and_after() {
     );
     // The rule alone, after the analysis and as the config, leaves the same.
     assert_eq!(
-        common::syntax_of(&plain.allow(Rules::new().std_crates())),
+        common::syntax_of(&plain.assume(Rules::new().std_crates())),
         ["Rel < '_ >"]
     );
     assert_eq!(
@@ -181,7 +181,7 @@ fn allow_path_agrees_where_every_path_of_an_error_is_allowed_or_not() {
     // rules add up in any order: the second one drops the error, as one config with both does.
     let plain = analyze(&item, Rules::new().primitive());
     // The error of the supertrait `my::Sup` is dropped by the rule too: it has no other path.
-    let wrapped = |result: &LeakerResult| -> Option<Vec<String>> {
+    let wrapped = |result: &Referrer| -> Option<Vec<String>> {
         let error = result
             .errors()
             .iter()
@@ -191,17 +191,17 @@ fn allow_path_agrees_where_every_path_of_an_error_is_allowed_or_not() {
     assert_eq!(plain.errors().len(), 3);
     assert_eq!(wrapped(&plain).unwrap(), ["Wrap"]);
     assert_eq!(wrapped(&after).unwrap(), ["Wrap"]);
-    let wrap_only = plain.clone().allow(starts_with(parse_quote!(Wrap)));
+    let wrap_only = plain.clone().assume(starts_with(parse_quote!(Wrap)));
     assert_eq!(
         common::syntax_texts(wrap_only.errors()),
         ["my :: Sup", "my :: Foo < '_ >"]
     );
-    let wrap_only = wrap_only.allow(starts_with(parse_quote!(my)));
+    let wrap_only = wrap_only.assume(starts_with(parse_quote!(my)));
     assert!(wrap_only.errors().is_empty());
     let both = plain
         .clone()
-        .allow(starts_with(parse_quote!(my)))
-        .allow(starts_with(parse_quote!(Wrap)));
+        .assume(starts_with(parse_quote!(my)))
+        .assume(starts_with(parse_quote!(Wrap)));
     assert!(both.errors().is_empty());
     let config = Rules::new()
         .primitive()
@@ -222,13 +222,13 @@ fn an_absolute_path_is_no_path_of_an_error() {
     assert_eq!(result.errors().len(), 1);
     assert_eq!(common::path_texts(&result.errors()[0]), ["RelTr"]);
     // So a path rule that allows the trait drops the error, and `Rules::prelude()` does not.
-    let dropped = result.clone().allow(starts_with(parse_quote!(RelTr)));
+    let dropped = result.clone().assume(starts_with(parse_quote!(RelTr)));
     assert!(dropped.errors().is_empty());
     let kept = result
-        .allow(Rules::new().prelude())
-        .allow(Rules::new().primitive())
-        .allow(Rules::new().std_crates())
-        .allow(Rules::new().crate_paths());
+        .assume(Rules::new().prelude())
+        .assume(Rules::new().primitive())
+        .assume(Rules::new().std_crates())
+        .assume(Rules::new().crate_paths());
     assert_eq!(kept.errors().len(), 1);
 }
 
@@ -285,7 +285,7 @@ fn the_values_and_defaults_rules_give_the_same_errors_and_entries_at_both_stages
             let all = after.errors().len();
             let after = rule.on_result(after);
             dropped += all - after.errors().len();
-            let ser = |r: &LeakerResult| {
+            let ser = |r: &Referrer| {
                 r.errors()
                     .iter()
                     .map(|e| e.to_token_stream().to_string())
@@ -295,7 +295,7 @@ fn the_values_and_defaults_rules_give_the_same_errors_and_entries_at_both_stages
             assert_eq!(entries(&before), entries(&after), "{}", name);
             // The entries and their contexts are the same. The parts are not: the result has the
             // part that each error it dropped was about, which the config never found.
-            let seen = |result: LeakerResult| {
+            let seen = |result: Referrer| {
                 let referrer = result.recovered();
                 let found: Vec<_> = referrer
                     .iter()
@@ -327,7 +327,7 @@ fn a_trait_default_body_is_a_value_and_a_default() {
     leaker.check_values = true;
     leaker.check_bodies = true;
     leaker.intern_impl(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let error = &result.errors()[0];
     assert!(error.place.in_value && !error.place.in_default);
     // The default of a parameter is a default, not a value.
@@ -338,9 +338,9 @@ fn a_trait_default_body_is_a_value_and_a_default() {
     let error = &result.errors()[0];
     assert!(!error.place.in_value && error.place.in_default);
     // `Rules::values()` drops the first two and leaves the third, `Rules::defaults()` the reverse.
-    let values = result.clone().allow(Rules::new().values());
+    let values = result.clone().assume(Rules::new().values());
     assert_eq!(values.errors().len(), 1);
-    let defaults = result.allow(Rules::new().defaults());
+    let defaults = result.assume(Rules::new().defaults());
     assert!(defaults.errors().is_empty());
 }
 
@@ -369,7 +369,7 @@ fn an_error_for_the_head_of_a_type_is_dropped_by_the_rule_and_leaves_what_is_in_
 /// (`TYPE_LEAK_PROP_FEATURES=allow_stages`) counts them: 27 of 1255 items of seed 1 leave another
 /// number of errors, for the reasons below. It also builds the copies. The one after the result
 /// fails to build where the one after the config builds for (B): `Self::A` is unprovable (E0277,
-/// the documented limitation of `LeakerResult::allow()`). Where (B) meets (C), in `trait Tr<T:
+/// the documented limitation of `Referrer::assume()`). Where (B) meets (C), in `trait Tr<T:
 /// ::p::BT1<String>> { type A0; fn m<X>(&self) where X: Into<Self::A0>; }`, the relative `String`
 /// stays an entry (the config leaves it as written), and the relative `Into<Self::A0>`
 /// is copied whole: the unprovable `Self::A0` in it has an error of its own, which

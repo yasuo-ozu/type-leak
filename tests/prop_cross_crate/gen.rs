@@ -378,7 +378,7 @@ pub struct Features {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Flags {
     /// `allow_stages`: for each rule of [`Flags::rules()`] the macro compares the errors that remain
-    /// with the rule given to `Allow` and to `LeakerResult` for every item and makes the copy
+    /// with the rule given to `Allow` and to `Referrer` for every item and makes the copy
     /// of each (`stages = true` in the attribute, which only asks it to report both counts and to
     /// write the copies), and the harness prints how many items differ and builds the copies
     /// (`main.rs`: "The copies after the analysis without a rule").
@@ -756,7 +756,7 @@ pub const FORCED_MACRO_PATH: &str = "forced:macro_path";
 pub const FORCED_ELIDED_ARG: &str = "forced:elided_arg";
 pub const FORCED_RELATIVE_DISCRIMINANT: &str = "forced:relative_discriminant";
 pub const FORCED_VALUE_PATH: &str = "forced:value_path";
-/// The shapes that the items accepted by `LeakerResult::allow()` fail on (`TYPE_LEAK_PROP_ACCEPT`;
+/// The shapes that the items accepted by `Referrer::assume()` fail on (`TYPE_LEAK_PROP_ACCEPT`;
 /// `accept_families()` in `main.rs` lists the failures). They explain no rejection, except
 /// `self_in_predicate`:
 ///
@@ -800,7 +800,7 @@ pub struct Case {
     /// The line of the Referrer's `lib.rs` where each item is invoked.
     pub referrer_lines: Vec<(usize, usize)>,
     /// The `lib.rs` of the second Referrer's crate of `TYPE_LEAK_PROP_ACCEPT`, which copies the
-    /// items that the Leaker accepts only by `LeakerResult::allow()` (see [`accept_referrer()`]).
+    /// items that the Leaker accepts only by `Referrer::assume()` (see [`accept_referrer()`]).
     pub accept_referrer: String,
     /// The `lib.rs` of the crate that reports the errors the Leaker carries (`tlp_e_NNN`,
     /// `errors_crate()`): it does not compile when an item has errors that the invocation does not
@@ -6294,7 +6294,7 @@ fn use_flags(rng: &StableHasher, item: &Item) -> String {
 
 /// The `lib.rs` of the crate of the errors that the Leaker carries (`Case::errors_referrer`): each
 /// item has the macro `__tl_carry_<id>!` (which has no error to report if the Leaker accepted the
-/// item), invoked with a number that chooses what `LeakerResult::allow()` drops of them (`carry(N)`,
+/// item), invoked with a number that chooses what `Referrer::assume()` drops of them (`carry(N)`,
 /// `prop.rs: carry()`: nothing, the first error, every error).
 fn errors_crate(krate: &str, rng: &StableHasher, items: &[Item], flags: Flags) -> String {
     let mut lib = crate_header(flags);
@@ -6486,7 +6486,7 @@ fn clean_referrer(
 }
 
 /// The `lib.rs` of the second Referrer's crate of `TYPE_LEAK_PROP_ACCEPT` (the crate `tlp_a_NNN`),
-/// which copies the items that the Leaker accepts only by `LeakerResult::allow()` of the
+/// which copies the items that the Leaker accepts only by `Referrer::assume()` of the
 /// assumptions of its errors, and the line where each item is invoked.
 ///
 /// The copy keeps what conflicts as written: of a type that cannot be leaked, the path of its head
@@ -6527,16 +6527,9 @@ fn accept_referrer(
             macro_prefix,
             item.id,
             module,
-            // The Leaker carries the errors of these items, and the Referrer drops them
-            // (`TYPE_LEAK_PROP_IGNORE`: by `LeakerResult::ignore()`).
+            // The Leaker carries the errors of these items, and the Referrer drops them.
             if macro_prefix == "__tl_prop_" && carries_result(item.id) {
-                if std::env::var("TYPE_LEAK_PROP_IGNORE")
-                    .map_or(false, |value| !matches!(value.as_str(), "" | "0"))
-                {
-                    ", ignore(all)"
-                } else {
-                    ", allow(all)"
-                }
+                ", allow(all)"
             } else {
                 ""
             }

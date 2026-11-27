@@ -1,5 +1,5 @@
 //! Tests for the helpers for macro authors: the description of the Repeater impl of an entry
-//! (`LeakerResult::repeater_impls()`) and the call that writes an entry through the Repeater module
+//! (`Referrer::repeater_impls()`) and the call that writes an entry through the Repeater module
 //! (`Projection::of()`).
 //!
 //! The pieces of the impl and the arguments of an entry are compared with the entry, its context
@@ -7,6 +7,7 @@
 //! section on the pieces of the impls).
 
 use crate::common;
+use crate::common::Clean;
 
 use common::{messages, repeater, s, t, with_where};
 
@@ -16,7 +17,7 @@ use type_leak::*;
 
 /// The Repeater impl of the `ix`-th entry for the Leaker 7 and the Repeater module
 /// `crate::__repeater`.
-fn impl_of(result: &LeakerResult, ix: usize) -> RepeaterImpl {
+fn impl_of(result: &Referrer, ix: usize) -> RepeaterImpl {
     result
         .repeater_impls(&Projection::new(repeater(), 7))
         .remove(ix)
@@ -26,14 +27,14 @@ fn impl_of(result: &LeakerResult, ix: usize) -> RepeaterImpl {
 /// nested in a scope of no generics: each has its own `Self`.
 fn analyze(item: &Item) -> (Referrer, ContextId) {
     let (result, context) = analyze_result(item);
-    (result.finish().unwrap(), context)
+    (result.clean(), context)
 }
 
 /// The same, with the result that writes the impls.
-fn analyze_result(item: &Item) -> (LeakerResult, ContextId) {
+fn analyze_result(item: &Item) -> (Referrer, ContextId) {
     let mut leaker = Leaker::with_rule(common::std_config());
     let context = common::intern_item(&mut leaker, item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert!(
         result.errors().is_empty(),
         "{}: {}",
@@ -128,8 +129,8 @@ fn a_trait_with_only_external_types_has_entries_that_declare_nothing() {
     };
     let mut leaker = Leaker::new();
     leaker.intern_trait(&item);
-    let result = leaker.result();
-    let referrer = result.clone().finish().unwrap();
+    let result = leaker.into_referrer();
+    let referrer = result.clone().clean();
     assert_eq!(
         common::type_texts(&referrer),
         [
@@ -156,7 +157,7 @@ fn repeater_impl_for_an_entry_that_does_not_name_self() {
             fn f(&self, x: &'a Wrap<T, U>) -> Rel;
         }
     });
-    let referrer = result.clone().finish().unwrap();
+    let referrer = result.clone().clean();
     let wrap = common::types(&referrer)
         .position(|ty| s(ty) == "& 'a Wrap < T , U >")
         .unwrap();
@@ -189,7 +190,7 @@ fn repeater_impl_for_the_implementor_of_a_trait() {
             fn f(&self, x: &'a Rel<Self::A>) -> Wrap<T, Self>;
         }
     });
-    let referrer = result.clone().finish().unwrap();
+    let referrer = result.clone().clean();
     let wrap = common::types(&referrer)
         .position(|ty| s(ty) == "Wrap < T , Self >")
         .unwrap();
@@ -228,8 +229,8 @@ fn repeater_impl_for_each_entry_of_a_trait() {
     };
     let mut leaker = Leaker::new();
     leaker.intern_trait(&tr);
-    let result = leaker.result();
-    let referrer = result.clone().finish().unwrap();
+    let result = leaker.into_referrer();
+    let referrer = result.clone().clean();
 
     let impls = result.repeater_impls(&Projection::new(common::repeater(), 7));
     let (rel_ix, wrap2_ix) = (
@@ -272,7 +273,7 @@ fn repeater_impl_for_a_type_is_for_the_type() {
     let (result, _) = analyze_result(&parse_quote! {
         struct S<'a, T: 'a> { f: &'a Rel<Self>, g: Wrap<T> }
     });
-    let referrer = result.clone().finish().unwrap();
+    let referrer = result.clone().clean();
     let rel = common::types(&referrer)
         .position(|ty| s(ty) == "& 'a Rel < Self >")
         .unwrap();
@@ -306,7 +307,7 @@ fn repeater_impls_has_no_impl_for_a_type_that_uses_a_const_without_a_slot() {
         .unwrap();
         let mut leaker = Leaker::with_rule(common::std_config());
         common::intern_item(&mut leaker, &item);
-        let result = leaker.result();
+        let result = leaker.into_referrer();
         let errors: Vec<(Reason, String)> = (result.errors().iter())
             .map(|error| (error.reason, s(&error.syntax)))
             .collect();
@@ -533,7 +534,7 @@ fn the_impl_of_an_entry_that_needs_self_outlives_encodes_the_bound_and_never_dec
     ];
     for item in items {
         let (result, _) = analyze_result(&Item::Trait(item.clone()));
-        let referrer = result.clone().finish().unwrap();
+        let referrer = result.clone().clean();
         let what = s(&item);
         let context = common::entry(&referrer, 0);
         // The context has the bound of `T` and the `Sized`, and `Self: 'a` apart.
@@ -634,7 +635,7 @@ fn the_impl_declares_the_generics_but_the_bounds_that_the_argument_encodes() {
     for (item, expected) in rows {
         let what = s(&item);
         let (result, _) = analyze_result(&Item::Trait(item));
-        let referrer = result.clone().finish().unwrap();
+        let referrer = result.clone().clean();
         let (entry, _, context) = referrer.iter().next().unwrap();
         let r = impl_of(&result, 0);
         assert_eq!(declared(&r.generics), expected, "{}", what);
@@ -668,7 +669,7 @@ fn the_top_level_context_reaches_the_referrer_side_through_tokens() {
     };
     let mut leaker = Leaker::new();
     let top_level = leaker.intern_trait(&tr);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     let tokens = quote!(#referrer, #top_level);
     let (parsed, top_level) = (|input: syn::parse::ParseStream| -> Result<(Referrer, ContextId)> {
         let referrer = input.parse()?;
@@ -724,7 +725,7 @@ fn the_pieces_of_every_repeater_impl_agree_with_the_entry_and_its_projection() {
     let mut checked = 0;
     for item in samples() {
         let (result, _) = analyze_result(&item);
-        let referrer = result.clone().finish().unwrap();
+        let referrer = result.clone().clean();
         let impls = result.repeater_impls(&Projection::new(repeater(), 7));
         for (n, r) in impls.into_iter().enumerate() {
             let (entry, ty, context) = referrer.iter().nth(n).unwrap();
@@ -1008,7 +1009,7 @@ fn the_host_of_a_call_is_self_exactly_for_an_entry_that_needs_it() {
     let mut traits = std::collections::BTreeSet::new();
     for item in host_samples() {
         let (result, _) = analyze_result(&item);
-        let referrer = result.clone().finish().unwrap();
+        let referrer = result.clone().clean();
         for id in [0, 1, 7, 12345, u64::MAX] {
             let impls = result.repeater_impls(&Projection::new(repeater(), id));
             for (ix, r) in impls.iter().enumerate() {
@@ -1089,7 +1090,7 @@ fn projection_of_writes_the_host_of_the_impl_of_every_entry() {
     let mut counts = [0; 2];
     for item in host_samples() {
         let (result, _) = analyze_result(&item);
-        let referrer = result.clone().finish().unwrap();
+        let referrer = result.clone().clean();
         for id in [0, 7, 12345] {
             let projection = Projection::new(repeater(), id);
             let impls = result.repeater_impls(&projection);
@@ -1196,7 +1197,7 @@ fn projection_of_writes_the_host_only_for_an_entry_that_needs_self() {
     for (item, expected) in items {
         let what = s(&item);
         let (result, _) = analyze_result(&Item::Trait(item));
-        let referrer = result.clone().finish().unwrap();
+        let referrer = result.clone().clean();
         assert_eq!(referrer.iter().count(), expected.len(), "{}", what);
         for ((entry, ty, context), (text, needs_self)) in referrer.iter().zip(expected) {
             assert_eq!(&s(ty), text, "{}", what);
@@ -1335,7 +1336,7 @@ fn assert_spread(names: impl Iterator<Item = String>, what: &str) {
 fn the_traits_of_the_impls_spread_over_ids_and_entries() {
     let mut leaker = Leaker::new();
     leaker.intern_struct(&parse_quote! { struct S { a: Rel } });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let trait_of = |id: u64| {
         let r = result
             .repeater_impls(&Projection::new(repeater(), id))
@@ -1359,7 +1360,7 @@ fn the_traits_of_the_impls_spread_over_ids_and_entries() {
         .collect();
     let mut leaker = Leaker::new();
     leaker.intern_struct(&parse_quote! { struct Big { #(#fields)* } });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     for id in [0u64, 7, u64::MAX] {
         let impls = result.repeater_impls(&Projection::new(repeater(), id));
         assert_eq!(impls.len(), 255);
@@ -1385,7 +1386,7 @@ fn the_entry_of_a_default_whose_generics_name_self_is_for_a_parameter() {
     let (result, _) = analyze_result(&parse_quote! {
         trait Tr<T: AsRef<Self>, U = Rel<T>> { fn f(&self, t: T) -> U; fn g(&self) -> Wrap<Self>; }
     });
-    let referrer = result.clone().finish().unwrap();
+    let referrer = result.clone().clean();
     let rel = common::types(&referrer)
         .position(|ty| s(ty) == "Rel < T >")
         .unwrap();

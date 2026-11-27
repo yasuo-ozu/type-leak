@@ -209,7 +209,7 @@ impl Scope {
 /// # use syn::*;
 /// let mut leaker = Leaker::new();
 /// leaker.intern_struct(&parse_quote!(struct S<T>(Rel<Self, T>);));
-/// let referrer = leaker.result().finish().unwrap();
+/// let referrer = leaker.into_referrer();
 /// // `Self` of the entry `Rel<Self, T>` is the struct.
 /// let (_, _, context) = referrer.iter().next().unwrap();
 /// assert_eq!(context.self_ty, Some(SelfRequirement::Type(parse_quote!(S<T>))));
@@ -778,7 +778,7 @@ fn path_with_params(ident: &Ident, generics: &Generics) -> Path {
 /// # use type_leak::*;
 /// let mut leaker = Leaker::new();
 /// leaker.intern_struct(&parse_quote!(struct S<T>(Rel<T>);));
-/// let referrer = leaker.result().finish().unwrap();
+/// let referrer = leaker.into_referrer();
 ///
 /// // The context of the entry `Rel<T>` uses the generic `T`, but no `Self`.
 /// let (_, _, context) = referrer.iter().next().unwrap();

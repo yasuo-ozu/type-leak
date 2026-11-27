@@ -56,7 +56,7 @@ fn the_span_of_a_relative_path_is_the_path() {
     let item: ItemTrait = parse_str(source).unwrap();
     let mut leaker = Leaker::new();
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let items = result.errors();
     assert_eq!(items.len(), 2, "{}", messages(items));
     // The error is at the whole type, in the order of the source.
@@ -99,7 +99,7 @@ fn the_span_of_a_relative_trait_is_the_bound() {
     let item: ItemTrait = parse_str(source).unwrap();
     let mut leaker = Leaker::new();
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let items = result.errors();
     assert_eq!(items.len(), 2, "{}", messages(items));
     assert_span_at(items[0].span(), source, "Clone", 0);
@@ -123,7 +123,7 @@ fn the_span_of_a_type_around_a_self_without_meaning_is_the_type_and_its_note_the
     let item: ItemStruct = parse_str(source).unwrap();
     let mut leaker = Leaker::new();
     leaker.enter_generics(&item.generics, |_| ());
-    assert!(leaker.result().errors().is_empty());
+    assert!(leaker.into_referrer().errors().is_empty());
     // In types that the View visits, in a scope without generics.
     let source = "Wrap<'_, Self>; Rel<'_, Self::X>; Self; Self::X; Other<Self>";
     let types: Vec<Type> = source
@@ -136,7 +136,7 @@ fn the_span_of_a_type_around_a_self_without_meaning_is_the_type_and_its_note_the
             view.visit_type(ty);
         }
     });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let items = result.errors();
     // Only the two types with an elided lifetime have an error.
     assert_eq!(items.len(), 2, "{}", messages(items));
@@ -159,7 +159,7 @@ fn the_syn_error_has_the_span_of_each_item() {
     let item: ItemTrait = parse_str(source).unwrap();
     let mut leaker = Leaker::new();
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let items = result.errors();
     let errors: Vec<syn::Error> = to_syn_error(items).into_iter().collect();
     assert_eq!(errors.len(), 2);
@@ -179,7 +179,7 @@ fn the_span_of_a_conflict_of_a_type_in_a_bound_is_the_type() {
     let config = Rules::new().primitive().prelude();
     let mut leaker = Leaker::with_rule(config);
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let items = result.errors();
     assert_eq!(
         messages(items),
@@ -227,7 +227,7 @@ fn a_serialized_error_keeps_its_spans() {
     let item: ItemTrait = parse_str(source).unwrap();
     let mut leaker = Leaker::new();
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let items = result.errors();
     // `Box` and the trait object in it, which has an error of its own.
     assert_eq!(items.len(), 4, "{}", messages(items));
@@ -269,7 +269,7 @@ fn a_serialized_error_keeps_its_spans() {
     }
 }
 
-/// The same through a `LeakerResult`: the syntax of each error is where the source has the
+/// The same through a `Referrer`: the syntax of each error is where the source has the
 /// offending tokens after the trip, and the errors are read back in order.
 #[test]
 fn a_serialized_leaker_result_keeps_its_spans() {
@@ -278,9 +278,9 @@ fn a_serialized_leaker_result_keeps_its_spans() {
     let item: ItemTrait = parse_str(source).unwrap();
     let mut leaker = Leaker::new();
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(result.errors().len(), 4, "{}", messages(result.errors()));
-    let read: LeakerResult = parse2(result.to_token_stream()).unwrap();
+    let read: Referrer = parse2(result.to_token_stream()).unwrap();
     assert_eq!(read.errors().len(), 4);
     for (read, item) in read.errors().iter().zip(result.errors()) {
         assert_eq!(read.message, item.message);
@@ -304,7 +304,7 @@ fn a_serialized_leaker_result_keeps_its_spans() {
 }
 
 /// An assumption is the same whatever its spans: the one that is written elsewhere (other lines and
-/// columns) drops the error (`LeakerResult::allow()`), is equal to the assumption of the error, and
+/// columns) drops the error (`Referrer::assume()`), is equal to the assumption of the error, and
 /// hashes the same. The assumption of the error has the span where it was read.
 #[test]
 fn an_accepted_assumption_is_the_same_whatever_its_spans() {
@@ -313,7 +313,7 @@ fn an_accepted_assumption_is_the_same_whatever_its_spans() {
     let item: ItemImpl = parse_str(source).unwrap();
     let mut leaker = Leaker::new();
     leaker.intern_impl(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let errors = result.errors();
     assert_eq!(errors.len(), 1, "{}", messages(errors));
     assert_span_at(errors[0].span(), source, "RelTr", 0);
@@ -333,14 +333,14 @@ fn an_accepted_assumption_is_the_same_whatever_its_spans() {
     assert_eq!(hash(&assumption), hash(&errors[0].assumptions[0]));
     let allowed = result.clone();
     assert!(allowed
-        .allow(|a: &Assumption, _: Place| *a == assumption)
+        .assume(|a: &Assumption, _: Place| *a == assumption)
         .errors()
         .is_empty());
     // Another assumption drops nothing.
     let other = result.clone();
     assert_eq!(
         other
-            .allow(|a: &Assumption, _: Place| *a == Assumption::Resolves(parse_quote!(Other)))
+            .assume(|a: &Assumption, _: Place| *a == Assumption::Resolves(parse_quote!(Other)))
             .errors()
             .len(),
         1
@@ -388,7 +388,7 @@ fn macro_error(source: &str) -> ErrorItem {
     let config = Rules::new().primitive();
     let mut leaker = Leaker::with_rule(config);
     leaker.intern_struct(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(result.errors().len(), 1, "{}", messages(result.errors()));
     result.errors()[0].clone()
 }
@@ -477,7 +477,7 @@ fn a_macro_path_of_a_value_and_of_self_is_in_the_item() {
     let mut leaker = Leaker::with_rule(config);
     leaker.check_bodies = true;
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let items = result.errors();
     assert_eq!(items.len(), 1, "{}", messages(items));
     assert_eq!(items[0].syntax.to_string(), "two !");
@@ -490,7 +490,7 @@ fn a_macro_path_of_a_value_and_of_self_is_in_the_item() {
     let ty: Type = parse_str(source).unwrap();
     let mut leaker = Leaker::new();
     leaker.enter_generics(&Generics::default(), |view| view.visit_type(&ty));
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let selfs = result.errors();
     assert!(!selfs.is_empty(), "{}", messages(result.errors()));
     for item in selfs {
@@ -551,7 +551,7 @@ fn the_span_of_the_self_that_ties_an_entry_is_the_one_of_its_outlives_predicate(
     let item: ItemImpl = parse_str(source).unwrap();
     let mut leaker = Leaker::new();
     leaker.intern_impl(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let selfs: Vec<&ErrorItem> = result
         .errors()
         .iter()
@@ -579,7 +579,7 @@ fn the_span_of_a_const_without_a_slot_is_its_type_in_the_declaration() {
     let item: ItemTrait = parse_str(source).unwrap();
     let mut leaker = Leaker::new();
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let reasons: Vec<Reason> = result.errors().iter().map(|item| item.reason).collect();
     assert_eq!(
         reasons,
@@ -608,7 +608,7 @@ fn the_syn_error_starts_at_the_first_token_of_the_cause_and_ends_at_the_last() {
     let item: ItemTrait = parse_str(source).unwrap();
     let mut leaker = Leaker::new();
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let items = result.errors();
     assert_eq!(items.len(), 1, "{}", messages(items));
     let (first, last) = (

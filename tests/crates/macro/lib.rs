@@ -22,7 +22,7 @@
 //! root of the Leaker's crate: its 17 traits and the macro `Repeater_proj!`) is the only item shared
 //! by the Leaker and the Referrer. The Referrer's copy writes each entry as a call of that macro.
 //! The lifetime bounds in the generics (`T: 'a`) are encoded too (`&'a T`), so the Repeater's
-//! implementations declare the generics without them ([`LeakerResult::repeater_impls()`]).
+//! implementations declare the generics without them ([`Referrer::repeater_impls()`]).
 //!
 //! In the Referrer's crate, `MyTrait!` implements `MyTrait` for a wrapper by forwarding each
 //! method to the field `.0`, with the types in the signatures rewritten by the [`Referrer`]:
@@ -378,11 +378,25 @@ pub(crate) fn starts_with(prefixes: Vec<Path>) -> impl Fn(&Assumption, Place) ->
     }
 }
 
-/// Allows every error that remains, each by its assumptions. The errors are a flat list, so the
-/// result has none left. An error without an assumption, which no rule drops, is a panic
-/// (`ERROR WITHOUT ASSUMPTIONS`, which `tests/prop_cross_crate` reads).
-pub(crate) fn allow_every_cause(mut result: LeakerResult) -> LeakerResult {
-    if let Some(error) = result
+/// The rule that vouches for exactly the assumptions of `errors`, each at the place of its error,
+/// and for nothing else.
+pub(crate) fn vouching(errors: &[ErrorItem]) -> impl Fn(&Assumption, Place) -> bool + Clone {
+    let pairs: Vec<(Assumption, Place)> = errors
+        .iter()
+        .flat_map(|error| {
+            (error.assumptions.iter()).map(move |assumption| (assumption.clone(), error.place))
+        })
+        .collect();
+    move |assumption: &Assumption, place: Place| {
+        (pairs.iter()).any(|(known, at)| known == assumption && *at == place)
+    }
+}
+
+/// Assumes the assumptions of every error that remains, and nothing else ([`vouching()`]). The
+/// errors are a flat list, so none is left. An error without an assumption, which no rule drops, is
+/// a panic (`ERROR WITHOUT ASSUMPTIONS`, which `tests/prop_cross_crate` reads).
+pub(crate) fn allow_every_cause(referrer: Referrer) -> Referrer {
+    if let Some(error) = referrer
         .errors()
         .iter()
         .find(|error| error.assumptions.is_empty())
@@ -392,29 +406,35 @@ pub(crate) fn allow_every_cause(mut result: LeakerResult) -> LeakerResult {
             error.syntax, error.message
         );
     }
-    let each: Vec<Vec<Assumption>> = result
-        .errors()
-        .iter()
-        .map(|error| error.assumptions.clone())
-        .collect();
-    for allowed in each {
-        result = result.allow(move |a: &Assumption, _: Place| allowed.contains(a));
-    }
-    result
+    let rule = vouching(referrer.errors());
+    referrer.assume(rule)
 }
 
-/// The Referrer of `result` after `allow()` of the assumptions of every error: the parts that
-/// conflict are copied as written. `allow()` changes no entry,
-/// so it is the Referrer of the analysis. The errors are a flat list, so none is left; if one is,
-/// the macro panics (`ALLOW LEFT ERRORS`, which `tests/prop_cross_crate` reads).
-pub(crate) fn recovered(result: LeakerResult) -> Referrer {
-    allow_every_cause(result).finish().unwrap_or_else(|errors| {
+/// `referrer` after [`allow_every_cause()`]: the parts that conflict are copied as written.
+/// `assume()` changes no entry, so it is the Referrer of the analysis. The errors are a flat list,
+/// so none is left; if one is, the macro panics (`ALLOW LEFT ERRORS`, which
+/// `tests/prop_cross_crate` reads).
+pub(crate) fn recovered(referrer: Referrer) -> Referrer {
+    let referrer = allow_every_cause(referrer);
+    if !referrer.errors().is_empty() {
         panic!(
             "ALLOW LEFT ERRORS: allow() of the assumptions of every error left {}: {}",
-            errors.len(),
-            messages(&errors).replace('\n', " ; ")
-        )
-    })
+            referrer.errors().len(),
+            messages(referrer.errors()).replace('\n', " ; ")
+        );
+    }
+    referrer
+}
+
+/// `referrer.finished()`: the Referrer if no error remains, else the errors (`finish()`).
+pub(crate) trait Finished {
+    fn finished(self) -> std::result::Result<Referrer, ReferrerError>;
+}
+
+impl Finished for Referrer {
+    fn finished(self) -> std::result::Result<Referrer, ReferrerError> {
+        self.clone().finish().map(|()| self)
+    }
 }
 
 /// The errors of the Leaker, reported with `ErrorItem::emit()` (a `Diagnostic` on nightly), one by
@@ -439,7 +459,7 @@ pub fn leak_strict(
     let item_trait = parse_macro_input!(item as ItemTrait);
     let mut leaker = Leaker::new();
     leaker.intern_trait(&item_trait);
-    match leaker.result().finish() {
+    match leaker.into_referrer().finished() {
         Ok(_) => quote!(#item_trait).into(),
         Err(e) => report(&e).into(),
     }
@@ -456,7 +476,7 @@ pub fn leak_discard(
     let item_trait = parse_macro_input!(item as ItemTrait);
     let mut leaker = Leaker::new();
     leaker.intern_trait(&item_trait);
-    match leaker.result().finish() {
+    match leaker.into_referrer().finished() {
         Ok(_) => panic!("the trait has errors"),
         Err(errors) => {
             for error in &errors {
@@ -492,7 +512,7 @@ pub fn leak_generics(
             }
         }
     });
-    match leaker.result().finish() {
+    match leaker.into_referrer().finished() {
         Ok(_) => quote!(#item_trait).into(),
         Err(e) => report(&e).into(),
     }
@@ -513,7 +533,7 @@ pub fn leak_fn_generics(
     leaker.enter_generics(&item_fn.sig.generics, |view| {
         view.visit_signature(&item_fn.sig)
     });
-    match leaker.result().finish() {
+    match leaker.into_referrer().finished() {
         Ok(_) => quote!(#item_fn).into(),
         Err(e) => report(&e).into(),
     }
@@ -544,7 +564,7 @@ pub fn leak_tagged(
     let item_trait = parse_macro_input!(item as ItemTrait);
     let mut leaker = Leaker::new();
     let context = leaker.intern_trait(&item_trait);
-    let referrer = match leaker.result().finish() {
+    let referrer = match leaker.into_referrer().finished() {
         Ok(referrer) => referrer,
         Err(e) => return report(&e).into(),
     };
@@ -676,7 +696,6 @@ pub(crate) fn entry_context(referrer: &Referrer, ix: EntryId) -> &Context {
 
 /// The type of the entry `ix`.
 pub(crate) fn entry_type(referrer: &Referrer, ix: EntryId) -> &Type {
-    // The entries that `LeakerResult::ignore()` removed have no place in `iter()`.
     referrer.iter().find(|(id, _, _)| *id == ix).unwrap().1
 }
 
@@ -754,7 +773,7 @@ pub fn check_leak(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
         Item::Struct(item) => leaker.intern_struct(item),
         _ => return quote!(compile_error!("unsupported item");).into(),
     };
-    let got: std::result::Result<Vec<String>, String> = match leaker.result().finish() {
+    let got: std::result::Result<Vec<String>, String> = match leaker.into_referrer().finished() {
         Ok(referrer) => {
             let mut types: Vec<String> =
                 referrer.iter().map(|(_, ty, _)| type_string(ty)).collect();
@@ -802,8 +821,8 @@ fn leak_impl(args: LeakArgs, item_trait: ItemTrait) -> Result<TokenStream> {
     // Compile-time checks of the Leaker's assumptions (e.g. that `u8` is not shadowed).
     let assertions = leaker.assertions();
     leaker.reduce_roots();
-    let result = leaker.result();
-    let referrer = result.clone().finish().map_err(syn::Error::from)?;
+    let result = leaker.into_referrer();
+    let referrer = result.clone().finished().map_err(syn::Error::from)?;
 
     let LeakArgs {
         helper,
@@ -818,7 +837,7 @@ fn leak_impl(args: LeakArgs, item_trait: ItemTrait) -> Result<TokenStream> {
     // The Repeater's implementation of each entry declares exactly the generics the type uses, and
     // encodes them. If the type mentions `Self`, it is implemented for the implementor of the
     // trait (bounded by the trait with its parameters) or for the type `Self` is, and any other is
-    // for `()`: that is what `LeakerResult::repeater_impls()` describes, with the consts
+    // for `()`: that is what `Referrer::repeater_impls()` describes, with the consts
     // encoded by the slots.
     let mut repeater_impls = TokenStream::new();
     let projection = Projection::new(repeater.clone(), id);
@@ -915,7 +934,7 @@ fn braced_parse<T: Parse>(input: ParseStream) -> Result<T> {
 impl Parse for Input {
     fn parse(input: ParseStream) -> Result<Self> {
         let item_trait = braced_parse(input)?;
-        let (result, context): (LeakerResult, ContextId) = {
+        let (result, context): (Referrer, ContextId) = {
             let content;
             braced!(content in input);
             let result = content.parse()?;
@@ -925,7 +944,7 @@ impl Parse for Input {
         let id = braced_parse::<LitInt>(input)?.base10_parse()?;
         let repeater = braced_parse::<Path>(input)?;
         let module = braced_parse::<Path>(input)?;
-        let referrer = result.finish().map_err(syn::Error::from)?;
+        let referrer = result.finished().map_err(syn::Error::from)?;
         let header = Header {
             item_trait,
             referrer,
@@ -1250,8 +1269,8 @@ fn leak_type_impl(args: LeakArgs, item: Item) -> Result<TokenStream> {
         }
     };
     let assertions = leaker.assertions();
-    let result = leaker.result();
-    let referrer = result.clone().finish().map_err(syn::Error::from)?;
+    let result = leaker.into_referrer();
+    let referrer = result.clone().finished().map_err(syn::Error::from)?;
     let id = trait_id(&args.module, ident);
     let projection = Projection::new(args.repeater.clone(), id);
     let impls = result.repeater_impls(&projection);
@@ -1293,7 +1312,7 @@ pub fn __copy_type(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     }
     impl Parse for TypeCopy {
         fn parse(input: ParseStream) -> Result<Self> {
-            let (result, context): (LeakerResult, ContextId) = {
+            let (result, context): (Referrer, ContextId) = {
                 let content;
                 braced!(content in input);
                 let result = content.parse()?;
@@ -1322,7 +1341,7 @@ pub fn __copy_type(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
                 items.push(content.parse()?);
             }
             Ok(Self {
-                referrer: result.finish().map_err(syn::Error::from)?,
+                referrer: result.finished().map_err(syn::Error::from)?,
                 context,
                 projection: Projection::new(repeater, id),
                 show,
@@ -1422,7 +1441,7 @@ pub fn prop_leak(
 }
 
 /// Like `prop_leak`, but an item that the Leaker rejects is emitted with its recovered Referrer as
-/// an accepted item, if `LeakerResult::allow(cause)` for the cause of every error drops every
+/// an accepted item, if `Referrer::assume()` of the assumptions of every error drops every
 /// error: `TYPE_LEAK_PROP_ACCEPT`. See `prop::leak()`.
 #[proc_macro_attribute]
 pub fn prop_leak_accept(
@@ -1436,8 +1455,8 @@ pub fn prop_leak_accept(
 }
 
 /// Like `prop_leak_accept`, but the Leaker leaves the errors to the Referrer: an item that has some
-/// is emitted as an accepted item whose macro carries the `LeakerResult` (the Referrer, then the
-/// errors, as tokens). `__prop_apply!` drops the errors that its invocation allows
+/// is emitted as an accepted item whose macro carries the Referrer with its errors (the entries,
+/// then the errors, as tokens). `__prop_apply!` drops the errors that its invocation allows
 /// (`allow(std_crates, trait Path, type Ty)`), reports the others with
 /// `ErrorItem::emit()`, and copies the item with the recovered Referrer. See `prop.rs`.
 #[proc_macro_attribute]

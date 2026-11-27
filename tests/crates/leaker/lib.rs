@@ -1978,7 +1978,7 @@ pub mod kinds {
         }
     }
 
-    // Conflicts that the Leaker rejects, accepted with `LeakerResult::allow()` of their causes
+    // Conflicts that the Leaker rejects, accepted with `Referrer::assume()` of their causes
     // (`prop_leak_accept`): the part that conflicts is copied as written, whole, and the rest is
     // leaked as usual. The Referrer's crate invokes them with `accept`, in a module that names the
     // types and the trait that the copies keep as written (`accepted`).
@@ -3347,13 +3347,12 @@ pub mod kinds {
         pub rel: Rel,
     }
 
-    /// 9260 (`LeakerResult::ignore()`): the type `Two<Leaf, Held<'_>>` is written as it is (the elided
-    /// lifetime), `Held<'_>` in it has an error of its own, and `Leaf` in it is an entry beside the
-    /// entry `Leaf` of `y`. The Referrer's macro says `ignore(type Two<Leaf, Held<'_>>)`: that one
-    /// call drops both errors, and the copy writes the whole type as it is (`Leaf` in it too), where
-    /// `allow()` would write `Two` and `Held` and replace the `Leaf` in it.
+    /// 9260: the head `Two` of `Two<Leaf, Held<'_>>` is written as it is (the elided lifetime),
+    /// `Held<'_>` in it has an error of its own, and `Leaf` in it is an entry beside the entry `Leaf`
+    /// of `y`. The Referrer's macro says `allow(type Two, type Held)`: that drops both errors, and the
+    /// copy writes `Two` and `Held<'_>` as written and replaces the `Leaf` in it.
     #[prop_leak_result(id = 9260, prelude = true)]
-    pub trait IgnoredFlat {
+    pub trait AssumedFlat {
         fn f(&self, x: Two<Leaf, Held<'_>>, y: Leaf) -> Rel;
     }
 
@@ -3366,15 +3365,15 @@ pub mod kinds {
     /// `impl<__S, T: AsRef<__S>> Repeater<..> for () { type Type = NeedsClone<__S, T>; }`: E0277 in
     /// this crate (`__S: Clone` is not known), the limitation of the Leaker. The way out is an
     /// absolute path: the type is copied as written, with the `Self` of the copy, and has no impl;
-    /// `rel` is an entry beside it. (It was `ignore()` of the error of the risk, which is gone.)
+    /// `rel` is an entry beside it.
     #[prop_leak_accept(id = 9261, prelude = true, scope = "nested")]
-    pub struct IgnoredEntry<T: ::core::convert::AsRef<Self>> {
+    pub struct AbsoluteField<T: ::core::convert::AsRef<Self>> {
         pub needs: ::type_leak_test_leaker::kinds::NeedsClone<Self, T>,
         pub rel: Rel,
     }
 
-    /// The field needs `IgnoredEntry<T>: Clone`.
-    impl<T: ::core::convert::AsRef<IgnoredEntry<T>>> ::core::clone::Clone for IgnoredEntry<T> {
+    /// The field needs `AbsoluteField<T>: Clone`.
+    impl<T: ::core::convert::AsRef<AbsoluteField<T>>> ::core::clone::Clone for AbsoluteField<T> {
         fn clone(&self) -> Self {
             unimplemented!()
         }

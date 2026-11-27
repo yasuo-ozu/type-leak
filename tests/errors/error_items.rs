@@ -17,6 +17,7 @@
 //! `tests/crates/spans` (the lines and the columns).
 
 use crate::common;
+use crate::common::Clean;
 
 use common::{
     assumptions_accepting, errors_in, run, s, same_syntax, to_syn_error, AcceptSyntax, Recovered,
@@ -61,7 +62,7 @@ fn allowing() -> Leaker<impl Allow> {
 }
 
 /// An analysis of an item that goes wrong.
-type Trigger = fn() -> LeakerResult;
+type Trigger = fn() -> Referrer;
 
 /// The errors of a trigger.
 fn errors(trigger: Trigger) -> Vec<ErrorItem> {
@@ -101,7 +102,7 @@ fn help_of(item: &ErrorItem) -> Option<(String, String)> {
 }
 
 /// The analysis of a trait with these items. `check_values` reads the values too.
-fn trait_result(source: &str, check_values: bool) -> LeakerResult {
+fn trait_result(source: &str, check_values: bool) -> Referrer {
     let item: ItemTrait = parse_str(source).unwrap();
     if check_values {
         let mut leaker = Leaker::with_rule(configured(common::std_config()));
@@ -123,7 +124,7 @@ fn trait_errors(source: &str, check_values: bool) -> Vec<ErrorItem> {
 // ── the triggers: an item for each reason ────────────────────────────────────────────────────
 
 /// A trait in a bound and a type with an elided lifetime.
-fn not_a_type_and_elided() -> LeakerResult {
+fn not_a_type_and_elided() -> Referrer {
     let item: ItemTrait = parse_quote!(
         trait Tr: Clone {
             fn f(&self, a: MyType<'_>);
@@ -146,7 +147,7 @@ fn reason_not_a_type_and_elided_lifetime() {
 /// Types with a relative path around a `Self` that no scope declares: rustc reports the `Self` in
 /// crate A, so the copy writes them as written with no error. Only a type with another fault has
 /// one, with the reason of that fault.
-fn self_without_meaning() -> LeakerResult {
+fn self_without_meaning() -> Referrer {
     run(leaker_from(common::p_config()), |leaker| {
         leaker.enter_generics(&Generics::default(), |view| {
             view.visit_type(&parse_quote!(Rel<Self>));
@@ -190,7 +191,7 @@ fn a_self_without_meaning_is_no_error_but_another_fault_beside_it_is() {
 }
 
 /// Syntax that the Leaker cannot read in a body, read with `check_values`.
-fn unreadable() -> LeakerResult {
+fn unreadable() -> Referrer {
     trait_result(
         "trait Tr { fn f(&self) { macro_rules! m { () => {} } ::p::mac!(a b c); } }",
         true,
@@ -214,7 +215,7 @@ fn reason_unreadable() {
 }
 
 /// A bare identifier that may be a const, in a path that names `Self::A`.
-fn maybe_const() -> LeakerResult {
+fn maybe_const() -> Referrer {
     let item: ItemStruct = parse_quote!(
         struct S {
             a: ::p::W<Self::A, LEN>,
@@ -234,7 +235,7 @@ fn reason_maybe_const() {
 }
 
 /// A lifetime of a method that the copy would leave unconstrained.
-fn unconstrained_lifetime() -> LeakerResult {
+fn unconstrained_lifetime() -> Referrer {
     trait_result(
         "trait Tr { fn f<'b>(&self, x: Wrap<'b>) -> &'b u8; }",
         false,
@@ -260,7 +261,7 @@ fn reason_unconstrained_lifetime() {
 }
 
 /// `Self::A` in an impl of a trait, where the Repeater's impl cannot write it.
-fn self_projection() -> LeakerResult {
+fn self_projection() -> Referrer {
     let item: ItemImpl = parse_quote!(
         impl ::p::Tr for u8 {
             type A = u8;
@@ -280,7 +281,7 @@ fn reason_self_projection() {
 }
 
 /// `Self` in the default of a parameter of a trait.
-fn self_in_default() -> LeakerResult {
+fn self_in_default() -> Referrer {
     trait_result("trait Tr<T: Default = Wrap<Self>> {}", false)
 }
 
@@ -476,14 +477,14 @@ fn input_that_rustc_refuses_is_no_error_and_no_entry() {
     for (name, copy, entries, written) in rows {
         let mut leaker = leaker_from(common::p_config());
         let context = refused(&mut leaker, name);
-        let result = leaker.result();
+        let result = leaker.into_referrer();
         assert!(
             result.errors().is_empty(),
             "{}: {:?}",
             name,
             result.errors()
         );
-        let referrer = result.finish().unwrap();
+        let referrer = result.clean();
         let found: Vec<String> = referrer.iter().map(|(_, ty, _)| s(ty)).collect();
         assert_eq!(found, entries, "{}", name);
         let mut copy: Item = parse_str(copy).unwrap();
@@ -493,7 +494,7 @@ fn input_that_rustc_refuses_is_no_error_and_no_entry() {
 }
 
 /// A type that names the `Self` of a nested struct, with a generic whose bound names it too.
-fn nested_self_in_bounds() -> LeakerResult {
+fn nested_self_in_bounds() -> Referrer {
     run(leaker_from(common::p_config()), |leaker| {
         leaker.enter_generics(&Generics::default(), |view| {
             view.visit_item(&parse_quote!(
@@ -521,7 +522,7 @@ fn a_type_that_names_a_nested_self_and_has_a_bound_that_does_is_an_entry_with_no
 }
 
 /// A leaked type in a predicate whose generic has a leaked bound.
-fn unprovable_bound() -> LeakerResult {
+fn unprovable_bound() -> Referrer {
     let item: ItemTrait = parse_quote!(
         trait Tr<T: Fn(Rel)>
         where
@@ -542,7 +543,7 @@ fn reason_unprovable_bound() {
 }
 
 /// A type that names `Self` in a predicate of its trait.
-fn self_in_trait_predicate() -> LeakerResult {
+fn self_in_trait_predicate() -> Referrer {
     let item: ItemTrait = parse_quote!(
         trait Tr
         where
@@ -563,7 +564,7 @@ fn reason_self_in_trait_predicate() {
 }
 
 /// The self type of an impl whose bound names `Self`.
-fn self_in_impl_self_type() -> LeakerResult {
+fn self_in_impl_self_type() -> Referrer {
     let item: ItemImpl = parse_quote!(
         impl<T> S<T> where T: AsRef<Option<Self>> {}
     );
@@ -583,7 +584,7 @@ fn reason_self_in_impl_self_type() {
 
 /// A required type in the self type of an impl, whose bound names a leaked type, and `Self` in the
 /// bound of a method: the copy writes the type as it is, with an error of its own (F127).
-fn self_in_impl_with_leaked_bound() -> LeakerResult {
+fn self_in_impl_with_leaked_bound() -> Referrer {
     let item: ItemImpl = parse_quote!(
         impl<T: Into<R0>> S1<T> {
             fn m<Y: AsRef<Self>>(y: Y) {}
@@ -605,7 +606,7 @@ fn reason_self_in_impl_with_leaked_bound() {
 /// `Self` in a predicate of a scope entered with `enter_impl`, whose self type the Leaker does not
 /// walk: it cannot write the self type as it is, so the error is about `Self`, and no promise makes
 /// that copy compile. It is the one error without an assumption.
-fn self_in_entered_impl() -> LeakerResult {
+fn self_in_entered_impl() -> Referrer {
     let generics: Generics = parse_quote!(<T: Into<R0>>);
     let self_ty: Type = parse_quote!(S1<T>);
     let method: Item = parse_quote!(
@@ -613,7 +614,7 @@ fn self_in_entered_impl() -> LeakerResult {
     );
     let mut leaker = leaker_from(common::p_config());
     leaker.enter_impl(&generics, &self_ty, None, |view| view.visit_item(&method));
-    leaker.result()
+    leaker.into_referrer()
 }
 
 #[test]
@@ -625,7 +626,7 @@ fn reason_self_in_entered_impl_has_no_assumption() {
 }
 
 /// A projection of `Self` in a predicate, where a bound of the generics names a leaked type.
-fn self_projection_in_a_predicate() -> LeakerResult {
+fn self_projection_in_a_predicate() -> Referrer {
     let item: ItemTrait = parse_quote!(
         trait Tr<T: ::p::BT1<Rel>> {
             type A0;
@@ -652,7 +653,7 @@ fn reason_self_projection_in_a_predicate() {
 }
 
 /// A const parameter whose type is an alias, which a type that would be an entry uses.
-fn unsupported_const_type() -> LeakerResult {
+fn unsupported_const_type() -> Referrer {
     let item: ItemTrait = parse_quote!(
         trait Tr<const N: ::my_crate::Size> {
             fn f(&self) -> Rel<N, Local>;
@@ -708,7 +709,7 @@ fn reason_const_without_slot() {
 }
 
 /// `impl Trait` in a type.
-fn impl_trait() -> LeakerResult {
+fn impl_trait() -> Referrer {
     trait_result("trait Tr { fn f(&self, a: MyType<impl ::p::Tr>); }", false)
 }
 
@@ -721,7 +722,7 @@ fn reason_impl_trait() {
 }
 
 /// `_` in a type of a body.
-fn inferred() -> LeakerResult {
+fn inferred() -> Referrer {
     trait_result(
         "trait Tr { fn f(&self) { let v: MyType<_> = ::core::default::Default::default(); } }",
         true,
@@ -739,7 +740,7 @@ fn reason_inferred() {
 // ── the other kinds of cause ─────────────────────────────────────────────────────────────────
 
 /// A path in a const expression (the default of a const parameter) and a path in a value.
-fn values() -> LeakerResult {
+fn values() -> Referrer {
     trait_result(
         "trait Tr<const N: usize = SIZE> { fn f(&self) { let _ = inner::N; let _ = Rel::<u8>::f(); } }",
         true,
@@ -756,7 +757,7 @@ fn the_cause_of_a_path_in_a_value_is_a_value() {
 }
 
 /// The path of a macro in a value, and the trait of a qualified path.
-fn macros_and_qualified_traits() -> LeakerResult {
+fn macros_and_qualified_traits() -> Referrer {
     trait_result(
         "trait Tr { fn f(&self) { mac!(1); let _ = <u8 as Rel>::f(); } }",
         true,
@@ -775,7 +776,7 @@ fn the_cause_of_a_macro_is_its_path_and_that_of_a_qualified_trait_is_a_trait() {
 
 /// A lifetime that no scope declares, in a type that cannot be leaked (`_` has no meaning in the
 /// impl of the Repeater).
-fn lifetime() -> LeakerResult {
+fn lifetime() -> Referrer {
     let item: ItemTrait = parse_quote!(
         trait Tr {
             fn f(&self, x: ::p::W<'a, _>);
@@ -800,7 +801,7 @@ fn the_cause_of_a_bound_is_the_trait() {
 /// The errors that a type gives in the generics `<T>`, where `Self` has no meaning.
 fn type_errors<A: Allow>(mut leaker: Leaker<A>, ty: Type) -> Vec<ErrorItem> {
     leaker.enter_generics(&parse_quote!(<T>), |view| view.visit_type(&ty));
-    leaker.result().errors().to_vec()
+    leaker.into_referrer().errors().to_vec()
 }
 
 /// The note of an item at `at`, if it has one there.
@@ -831,7 +832,7 @@ fn the_trait_of_a_dyn_type_is_a_trait() {
     );
     let mut leaker = allowing();
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let items = result.errors();
     assert_eq!(items.len(), 1);
     assert_item(&items[0], Reason::UnconstrainedLifetime, "RelTr");
@@ -869,7 +870,7 @@ fn a_macro_call_in_an_array_length_is_a_macro() {
     );
     let mut leaker = allowing();
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let items = result.errors();
     assert_eq!(items.len(), 1);
     assert_item(&items[0], Reason::BoundCycle, ":: p :: m ! (Self)");
@@ -890,7 +891,7 @@ fn a_type_in_a_turbofish_in_an_array_length_is_a_type() {
     );
     let mut leaker = allowing();
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let items = result.errors();
     assert_eq!(items.len(), 1);
     assert_item(&items[0], Reason::Unreadable, "Big");
@@ -907,7 +908,7 @@ fn a_relative_type_in_an_absolute_holder_that_cannot_be_leaked_is_a_type() {
     );
     let mut leaker = allowing();
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let items = result.errors();
     assert_eq!(items.len(), 1);
     assert_item(&items[0], Reason::UnknownKind, "Rel");
@@ -916,7 +917,7 @@ fn a_relative_type_in_an_absolute_holder_that_cannot_be_leaked_is_a_type() {
     leaker.enter_type(&common::ident("S"), &Generics::default(), |view| {
         view.visit_type(&parse_quote!(::l::W<[Self::A], ILEN>))
     });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let items = result.errors();
     assert_eq!(items.len(), 1);
     assert_item(&items[0], Reason::UnknownKind, "ILEN");
@@ -944,7 +945,7 @@ fn the_part_reported_may_be_smaller_than_the_type_that_cannot_be_leaked() {
     );
     let mut leaker = Leaker::new();
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let items = result.errors();
     assert_eq!(items.len(), 1);
     assert_item(&items[0], Reason::Unreadable, "u8");
@@ -956,7 +957,7 @@ fn the_part_reported_may_be_smaller_than_the_type_that_cannot_be_leaked() {
     // Repeater, so it is an error naming the closure, and the array type is no entry.
     let mut leaker = allowing();
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let items = result.errors();
     assert_eq!(items.len(), 1);
     assert_item(&items[0], Reason::Unreadable, "g");
@@ -980,7 +981,7 @@ fn the_part_reported_may_be_smaller_than_the_type_that_cannot_be_leaked() {
     );
     let mut leaker = allowing();
     leaker.intern_trait(&item);
-    assert_eq!(leaker.result().finish().unwrap().iter().count(), 1);
+    assert_eq!(leaker.into_referrer().clean().iter().count(), 1);
 }
 
 #[test]
@@ -995,7 +996,7 @@ fn a_bound_with_a_binder_is_unreadable() {
     );
     let mut leaker = Leaker::new();
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let items = result.errors();
     assert_eq!(items.len(), 1);
     assert_item(&items[0], Reason::NotAType, "for < 'a > Fn (& 'a u8)");
@@ -1008,7 +1009,7 @@ fn a_bound_in_parentheses_is_unreadable() {
     );
     let mut leaker = Leaker::new();
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let items = result.errors();
     assert_eq!(items.len(), 1);
     assert_item(&items[0], Reason::NotAType, "(Clone)");
@@ -1032,7 +1033,7 @@ fn the_path_of_a_qualified_type_is_unreadable() {
         leaker.enter_impl(&Generics::default(), &parse_quote!(B), None, |view| {
             view.visit_type(&ty)
         });
-        leaker.result().errors().to_vec()
+        leaker.into_referrer().errors().to_vec()
     };
     let items = leak(parse_quote!(<Self::A as super::Tr<u8>>::X));
     assert_eq!(items.len(), 1);
@@ -1197,12 +1198,12 @@ fn every_error_is_written_and_read_back() {
 fn the_serialized_form_is_one_brace_group_for_each_item() {
     let items = errors(not_a_type_and_elided);
     // The tokens of the syntax, of the notes and of the help are written as they are, the message,
-    // the notes and the help as string literals. The part that the error is about comes last.
+    // the notes and the help as string literals. The assumptions come last.
     assert_eq!(
         items[1].to_token_stream().to_string(),
         "{ (MyType < '_ >) ElidedLifetime \"use absolute path: 'MyType<'_>'\" \
          [('_) \"it cannot be leaked as a whole because of `'_`\"] \
-         (MyType) \"write `MyType` with an absolute path (e.g. `::my_crate::MyType`)\" assumptions [resolves (MyType)] part 1 }"
+         (MyType) \"write `MyType` with an absolute path (e.g. `::my_crate::MyType`)\" assumptions [resolves (MyType)] }"
     );
     // A serialization is not a report: it is no `compile_error!`.
     let all: proc_macro2::TokenStream = items.iter().map(ToTokens::to_token_stream).collect();
@@ -1495,7 +1496,7 @@ fn messages(items: &[ErrorItem]) -> Vec<&str> {
 }
 
 /// The result of a trigger with the assumptions of the errors of this syntax allowed.
-fn allowing_causes(trigger: Trigger, syntax: &[TokenStream]) -> LeakerResult {
+fn allowing_causes(trigger: Trigger, syntax: &[TokenStream]) -> Referrer {
     let mut result = trigger();
     for syntax in syntax {
         result = result.accept_syntax(syntax);
@@ -1564,7 +1565,7 @@ fn allowing_the_assumptions_of_every_trigger_accepts_the_item_and_leaves_the_rec
 // ── the same rules before and after the analysis ────────────────────────────────────────────
 
 /// The errors of a result, as the tokens that serialize them.
-fn serialized(result: &LeakerResult) -> Vec<String> {
+fn serialized(result: &Referrer) -> Vec<String> {
     result
         .errors()
         .iter()
@@ -1679,7 +1680,7 @@ fn recovery_keeps_the_entries_that_do_not_conflict() {
     );
     let mut leaker = allowing();
     let id = leaker.intern_struct(&item);
-    let mut result = leaker.result();
+    let mut result = leaker.into_referrer();
     assert_eq!(result.errors().len(), 1);
     assert_eq!(s(&result.errors()[0].syntax), "RelTr");
     let referrer = result.clone().recovered();
@@ -1706,7 +1707,7 @@ fn recovery_keeps_the_entries_that_do_not_conflict() {
     assert_eq!(copy, expected);
     // Allowing the cause drops the error and leaves the Referrer.
     result = result.accept_syntax(&quote!(RelTr));
-    assert_same_referrer(&referrer, &result.finish().unwrap(), "S");
+    assert_same_referrer(&referrer, &result.clean(), "S");
 }
 
 // ── inputs that cannot be leaked ────────────────────────────────────────────────────────────
@@ -1719,7 +1720,7 @@ mod limits {
     //! - `limit_*`, recording behavior: inputs which cannot be handled exactly without name resolution
     //!   (e.g. shadowed primitive names), and how they are detected.
 
-    use crate::common::messages;
+    use crate::common::{messages, Finished};
     use std::collections::BTreeSet;
     use syn::*;
     use template_quote::quote;
@@ -1735,8 +1736,8 @@ mod limits {
         leaker.intern_trait(item_trait);
         leaker.reduce_roots();
         let referrer = leaker
-            .result()
-            .finish()
+            .into_referrer()
+            .finished()
             .map_err(|errors| messages(&errors))?;
         Ok(crate::common::types(&referrer)
             .map(|t| quote!(#t).to_string())
@@ -1798,7 +1799,7 @@ mod limits {
             parse2(expected).unwrap(),
         );
         assert_eq!(quote!(#actual).to_string(), quote!(#expected).to_string());
-        assert!(leaker.result().errors().is_empty());
+        assert!(leaker.into_referrer().errors().is_empty());
     }
 }
 

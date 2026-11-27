@@ -58,7 +58,7 @@ fn the_errors_of_the_fixtures_list_every_relative_path_that_the_copy_writes() {
             );
             let mut leaker = Leaker::with_rule(rule);
             common::intern_item(&mut leaker, item);
-            with_errors += usize::from(!leaker.result().errors().is_empty());
+            with_errors += usize::from(!leaker.into_referrer().errors().is_empty());
         }
     }
     // A fifth of the analyses have errors under these rules, so the check is not empty.

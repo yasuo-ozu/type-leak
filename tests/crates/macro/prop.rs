@@ -37,8 +37,8 @@
 //!
 //! With `#[prop_leak_accept]` (`TYPE_LEAK_PROP_ACCEPT`, see `tests/prop_cross_crate/main.rs`), an item
 //! that the Leaker rejects is emitted as an accepted item with the Referrer of `finish()` (the report
-//! says `acc`, and has the errors) if `LeakerResult::allow()` of the assumptions of every error (and
-//! `ignore()` of an error without one) drops every error. Its copy is made in
+//! says `acc`, and has the errors) if `Referrer::assume()` of the assumptions of every error
+//! drops every error. Its copy is made in
 //! the Referrer's crate of the accepted items only (`accept` in the invocation, [`apply()`]), where
 //! the parts that it keeps as written resolve.
 //!
@@ -52,7 +52,7 @@
 //! ([`Args::repeater_id()`]).
 //!
 //! With `#[prop_leak_result]` the Leaker does not decide: an item with errors is emitted with its
-//! `LeakerResult` (the Referrer, then the errors, as tokens). The Referrer's invocation says what
+//! `Referrer` with the errors (the entries, then the errors, as tokens). The Referrer's invocation says what
 //! it allows (`allow(std_crates, trait Path, type Ty)`: `Rules::std_crates()`,
 //! `allow(cause)`), [`apply()`] reports every error that remains with
 //! `ErrorItem::emit()`, and copies the item with the recovered Referrer either way.
@@ -67,6 +67,8 @@ use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::{quote, ToTokens};
 use type_leak::*;
+
+use crate::Finished;
 
 /// Arguments of `#[prop_leak(..)]`.
 #[derive(Clone)]
@@ -99,10 +101,6 @@ pub(crate) struct Args {
     /// ([`ValueTypes`]), and the host of a trait has the default bodies and values of the copy, not
     /// `unimplemented!()` and a value of the type of the constant.
     bodies: bool,
-    /// `TYPE_LEAK_PROP_IGNORE`: an item that `prop_leak_accept` accepts is accepted by
-    /// `LeakerResult::ignore()` of every error, in turn ([`ignore_all()`]), not by `allow()`: the
-    /// Referrer that the macro emits has the parts whole.
-    ignore: bool,
     /// `marker = "::path::Marker"`: no effect since the projection is a call of a macro (it chose the
     /// self type of the impls, `ImplSelf::Marker`, which is gone: an entry that names no `Self` has
     /// an impl for `()`). It is still read, so that the attributes of the fixtures stay, and
@@ -145,7 +143,6 @@ impl Parse for Args {
             marker: None,
             values: false,
             bodies: false,
-            ignore: false,
             stages: false,
             accepted: false,
             stage: 0,
@@ -171,7 +168,6 @@ impl Parse for Args {
                 ("marker", Lit::Str(s)) => args.marker = Some(s.parse()?),
                 ("values", Lit::Bool(b)) => args.values = b.value,
                 ("bodies", Lit::Bool(b)) => args.bodies = b.value,
-                ("ignore", Lit::Bool(b)) => args.ignore = b.value,
                 ("stages", Lit::Bool(b)) => args.stages = b.value,
                 ("accepted", Lit::Bool(b)) => args.accepted = b.value,
                 ("stage", Lit::Int(i)) => args.stage = i.base10_parse()?,
@@ -195,7 +191,7 @@ impl Args {
         let primitive = self.primitive;
         let (redeclare, values) = (self.redeclare, self.values);
         let bodies = self.bodies;
-        let (accepted, ignore) = (self.accepted, self.ignore);
+        let accepted = self.accepted;
         let (stages, stage) = (self.stages, self.stage);
         let via = &self.via;
         let marker = self.marker.as_ref().map(|marker| {
@@ -209,7 +205,7 @@ impl Args {
             .map(|p| quote!(#p).to_string().replace(' ', ""))
             .collect::<Vec<_>>()
             .join(",");
-        quote!(id = #id, prelude = #prelude, scope = #scope, allow = #allow, #marker primitive = #primitive, redeclare = #redeclare, values = #values, bodies = #bodies, ignore = #ignore, stages = #stages, accepted = #accepted, stage = #stage, via = #via)
+        quote!(id = #id, prelude = #prelude, scope = #scope, allow = #allow, #marker primitive = #primitive, redeclare = #redeclare, values = #values, bodies = #bodies, stages = #stages, accepted = #accepted, stage = #stage, via = #via)
     }
 
     /// The item is nested in `enter_generics` and has a `Self` of its own: the copy is wrapped in a
@@ -233,7 +229,7 @@ impl Args {
 /// the Leaker's crate, each with an `ID` of their own.
 #[derive(Clone, Copy, PartialEq)]
 enum Side {
-    /// The analysis without the rule, whose result is given the rule (`LeakerResult::allow()`).
+    /// The analysis without the rule, whose result is given the rule (`Referrer::assume()`).
     Result,
     /// The analysis of a config that has the rule (`Rules`). Its copy is what the
     /// copy of `Result` is compared with: if the one that fails is only `Result`'s, the rule after
@@ -326,14 +322,14 @@ impl Rule {
         ident(&format!("__tl_stages_{}_{}", self.name(), id))
     }
 
-    fn on_result(self, result: LeakerResult) -> LeakerResult {
+    fn on_result(self, result: Referrer) -> Referrer {
         match self {
-            Rule::Prelude => result.allow(Rules::new().prelude()),
-            Rule::Crate => result.allow(Rules::new().crate_paths()),
-            Rule::Path => result.allow(crate::starts_with(vec![base_path()])),
-            Rule::StdCrates => result.allow(Rules::new().std_crates()),
-            Rule::Values => result.allow(Rules::new().values()),
-            Rule::Default => result.allow(Rules::new().defaults()),
+            Rule::Prelude => result.assume(Rules::new().prelude()),
+            Rule::Crate => result.assume(Rules::new().crate_paths()),
+            Rule::Path => result.assume(crate::starts_with(vec![base_path()])),
+            Rule::StdCrates => result.assume(Rules::new().std_crates()),
+            Rule::Values => result.assume(Rules::new().values()),
+            Rule::Default => result.assume(Rules::new().defaults()),
         }
     }
 }
@@ -382,7 +378,7 @@ fn ident(name: &str) -> Ident {
 /// - `impl`: an impl in `enter_impl(.., None, ..)`, where only the self type and the arguments of
 ///   the trait are visited (the shape of a macro that resolves the trait by its name, so it gives
 ///   none). The generics and the items of the impl are not analyzed, and not compared.
-fn analyze(item: &Item, args: &Args) -> (LeakerResult, ContextId, TokenStream) {
+fn analyze(item: &Item, args: &Args) -> (Referrer, ContextId, TokenStream) {
     analyze_with(item, args, None)
 }
 
@@ -392,7 +388,7 @@ fn analyze_with(
     item: &Item,
     args: &Args,
     rule: Option<Rule>,
-) -> (LeakerResult, ContextId, TokenStream) {
+) -> (Referrer, ContextId, TokenStream) {
     analyze_config(item, args, config_of(args, rule))
 }
 
@@ -429,7 +425,7 @@ fn analyze_config<A: Allow>(
     item: &Item,
     args: &Args,
     config: A,
-) -> (LeakerResult, ContextId, TokenStream) {
+) -> (Referrer, ContextId, TokenStream) {
     let mut leaker = Leaker::with_rule(config);
     leaker.check_values = args.values;
     leaker.check_bodies = args.values;
@@ -537,7 +533,7 @@ fn analyze_config<A: Allow>(
         (via, scope, _) => panic!("test macro: `via = {:?}` with the scope {:?}", via, scope),
     };
     let assertions = leaker.assertions();
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     (result, context, assertions)
 }
 
@@ -721,7 +717,7 @@ fn check_positions<A: Allow>(view: &mut View<'_, '_, A>, item: &Item, args: &Arg
 fn analysis(item: &Item, args: &Args) -> crate::bare::Analysis {
     let (result, context, assertions) = analyze(item, args);
     result
-        .finish()
+        .finished()
         .map(|referrer| (referrer, context, assertions))
 }
 
@@ -831,7 +827,7 @@ fn call_digits(ty: &Type) -> Result<Vec<u8>> {
 }
 
 /// The Repeater's implementation of each entry, as a downstream crate writes them.
-fn repeater_impls(result: &LeakerResult, referrer: &Referrer, id: u64) -> Result<Impls> {
+fn repeater_impls(result: &Referrer, referrer: &Referrer, id: u64) -> Result<Impls> {
     let module = ident("Repeater");
     let projection = Projection::new(parse_quote!(crate::Repeater), id);
     // For `Self` bounded by the trait, the implementation is for `__S` (the implementor).
@@ -919,7 +915,7 @@ fn generics_text(generics: &Generics) -> String {
 }
 
 /// The entries and their helpers agree: `is_empty()` and `iter()`, and the entry of each impl.
-fn check_entry_helpers(result: &LeakerResult, referrer: &Referrer) -> Result<()> {
+fn check_entry_helpers(result: &Referrer, referrer: &Referrer) -> Result<()> {
     let n = referrer.iter().count();
     if referrer.is_empty() != (n == 0) {
         return Err(helpers_disagree(
@@ -950,7 +946,7 @@ fn impl_text(text: &str, self_param: &Ident) -> String {
 }
 
 /// Takes the parameter before the first const parameter (or the last one) off the generics: where
-/// `LeakerResult::repeater_impls()` declares the implementor. (They are collected again, so that no
+/// `Referrer::repeater_impls()` declares the implementor. (They are collected again, so that no
 /// comma is left after the parameter before it.)
 fn implementor_param(generics: &mut Generics) -> Option<GenericParam> {
     let mut params: Vec<GenericParam> = generics.params.iter().cloned().collect();
@@ -4697,7 +4693,7 @@ fn syntax_kind(error: &ErrorItem) -> &'static str {
 /// [`crate::allow_every_cause()`], which must drop every error (they are a flat list). If one
 /// remains the macro panics, so the Leaker's crate does not build and the run fails (`ALLOW LEFT
 /// ERRORS`, which `tests/prop_cross_crate` reads).
-fn allow_all(result: LeakerResult, what: &str) -> LeakerResult {
+fn allow_all(result: Referrer, what: &str) -> Referrer {
     let allowed = crate::allow_every_cause(result);
     if !allowed.errors().is_empty() {
         panic!(
@@ -4708,23 +4704,6 @@ fn allow_all(result: LeakerResult, what: &str) -> LeakerResult {
         );
     }
     allowed
-}
-
-/// `LeakerResult::ignore()` of the first error, until none remains (`TYPE_LEAK_PROP_IGNORE`). Each
-/// call drops that error, so it ends; if one stays, the macro panics as [`allow_all()`] does.
-fn ignore_all(mut result: LeakerResult, what: &str) -> LeakerResult {
-    while let Some(error) = result.errors().first().cloned() {
-        let before = result.errors().len();
-        result = result.ignore(&error);
-        if result.errors().len() >= before {
-            panic!(
-                "IGNORE LEFT ERRORS: {}: ignore() of an error did not drop it: {}",
-                what,
-                crate::messages(&[error]).replace('\n', " ; ")
-            );
-        }
-    }
-    result
 }
 
 /// What [`leak()`] does with an item that the Leaker rejects.
@@ -4742,12 +4721,12 @@ pub(crate) enum Mode {
 ///
 /// With `accept`, an item that the Leaker rejects is emitted with the Referrer of `finish()` as an
 /// accepted item (the Repeater's impls, the witnesses, the macro of the Referrer, which copies the
-/// part that conflicts as written), with the status `acc`. `LeakerResult::allow(cause)` for the
-/// cause of every error must drop every error ([`allow_all()`]: the macro panics otherwise). The errors are what the report says (and what
+/// part that conflicts as written), with the status `acc`. `Referrer::assume()` of the assumptions
+/// of every error must drop every error ([`allow_all()`]: the macro panics otherwise). The errors are what the report says (and what
 /// `family()` of the harness explains).
 ///
 /// With `Mode::Result` the same item is emitted whatever the errors, and the macro of the Referrer
-/// carries the `LeakerResult` with them in place of the Referrer.
+/// carries the Referrer with them in place of the recovered one.
 pub(crate) fn leak(attr: TokenStream, item: TokenStream, mode: Mode) -> Result<TokenStream> {
     let accept = mode != Mode::Plain;
     let mut args: Args = parse2(attr)?;
@@ -4799,7 +4778,7 @@ pub(crate) fn leak(attr: TokenStream, item: TokenStream, mode: Mode) -> Result<T
     // names of the prelude are allowed, and it is a relative path if they are not.
     let first = result
         .clone()
-        .finish()
+        .finished()
         .map(|referrer| (referrer, context, assertions.clone()));
     let twin = crate::bare::check(
         &original,
@@ -4882,14 +4861,6 @@ pub(crate) fn leak(attr: TokenStream, item: TokenStream, mode: Mode) -> Result<T
         }
         args.accepted = true;
     }
-    // `TYPE_LEAK_PROP_IGNORE`: the result that is accepted has every error ignored, so the parts
-    // are whole and the entries of the risks are removed. (A result that the Referrer's macro
-    // carries with its errors is ignored there.)
-    let result = if args.ignore && mode == Mode::Accept && !errors.is_empty() {
-        ignore_all(result, &format!("item {}", id))
-    } else {
-        result
-    };
     // What the macro of the Referrer carries: the result with its errors, or the Referrer.
     let carried = (mode == Mode::Result).then(|| result.to_token_stream());
     // The recovered Referrer: the parts that conflict are copied as written. `finish()` of the
@@ -4945,11 +4916,11 @@ pub(crate) fn leak(attr: TokenStream, item: TokenStream, mode: Mode) -> Result<T
 /// Referrer, the errors (their tokens, spans aside) and the assertions. `View::check()` leaves
 /// nothing in the Leaker, and the scopes given by parts or by other calls give what the walk gives.
 fn same_analysis(
-    got: (&LeakerResult, ContextId, &TokenStream),
-    plain: (&LeakerResult, ContextId, &TokenStream),
+    got: (&Referrer, ContextId, &TokenStream),
+    plain: (&Referrer, ContextId, &TokenStream),
     args: &Args,
 ) -> Result<()> {
-    let errors = |result: &LeakerResult| -> Vec<String> {
+    let errors = |result: &Referrer| -> Vec<String> {
         result
             .errors()
             .iter()
@@ -4958,7 +4929,7 @@ fn same_analysis(
     };
     // Only `intern_*` sees that an item is `pub`, which gives its `Self` the impls for any type
     // (`SelfRequirement::Public`): `enter_type()` gives `SelfRequirement::Type`.
-    let referrer = |result: &LeakerResult| {
+    let referrer = |result: &Referrer| {
         without_public_self(crate::recovered(result.clone()).to_token_stream()).to_string()
     };
     let what = if got.1 != plain.1 {
@@ -5048,7 +5019,7 @@ fn guarded<T>(f: impl FnOnce() -> T) -> std::result::Result<T, String> {
 }
 
 /// The impls of the Repeater, as text: the entry and the tokens of each, or the panic of the call.
-fn impls_text(result: &LeakerResult, id: u64) -> String {
+fn impls_text(result: &Referrer, id: u64) -> String {
     let projection = Projection::new(parse_quote!(crate::Repeater), id);
     match guarded(|| result.repeater_impls(&projection)) {
         Err(panic) => format!("panic: {}", panic),
@@ -5061,18 +5032,13 @@ fn impls_text(result: &LeakerResult, id: u64) -> String {
 }
 
 impl Seen {
-    /// Everything that `LeakerResult`, `Referrer` and `Leaker::assertions()` give for an analysis
+    /// Everything that `Referrer` and `Leaker::assertions()` give for an analysis
     /// of the item with `args`: the context, the assertions (with their spans), the result as
     /// tokens, its errors (all that they say, and the spans of their diagnostics), the result
     /// after `allow()` of every cause, `finish()`, the helpers of the Referrer, `complete_args()`
     /// for the item's own generics, and `repeater_impls()` for the projections that the macro
     /// uses.
-    fn of(
-        args: &Args,
-        result: &LeakerResult,
-        context: ContextId,
-        assertions: &TokenStream,
-    ) -> Seen {
+    fn of(args: &Args, result: &Referrer, context: ContextId, assertions: &TokenStream) -> Seen {
         let mut parts: Vec<(&'static str, String)> = Vec::new();
         parts.push(("the ContextId", format!("{:?}", context)));
         parts.push(("the assertions", assertions.to_string()));
@@ -5121,17 +5087,17 @@ impl Seen {
             "the spans of the errors",
             spans.unwrap_or_else(|panic| format!("panic: {}", panic)),
         ));
-        let allowed = result.clone().allow(|_: &Assumption, _: Place| true);
+        let allowed = result.clone().assume(|_: &Assumption, _: Place| true);
         parts.push((
             "the result after allow() of everything",
             allowed.to_token_stream().to_string(),
         ));
-        let finished = match result.clone().finish() {
+        let finished = match result.clone().finished() {
             Ok(referrer) => format!("Ok: {}", referrer.to_token_stream()),
             Err(error) => format!("Err: {} | {}", error, error.to_token_stream()),
         };
         parts.push(("finish()", finished));
-        let referrer = crate::allow_every_cause(result.clone()).finish().ok();
+        let referrer = crate::allow_every_cause(result.clone()).finished().ok();
         if let Some(referrer) = &referrer {
             parts.push((
                 "the helpers of the Referrer",
@@ -5195,7 +5161,7 @@ fn later_call<A: Allow>(item: &Item, args: &Args, rule: A) -> Vec<(&'static str,
     let first = analyze_scope(&mut leaker, item, args);
     let second = analyze_scope(&mut leaker, item, args);
     let assertions = leaker.assertions();
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     vec![
         (
             "the ContextIds of two calls",
@@ -5337,7 +5303,7 @@ fn clipped(text: &str, limit: usize) -> String {
 /// the same Leaker gives ([`later_call()`]). A panic of either is a difference too. It counts the
 /// item (`TLCOUNT fast_compared`) and whether the scan took it whole, without the analysis (`TLCOUNT
 /// fast_accepted`, no probe asked).
-fn fast_check(item: &Item, args: &Args, slow: (&LeakerResult, ContextId, &TokenStream)) {
+fn fast_check(item: &Item, args: &Args, slow: (&Referrer, ContextId, &TokenStream)) {
     let (probed, _) = marked(item, PROBE);
     let (twin, tags) = marked(&probed, TAG);
     let run = |item: &Item| {
@@ -5557,7 +5523,7 @@ struct Counted {
 /// entries, the type positions, those that a witness compares (`status` is `ok`, or `acc` for an
 /// item accepted by `allow()`). Fails if the item has a shape that the macro cannot write.
 fn count_copy(
-    result: &LeakerResult,
+    result: &Referrer,
     context: ContextId,
     original: &Item,
     args: &Args,
@@ -5571,7 +5537,7 @@ fn count_copy(
     let positions = collect_positions(original, None, args);
     let dummy: Path = parse_quote!(::__dummy);
     // The result is read back from its tokens, as the Referrer's macro gets it.
-    let plain: LeakerResult = parse2(result.to_token_stream())?;
+    let plain: Referrer = parse2(result.to_token_stream())?;
     let copy = rewrite(
         &crate::recovered(plain),
         context,
@@ -5665,36 +5631,20 @@ struct StageCopy {
 /// an error that the analysis without it found, or the config with the rule finds other errors than
 /// the analysis without it, or another Referrer than the result with the rule.
 fn rule_stage(original: &Item, args: &Args, rule: Rule) -> (Vec<StageCopy>, TokenStream) {
-    /// The text of an error as the serialization writes it, without the words about what it is
-    /// about in the Referrer (`id N`, `part N`, `entry N`, `inner [..]`), which the config and the
-    /// result do not share: they number the parts of their own Referrers.
+    /// The text of an error as the serialization writes it, inside its braces.
     fn error_text(error: &ErrorItem) -> String {
         use proc_macro2::{Delimiter, TokenTree};
-        let written = error.to_token_stream();
-        let mut inside = match written.into_iter().next() {
+        match error.to_token_stream().into_iter().next() {
             Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace => {
-                group.stream().into_iter()
+                group.stream().to_string()
             }
             _ => panic!("test macro: an error is written as one brace group"),
-        };
-        let mut kept = TokenStream::new();
-        while let Some(token) = inside.next() {
-            match &token {
-                TokenTree::Ident(word)
-                    if word == "id" || word == "part" || word == "entry" || word == "inner" =>
-                {
-                    inside.next();
-                }
-                _ => kept.extend([token]),
-            }
         }
-        kept.to_string()
     }
 
     /// What the copy of a Referrer needs of it: the entries with their contexts, and the parts that
-    /// are whole, have an anchor or a mark. Not the parts that only an error is about, which the
-    /// visitor does not look at: the result has them for the errors that a rule dropped, and the
-    /// config never found those errors.
+    /// are whole, have an anchor or a mark (as before the parts that only an error was about went,
+    /// a part at the self type alone is left out too).
     fn copy_needs(referrer: &Referrer) -> (Vec<String>, Vec<String>) {
         use proc_macro2::{Delimiter, TokenTree};
         let entries = referrer
@@ -5749,7 +5699,7 @@ fn rule_stage(original: &Item, args: &Args, rule: Rule) -> (Vec<StageCopy>, Toke
     let plain_errors = plain.errors().to_vec();
     let after = rule.on_result(plain.clone());
     let text = |errors: &[ErrorItem]| -> Vec<String> { errors.iter().map(error_text).collect() };
-    let causes = |result: &LeakerResult| -> String {
+    let causes = |result: &Referrer| -> String {
         let text = |error: &ErrorItem| error.syntax.to_string();
         let joined = result
             .errors()
@@ -5826,7 +5776,7 @@ fn stage_copy(
     rule: Rule,
     side: Side,
     plain: &[ErrorItem],
-    analysis: Option<(LeakerResult, ContextId, TokenStream)>,
+    analysis: Option<(Referrer, ContextId, TokenStream)>,
 ) -> StageCopy {
     let (id, kind) = (args.id, kind_name(original));
     let (mac_name, report_name) = rule.names(side, id);
@@ -5874,7 +5824,7 @@ fn stage_copy(
     copy_args.stages = false;
     copy_args.stage = rule.number(side);
     copy_args.accepted = true;
-    let referrer = result.clone().finish().unwrap();
+    let referrer = result.clone().finished().unwrap();
     let text = rejection_text(&errors);
     let counted = match count_copy(&result, context, original, &copy_args, status, false, &[]) {
         Ok(counted) => counted,
@@ -5929,7 +5879,7 @@ fn stage_copy(
 enum AllowArg {
     /// `Rules::std_crates()`
     StdCrates,
-    /// `LeakerResult::allow()` of `Assumption::Resolves` of the path: `trait Path` or `type Path`
+    /// `Referrer::assume()` of `Assumption::Resolves` of the path: `trait Path` or `type Path`
     /// (the kind is no part of it).
     Resolves(Path),
     /// `all`: every error, by its assumptions ([`crate::allow_every_cause()`]), as `prop_leak_accept`
@@ -5957,40 +5907,10 @@ impl Parse for AllowArg {
     }
 }
 
-/// What the Referrer's invocation ignores (`ignore(trait Path, type Ty, all)`): the error about the
-/// syntax, each with `LeakerResult::ignore()`, or every error (`all`, [`ignore_all()`]).
-enum IgnoreArg {
-    Syntax(TokenStream),
-    All,
-}
-
-impl Parse for IgnoreArg {
-    fn parse(input: ParseStream) -> Result<Self> {
-        if input.parse::<Option<Token![trait]>>()?.is_some() {
-            return Ok(IgnoreArg::Syntax(
-                input.parse::<Path>()?.into_token_stream(),
-            ));
-        }
-        if input.parse::<Option<Token![type]>>()?.is_some() {
-            return Ok(IgnoreArg::Syntax(
-                input.parse::<Type>()?.into_token_stream(),
-            ));
-        }
-        let word: Ident = input.parse()?;
-        if word != "all" {
-            return Err(Error::new(
-                word.span(),
-                "expected `all`, `trait <path>` or `type <type>`",
-            ));
-        }
-        Ok(IgnoreArg::All)
-    }
-}
-
 /// Input of `__prop_apply!`.
 struct ApplyInput {
     /// A Referrer without errors reads as a result too.
-    result: LeakerResult,
+    result: Referrer,
     context: ContextId,
     args: Args,
     item: Item,
@@ -6004,8 +5924,6 @@ struct ApplyInput {
     accept: bool,
     /// What the invocation allows of the errors of the result.
     allow: Vec<AllowArg>,
-    /// What the invocation ignores of the errors, before it allows.
-    ignore: Vec<IgnoreArg>,
     /// `inst(N)`: the copy is also used at an instantiation of the generics of the item, which `N`
     /// seeds ([`Instance`]). The ordinary Referrer's crate only.
     inst: Option<u64>,
@@ -6054,7 +5972,6 @@ impl Parse for ApplyInput {
         let (mut inst, mut shadow) = (None, None);
         let mut lifetime_args = false;
         let mut allow = Vec::new();
-        let mut ignore = Vec::new();
         while input.parse::<Option<Token![,]>>()?.is_some() {
             let keyword: Ident = input.parse()?;
             match keyword.to_string().as_str() {
@@ -6068,15 +5985,9 @@ impl Parse for ApplyInput {
                     parenthesized!(content in input);
                     allow.extend(Punctuated::<AllowArg, Token![,]>::parse_terminated(&content)?);
                 }
-                "ignore" => {
-                    let content;
-                    parenthesized!(content in input);
-                    let causes = Punctuated::<IgnoreArg, Token![,]>::parse_terminated(&content)?;
-                    ignore.extend(causes);
-                }
                 _ => return Err(Error::new(
                     keyword.span(),
-                    "expected `dyn_host`, `accept`, `inst(..)`, `lifetime_args`, `shadow(..)`, `allow(..)` or `ignore(..)`",
+                    "expected `dyn_host`, `accept`, `inst(..)`, `lifetime_args`, `shadow(..)` or `allow(..)`",
                 )),
             }
         }
@@ -6089,7 +6000,6 @@ impl Parse for ApplyInput {
             dyn_host,
             accept,
             allow,
-            ignore,
             inst,
             shadow,
             lifetime_args,
@@ -6121,7 +6031,6 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
         dyn_host,
         accept,
         allow,
-        ignore,
         inst,
         shadow,
         lifetime_args,
@@ -6129,35 +6038,12 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
     if args.accepted != accept {
         return Ok(TokenStream::new());
     }
-    // `LeakerResult::ignore()` of the error about each syntax, or of every one, before the rest is
-    // allowed.
-    for ignored in ignore {
-        let cause = match ignored {
-            IgnoreArg::Syntax(syntax) => syntax,
-            IgnoreArg::All => {
-                result = ignore_all(result, &format!("item {}", args.id));
-                continue;
-            }
-        };
-        // Compared as tokens, whatever the spacing.
-        let same = |syntax: &TokenStream| {
-            Assumption::SameTokens(syntax.clone()) == Assumption::SameTokens(cause.clone())
-        };
-        let found = result.errors().iter().find(|error| same(&error.syntax));
-        let error = found.cloned().ok_or_else(|| {
-            Error::new(
-                Span::call_site(),
-                format!("test macro: no error is about `{}`", cause),
-            )
-        })?;
-        result = result.ignore(&error);
-    }
     for allowed in allow {
         result = match allowed {
-            AllowArg::StdCrates => result.allow(Rules::new().std_crates()),
+            AllowArg::StdCrates => result.assume(Rules::new().std_crates()),
             AllowArg::Resolves(path) => {
                 let resolves = Assumption::Resolves(path);
-                result.allow(move |a: &Assumption, _: Place| *a == resolves)
+                result.assume(move |a: &Assumption, _: Place| *a == resolves)
             }
             AllowArg::Every => crate::allow_every_cause(result),
         };
@@ -6258,14 +6144,14 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
 /// in a crate of their own (`tlp_e_NNN`, `gen::Case::errors_referrer`), where the errors that remain
 /// are reported and the crate does not compile.
 ///
-/// The result is read from its tokens (`LeakerResult`, the Referrer and the `@ [ {error} .. ]` list),
+/// The result is read from its tokens (`Referrer`, the entries and the `@ [ {error} .. ]` list),
 /// and its errors must be those that the Leaker had, tokens for tokens (spans aside: they are
 /// compared as text). Then, by the number of the invocation (`carry(N)`), the errors are
 ///
 /// - kept: all remain;
-/// - allowed one: `LeakerResult::allow()` of the assumptions of the first error drops that error,
-///   and no other that has an assumption of its own (an error without assumptions is ignored with
-///   those about the same syntax);
+/// - allowed one: `Referrer::assume()` of the assumptions of the first error drops that error,
+///   and no other that has an assumption of its own (an error without assumptions is a panic,
+///   `ERROR WITHOUT ASSUMPTIONS`);
 /// - allowed all: `allow()` of the assumptions of every error drops every one.
 ///
 /// Each error that remains is reported with `ErrorItem::emit()`, whose tokens must be those of
@@ -6274,7 +6160,7 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
 /// the diagnostics of the crate.
 pub(crate) fn carry(input: TokenStream) -> Result<TokenStream> {
     struct CarryInput {
-        result: LeakerResult,
+        result: Referrer,
         expected: String,
         seed: u64,
     }
@@ -6299,7 +6185,7 @@ pub(crate) fn carry(input: TokenStream) -> Result<TokenStream> {
         seed,
     } = parse2(input)?;
     let fail = |what: String| Error::new(Span::call_site(), format!("CARRY: {}", what));
-    let texts = |result: &LeakerResult| -> Vec<String> {
+    let texts = |result: &Referrer| -> Vec<String> {
         result
             .errors()
             .iter()
@@ -6344,7 +6230,7 @@ pub(crate) fn carry(input: TokenStream) -> Result<TokenStream> {
                         first.syntax, first.message
                     );
                 }
-                result = result.allow(move |a: &Assumption, _: Place| assumptions.contains(a));
+                result = result.assume(move |a: &Assumption, _: Place| assumptions.contains(a));
                 if texts(&result).contains(&text) {
                     return Err(fail(format!(
                         "`allow()` of the assumptions of the first error did not drop it: {}",
@@ -6382,7 +6268,7 @@ pub(crate) fn carry(input: TokenStream) -> Result<TokenStream> {
         }
         out.extend(emitted);
     }
-    // A `LeakerResult` with no error carries the Referrer only.
+    // A Referrer with no error carries no `@ [ .. ]`.
     let reported = result.errors().len();
     if total == 0 && reported != 0 {
         return Err(fail("errors out of none".to_string()));

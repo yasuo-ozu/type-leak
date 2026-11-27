@@ -21,6 +21,7 @@
 //! where it is a soft cause.
 
 use crate::common;
+use crate::common::Finished;
 
 use common::{intern_item, messages, shown, starts_with, Shown};
 use syn::*;
@@ -39,12 +40,12 @@ macro_rules! item {
 fn analyze_with<A: Allow>(
     mut leaker: Leaker<A>,
     item: &Item,
-) -> std::result::Result<Referrer, LeakerResultError> {
+) -> std::result::Result<Referrer, ReferrerError> {
     intern_item(&mut leaker, item);
-    leaker.result().finish()
+    leaker.into_referrer().finished()
 }
 
-fn analyze(item: &Item) -> std::result::Result<Referrer, LeakerResultError> {
+fn analyze(item: &Item) -> std::result::Result<Referrer, ReferrerError> {
     // The absolute paths are allowed, so the types of `::l` are no entries: the entries are those
     // that depend on the context.
     let config = Rules::new().primitive().external_crates();
@@ -493,7 +494,7 @@ fn check_agrees() {
     leaker.enter_type(&parse_quote!(S), &Generics::default(), |view| {
         view.visit_type(&ty)
     });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let err = result.errors();
     assert_eq!(shown(err), [self_a("ILEN")]);
 }

@@ -21,7 +21,6 @@ use proc_macro2::TokenStream;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::rc::Rc;
 use syn::visit::Visit;
 use syn::{
     FnArg, GenericArgument, Ident, Lifetime, Macro, Path, PathArguments, ReturnType, Signature,
@@ -129,9 +128,6 @@ pub(crate) struct Checked {
     /// arguments: the heads of the type that conflicts (the [`Assumption::Resolves`] of
     /// [`ErrorItem::assumptions`]).
     pub(crate) paths: Vec<Syntax>,
-    /// Which conflict this is, and inside which, so that
-    /// [`LeakerResult::ignore()`](crate::LeakerResult::ignore) finds them in the result.
-    pub(crate) origin: Origin,
     /// The const parameters whose type has no slot that keep the type from being an entry
     /// ([`Reason::ConstWithoutSlot`]): each gets an error of its own too.
     pub(crate) without_slot: Vec<Ident>,
@@ -175,19 +171,8 @@ impl Obstacle {
     }
 }
 
-/// What links a conflict to the others and to the Referrer.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct Origin {
-    /// Names the conflict: its clones share it, and no other conflict has it. Only the address is
-    /// compared.
-    pub(crate) token: Rc<()>,
-    /// The `token` of the conflict that holds this one inside its part: the innermost one.
-    pub(crate) outer: Option<Rc<()>>,
-}
-
 /// A type that the Leaker copies as written, which the Referrer must not look up as an entry. It
-/// becomes a [`PartItem`] when its effect is applied, if it is [`recorded()`](Part::recorded), or
-/// when an error is about it.
+/// becomes a [`PartItem`] when its effect is applied, if it is [`recorded()`](Part::recorded).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Part {
     /// The type, as a [`Syntax::Type`], or the bound whose trait path conflicts (it is no type, and
@@ -261,8 +246,7 @@ impl Part {
 }
 
 /// A part that the Referrer leaves as written, with its contexts interned ([`Part::recorded()`];
-/// the grammar is above `FORMAT_TAG_PREFIX` in referrer.rs). One that is not recorded is there for
-/// an error only, and the visitor skips it until `LeakerResult::ignore()` makes it whole.
+/// the grammar is above `FORMAT_TAG_PREFIX` in referrer.rs).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct PartItem {
     /// A [`Syntax::Type`].
@@ -892,7 +876,6 @@ impl Checked {
             part: None,
             place: Place::default(),
             paths: Vec::new(),
-            origin: Origin::default(),
             without_slot: Vec::new(),
         }
     }
@@ -1052,96 +1035,13 @@ impl<'e> Analysis<'e> {
 }
 
 /// Returns the errors of an analysis in the order found: the conflicts among `effects`, then the
-/// cycles in `conflicts`. Each is linked to the errors inside its part ([`link_errors()`]).
+/// cycles in `conflicts`. A conflict without a cause that depends on the context, or whose every
+/// fault rustc reports, is no error: `report()` gives none.
 pub(crate) fn scope_errors(effects: &[Effect], conflicts: &[Checked]) -> Vec<ErrorItem> {
     let mut errors = Vec::new();
     collect_errors(effects, &mut errors);
     errors.extend(conflicts.iter().cloned());
-    let mut items: Vec<ErrorItem> = Vec::new();
-    // The token of the conflict of each item, and that of the conflict around it.
-    let mut origins: Vec<Held> = Vec::new();
-    // The conflicts that are no error, by token, each with the conflict around it.
-    let mut silent: HashMap<*const (), Option<Rc<()>>> = HashMap::new();
-    // A conflict without a cause that depends on the context, or whose every fault rustc reports,
-    // is no error: `report()` gives none.
-    for conflict in &errors {
-        let origin = &conflict.origin;
-        match report(conflict) {
-            Some(item) => {
-                items.push(item);
-                origins.push((Some(origin.token.clone()), origin.outer.clone()));
-            }
-            None => {
-                silent.insert(Rc::as_ptr(&origin.token), origin.outer.clone());
-            }
-        }
-    }
-    link_errors(&mut items, &origins, &silent);
-    items
-}
-
-/// The token of an error's conflict, and the token of the conflict that holds it inside its part.
-type Held = (Option<Rc<()>>, Option<Rc<()>>);
-
-/// Links each error to the errors revealed inside its part, those that it holds directly or
-/// through another: `inner` of the error, by the `id` of each, which an error gets if some error
-/// holds it. The ids are the positions in `items`. A conflict that is no error (`silent`, with the
-/// conflict around it) passes what it holds on to the conflict around it.
-fn link_errors(
-    items: &mut [ErrorItem],
-    origins: &[Held],
-    silent: &HashMap<*const (), Option<Rc<()>>>,
-) {
-    let positions: HashMap<*const (), usize> = origins
-        .iter()
-        .enumerate()
-        .filter_map(|(at, (token, _))| Some((Rc::as_ptr(token.as_ref()?), at)))
-        .collect();
-    let mut inner: Vec<Vec<usize>> = vec![Vec::new(); items.len()];
-    let mut held = vec![false; items.len()];
-    for (at, (_, outer)) in origins.iter().enumerate() {
-        let mut around = outer.clone();
-        // The chain is as long as the nesting is deep, and cannot make a cycle.
-        for _ in 0..origins.len() + silent.len() {
-            let token = match &around {
-                Some(token) => Rc::as_ptr(token),
-                None => break,
-            };
-            let holder = match positions.get(&token) {
-                Some(&holder) if holder != at => holder,
-                Some(_) => break,
-                None => match silent.get(&token) {
-                    Some(outer) => {
-                        around = outer.clone();
-                        continue;
-                    }
-                    None => break,
-                },
-            };
-            inner[holder].push(at);
-            held[at] = true;
-            around = origins[holder].1.clone();
-        }
-    }
-    for (at, item) in items.iter_mut().enumerate() {
-        item.link.id = held[at].then(|| at);
-        item.link.inner = std::mem::take(&mut inner[at]);
-    }
-}
-
-/// Makes the errors among `effects` that no conflict holds yet errors revealed inside the part of
-/// the conflict `token`, which copies them as written ([`Origin::outer`]). The innermost conflict
-/// holds an error, as the types inside are decided first.
-pub(crate) fn adopt(effects: &mut [Effect], token: &Rc<()>) {
-    for effect in effects {
-        match effect {
-            Effect::Error(error) => {
-                error.origin.outer.get_or_insert_with(|| token.clone());
-            }
-            Effect::Type(pending) => adopt(&mut pending.components, token),
-            Effect::Primitive(_) => (),
-        }
-    }
+    errors.iter().filter_map(report).collect()
 }
 
 /// Copies as written the types among `effects` (outermost first) that `corrected` gives a part:
@@ -1229,8 +1129,8 @@ pub(crate) fn names_self(effects: &[Effect], declared: &SelfRequirement) -> bool
 }
 
 /// Returns `true` if the part of `error`, if any, has a context that depends on `Self`: the
-/// Referrer then needs `Self` to find it. That holds for a part that is not recorded too, as
-/// `ignore()` may make it whole.
+/// Referrer then needs `Self` to find it. It counts a part that is not recorded too, as it did
+/// when `ignore()` could make such a part whole: the top-level context keeps its `Self`.
 pub(crate) fn part_names_self(error: &Checked, declared: &SelfRequirement) -> bool {
     (error.part.as_ref()).map_or(false, |part| depends_on_self(&part.context, declared))
 }

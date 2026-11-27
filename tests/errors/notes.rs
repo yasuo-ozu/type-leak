@@ -260,7 +260,7 @@ fn an_associated_item_of_self_in_a_bound_names_the_generics() {
     );
     let mut leaker = common::p_leaker();
     leaker.intern_struct(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let err = result.errors();
     let items = shown(err);
     assert!(!items.is_empty());
@@ -401,7 +401,7 @@ fn the_note_of_a_hidden_lifetime_says_where_the_holder_is_not_leaked() {
     );
     let mut leaker = common::p_leaker();
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let err = result.errors();
     assert_eq!(
         shown(err),

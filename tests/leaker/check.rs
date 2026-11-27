@@ -1,6 +1,8 @@
 //! Tests for `View::check()` and the paths that `Rules::or_if()` allows.
 
 use crate::common;
+use crate::common::Clean;
+use crate::common::Finished;
 
 use common::{check_in, starts_with};
 use proc_macro2::TokenStream;
@@ -187,8 +189,8 @@ fn test_check_allowed_paths_with_generic_args() {
     leaker.intern_trait(&item);
     leaker.reduce_roots();
     let leaked: std::collections::BTreeSet<String> = leaker
-        .result()
-        .finish()
+        .into_referrer()
+        .finished()
         .unwrap()
         .iter()
         .map(|(_, t, _)| template_quote::quote!(#t).to_string())
@@ -403,7 +405,7 @@ fn check_is_not_the_error_of_the_scope() {
     });
     assert_eq!(found, 1);
     // The errors of the Leaker are that of the visit only: no check left one.
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(result.errors().len(), 1);
     assert_eq!(result.errors()[0].reason, Reason::ElidedLifetime);
 }
@@ -512,7 +514,7 @@ fn check_reports_the_conflict_a_scope_reports() {
     // It is what the scope reports for the same type.
     let mut leaker = Leaker::new();
     leaker.enter_type(&item.ident, &item.generics, |view| view.visit_type(&ty));
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let err = result.errors();
     assert_eq!(err.len(), 1);
     let item = &err[0];
@@ -603,7 +605,7 @@ fn analyze(checked: bool) -> (Vec<ContextId>, Referrer) {
         view.visit_type(&parse_quote!(Rel6<U>))
     });
     ids.push(id);
-    (ids, leaker.result().finish().unwrap())
+    (ids, leaker.into_referrer().clean())
 }
 
 #[test]

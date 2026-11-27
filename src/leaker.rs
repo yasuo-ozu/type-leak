@@ -9,7 +9,7 @@ use crate::error::Reason;
 use crate::fastpath::{Fast, Members, Scanned};
 use crate::graph::TypeGraph;
 use crate::referrer::Referrer;
-use crate::result::{Allow, Answers, LeakerResult};
+use crate::result::{Allow, Answers};
 use crate::util::{first, ident_name, primitive_index, same_name, unraw_name, IdentText};
 use crate::view::View;
 use proc_macro2::TokenStream;
@@ -23,7 +23,8 @@ use template_quote::{quote, quote_spanned};
 /// [`Referrer`].
 ///
 /// Give it a whole item with an `intern_*` method, or parts of one with an `enter_*` method. Each
-/// returns a [`ContextId`]: keep it for [`Referrer::visitor()`]. Then call [`Leaker::result()`].
+/// returns a [`ContextId`]: keep it for [`Referrer::visitor()`]. Then call
+/// [`Leaker::into_referrer()`].
 /// To *leak* a type is to make it an entry. See the [quick start](crate#quick-start).
 ///
 /// `A` is the [`Allow`] rule. A helper that takes a configured Leaker is
@@ -36,7 +37,7 @@ use template_quote::{quote, quote_spanned};
 /// # use {syn::*, type_leak::*};
 /// let mut leaker = Leaker::new();
 /// leaker.intern_struct(&parse_quote!(struct S(Rel);));
-/// let referrer = leaker.result().finish().unwrap();
+/// let referrer = leaker.into_referrer();
 /// // `Rel` depends on where it is written, so it needs a Repeater impl.
 /// let (_, ty, _) = referrer.iter().next().unwrap();
 /// assert_eq!(*ty, parse_quote!(Rel));
@@ -56,7 +57,7 @@ use template_quote::{quote, quote_spanned};
 ///   that each of its relative paths resolves ([`ErrorItem::assumptions`]).
 ///
 /// If a closure or the [`Allow`] rule panics, the scope records nothing, and the panic goes on.
-/// Accept the errors with [`LeakerResult::allow()`] or [`LeakerResult::ignore()`].
+/// Accept the errors with [`Referrer::assume()`].
 ///
 /// # Limitations
 ///
@@ -214,7 +215,7 @@ pub struct Leaker<A = ()> {
     ///     leaker.check_values = values;
     ///     leaker.check_bodies = bodies;
     ///     leaker.intern_trait(&item);
-    ///     let errors = leaker.result().errors().to_vec();
+    ///     let errors = leaker.into_referrer().errors().to_vec();
     ///     assert_eq!(errors.len(), values as usize + bodies as usize);
     ///     errors.into_iter().map(|error| error.notes[0].1.clone()).collect::<Vec<_>>()
     /// };
@@ -248,11 +249,8 @@ pub struct Leaker<A = ()> {
     parts: PartList,
     /// The errors of the outermost calls, in the order found.
     errors: Vec<ErrorItem>,
-    /// The number of errors that the calls found, also those that a rule dropped: the ids of the
-    /// errors of the next call count from it (`Link::id`).
-    found: usize,
     /// The outlives bounds that rustc infers for the type of each [`SelfRequirement::Public`],
-    /// which `result()` gives the contexts of the type (`Context::implied`).
+    /// which `into_referrer()` gives the contexts of the type (`Context::implied`).
     implied: Vec<(SelfRequirement, Vec<WherePredicate>)>,
 }
 
@@ -285,7 +283,6 @@ impl<A: Allow> Leaker<A> {
             assumed: 0,
             parts: PartList::default(),
             errors: Vec::new(),
-            found: 0,
             implied: Vec::new(),
         }
     }
@@ -395,7 +392,7 @@ impl<A: Allow> Leaker<A> {
     /// # use {syn::*, type_leak::*};
     /// let mut leaker = Leaker::new();
     /// leaker.intern_trait(&parse_quote!(trait Tr { fn f(&self) -> Wrap<Self>; }));
-    /// let referrer = leaker.result().finish().unwrap();
+    /// let referrer = leaker.into_referrer();
     /// let (_, _, context) = referrer.iter().next().unwrap();
     /// assert_eq!(context.self_ty, Some(SelfRequirement::Bound(parse_quote!(Tr))));
     /// ```
@@ -494,19 +491,16 @@ impl<A: Allow> Leaker<A> {
         Scopes::enter_trait(self, ident, generics, f)
     }
 
-    /// Ends the analysis, and returns the [`Referrer`] with the errors. The entries that hold a
-    /// type that depends on where it is written come first, then those that are only a type of
-    /// another crate (`::foo::X`). Each group is sorted by context (in the order first met), then
-    /// by tokens.
-    pub fn result(mut self) -> LeakerResult {
-        let mut errors = std::mem::take(&mut self.errors);
-        LeakerResult {
-            referrer: self.referrer(&mut errors),
-            errors,
-        }
+    /// Ends the analysis, and returns the [`Referrer`] with the errors that remain. The entries
+    /// that hold a type that depends on where it is written come first, then those that are only a
+    /// type of another crate (`::foo::X`). Each group is sorted by context (in the order first
+    /// met), then by tokens.
+    pub fn into_referrer(mut self) -> Referrer {
+        let errors = std::mem::take(&mut self.errors);
+        self.referrer(errors)
     }
 
-    fn referrer(mut self, errors: &mut [ErrorItem]) -> Referrer {
+    fn referrer(mut self, errors: Vec<ErrorItem>) -> Referrer {
         // Not `reduce_roots()`: the graph of the kept entries would be built only to be read.
         let types = std::mem::take(&mut self.types);
         let (required, optional) = if types.is_reduced() {
@@ -514,7 +508,6 @@ impl<A: Allow> Leaker<A> {
         } else {
             types.reduce()
         };
-        self.resolve_links(errors);
         let contexts = self.contexts;
         let implied = self.implied;
         // A context of a `pub` item's own `Self` carries what rustc infers for the type.
@@ -547,31 +540,18 @@ impl<A: Allow> Leaker<A> {
                 .or_insert_with(|| context_of(key.context));
             entries.push((key.context, key.ty.into_type()));
         }
-        Referrer::new(entries, context_map, self.parts.into_vec())
-    }
-
-    /// Resolves what the analysis knows of what each error is about (`Link::raw`) to the index of
-    /// its part, which is recorded if the Referrer has not got it (a part that only its head
-    /// conflicts in). The contexts that this adds come last.
-    fn resolve_links(&mut self, errors: &mut [ErrorItem]) {
-        for error in errors {
-            let raw = std::mem::take(&mut error.link.raw);
-            if let Some(part) = raw.part {
-                let item = part.item(&mut self.contexts);
-                error.link.part = Some(self.parts.push_once(item));
-            }
-        }
+        Referrer::new(entries, context_map, self.parts.into_vec(), errors)
     }
 
     /// Chooses the entries now, and removes every other type from the Leaker.
-    /// [`Leaker::result()`] makes the same choice by itself: call this only to go on analyzing
-    /// with the reduced Leaker.
+    /// [`Leaker::into_referrer()`] makes the same choice by itself: call this only to go on
+    /// analyzing with the reduced Leaker.
     ///
     /// It chooses the fewest entries from which every leaked type can be built. These are leaked
     /// whole, not in parts: `&'a Rel`, a path with a lifetime or a bare identifier argument
     /// (`Wrap<SIZE>`), a type with a type in an expression (`[u8; size_of::<Big>()]`), and a
-    /// trait object. One choice covers both kinds of entries (see [`Leaker::result()`]): an entry
-    /// that holds a type that depends on where it is written is of the first kind.
+    /// trait object. One choice covers both kinds of entries (see [`Leaker::into_referrer()`]): an
+    /// entry that holds a type that depends on where it is written is of the first kind.
     ///
     /// The chosen entries stay entries of their kind whatever you analyze afterwards, so a second
     /// call changes nothing. The cost: the result can have more entries than one choice at the end
@@ -628,14 +608,13 @@ impl<A: Allow> Leaker<A> {
             visitor.start(&spec);
             let result = f(&mut View::new(&mut visitor));
             let (finished, mut errors) = visitor.finish(&spec);
-            let found = errors.len();
-            // The errors that the rule accepts are dropped here, as `LeakerResult` drops
+            // The errors that the rule accepts are dropped here, as `Referrer::assume()` drops
             // them later. It is user code too: if it panics, nothing is recorded.
             visitor.filter(&mut errors);
-            (finished, errors, found, result)
+            (finished, errors, result)
         }));
         visitor.swap_contexts(&mut self.contexts);
-        let (finished, mut errors, found, result) = match outcome {
+        let (finished, errors, result) = match outcome {
             Ok(done) => done,
             Err(payload) => {
                 self.contexts.truncate(mark);
@@ -643,11 +622,6 @@ impl<A: Allow> Leaker<A> {
             }
         };
         let top_level = self.record(&spec, finished);
-        // The ids of the errors count from the first error of this call, also those dropped.
-        for error in &mut errors {
-            error.link.shift(self.found);
-        }
-        self.found += found;
         self.errors.extend(errors);
         (top_level, result)
     }

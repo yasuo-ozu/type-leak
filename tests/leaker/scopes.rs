@@ -4,6 +4,7 @@
 //! `View` forwards exactly the `Visit` methods that the analysis overrides.
 
 use crate::common;
+use crate::common::Clean;
 
 use common::{
     e, entries_with_generics as entries, id, messages, s, visit_function, AcceptSyntax, Recovered,
@@ -11,13 +12,13 @@ use common::{
 use syn::visit::Visit;
 use syn::*;
 use template_quote::{quote, ToTokens};
-use type_leak::{Allow, ContextId, ErrorItem, Leaker, LeakerResult, Referrer, View};
+use type_leak::{Allow, ContextId, ErrorItem, Leaker, Referrer, View};
 
 /// The result of the calls `f` makes on a new Leaker.
-fn recorded(f: impl FnOnce(&mut Leaker)) -> LeakerResult {
+fn recorded(f: impl FnOnce(&mut Leaker)) -> Referrer {
     let mut leaker = Leaker::new();
     f(&mut leaker);
-    leaker.result()
+    leaker.into_referrer()
 }
 
 /// Runs `f`, which panics, as the closure around it catches the panic.
@@ -82,7 +83,7 @@ fn generics_are_those_of_the_leaker() {
     });
     // The value of the closure is returned.
     assert_eq!(value, 42);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(
         entries(&referrer),
         [
@@ -118,7 +119,7 @@ fn the_whole_item_methods_are_scopes_of_the_item() {
     );
     let mut whole = Leaker::new();
     let top = whole.intern_struct(&item);
-    let whole = whole.result().finish().unwrap();
+    let whole = whole.into_referrer().clean();
 
     let mut scope = Leaker::new();
     let fields = item.fields.clone();
@@ -127,7 +128,7 @@ fn the_whole_item_methods_are_scopes_of_the_item() {
             view.visit_type(&field.ty);
         }
     });
-    let scope = scope.result().finish().unwrap();
+    let scope = scope.into_referrer().clean();
     assert_eq!(entries(&scope), entries(&whole));
     assert_eq!(top_scope, top);
     for ix in 0..2 {
@@ -141,12 +142,12 @@ fn the_whole_item_methods_are_scopes_of_the_item() {
     );
     let mut whole = Leaker::new();
     whole.intern_trait(&item);
-    let whole = whole.result().finish().unwrap();
+    let whole = whole.into_referrer().clean();
     let mut scope = Leaker::new();
     scope.enter_trait(&item.ident, &item.generics, |view| {
         view.visit_type(&parse_quote!(Rel<Self::Item, T>))
     });
-    let scope = scope.result().finish().unwrap();
+    let scope = scope.into_referrer().clean();
     assert_eq!(entries(&scope), entries(&whole));
     assert_eq!(common::self_of(&scope, 0), "Self: Tr < T , N >");
     assert_eq!(common::self_of(&whole, 0), common::self_of(&scope, 0));
@@ -180,7 +181,7 @@ fn the_entry_points_of_the_view() {
         // A signature (`Visit::visit_signature()`), whose generics are local ones as well.
         view.visit_signature(&parse_quote!(fn g<W>(x: Rel10<W>) -> Rel11));
     });
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(
         entries(&referrer),
         [
@@ -216,7 +217,7 @@ fn view_visit_methods_analyze_each_kind_of_syntax() {
         view.visit_where_clause(generics.where_clause.as_ref().unwrap()); // a where clause
     });
     // `Wrap<T>`, `Rel3`, `Rel1` and `Rel2`.
-    assert_eq!(leaker.result().finish().unwrap().iter().count(), 4);
+    assert_eq!(leaker.into_referrer().clean().iter().count(), 4);
 }
 
 /// `View::visit_item()` gives a nested struct its own generics next to those around it.
@@ -233,7 +234,7 @@ fn view_visit_item_keeps_the_generics_around_and_adds_the_local_ones() {
             }
         ));
     });
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(referrer.iter().count(), 2);
     for (_, _, context) in referrer.iter() {
         assert_eq!(context.generics.params.len(), 1);
@@ -260,7 +261,7 @@ fn self_has_no_meaning_in_generics_and_in_the_items_that_do_not_declare_it() {
     leaker.enter_generics(&Generics::default(), |view| {
         view.visit_where_clause(&parse_quote!(where Self: ::core::marker::Sized))
     });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     // Nothing is reported: rustc reports each `Self`, and the type around it, `Rel<Self>` too, is
     // written as written.
     assert_eq!(messages(result.errors()), "");
@@ -289,7 +290,7 @@ fn self_has_no_meaning_in_generics_and_in_the_items_that_do_not_declare_it() {
             loop {}
         }
     )]);
-    assert!(result.finish().unwrap().is_empty());
+    assert!(result.clean().is_empty());
 }
 
 #[test]
@@ -302,7 +303,7 @@ fn self_is_kept_by_the_generics_in_a_scope_which_declares_it() {
             view.visit_type(&parse_quote!(Rel<'a, Self, U>))
         });
     });
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(
         entries(&referrer),
         [e("Rel < 'a , Self , U >", "< 'a , T , U >")]
@@ -319,9 +320,9 @@ fn self_is_accepted_in_the_whole_items() {
     );
     let mut leaker = Leaker::new();
     leaker.intern_struct(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert!(result.errors().is_empty(), "{:?}", result.errors());
-    assert_eq!(entries(&result.finish().unwrap()), [e("u8", "")]);
+    assert_eq!(entries(&result.clean()), [e("u8", "")]);
 }
 
 // ── nested scopes ────────────────────────────────────────────────────────────────────────────
@@ -334,7 +335,7 @@ fn the_defaults_of_a_nested_scope_are_analyzed_with_the_parameters_before() {
     let (_, (_, ())) = leaker.enter_generics(&parse_quote!(<T>), |view| {
         view.enter_generics(&parse_quote!(<A, B = Rel<A>>), |_| ())
     });
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(entries(&referrer), [e("Rel < A >", "< A >")]);
     // The default is not among the generics, which are in the canonical form: the entries that use
     // all the generics of a scope have them so.
@@ -346,7 +347,7 @@ fn the_defaults_of_a_nested_scope_are_analyzed_with_the_parameters_before() {
         view.visit_type(&parse_quote!(One<T>));
     });
     assert_eq!(
-        entries(&leaker.result().finish().unwrap()),
+        entries(&leaker.into_referrer().clean()),
         [
             e("Both < A , B >", "< A , B >"),
             e("Rel < A >", "< A >"),
@@ -356,10 +357,7 @@ fn the_defaults_of_a_nested_scope_are_analyzed_with_the_parameters_before() {
     // The same for the generics of the Leaker.
     let mut other = Leaker::new();
     other.enter_generics(&parse_quote!(<A, B = Rel<A>>), |_| ());
-    assert_eq!(
-        entries(&other.result().finish().unwrap()),
-        entries(&referrer)
-    );
+    assert_eq!(entries(&other.into_referrer().clean()), entries(&referrer));
     // A default which is not internable is an error of the scope which declares it, which the
     // scope around has too (once).
     let mut leaker = Leaker::new();
@@ -367,7 +365,7 @@ fn the_defaults_of_a_nested_scope_are_analyzed_with_the_parameters_before() {
         view.enter_generics(&parse_quote!(<A, B = Bad<'_, A>>), |_| ());
     });
     assert_eq!(
-        messages(leaker.result().errors()),
+        messages(leaker.into_referrer().errors()),
         "use absolute path: 'Bad<'_, A>'"
     );
 }
@@ -385,7 +383,7 @@ fn the_error_of_an_inner_scope_is_part_of_the_outer_one() {
             view.visit_type(&parse_quote!(Bad<'_>))
         });
     });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(messages(result.errors()).lines().count(), 1);
     assert_eq!(messages(result.errors()), "use absolute path: 'Bad<'_>'");
     assert_eq!(result.recovered().iter().count(), 1);
@@ -397,7 +395,7 @@ fn the_error_of_an_inner_scope_is_part_of_the_outer_one() {
             view.visit_type(&parse_quote!(Bad<'_>))
         });
     });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(messages(result.errors()), "use absolute path: 'Bad<'_>'");
     assert!(result.recovered().is_empty());
 
@@ -415,7 +413,7 @@ fn the_error_of_an_inner_scope_is_part_of_the_outer_one() {
         });
         view.visit_type(&parse_quote!(Bad4<'_>));
     });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let heads: Vec<String> = result
         .errors()
         .iter()
@@ -441,7 +439,7 @@ fn the_error_of_an_inner_scope_is_part_of_the_outer_one() {
         view.visit_type(&parse_quote!(RelU<U>))
     });
     assert_ne!(next, inner.unwrap());
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(result.errors().len(), 1);
     let referrer = result.recovered();
     assert_eq!(
@@ -475,13 +473,13 @@ fn a_failed_scope_keeps_the_top_levels_of_its_inner_scopes() {
         ids.push(failed);
     });
     ids.push(top);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(result.errors().len(), 1);
     let referrer = result.recovered();
-    // The outermost context, the failed scope, and its inner scopes: the ids returned; the
-    // contexts of the two entries, which are not those of the scopes that made them; and the
-    // context of `Rel2<'_>`, which is copied as written and is a part, as its error is about it.
-    assert_eq!(common::context_ids(&referrer).len(), 7);
+    // The outermost context, the failed scope, and its inner scopes: the ids returned; and the
+    // contexts of the two entries, which are not those of the scopes that made them. `Rel2<'_>`
+    // is copied as written but is no part (its head alone conflicts), so it adds no context.
+    assert_eq!(common::context_ids(&referrer).len(), 6);
     for id in &ids {
         assert!(common::context_ids(&referrer)
             .into_iter()
@@ -511,13 +509,13 @@ fn the_cycle_of_a_failed_inner_scope_is_an_error_of_the_outer_one() {
     }
     let mut leaker = common::std_leaker();
     leaker.enter_generics(&parse_quote!(<T>), inner);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert!(!result.errors().is_empty());
     let found = messages(result.errors());
     // The same scope on its own has the same error.
     let mut leaker = common::std_leaker();
     leaker.enter_generics(&Generics::default(), inner);
-    assert_eq!(messages(leaker.result().errors()), found);
+    assert_eq!(messages(leaker.into_referrer().errors()), found);
 }
 
 /// `Leaker::enter_generics()` docs: the decision that an entry of an external crate is not optional
@@ -535,7 +533,7 @@ fn a_failed_inner_scope_keeps_the_optional_entries_it_decided() {
         view.visit_type(&parse_quote!(::ext::W<T>));
     });
     // The only error is that of the inner scope.
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(result.errors().len(), 1);
     assert_eq!(s(&result.errors()[0].syntax), "Rel2 < '_ >");
     let referrer = result.recovered();
@@ -561,7 +559,7 @@ fn a_panic_after_a_recovery_rolls_back_the_scope_and_what_it_recovered() {
         });
         view.visit_type(&parse_quote!(Bad2<'_>));
     });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let err = result.errors();
     assert_eq!(err.len(), 1);
     assert!(messages(err).contains("Bad2"));
@@ -599,7 +597,7 @@ fn record_and_panic(view: &mut View<'_, '_>, message: &str) {
 }
 
 /// The ids of the calls after the panic and the Referrer, with the panic (or without).
-fn after_a_panic(panic: bool) -> (Vec<ContextId>, LeakerResult) {
+fn after_a_panic(panic: bool) -> (Vec<ContextId>, Referrer) {
     let (mut leaker, mut ids) = leaker_with_contexts();
     if panic {
         // A scope of each kind panics, and nothing of it is left.
@@ -627,8 +625,8 @@ fn after_a_panic(panic: bool) -> (Vec<ContextId>, LeakerResult) {
     ids.push(leaker.intern_struct(&parse_quote!(
         struct Again<T>(Rel5<T>);
     )));
-    let result = leaker.result();
-    result.clone().finish().unwrap();
+    let result = leaker.into_referrer();
+    result.clone().clean();
     (ids, result)
 }
 
@@ -636,7 +634,7 @@ fn after_a_panic(panic: bool) -> (Vec<ContextId>, LeakerResult) {
 fn a_panic_in_an_outermost_scope_keeps_the_earlier_contexts_and_ids() {
     let (ids, result) = after_a_panic(true);
     let (expected_ids, expected) = after_a_panic(false);
-    let (referrer, expected) = (result.clone().finish().unwrap(), expected.finish().unwrap());
+    let (referrer, expected) = (result.clone().clean(), expected.clean());
     assert_eq!(ids, expected_ids);
     assert_eq!(referrer, expected);
     assert_eq!(
@@ -709,7 +707,7 @@ fn after_a_nested_panic(panic: bool) -> (Vec<ContextId>, Referrer) {
             })
             .0,
     );
-    (ids, leaker.result().finish().unwrap())
+    (ids, leaker.into_referrer().clean())
 }
 
 #[test]
@@ -884,14 +882,14 @@ fn a_nested_item_has_a_self_of_its_own() {
                 view.enter_generics(&Generics::default(), |view| view.visit_item(item));
             });
         });
-        let result = leaker.result();
+        let result = leaker.into_referrer();
         assert!(
             result.errors().is_empty(),
             "{}: {}",
             text,
             messages(result.errors())
         );
-        let referrer = result.finish().unwrap();
+        let referrer = result.clean();
         assert!(
             (0..referrer.iter().count()).any(|ix| common::entry(&referrer, ix).self_ty.is_some()),
             "{}",
@@ -931,7 +929,7 @@ fn a_nested_item_has_a_self_of_its_own() {
         view.visit_item(&items[0]);
         view.visit_type(&parse_quote!(Rel2<Self>));
     });
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     let rel2 = common::types(&referrer)
         .position(|ty| s(ty) == "Rel2 < Self >")
         .unwrap();
@@ -945,7 +943,7 @@ fn a_nested_item_has_a_self_of_its_own() {
             }
         ));
     });
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(entries(&referrer), [e("Rel < Self >", "")]);
     assert_eq!(common::self_of(&referrer, 0), "Self = :: p :: W");
 }
@@ -964,14 +962,14 @@ fn visit_signature_is_visit_item_of_a_nested_function() {
     let by_signature = {
         let mut leaker = Leaker::new();
         leaker.enter_generics(&Generics::default(), |view| view.visit_signature(&item.sig));
-        leaker.result().finish().unwrap()
+        leaker.into_referrer().clean()
     };
     let by_item = {
         let mut leaker = Leaker::new();
         leaker.enter_generics(&Generics::default(), |view| {
             view.visit_item(&Item::Fn(item.clone()))
         });
-        leaker.result().finish().unwrap()
+        leaker.into_referrer().clean()
     };
     assert_eq!(by_signature, by_item);
     assert_eq!(by_signature.iter().count(), 4);
@@ -979,20 +977,20 @@ fn visit_signature_is_visit_item_of_a_nested_function() {
     let bad: Signature = parse_quote!(fn f<T: Relative>(x: T));
     let mut leaker = Leaker::new();
     leaker.enter_generics(&Generics::default(), |view| view.visit_signature(&bad));
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let err = result.errors();
     assert_eq!(messages(err), "use absolute path: 'Relative'");
     // The receiver is `Self`, which the scope has to declare.
     let method: Signature = parse_quote!(fn f(&self) -> Rel);
     let mut leaker = Leaker::new();
     leaker.enter_generics(&Generics::default(), |view| view.visit_signature(&method));
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert!(result.errors().is_empty());
     let mut leaker = Leaker::new();
     leaker.enter_trait(&common::ident("Tr"), &Generics::default(), |view| {
         view.visit_signature(&method)
     });
-    assert_eq!(leaker.result().finish().unwrap().iter().count(), 1);
+    assert_eq!(leaker.into_referrer().clean().iter().count(), 1);
 }
 
 #[test]
@@ -1007,7 +1005,7 @@ fn the_signature_of_a_foreign_function_declares_nothing() {
     let mut leaker = Leaker::new();
     leaker.enter_generics(&Generics::default(), |view| view.visit_item(&item));
     assert_eq!(
-        entries(&leaker.result().finish().unwrap()),
+        entries(&leaker.into_referrer().clean()),
         [e("& 'b ()", ""), e(":: p :: W < 'b , dyn RelTr >", "")]
     );
 }
@@ -1024,7 +1022,7 @@ fn visit_path_at_the_root_analyzes_the_arguments_and_does_not_check_the_path() {
         view.visit_path(&parse_quote!(::p::Tr<Rel2>));
     });
     assert_eq!(
-        entries(&leaker.result().finish().unwrap()),
+        entries(&leaker.into_referrer().clean()),
         [e("Rel < T >", "< T >"), e("Rel2", "")]
     );
     // It does not check it: a relative path, or `Self` where it has no meaning, is no error.
@@ -1036,14 +1034,14 @@ fn visit_path_at_the_root_analyzes_the_arguments_and_does_not_check_the_path() {
         view.visit_path(&parse_quote!(Self::X));
     });
     assert_eq!(
-        entries(&leaker.result().finish().unwrap()),
+        entries(&leaker.into_referrer().clean()),
         [e("Rel", ""), e("Rel2", "")]
     );
     let mut leaker = Leaker::new();
     leaker.enter_trait(&common::ident("Tr"), &Generics::default(), |view| {
         view.visit_path(&parse_quote!(Self::X))
     });
-    assert!(leaker.result().finish().unwrap().is_empty());
+    assert!(leaker.into_referrer().clean().is_empty());
 }
 
 #[test]
@@ -1056,7 +1054,7 @@ fn visit_type_param_bound_checks_the_root_of_a_trait_bound() {
         view.visit_type_param_bound(&parse_quote!(::p::Tr<Rel2>));
     });
     assert_eq!(
-        entries(&leaker.result().finish().unwrap()),
+        entries(&leaker.into_referrer().clean()),
         [e("Rel < T >", "< T >"), e("Rel2", "")]
     );
     // A relative path is not, whatever it is.
@@ -1072,7 +1070,7 @@ fn visit_type_param_bound_checks_the_root_of_a_trait_bound() {
         leaker.enter_generics(&Generics::default(), |view| {
             view.visit_type_param_bound(&parse_quote!(#path))
         });
-        let result = leaker.result();
+        let result = leaker.into_referrer();
         let err = result.errors();
         // The error is about the path of the trait, at the root.
         assert_eq!(
@@ -1092,13 +1090,13 @@ fn visit_type_param_bound_checks_the_root_of_a_trait_bound() {
     leaker.enter_generics(&Generics::default(), |view| {
         view.visit_type_param_bound(&parse_quote!(Self::X))
     });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert!(result.errors().is_empty());
     let mut leaker = Leaker::new();
     leaker.enter_trait(&common::ident("Tr"), &Generics::default(), |view| {
         view.visit_type_param_bound(&parse_quote!(Self::X))
     });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let err = result.errors();
     assert!(messages(err).starts_with("use absolute path: 'Self::X'"));
 }
@@ -1116,7 +1114,7 @@ fn an_impl_checks_the_path_of_its_trait_on_entering_the_scope() {
     );
     let mut leaker = Leaker::new();
     leaker.intern_impl(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let err = result.errors();
     assert_eq!(
         messages(err),
@@ -1131,7 +1129,7 @@ fn an_impl_checks_the_path_of_its_trait_on_entering_the_scope() {
     leaker.enter_impl(&item.generics, &item.self_ty, None, |view| {
         view.visit_type_param_bound(&parse_quote!(#trait_path))
     });
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let err = result.errors();
     assert_eq!(messages(err), "use absolute path: 'Tr<Rel>'");
     // The same path visited as `Visit::visit_path()` is not checked.
@@ -1139,7 +1137,7 @@ fn an_impl_checks_the_path_of_its_trait_on_entering_the_scope() {
     leaker.enter_impl(&item.generics, &item.self_ty, None, |view| {
         view.visit_path(trait_path)
     });
-    assert_eq!(entries(&leaker.result().finish().unwrap()), [e("Rel", "")]);
+    assert_eq!(entries(&leaker.into_referrer().clean()), [e("Rel", "")]);
 }
 
 // ── the layers of the item scopes ────────────────────────────────────────────────────────────
@@ -1166,7 +1164,7 @@ fn outcome(errors: &[ErrorItem]) -> String {
 /// Everything the Referrer says of the contexts of the entries and of the entries, with the ids
 /// the calls returned. A context that no entry has (a scope's with no entry in it) is not seen, but
 /// for its id, which the ids of the others skip.
-fn dump(result: &LeakerResult, ids: &[(&str, ContextId)]) -> String {
+fn dump(result: &Referrer, ids: &[(&str, ContextId)]) -> String {
     let referrer = &result.clone().recovered();
     let mut lines = Vec::new();
     for (name, id) in ids {
@@ -1219,8 +1217,8 @@ fn root_item(kind: &str) -> String {
     };
     let (id, value) = enter!(leaker, kind, &generics, body);
     assert_eq!(value, 7);
-    let result = leaker.result();
-    let referrer = result.clone().finish().unwrap();
+    let result = leaker.into_referrer();
+    let referrer = result.clone().clean();
     // The top-level context has no entry, so its declaration is read from the last group.
     let text = referrer.to_token_stream().to_string();
     let declared = &text[text.rfind("declared").unwrap()..];
@@ -1340,8 +1338,8 @@ fn nested_ids() -> String {
         ]);
     });
     ids.push(("top", top));
-    let result = leaker.result();
-    result.clone().finish().unwrap();
+    let result = leaker.into_referrer();
+    result.clone().clean();
     dump(&result, &ids)
 }
 
@@ -1390,7 +1388,7 @@ fn bad_generics() -> Generics {
 }
 
 /// Accepts the errors of the scope which fails in `failing()`.
-fn accept_failing(result: LeakerResult) -> LeakerResult {
+fn accept_failing(result: Referrer) -> Referrer {
     result
         .accept_syntax(&quote!(Bad1<'_>))
         .accept_syntax(&quote!(Bad<'_, A>))
@@ -1398,7 +1396,7 @@ fn accept_failing(result: LeakerResult) -> LeakerResult {
 
 /// Enters a scope with a scope around which succeeds, one which does not if `fail` (`kind` is the
 /// scope), and one which succeeds. Returns the result, and the ids `outer`, `first` and `last`.
-fn failing(kind: &str, fail: bool) -> (LeakerResult, [(&'static str, ContextId); 3]) {
+fn failing(kind: &str, fail: bool) -> (Referrer, [(&'static str, ContextId); 3]) {
     let mut leaker = Leaker::new();
     let (outer, (first, last)) = leaker.enter_generics(&Generics::default(), |view| {
         view.visit_type(&parse_quote!(Rel));
@@ -1427,7 +1425,7 @@ fn failing(kind: &str, fail: bool) -> (LeakerResult, [(&'static str, ContextId);
         (first, last)
     });
     (
-        leaker.result(),
+        leaker.into_referrer(),
         [("outer", outer), ("first", first), ("last", last)],
     )
 }
@@ -1527,15 +1525,12 @@ fn a_failing_outermost_scope_of_each_kind_keeps_its_corrected_result() {
     }
     // The scope which is entered after them takes the id after theirs.
     let (later, ()) = leaker.enter_generics(&parse_quote!(<L>), |_| ());
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let tokens = result.clone().recovered().to_token_stream().to_string();
     // Accepting the causes drops the errors only.
     let accepted = accept_failing(result.clone());
     assert!(accepted.errors().is_empty());
-    assert_eq!(
-        accepted.finish().unwrap().to_token_stream().to_string(),
-        tokens
-    );
+    assert_eq!(accepted.clean().to_token_stream().to_string(), tokens);
     // The ids are those of the corrected results, whatever is accepted afterwards. The first
     // three declare the same generics and `Self`: one top-level context, numbered after the
     // scope inside and the contexts of the entries of the first.
@@ -1593,7 +1588,7 @@ fn panicking(outer: &str, kind: &str, panic: bool, mention_self: bool) -> String
         .0
     };
     let (top, kept) = enter!(leaker, outer, &parse_quote!(<T>), body);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let errors = result.errors().to_vec();
     let dumped = dump(&result, &[("top", top), ("kept", kept)]);
     if errors.is_empty() {
@@ -1705,7 +1700,7 @@ fn a_scope_of_an_item_adds_no_scope_of_its_own() {
     let mut check = |name: String, run: &dyn Fn(&mut Leaker)| {
         let mut leaker = Leaker::new();
         run(&mut leaker);
-        let result = leaker.result();
+        let result = leaker.into_referrer();
         let outcome = outcome(result.errors());
         let count = result.recovered().iter().count();
         lines.push(format!("{}: {} ({})", name, outcome, count));
@@ -1774,7 +1769,7 @@ fn self_in_the_generics_of_a_scope() {
     let mut check = |name: String, run: &dyn Fn(&mut Leaker)| {
         let mut leaker = Leaker::new();
         run(&mut leaker);
-        let result = leaker.result();
+        let result = leaker.into_referrer();
         let outcome = outcome(result.errors());
         let count = result.recovered().iter().count();
         lines.push(format!("{}: {} ({})", name, outcome, count));

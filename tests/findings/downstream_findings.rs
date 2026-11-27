@@ -3,7 +3,7 @@
 //!
 //! `announce` is a macro crate which re-emits an item in another crate. It found that its own
 //! table of Repeater impls chose the generics of an entry by name across all the scopes of the item
-//! (findings A, 1, 2, 3 and 4), which `type-leak` 0.8 does not do: `LeakerResult::repeater_impls()`
+//! (findings A, 1, 2, 3 and 4), which `type-leak` 0.8 does not do: `Referrer::repeater_impls()`
 //! and `Projection::of()` give every entry the generics, bounds and where clause of the scope in
 //! which it is written. The tests here pin that for each repro of the report, so a macro that
 //! builds its impls from them gets them right:
@@ -40,6 +40,8 @@
 //! `Leaker::check_bodies`, apart from `check_values` (14).
 
 use crate::common;
+use crate::common::Clean;
+use crate::common::Finished;
 
 use common::{messages, s, Recovered};
 use syn::visit_mut::VisitMut;
@@ -48,19 +50,19 @@ use template_quote::{quote, ToTokens};
 use type_leak::*;
 
 /// The result of the analysis of `item`, which has no error, and its Referrer.
-fn trait_of(item: ItemTrait) -> (LeakerResult, Referrer) {
+fn trait_of(item: ItemTrait) -> (Referrer, Referrer) {
     let mut leaker = Leaker::with_rule(common::std_config());
     leaker.intern_trait(&item);
-    let result = leaker.result();
-    let referrer = result.clone().finish().unwrap();
+    let result = leaker.into_referrer();
+    let referrer = result.clone().clean();
     (result, referrer)
 }
 
-fn struct_of(item: ItemStruct) -> (LeakerResult, Referrer) {
+fn struct_of(item: ItemStruct) -> (Referrer, Referrer) {
     let mut leaker = Leaker::with_rule(common::std_config());
     leaker.intern_struct(&item);
-    let result = leaker.result();
-    let referrer = result.clone().finish().unwrap();
+    let result = leaker.into_referrer();
+    let referrer = result.clone().clean();
     (result, referrer)
 }
 
@@ -71,16 +73,16 @@ fn index(referrer: &Referrer, ty: Type) -> usize {
 }
 
 /// The key of the entry 0 of the Leaker 7, which `impl_of()` writes whatever the entry is.
-fn key_of_first(result: &LeakerResult) -> u128 {
-    common::key(7, common::entry_id_at(&result.clone().finish().unwrap(), 0))
+fn key_of_first(result: &Referrer) -> u128 {
+    common::key(7, common::entry_id_at(&result.clone().clean(), 0))
 }
 
 /// The Repeater impl of the entry `ix`, for `()` (the implementor `__S` if the entry needs `Self`),
-/// as a macro writes it from `LeakerResult::repeater_impls()`. The key is that of the entry 0
+/// as a macro writes it from `Referrer::repeater_impls()`. The key is that of the entry 0
 /// whatever the index is: the impls are compared by what they declare, so the entry that `ToTokens`
 /// writes the key of is the first.
-fn impl_of(result: &LeakerResult, ix: usize) -> ItemImpl {
-    let first = common::entry_id_at(&result.clone().finish().unwrap(), 0);
+fn impl_of(result: &Referrer, ix: usize) -> ItemImpl {
+    let first = common::entry_id_at(&result.clone().clean(), 0);
     let repeater = common::repeater();
     let mut r = result
         .repeater_impls(&Projection::new(repeater.clone(), 7))
@@ -93,8 +95,8 @@ fn impl_of(result: &LeakerResult, ix: usize) -> ItemImpl {
 
 /// The impl of the entry `ty`, and the arguments that a use site in the scope of the analysis
 /// writes: they are the same tokens, so a copy and its impl cannot disagree.
-fn impl_and_args(result: &LeakerResult, ty: Type) -> ItemImpl {
-    let referrer = result.clone().finish().unwrap();
+fn impl_and_args(result: &Referrer, ty: Type) -> ItemImpl {
+    let referrer = result.clone().clean();
     let ix = index(&referrer, ty);
     let repeater = common::repeater();
     let r = result
@@ -496,7 +498,7 @@ fn six_a_cyclic_bound_is_rejected_with_a_clear_error() {
     };
     let mut leaker = Leaker::with_rule(common::std_config());
     leaker.intern_struct(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let err = result.errors();
     assert!(!err.is_empty());
     let items = err;
@@ -525,7 +527,7 @@ fn six_a_cyclic_bound_is_rejected_with_a_clear_error() {
     };
     let mut leaker = Leaker::with_rule(common::std_config());
     leaker.intern_struct(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert!(result.finish().is_ok());
 }
 
@@ -555,7 +557,7 @@ fn seven_a_binder_lifetime_is_declared_by_the_impl() {
     };
     let mut leaker = Leaker::with_rule(common::std_config());
     leaker.intern_struct(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let err = result.errors();
     assert_eq!(messages(err), "use absolute path: 'inner::LocalL<'b>'");
     assert!(
@@ -580,8 +582,8 @@ fn found_by_visitor(source: &str) -> (usize, std::collections::BTreeSet<usize>) 
     let mut leaker = Leaker::with_rule(common::std_config());
     let context = common::intern_item(&mut leaker, &item);
     let referrer = leaker
-        .result()
-        .finish()
+        .into_referrer()
+        .finished()
         .unwrap_or_else(|e| panic!("{}: {}", source, messages(&e)));
     let count = referrer.iter().count();
     let found = RefCell::new(std::collections::BTreeSet::new());
@@ -655,7 +657,7 @@ fn default_entries(source: &str) -> std::result::Result<usize, Vec<String>> {
     let item: Item = parse_str(source).unwrap();
     let mut leaker = Leaker::new();
     common::intern_item(&mut leaker, &item);
-    match leaker.result().finish() {
+    match leaker.into_referrer().finished() {
         Ok(referrer) => Ok(referrer.iter().count()),
         Err(err) => Err(err.iter().map(|item| item.message.clone()).collect()),
     }
@@ -704,9 +706,9 @@ fn twelve_a_relaxed_bound_is_copied_as_written() {
         trait A<T: ?Sized> where T: ::core::fmt::Debug { fn f(&self, t: &Wrap<T>); }
     };
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let key = key_of_first(&result);
-    let referrer = result.clone().finish().unwrap();
+    let referrer = result.clone().clean();
     assert_eq!(referrer.iter().count(), 1);
     assert_eq!(
         s(&referrer.iter().next().unwrap().2.generics),
@@ -758,7 +760,7 @@ fn twelve_the_headline_names_the_path_not_the_modifier() {
         let item: ItemTrait = parse_str(source).unwrap();
         let mut leaker = Leaker::new();
         leaker.intern_trait(&item);
-        let result = leaker.result();
+        let result = leaker.into_referrer();
         let err = result.errors();
         let items = err;
         assert_eq!(items.len(), 1, "{}", source);
@@ -772,7 +774,7 @@ fn twelve_the_headline_names_the_path_not_the_modifier() {
         // Allowed by the prelude option, or written in full.
         let mut leaker = Leaker::with_rule(common::std_config());
         leaker.intern_trait(&item);
-        assert!(leaker.result().finish().is_ok(), "{}", source);
+        assert!(leaker.into_referrer().finish().is_ok(), "{}", source);
         let absolute = source.replace("Sized", "::core::marker::Sized");
         assert_eq!(default_entries(&absolute), Ok(0), "{}", absolute);
     }
@@ -795,7 +797,7 @@ fn twelve_a_relaxed_bound_is_bare_only_if_it_has_nothing_else() {
     );
     let mut leaker = Leaker::with_rule(common::std_config());
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert!(result.finish().is_err());
 }
 
@@ -814,7 +816,7 @@ fn fourteen_values_are_not_read_by_default() {
     };
     let mut leaker = Leaker::with_rule(common::std_config());
     leaker.intern_trait(&item);
-    assert_eq!(leaker.result().finish().unwrap().iter().count(), 0);
+    assert_eq!(leaker.into_referrer().clean().iter().count(), 0);
     // The same with a const and a function nested in a scope.
     let items: [Item; 2] = [
         parse_quote! { pub const N: usize = inner::X; },
@@ -826,7 +828,7 @@ fn fourteen_values_are_not_read_by_default() {
             view.visit_item(item);
         }
     });
-    assert_eq!(leaker.result().finish().unwrap().iter().count(), 0);
+    assert_eq!(leaker.into_referrer().clean().iter().count(), 0);
 }
 
 /// The errors of `source` (a trait) with `check_values` and `check_bodies`: the message, the note
@@ -837,7 +839,7 @@ fn value_errors(source: &str) -> Vec<(String, String, String)> {
     leaker.check_values = true;
     leaker.check_bodies = true;
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let err = result.errors();
     err.iter()
         .map(|item| {
@@ -876,7 +878,7 @@ fn fourteen_a_type_in_an_associated_const_default_is_carried() {
     let mut leaker = Leaker::with_rule(common::std_config());
     leaker.check_values = true;
     let context = leaker.intern_trait(&item);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(common::type_texts(&referrer), ["inner :: Local"]);
     let mut copy = item.clone();
     common::visitor(&referrer, context, common::placeholder).visit_item_trait_mut(&mut copy);
@@ -943,7 +945,7 @@ fn fourteen_a_discriminant_and_an_array_length_are_always_read() {
         let mut leaker = Leaker::with_rule(common::std_config());
         leaker.check_values = check_values;
         leaker.intern_enum(&item);
-        let result = leaker.result();
+        let result = leaker.into_referrer();
         let items = result.errors();
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].message, "use absolute path: 'inner::X'");
@@ -955,7 +957,7 @@ fn fourteen_a_discriminant_and_an_array_length_are_always_read() {
         let mut leaker = Leaker::with_rule(common::std_config());
         leaker.check_values = check_values;
         leaker.intern_enum(&item);
-        let referrer = leaker.result().finish().unwrap();
+        let referrer = leaker.into_referrer().clean();
         assert_eq!(common::type_texts(&referrer), ["inner :: Local"]);
 
         let item: ItemTrait = parse_quote! {
@@ -964,7 +966,7 @@ fn fourteen_a_discriminant_and_an_array_length_are_always_read() {
         let mut leaker = Leaker::with_rule(common::std_config());
         leaker.check_values = check_values;
         leaker.intern_trait(&item);
-        let referrer = leaker.result().finish().unwrap();
+        let referrer = leaker.into_referrer().clean();
         assert_eq!(
             common::type_texts(&referrer),
             ["[u8 ; :: core :: mem :: size_of :: < inner :: Local > ()]"]
@@ -987,7 +989,7 @@ fn issue_one_a_macro_cause_is_written_with_its_bang() {
     );
     let mut leaker = Leaker::with_rule(common::std_config());
     leaker.intern_struct(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let errors = result.errors();
     assert_eq!(errors.len(), 1, "{}", messages(errors));
     assert_eq!(errors[0].message, "use absolute path: 'two'");
@@ -1020,7 +1022,7 @@ fn issue_two_a_macro_call_is_printed_as_one_writes_it() {
         let item: ItemTrait = parse_str(&format!("trait Tr<T = {}> {{}}", default)).unwrap();
         let mut leaker = Leaker::with_rule(common::std_config());
         leaker.intern_trait(&item);
-        let result = leaker.result();
+        let result = leaker.into_referrer();
         let errors = result.errors();
         assert_eq!(errors.len(), 1, "{}: {}", default, messages(errors));
         assert_eq!(errors[0].reason, Reason::DefaultNeedsItself, "{}", default);
@@ -1049,7 +1051,7 @@ fn issue_two_a_macro_call_is_printed_as_one_writes_it() {
     leaker.check_values = true;
     leaker.check_bodies = true;
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(
         result.errors()[0].message,
         "cannot analyze `::p::mac!(a b c)` in the default body of `f`"
@@ -1070,7 +1072,7 @@ fn issue_two_a_macro_call_is_printed_as_one_writes_it() {
     leaker.check_values = true;
     leaker.check_bodies = true;
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let message = &result.errors()[0].message;
     assert!(message.contains("macro_rules ! m"), "{}", message);
 }
@@ -1097,7 +1099,7 @@ fn issue_two_a_help_has_no_colon_in_its_words() {
         let item: Item = parse_str(source).unwrap();
         let mut leaker = Leaker::with_rule(common::std_config());
         common::intern_item(&mut leaker, &item);
-        let result = leaker.result();
+        let result = leaker.into_referrer();
         for error in result.errors() {
             let help = error.help_text().unwrap();
             assert!(!prose(help).contains(':'), "{}: {}", source, help);
@@ -1138,7 +1140,7 @@ fn issue_three_allow_prelude_accepts_the_names_of_every_edition() {
     leaker.check_values = true;
     leaker.check_bodies = true;
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(messages(result.errors()), "");
     // Without `Rules::prelude()`, they are relative paths.
     let config = Rules::new().primitive();
@@ -1146,7 +1148,7 @@ fn issue_three_allow_prelude_accepts_the_names_of_every_edition() {
     leaker.check_values = true;
     leaker.check_bodies = true;
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let shown = messages(result.errors());
     for name in [
         "None",
@@ -1185,7 +1187,7 @@ fn issue_three_the_names_of_a_later_prelude_are_refused_with_their_absolute_path
         let item: ItemTrait = parse_str(&format!("trait Tr: {} {{}}", name)).unwrap();
         let mut leaker = Leaker::with_rule(common::std_config());
         leaker.intern_trait(&item);
-        let result = leaker.result();
+        let result = leaker.into_referrer();
         let errors = result.errors();
         assert_eq!(errors.len(), 1, "{}", name);
         assert_eq!(errors[0].message, format!("use absolute path: '{}'", name));
@@ -1207,7 +1209,7 @@ fn issue_three_the_help_knows_the_traits_of_the_prelude_it_allows() {
         let item: ItemTrait = parse_str(&format!("trait Tr: {} {{}}", name)).unwrap();
         let mut leaker = Leaker::new();
         leaker.intern_trait(&item);
-        let result = leaker.result();
+        let result = leaker.into_referrer();
         assert_eq!(
             result.errors()[0].help_text(),
             Some(format!("use `{}` instead of `{}`", path, name).as_str())
@@ -1231,7 +1233,7 @@ fn issue_four_a_path_that_would_be_leaked_is_in_the_paths_and_not_in_the_notes()
     let crate_only = || Rules::new().crate_paths();
     let mut leaker = Leaker::with_rule(crate_only());
     leaker.intern_struct(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let errors = result.errors();
     assert_eq!(errors.len(), 1, "{}", messages(errors));
     assert_eq!(s(&errors[0].syntax), "Base < Local >");
@@ -1244,7 +1246,7 @@ fn issue_four_a_path_that_would_be_leaked_is_in_the_paths_and_not_in_the_notes()
     );
     let mut leaker = Leaker::with_rule(crate_only());
     leaker.intern_struct(&item);
-    let referrer = leaker.result().finish().unwrap();
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(common::type_texts(&referrer), ["Local"]);
     // A cause of the same type that cannot be leaked either is a note: `RelB<'_>` beside `RelA` in a
     // `dyn` that the lifetime keeps from being leaked as a whole. The error of `Box` has none of
@@ -1256,7 +1258,7 @@ fn issue_four_a_path_that_would_be_leaked_is_in_the_paths_and_not_in_the_notes()
     );
     let mut leaker = Leaker::new();
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let errors = result.errors();
     assert_eq!(errors.len(), 2, "{}", messages(errors));
     let notes_of = |item: &ErrorItem| -> Vec<String> {
@@ -1281,7 +1283,7 @@ fn issue_four_a_path_that_would_be_leaked_is_in_the_paths_and_not_in_the_notes()
     );
     let mut leaker = Leaker::with_rule(common::std_config());
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let notes: Vec<&str> = result.errors()[0]
         .notes
         .iter()
@@ -1305,7 +1307,7 @@ fn issue_nine_the_errors_of_finish_make_one_syn_error_for_question_mark() {
     fn expand(item: &ItemTrait) -> Result<Referrer> {
         let mut leaker = Leaker::new();
         leaker.intern_trait(item);
-        Ok(leaker.result().finish()?)
+        Ok(leaker.into_referrer().finished()?)
     }
     let item: ItemTrait = parse_quote!(
         trait Tr {
@@ -1347,7 +1349,7 @@ fn issue_ten_a_referrer_without_entries_takes_an_unused_projection() {
     );
     let mut leaker = Leaker::with_rule(Rules::new().primitive().crate_paths());
     let context = leaker.intern_struct(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(result.errors().len(), 1, "{}", messages(result.errors()));
     assert!(result.repeater_impls(&Projection::unused()).is_empty());
     let referrer = result.recovered();
@@ -1381,7 +1383,7 @@ fn issue_five_a_semicolon_is_joined_to_what_it_ends() {
     let mut leaker = Leaker::with_rule(common::std_config());
     leaker.check_values = true;
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(
         result.errors()[0].message,
         "cannot analyze `use inner::*;` in the default value of `N`"
@@ -1393,7 +1395,7 @@ fn issue_five_a_semicolon_is_joined_to_what_it_ends() {
     );
     let mut leaker = Leaker::with_rule(common::std_config());
     leaker.intern_struct(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     assert_eq!(
         result.errors()[0].message,
         "use absolute path: 'Rel<'_, [u8; 3]>'"
@@ -1410,7 +1412,7 @@ fn errors_with<A: Allow>(
     leaker.check_values = check_values;
     leaker.check_bodies = check_values;
     run(&mut leaker);
-    leaker.result().errors().to_vec()
+    leaker.into_referrer().errors().to_vec()
 }
 
 /// Issue 6: a user of a crate built on `type-leak` has never met a `Leaker` or a `Referrer`, and the
@@ -1543,7 +1545,7 @@ fn issue_eight_every_way_to_report_an_error_gives_the_same_tokens() {
     );
     let mut leaker = Leaker::with_rule(common::std_config());
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let errors = result.errors();
     assert_eq!(errors.len(), 1, "{}", messages(errors));
     let direct = errors[0].to_compile_error().to_string();
@@ -1578,7 +1580,7 @@ fn issue_fourteen_check_values_reads_the_const_defaults_and_not_the_bodies() {
         leaker.check_values = values;
         leaker.check_bodies = bodies;
         leaker.intern_trait(&item);
-        let result = leaker.result();
+        let result = leaker.into_referrer();
         result
             .errors()
             .iter()
@@ -1610,7 +1612,7 @@ fn issue_fourteen_check_values_reads_the_const_defaults_and_not_the_bodies() {
     let mut leaker = Leaker::with_rule(common::std_config());
     leaker.check_values = true;
     leaker.intern_trait(&item);
-    let result = leaker.result();
+    let result = leaker.into_referrer();
     let errors = result.errors();
     assert_eq!(errors.len(), 1, "{}", messages(errors));
     assert_eq!(errors[0].message, "use absolute path: 'inner::N'");
