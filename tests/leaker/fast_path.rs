@@ -556,6 +556,8 @@ const TAKEN: &[&str] = &[
     "trait Gen<T, U = Vec<T>, const N: usize = 3> { fn get(&self, i: [T; N]) -> Option<&U>; }",
     "trait Conv<T: Iterator<Item = u8>> where T: Clone { fn first(it: T) -> T::Item; fn all<F: Fn(u8) -> bool>(f: F) -> bool; }",
     "trait Values<const N: usize> { const A: usize = N * 2 + 1; const B: [u8; { N }]; }",
+    // A function pointer inside an output has its own elision.
+    "struct N<F: Fn(u8) -> fn(&u8)>(F, fn(u8) -> fn(&u8));",
     "impl<T: Clone> ::core::clone::Clone for ::std::vec::Vec<T> { fn clone(&self) -> Self { ::core::unimplemented!() } }",
     "impl ::core::default::Default for ::std::string::String { const X: u8 = 3; fn default() -> Self { Self::new() } }",
     "impl<'a, T> ::core::iter::Iterator for ::std::slice::Iter<'a, T> { type Item = &'a T; fn next(&mut self) -> Option<&'a T> { None } }",

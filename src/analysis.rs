@@ -6,16 +6,15 @@ use crate::context::{Context, ContextId, Contexts, SelfRequirement};
 use crate::elided::Elision;
 #[cfg(doc)]
 use crate::error::Assumption;
-use crate::error::{report, ErrorItem, Reason, Syntax};
+use crate::error::{report, ErrorItem, Place, Reason, Syntax};
 use crate::graph::{NodeKey, TypeGraph};
 #[cfg(doc)]
 use crate::leaker::Leaker;
 #[cfg(doc)]
 use crate::referrer::Referrer;
-use crate::result::Place;
 use crate::util::{
     binder_declares, has_lifetime, has_lifetime_bound, ident_name, is_named, is_whole_reference,
-    names_in, push_once, same_lifetime, tokens_text, trait_object_of,
+    lifetime_name, names_in, push_once, same_lifetime, token_names, tokens_text, trait_object_of,
 };
 #[cfg(doc)]
 use crate::view::View;
@@ -23,10 +22,9 @@ use proc_macro2::TokenStream;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use syn::visit::Visit;
 use syn::{
-    FnArg, GenericArgument, Ident, Lifetime, Macro, Path, PathArguments, ReturnType, Signature,
-    Type, TypeGroup, TypeParamBound, TypeParen, TypePath, TypePtr, TypeSlice,
+    FnArg, GenericArgument, Ident, Lifetime, Path, PathArguments, ReturnType, Signature, Type,
+    TypeGroup, TypeParamBound, TypeParen, TypePath, TypePtr, TypeSlice,
 };
 use template_quote::ToTokens;
 
@@ -94,7 +92,7 @@ pub struct CheckResult {
 /// What the analysis found in a type ([`CheckResult`], with the causes by their kind): the causes
 /// that make it need to be leaked, those that keep it from being leaked, and, for a conflict that
 /// is an error, what the error needs ([`report()`](crate::error::report)).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Checked {
     /// See [`CheckResult::must`].
     pub(crate) must: Vec<Syntax>,
@@ -469,13 +467,27 @@ impl OutputUse {
 /// What a scan for the occurrences of a lifetime ([`scan_anchors()`]) asks about the place it is
 /// made in: the analysis of the Leaker, or the scopes of the signature that a Referrer writes.
 pub(crate) trait Anchoring {
+    /// Returns `true` if `ident` names a generic in scope.
+    fn is_generic(&self, ident: &Ident) -> bool;
+
+    /// Returns `true` if `path` starts with `Self` or a generic in scope.
+    fn heads_own_name(&self, path: &Path) -> bool {
+        path.leading_colon.is_none()
+            && matches!(path.segments.first(), Some(seg)
+                if seg.ident == "Self" || self.is_generic(&seg.ident))
+    }
+
     /// Returns `true` if `path` is an associated item of a generic in scope or of `Self` (`T::A`).
-    fn is_projection(&self, path: &Path) -> bool;
+    fn is_projection(&self, path: &Path) -> bool {
+        path.segments.len() > 1 && self.heads_own_name(path)
+    }
 
     /// Returns `true` if the Referrer may replace `ty` as an optional entry, so a careful scan
     /// finds no anchor in it (a path of an external crate, an external trait object, an array
     /// whose length names a crate, or a reference to such an object).
-    fn is_optional_type(&mut self, ty: &Type) -> bool;
+    fn is_optional_type(&mut self, _: &Type) -> bool {
+        false
+    }
 }
 
 /// Scans the inputs of a signature for the occurrences of `lifetime` (see [`scan_anchors()`]).
@@ -635,58 +647,29 @@ pub(crate) fn kept_lifetimes(
     }
 }
 
-/// The lifetimes that a visit finds, also those in the tokens of a macro.
-#[derive(Default)]
-pub(crate) struct Lifetimes(pub(crate) Vec<Lifetime>);
-
-impl<'ast> Visit<'ast> for Lifetimes {
-    fn visit_lifetime(&mut self, i: &'ast Lifetime) {
-        self.0.push(i.clone());
-    }
-    fn visit_macro(&mut self, i: &'ast Macro) {
-        let names = names_in(&i.tokens);
-        self.0.extend(
-            names
-                .iter()
-                .filter(|name| name.starts_with('\''))
-                .map(|name| Lifetime::new(name, proc_macro2::Span::call_site())),
-        );
-    }
-}
-
-/// Returns the lifetimes that the return type of `sig` mentions, and those that a bound names:
-/// `'b: 'c` (both), `T: 'b` and `T: Tr<'b>`. A lifetime in a bound is early-bound.
-fn output_and_bounded(sig: &Signature) -> (Lifetimes, Lifetimes) {
-    let mut output = Lifetimes::default();
-    output.visit_return_type(&sig.output);
-    let mut bounded = Lifetimes::default();
-    for param in sig.generics.lifetimes() {
-        if !param.bounds.is_empty() {
-            bounded.0.push(param.lifetime.clone());
-        }
-        for bound in &param.bounds {
-            bounded.visit_lifetime(bound);
-        }
-    }
-    for param in sig.generics.type_params() {
-        for bound in &param.bounds {
-            bounded.visit_type_param_bound(bound);
-        }
-    }
-    if let Some(where_clause) = &sig.generics.where_clause {
-        bounded.visit_where_clause(where_clause);
-    }
-    (output, bounded)
-}
-
 /// The lifetimes of the method `sig` that its output names and no bound does: where only types
 /// leaked whole hold them in the inputs, the copy leaves them unconstrained (E0195).
 pub(crate) fn unconstrained_in_output(sig: &Signature) -> Vec<Lifetime> {
-    let (output, bounded) = output_and_bounded(sig);
-    sig.generics
+    // A lifetime in a bound is early-bound: `'b: 'c` (both), `T: 'b` and `T: Tr<'b>`.
+    let generics = &sig.generics;
+    let mut bounded = names_in(&generics.where_clause);
+    for param in generics
+        .lifetimes()
+        .filter(|param| !param.bounds.is_empty())
+    {
+        token_names(param.to_token_stream(), &mut bounded);
+    }
+    for param in generics.type_params() {
+        token_names(param.bounds.to_token_stream(), &mut bounded);
+    }
+    let output = names_in(&sig.output);
+    generics
         .lifetimes()
         .map(|param| param.lifetime.clone())
-        .filter(|lifetime| has_lifetime(&output.0, lifetime) && !has_lifetime(&bounded.0, lifetime))
+        .filter(|lifetime| {
+            let name = lifetime_name(lifetime);
+            output.contains(&name) && !bounded.contains(&name)
+        })
         .collect()
 }
 
@@ -868,17 +851,7 @@ impl Checked {
             impossible,
             obstacles,
             is_own: true,
-            optional: false,
-            note: None,
-            help: None,
-            headline: None,
-            cause: None,
-            reason: None,
-            advice_obstacle: None,
-            part: None,
-            place: Place::default(),
-            paths: Vec::new(),
-            without_slot: Vec::new(),
+            ..Self::default()
         }
     }
 
@@ -1177,7 +1150,7 @@ pub(crate) fn block_optional(
 }
 
 /// Calls `visit` on the types among `effects`, each before the types in its components.
-pub(crate) fn each_pending(effects: &[Effect], visit: &mut impl FnMut(&PendingType)) {
+fn each_pending(effects: &[Effect], visit: &mut impl FnMut(&PendingType)) {
     for effect in effects {
         if let Effect::Type(pending) = effect {
             visit(pending);
@@ -1225,9 +1198,7 @@ pub(crate) fn as_written(effects: Vec<Effect>, paths: &mut Vec<Syntax>) -> Vec<E
     let mut enter = |pending: PendingType| {
         if pending.required {
             for path in &pending.paths {
-                if !paths.contains(path) {
-                    paths.push(path.clone());
-                }
+                push_once(paths, path.clone());
             }
         }
         pending.into_inner()

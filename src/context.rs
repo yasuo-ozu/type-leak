@@ -2,15 +2,15 @@
 
 use crate::elided::self_breaks_elision;
 use crate::repeater::is_const_param_ty;
-use crate::unstable::{bound_text, hiding_bounds, trait_bounds};
+use crate::unstable::{hiding_bounds, trait_bounds};
 use crate::util::{
     binder_lifetimes, bound_mentions_self, bounded_ident, canonical_bounds, first_self_in_generics,
     generic_param_mentions_self, generic_param_name, has_lifetime, ident_name, is_bare_self,
     is_lifetime_param, is_named, is_self_projection, is_type_param_named, lifetime_name, names_in,
-    plain_self_head, projection, projection_head, push_once, same_lifetime, same_name,
-    sorted_by_tokens, token_names, tokens_text, type_contains, type_mentions_self, type_names,
-    unwrap_type_group, where_clause, where_predicate_mentions_self, without_default,
-    without_self_bounds, Unraw,
+    path_type, plain_self_head, predicate_head, predicates_of, projection, projection_head,
+    push_once, same_lifetime, same_name, sorted_by_tokens, tokens_text, type_contains,
+    type_mentions_self, type_names, unwrap_type_group, where_clause, where_predicate_mentions_self,
+    without_default,
 };
 use proc_macro2::{Literal, TokenStream};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -53,11 +53,7 @@ impl Scope {
                 .collect(),
             names: generics.params.iter().map(generic_param_name).collect(),
             declared_params: None,
-            predicates: generics
-                .where_clause
-                .iter()
-                .flat_map(|wc| wc.predicates.iter().cloned())
-                .collect(),
+            predicates: predicates_of(generics).cloned().collect(),
             is_binder: false,
             self_ty,
             gats: Vec::new(),
@@ -137,17 +133,11 @@ impl Scope {
 
     /// Returns `true` if the generics are the same, whatever `Self` meant where they were declared.
     pub(crate) fn same_generics(&self, other: &Scope) -> bool {
-        let params = |scope: &Scope| -> Vec<GenericParam> {
-            let unraw = |param: &GenericParam| Unraw.fold_generic_param(param.clone());
-            scope.params.iter().map(unraw).collect()
+        let text = |scope: &Scope| {
+            let generics = scope.generics();
+            tokens_text(quote!(#generics #{&generics.where_clause}))
         };
-        let predicates = |scope: &Scope| -> Vec<WherePredicate> {
-            let unraw = |predicate: &WherePredicate| Unraw.fold_where_predicate(predicate.clone());
-            scope.predicates.iter().map(unraw).collect()
-        };
-        params(self) == params(other)
-            && predicates(self) == predicates(other)
-            && self.is_binder == other.is_binder
+        text(self) == text(other) && self.is_binder == other.is_binder
     }
 
     pub(crate) fn params(&self) -> impl Iterator<Item = &GenericParam> {
@@ -194,6 +184,31 @@ impl Scope {
     /// The position of the parameter named `name`, if the scope declares it.
     fn position(&self, name: &str) -> Option<usize> {
         self.names.iter().position(|known| known == name)
+    }
+}
+
+/// Returns `predicate` without the bounds that mention `Self`, or `None` if nothing is left: a
+/// predicate on a type that mentions `Self` (`Self: Sized`, `Vec<Self>: Clone`) goes whole.
+fn without_self_bounds(predicate: &WherePredicate) -> Option<WherePredicate> {
+    match predicate {
+        WherePredicate::Type(predicate) => {
+            if type_mentions_self(&predicate.bounded_ty) {
+                return None;
+            }
+            let bounds: Punctuated<TypeParamBound, Token![+]> = predicate
+                .bounds
+                .iter()
+                .filter(|bound| !bound_mentions_self(bound))
+                .cloned()
+                .collect();
+            (!bounds.is_empty()).then(|| {
+                WherePredicate::Type(PredicateType {
+                    bounds,
+                    ..predicate.clone()
+                })
+            })
+        }
+        other => Some(other.clone()),
     }
 }
 
@@ -333,10 +348,7 @@ impl SelfRequirement {
     }
 
     pub(crate) fn of_item(ident: &Ident, generics: &Generics) -> Self {
-        Self::Type(Type::Path(TypePath {
-            qself: None,
-            path: path_with_params(ident, generics),
-        }))
+        Self::Type(path_type(&path_with_params(ident, generics)))
     }
 
     /// The requirement of the struct, enum or union `ident` with `generics` that an `intern_*`
@@ -352,10 +364,7 @@ impl SelfRequirement {
         generics: &Generics,
         fields: impl IntoIterator<Item = &'a Type>,
     ) -> (Self, Vec<WherePredicate>) {
-        let ty = match Self::of_item(ident, generics) {
-            Self::Type(ty) => ty,
-            _ => unreachable!("the requirement of an item is its type"),
-        };
+        let ty = path_type(&path_with_params(ident, generics));
         let fields: Vec<&Type> = fields.into_iter().collect();
         let named_like_item =
             (generics.params.iter()).any(|param| generic_param_name(param) == ident_name(ident));
@@ -380,11 +389,11 @@ impl SelfRequirement {
         }
     }
 
-    fn names(&self, names: &mut HashSet<String>) {
+    fn names(&self) -> HashSet<String> {
         match self {
-            Self::Bound(path) => token_names(quote!(#path), names),
-            Self::Type(ty) | Self::Public(ty) => token_names(quote!(#ty), names),
-            Self::Any => (),
+            Self::Bound(path) => names_in(path),
+            Self::Type(ty) | Self::Public(ty) => names_in(ty),
+            Self::Any => HashSet::new(),
         }
     }
 
@@ -447,69 +456,24 @@ impl Gat {
     /// Returns the outlives relations of `generics` (the bounds of the parameters and the where
     /// clause) as the where clause of an associated type, or `None` if it has none.
     fn new(ident: &Ident, generics: &Generics) -> Option<Self> {
-        let lifetimes = |bounds: &Punctuated<TypeParamBound, Token![+]>| -> Vec<TypeParamBound> {
-            bounds
-                .iter()
-                .filter(|bound| matches!(bound, TypeParamBound::Lifetime(_)))
-                .cloned()
-                .collect()
-        };
-        let mut params = Punctuated::new();
-        let mut predicates: Vec<WherePredicate> = Vec::new();
-        for param in &generics.params {
-            match param {
-                GenericParam::Lifetime(param) => {
-                    let lifetime = &param.lifetime;
-                    let bounds = &param.bounds;
-                    if !bounds.is_empty() {
-                        predicates.push(parse_quote!(#lifetime: #bounds));
-                    }
-                    params.push(GenericParam::Lifetime(LifetimeParam::new(lifetime.clone())));
-                }
-                GenericParam::Type(param) => {
-                    let (name, bounds) = (&param.ident, lifetimes(&param.bounds));
-                    if !bounds.is_empty() {
-                        predicates.push(parse_quote!(#name: #(#bounds)+*));
-                    }
-                    params.push(GenericParam::Type(TypeParam::from(name.clone())));
-                }
-                GenericParam::Const(param) => {
-                    let (name, ty) = (&param.ident, &param.ty);
-                    params.push(parse_quote!(const #name: #ty));
-                }
-            }
-        }
-        for predicate in generics
-            .where_clause
-            .iter()
-            .flat_map(|where_clause| where_clause.predicates.iter())
-        {
-            match predicate {
-                // A bound under `for<..>` is not a relation of the context.
-                WherePredicate::Type(PredicateType {
-                    lifetimes: None,
-                    bounded_ty,
-                    bounds,
-                    ..
-                }) => {
-                    let bounds = lifetimes(bounds);
-                    if !bounds.is_empty() {
-                        predicates.push(parse_quote!(#bounded_ty: #(#bounds)+*));
-                    }
-                }
-                WherePredicate::Lifetime(predicate) if !predicate.bounds.is_empty() => {
-                    predicates.push(WherePredicate::Lifetime(predicate.clone()))
-                }
-                _ => (),
-            }
-        }
+        let predicates = outlives_predicates(generics);
         if predicates.is_empty() {
             return None;
         }
+        let params = (generics.params.iter()).map(|param| match param {
+            GenericParam::Lifetime(param) => {
+                GenericParam::Lifetime(LifetimeParam::new(param.lifetime.clone()))
+            }
+            GenericParam::Type(param) => GenericParam::Type(TypeParam::from(param.ident.clone())),
+            GenericParam::Const(param) => {
+                let (name, ty) = (&param.ident, &param.ty);
+                parse_quote!(const #name: #ty)
+            }
+        });
         Some(Self {
             ident: ident.clone(),
             generics: Generics {
-                params,
+                params: params.collect(),
                 where_clause: where_clause(predicates),
                 ..Default::default()
             },
@@ -552,10 +516,7 @@ impl Gat {
                 return Vec::new();
             }
         }
-        self.generics
-            .where_clause
-            .iter()
-            .flat_map(|where_clause| where_clause.predicates.iter())
+        predicates_of(&self.generics)
             .map(|predicate| substitution.fold_where_predicate(predicate.clone()))
             .collect()
     }
@@ -856,7 +817,7 @@ pub struct Context {
     /// (`S<T>` for the entry `Wrap<S<T>>` of `struct S<T: Fn(T::Item) + Iterator<Item = u8>>`), so
     /// that the scope that declares it records it in its `self_ty`. Not part of the identity, not
     /// kept in tokens.
-    substituted: Vec<SelfRequirement>,
+    substituted: Option<SelfRequirement>,
     /// The outlives bounds that rustc infers for the type of a [`SelfRequirement::Public`] from
     /// its fields (`T: 'a` for a field `&'a T`), sorted: the impl of an entry no longer has the
     /// type in its header to imply them, so the arguments of the Repeater carry them. Empty for
@@ -873,7 +834,7 @@ impl Context {
             self_outlives: Vec::new(),
             gats: Vec::new(),
             declared: None,
-            substituted: Vec::new(),
+            substituted: None,
             implied: Vec::new(),
         }
     }
@@ -911,7 +872,7 @@ impl Context {
     /// Returns `true` if this context keeps the bounds of the item whose `Self` is `declared`, as
     /// its type writes out the self type.
     pub(crate) fn substitutes(&self, declared: &SelfRequirement) -> bool {
-        self.substituted.contains(declared)
+        self.substituted.as_ref() == Some(declared)
     }
 
     /// The generic associated types of the trait that this top-level context is the scope of. They
@@ -968,40 +929,13 @@ impl Context {
         nested_type: bool,
         enclosing: &Enclosing,
     ) -> Option<Self> {
-        Self::compute(ty, scopes, self_req, nested_type, false, enclosing)
+        Self::of_as(ty, scopes, self_req, nested_type, false, enclosing)
     }
 
-    /// Like [`Context::of()`], but with `nested_type` a `ty` that names `Self` is for any type too
-    /// ([`SelfRequirement::Any`]): `Self` is then the implementor of the impl.
-    fn of_any(
-        ty: &Type,
-        scopes: &[Scope],
-        self_req: Option<&SelfRequirement>,
-        nested_type: bool,
-        enclosing: &Enclosing,
-    ) -> Option<Self> {
-        Self::compute(ty, scopes, self_req, nested_type, true, enclosing)
-    }
-
-    /// [`Context::of_any()`] if `any`, else [`Context::of()`].
+    /// Like [`Context::of()`]; with `any` and `nested_type`, a `ty` that names `Self` is for any
+    /// type too ([`SelfRequirement::Any`]). The context leaves out the bounds that [`LeftOut`]
+    /// leaves out, except where `ty` depends on `Self` or writes out the self type of its scope.
     pub(crate) fn of_as(
-        ty: &Type,
-        scopes: &[Scope],
-        self_req: Option<&SelfRequirement>,
-        nested_type: bool,
-        any: bool,
-        enclosing: &Enclosing,
-    ) -> Option<Self> {
-        if any {
-            Self::of_any(ty, scopes, self_req, nested_type, enclosing)
-        } else {
-            Self::of(ty, scopes, self_req, nested_type, enclosing)
-        }
-    }
-
-    /// Computes the context without the bounds that [`LeftOut`] leaves out, except where `ty`
-    /// depends on `Self` or writes out the self type of its scope.
-    fn compute(
         ty: &Type,
         scopes: &[Scope],
         self_req: Option<&SelfRequirement>,
@@ -1036,11 +970,7 @@ impl Context {
         let keep = if names_self_type || type_mentions_self(ty) {
             Whole::Everything
         } else {
-            let mut names = HashSet::new();
-            if let Some(self_req) = self_req {
-                self_req.names(&mut names);
-            }
-            Whole::Named(names)
+            Whole::Named(self_req.map_or_else(HashSet::new, SelfRequirement::names))
         };
         let mut whole =
             Self::compute_with(ty, scopes, self_req, nested_type, any, enclosing, keep)?;
@@ -1048,16 +978,12 @@ impl Context {
         // it does if the context depends on it (`substituted`, see `names_self()`), which it does
         // when keeping the bounds makes a difference.
         if names_self_type && whole != context {
-            if let Some(self_req) = self_req {
-                if !whole.substituted.contains(self_req) {
-                    whole.substituted.push(self_req.clone());
-                }
-            }
+            whole.substituted = self_req.cloned();
         }
         Some(whole)
     }
 
-    /// Like `compute()`; `whole` says which generics keep the bounds that [`LeftOut`] leaves out.
+    /// Like `of_as()`; `whole` says which generics keep the bounds that [`LeftOut`] leaves out.
     fn compute_with(
         ty: &Type,
         scopes: &[Scope],
@@ -1073,10 +999,7 @@ impl Context {
         let free_self = nested_type
             && (any || !mentions_self)
             && self_req.and_then(SelfRequirement::item_type).is_some();
-        let mut self_names = HashSet::new();
-        if let Some(self_req) = self_req {
-            self_req.names(&mut self_names);
-        }
+        let self_names = self_req.map_or_else(HashSet::new, SelfRequirement::names);
         if mentions_self && !free_self {
             names.extend(self_names.iter().cloned());
         }
@@ -1098,7 +1021,8 @@ impl Context {
         let ancestors = enclosing.generic(scopes);
         if !ancestors.is_empty() {
             let self_bound = matches!(self_req, Some(SelfRequirement::Bound(_)));
-            let mentions = Mentions::of(ty, scopes, self_bound);
+            let mut mentions = Mentions::new(scopes, self_bound, &[], Vec::new());
+            mentions.visit_type(ty);
             let is_type_param =
                 |name: &String| scopes.iter().any(|scope| scope.declares_type(name));
             let bounds_generic = (self_req.is_some()
@@ -1194,33 +1118,24 @@ impl Context {
     /// generics (bounds on `Self` alone, such as `Self: Sized`). A copy that writes `Self`
     /// otherwise, as a type parameter, cannot repeat them.
     pub(crate) fn is_entry_with_extra_self_predicates(&self, entry: &Context) -> bool {
-        let show = |tokens: &dyn ToTokens| tokens_text(tokens.to_token_stream());
         let outlives = |context: &Context| -> Vec<String> {
             context.self_outlives.iter().map(lifetime_name).collect()
         };
-        if self.self_ty != entry.self_ty || outlives(self) != outlives(entry) {
-            return false;
-        }
-        let (params, entry_params) = (&self.generics.params, &entry.generics.params);
-        if params.len() != entry_params.len()
-            || params
-                .iter()
-                .zip(entry_params)
-                .any(|(a, b)| show(a) != show(b))
+        if self.self_ty != entry.self_ty
+            || outlives(self) != outlives(entry)
+            || tokens_text(&self.generics.params) != tokens_text(&entry.generics.params)
         {
             return false;
         }
         let predicates = |context: &Context| -> Vec<(String, WherePredicate)> {
-            context
-                .generics
-                .where_clause
-                .iter()
-                .flat_map(|where_clause| where_clause.predicates.iter())
-                .map(|predicate| (show(predicate), predicate.clone()))
+            predicates_of(&context.generics)
+                .map(|predicate| (tokens_text(predicate), predicate.clone()))
                 .collect()
         };
         let (mine, theirs) = (predicates(self), predicates(entry));
-        let names: HashSet<String> = entry_params.iter().map(generic_param_name).collect();
+        let names: HashSet<String> = (entry.generics.params.iter())
+            .map(generic_param_name)
+            .collect();
         mine.iter()
             .all(|(text, _)| theirs.iter().any(|(other, _)| other == text))
             && theirs.iter().all(|(text, predicate)| {
@@ -1409,17 +1324,7 @@ fn bounded_generic(predicate: &WherePredicate) -> Option<String> {
 /// type of one (`T`, `T::Item`, `<T as Tr>::Item`, `'a`), which only the environment proves.
 fn bounds_generic(scopes: &[Scope], at: usize, predicate: &WherePredicate) -> bool {
     let head = match predicate {
-        WherePredicate::Type(predicate) => match unwrap_type_group(&predicate.bounded_ty) {
-            Type::Path(TypePath {
-                qself: Some(qself), ..
-            }) => bounded_ident(&qself.ty),
-            Type::Path(TypePath { qself: None, path }) if path.leading_colon.is_none() => path
-                .segments
-                .first()
-                .filter(|seg| seg.arguments.is_none())
-                .map(|seg| ident_name(&seg.ident)),
-            _ => None,
-        },
+        WherePredicate::Type(predicate) => predicate_head(&predicate.bounded_ty),
         WherePredicate::Lifetime(predicate) => Some(lifetime_name(&predicate.lifetime)),
         _ => None,
     };
@@ -1484,7 +1389,7 @@ impl<'a> Gather<'a> {
                 param.bounds = param
                     .bounds
                     .iter()
-                    .filter(|bound| !left_out.contains(&bound_text(bound)))
+                    .filter(|bound| !left_out.contains(&tokens_text(bound)))
                     .cloned()
                     .collect();
             }
@@ -1631,7 +1536,7 @@ impl LeftOut {
         let bounds: Punctuated<TypeParamBound, Token![+]> = predicate_type
             .bounds
             .iter()
-            .filter(|bound| !left_out.contains(&bound_text(bound)))
+            .filter(|bound| !left_out.contains(&tokens_text(bound)))
             .cloned()
             .collect();
         if bounds.is_empty() {
@@ -1677,7 +1582,7 @@ fn left_out_bounds(scopes: &[Scope], ix: usize, name: &str) -> HashSet<String> {
     // impl does not need such a bound to name the entry.
     hiding_bounds(&bounds, name, false)
         .into_iter()
-        .map(bound_text)
+        .map(tokens_text)
         .collect()
 }
 
@@ -1860,12 +1765,6 @@ struct Mentions<'a> {
 }
 
 impl<'a> Mentions<'a> {
-    fn of(ty: &Type, scopes: &'a [Scope], self_bound: bool) -> Self {
-        let mut mentions = Self::new(scopes, self_bound, &[], Vec::new());
-        mentions.visit_type(ty);
-        mentions
-    }
-
     fn new(
         scopes: &'a [Scope],
         self_bound: bool,
@@ -2121,22 +2020,16 @@ fn is_writable_projection(ty: &TypePath, scopes: &[Scope], binders: &[Lifetime])
                 self.writable = false;
             }
         }
-        fn visit_type_reference(&mut self, i: &'ast TypeReference) {
-            self.writable &= i.lifetime.is_some();
-            syn::visit::visit_type_reference(self, i)
-        }
-        fn visit_type_impl_trait(&mut self, _: &'ast TypeImplTrait) {
-            self.writable = false;
-        }
-        fn visit_type_infer(&mut self, _: &'ast TypeInfer) {
-            self.writable = false;
-        }
-        fn visit_type_macro(&mut self, _: &'ast TypeMacro) {
-            self.writable = false;
-        }
-        fn visit_type_bare_fn(&mut self, _: &'ast TypeBareFn) {
-            // Its own binder and elision: not probed.
-            self.writable = false;
+        fn visit_type(&mut self, i: &'ast Type) {
+            match i {
+                Type::Reference(i) => self.writable &= i.lifetime.is_some(),
+                // A function pointer has its own binder and elision: not probed.
+                Type::ImplTrait(_) | Type::Infer(_) | Type::Macro(_) | Type::BareFn(_) => {
+                    self.writable = false
+                }
+                _ => (),
+            }
+            syn::visit::visit_type(self, i)
         }
         fn visit_parenthesized_generic_arguments(
             &mut self,
@@ -2368,36 +2261,64 @@ pub(crate) fn inferred_outlives<'a>(
     Some(sorted_by_tokens(predicates))
 }
 
-/// The outlives bounds that `generics` write, inline or in the where clause, as the name of the
-/// bounded parameter (a lifetime with its `'`) and the lifetime.
-fn written_outlives(generics: &Generics) -> Vec<(String, Lifetime)> {
-    let mut written = Vec::new();
+/// The outlives bounds that `generics` write, inline or in the where clause, as where predicates
+/// with only these bounds, in order. A bound under `for<..>` is not one.
+fn outlives_predicates(generics: &Generics) -> Vec<WherePredicate> {
+    let lifetimes = |bounds: &Punctuated<TypeParamBound, Token![+]>| -> Vec<TypeParamBound> {
+        let lifetimes = bounds
+            .iter()
+            .filter(|b| matches!(b, TypeParamBound::Lifetime(_)));
+        lifetimes.cloned().collect()
+    };
+    let mut predicates: Vec<WherePredicate> = Vec::new();
     for param in &generics.params {
         match param {
-            GenericParam::Lifetime(param) => (param.bounds.iter())
-                .for_each(|l| written.push((lifetime_name(&param.lifetime), l.clone()))),
+            GenericParam::Lifetime(param) if !param.bounds.is_empty() => {
+                let (lifetime, bounds) = (&param.lifetime, &param.bounds);
+                predicates.push(parse_quote!(#lifetime: #bounds));
+            }
             GenericParam::Type(param) => {
-                for bound in &param.bounds {
-                    if let TypeParamBound::Lifetime(l) = bound {
-                        written.push((ident_name(&param.ident), l.clone()));
-                    }
+                let (name, bounds) = (&param.ident, lifetimes(&param.bounds));
+                if !bounds.is_empty() {
+                    predicates.push(parse_quote!(#name: #(#bounds)+*));
                 }
             }
-            GenericParam::Const(_) => (),
+            _ => (),
         }
     }
-    for predicate in generics.where_clause.iter().flat_map(|wc| &wc.predicates) {
+    for predicate in predicates_of(generics) {
         match predicate {
-            WherePredicate::Lifetime(predicate) => (predicate.bounds.iter())
-                .for_each(|l| written.push((lifetime_name(&predicate.lifetime), l.clone()))),
             WherePredicate::Type(PredicateType {
                 lifetimes: None,
                 bounded_ty,
                 bounds,
                 ..
             }) => {
-                if let Some(name) = bounded_ident(bounded_ty) {
-                    for bound in bounds {
+                let bounds = lifetimes(bounds);
+                if !bounds.is_empty() {
+                    predicates.push(parse_quote!(#bounded_ty: #(#bounds)+*));
+                }
+            }
+            WherePredicate::Lifetime(predicate) if !predicate.bounds.is_empty() => {
+                predicates.push(WherePredicate::Lifetime(predicate.clone()))
+            }
+            _ => (),
+        }
+    }
+    predicates
+}
+
+/// The bounds of [`outlives_predicates()`] as the name of the bounded parameter (a lifetime with
+/// its `'`) and the lifetime.
+fn written_outlives(generics: &Generics) -> Vec<(String, Lifetime)> {
+    let mut written = Vec::new();
+    for predicate in outlives_predicates(generics) {
+        match predicate {
+            WherePredicate::Lifetime(p) => (p.bounds.iter())
+                .for_each(|l| written.push((lifetime_name(&p.lifetime), l.clone()))),
+            WherePredicate::Type(p) => {
+                if let Some(name) = bounded_ident(&p.bounded_ty) {
+                    for bound in &p.bounds {
                         if let TypeParamBound::Lifetime(l) = bound {
                             written.push((name.clone(), l.clone()));
                         }

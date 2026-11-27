@@ -9,17 +9,16 @@ use crate::elided::{after_fold, before_fold, FnSig};
 use crate::encode::{
     complete_params, defaulted_params, encode_self_outlives, EncodeError, Substitute,
 };
-use crate::error::{ErrorItem, Key, Syntax};
+use crate::error::{Allow, Answers, ErrorItem, Key, ReferrerError, Syntax};
 use crate::fastpath::vouched_entry;
 use crate::graph::TypeKey;
 #[cfg(doc)]
 use crate::repeater::repeater_definition;
 use crate::repeater::{check_repeater_path, is_call, located_at, Projection, RepeaterImpl};
-use crate::result::{filter, Allow, Answers, ReferrerError};
 use crate::util::{
-    bound_cause, declared_names, generic_param_name, has_lifetime, ident_name, mentions_idents,
+    bound_cause, declared_names, generic_param_name, has_lifetime, ident_name,
     parenthesize_bounded, parenthesize_leading_qualified_path, path_type, same_name, tidy,
-    trait_head, type_mentions_self, ReplaceSelf, Sorted,
+    trait_head, type_mentions_self, type_names, ReplaceSelf, Sorted,
 };
 use proc_macro2::{Literal, Punct, Spacing, Span, TokenStream};
 use std::cell::RefCell;
@@ -87,7 +86,7 @@ pub struct Referrer {
     /// `Syntax::Type`.
     parts_by_anchor: Sorted<HashMap<Syntax, Vec<usize>>>,
     /// The errors that remain, in the order found. Serialized after the groups.
-    pub(crate) errors: Vec<ErrorItem>,
+    errors: Vec<ErrorItem>,
     /// The primitive names that the copy writes as written, for [`Referrer::assertions()`]: those
     /// that the Leaker met, and those in the entries that [`Referrer::assume()`] removed, the first
     /// of each name. Not serialized, not compared, not printed.
@@ -120,10 +119,7 @@ impl Drop for Referrer {
         if std::thread::panicking() || Rc::strong_count(&self.record) > 1 {
             return;
         }
-        let record = match self.record.try_borrow() {
-            Ok(record) => record,
-            Err(_) => return,
-        };
+        let record = self.record.borrow();
         if record.visited.is_none() {
             return;
         }
@@ -142,7 +138,7 @@ impl Drop for Referrer {
 /// What the visitors of a Referrer and of its clones record ([`Referrer::finish()`]). A clock
 /// dates each visitor made and each key met, so that the drop guard tells what a `finish()` saw.
 #[derive(Default)]
-pub(crate) struct Record {
+struct Record {
     /// The number of events so far: visitors made and keys met.
     clock: u64,
     /// When the last visitor of [`Referrer::visitor()`] was made, if one was. That of
@@ -241,18 +237,27 @@ impl Pending {
     }
 }
 
-/// Records each key of [`Pending`] that a visit meets in the syntax that it leaves as written,
-/// into the record of the Referrer. One method for each kind of syntax: the visitor, its folder
-/// and [`Collector`] call them, so all three read syntax the same way, as the Leaker does (its
-/// readers of macros, attributes, `use` items and patterns are shared).
+/// Records each key of [`Pending`] that a visit meets in the syntax that it leaves as written. The
+/// visitor, its folder and the Recorder itself as a walker (`Visit`: all that a node holds) call
+/// one method per kind of syntax, so all three read syntax as the Leaker does.
 #[derive(Clone, Copy)]
 struct Recorder<'a> {
     /// `None`: nothing to look for (no error has an assumption, or the visit is a probe).
     pending: Option<&'a Pending>,
     record: &'a RefCell<Record>,
+    /// As a walker: skip the calls of a projection macro, which a visitor wrote.
+    skip_calls: bool,
 }
 
 impl<'a> Recorder<'a> {
+    fn new(pending: Option<&'a Pending>, record: &'a RefCell<Record>) -> Self {
+        Self {
+            pending,
+            record,
+            skip_calls: false,
+        }
+    }
+
     fn insert(&self, pending: &Pending, key: Key) {
         if pending.keys.contains(&key) {
             let mut record = self.record.borrow_mut();
@@ -276,7 +281,7 @@ impl<'a> Recorder<'a> {
     /// A path of one name: a name in a pattern, or that a format string captures.
     fn name(&self, ident: &Ident) {
         if let Some(pending) = self.pending.filter(|pending| pending.paths) {
-            self.insert(pending, Key::of_name(ident));
+            self.insert(pending, Key::Path(ident_name(ident)));
         }
     }
 
@@ -294,6 +299,22 @@ impl<'a> Recorder<'a> {
                 self.path(&trait_head(path, qself.position));
             }
         }
+    }
+
+    fn expr_path(&self, i: &ExprPath) {
+        self.qualified(i.qself.as_ref(), &i.path)
+    }
+
+    fn expr_struct(&self, i: &ExprStruct) {
+        self.qualified(i.qself.as_ref(), &i.path)
+    }
+
+    fn pat_struct(&self, i: &PatStruct) {
+        self.qualified(i.qself.as_ref(), &i.path)
+    }
+
+    fn pat_tuple_struct(&self, i: &PatTupleStruct) {
+        self.qualified(i.qself.as_ref(), &i.path)
     }
 
     /// A type that is no entry, before `Self` in it is replaced: the trait of a qualified path,
@@ -342,6 +363,24 @@ impl<'a> Recorder<'a> {
         }
     }
 
+    fn impl_item(&self, item: &ImplItem) {
+        if let ImplItem::Verbatim(tokens) = item {
+            self.tokens(|| tokens.clone())
+        }
+    }
+
+    fn trait_item(&self, item: &TraitItem) {
+        if let TraitItem::Verbatim(tokens) = item {
+            self.tokens(|| tokens.clone())
+        }
+    }
+
+    fn foreign_item(&self, item: &ForeignItem) {
+        if let ForeignItem::Verbatim(tokens) = item {
+            self.tokens(|| tokens.clone())
+        }
+    }
+
     /// The roots of the paths of a `use` ([`use_tree_roots()`]), and the item (a glob import).
     fn item_use(&self, item: &ItemUse) {
         if self.pending.is_none() {
@@ -372,16 +411,11 @@ impl<'a> Recorder<'a> {
     /// as the library's only if its rule allows `std`, which the visitor does not know: it reads
     /// the arguments both ways.
     fn macro_call(&self, mac: &Macro) {
-        if self.pending.is_none() {
-            return;
-        }
         self.path(&mac.path);
-        let mut collector = Collector {
-            recorder: *self,
-            skip_calls: false,
-        };
-        read_macro_tokens(mac, false, &mut collector);
-        read_macro_tokens(mac, true, &mut collector);
+        self.scan(false, |walker| {
+            read_macro_tokens(mac, false, walker);
+            read_macro_tokens(mac, true, walker);
+        });
     }
 
     fn lifetime(&self, lifetime: &Lifetime) {
@@ -397,135 +431,81 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    /// Records what `visit` visits with a [`Collector`]: syntax that the visitor leaves as written
-    /// without visiting it (a receiver, the type of a const parameter).
-    fn scan(&self, visit: impl FnOnce(&mut Collector<'a>)) {
+    /// Records what `visit` visits with this as a walker: syntax that the visitor leaves as
+    /// written without visiting it. `skip_calls`: a visitor wrote the syntax (its projection calls
+    /// are no syntax of the item).
+    fn scan(self, skip_calls: bool, visit: impl FnOnce(&mut Self)) {
         if self.pending.is_some() {
-            visit(&mut Collector {
-                recorder: *self,
-                skip_calls: false,
-            });
-        }
-    }
-
-    /// Like [`Recorder::scan()`], for syntax that a visitor wrote: its projection calls are no
-    /// syntax of the item.
-    fn scan_written(&self, visit: impl FnOnce(&mut Collector<'a>)) {
-        if self.pending.is_some() {
-            visit(&mut Collector {
-                recorder: *self,
-                skip_calls: true,
-            });
+            visit(&mut Self { skip_calls, ..self });
         }
     }
 }
 
-/// Records what a node holds with a [`Recorder`], as if a visitor left all of it as written.
-struct Collector<'a> {
-    recorder: Recorder<'a>,
-    /// Skip the calls of a projection macro: a visitor wrote them.
-    skip_calls: bool,
+/// The hooks of a walker that record what it leaves as written ([`Recorder`]) and walk on: one
+/// `method: Node => record` line each, for a `Visit`, a `VisitMut` or a `Fold`.
+macro_rules! recording {
+    (visit $($method:ident: $node:ty => $record:ident,)*) => {
+        // `self.expr(i)` would be `MacroArguments::expr()`.
+        $(fn $method(&mut self, i: &'ast $node) {
+            Recorder::$record(self, i);
+            syn::visit::$method(self, i)
+        })*
+    };
+    (visit_mut $($method:ident: $node:ty => $record:ident,)*) => {
+        $(fn $method(&mut self, i: &mut $node) {
+            self.recorder().$record(i);
+            syn::visit_mut::$method(self, i)
+        })*
+    };
+    (fold $($method:ident: $node:ty => $record:ident,)*) => {
+        $(fn $method(&mut self, i: $node) -> $node {
+            self.recorder.$record(&i);
+            syn::fold::$method(self, i)
+        })*
+    };
 }
 
-impl<'ast> Visit<'ast> for Collector<'_> {
-    fn visit_path(&mut self, i: &'ast Path) {
-        self.recorder.path(i);
-        syn::visit::visit_path(self, i)
-    }
+impl<'ast> Visit<'ast> for Recorder<'_> {
     fn visit_type(&mut self, i: &'ast Type) {
         if let Type::Macro(TypeMacro { mac }) = i {
             if self.skip_calls && is_call(mac) {
                 return;
             }
         }
-        self.recorder.ty(i);
+        self.ty(i);
         syn::visit::visit_type(self, i)
-    }
-    fn visit_expr(&mut self, i: &'ast Expr) {
-        self.recorder.expr(i);
-        syn::visit::visit_expr(self, i)
-    }
-    fn visit_expr_path(&mut self, i: &'ast ExprPath) {
-        self.recorder.qualified(i.qself.as_ref(), &i.path);
-        syn::visit::visit_expr_path(self, i)
-    }
-    fn visit_expr_struct(&mut self, i: &'ast ExprStruct) {
-        self.recorder.qualified(i.qself.as_ref(), &i.path);
-        syn::visit::visit_expr_struct(self, i)
-    }
-    fn visit_pat(&mut self, i: &'ast Pat) {
-        self.recorder.pat(i);
-        syn::visit::visit_pat(self, i)
-    }
-    fn visit_pat_ident(&mut self, i: &'ast PatIdent) {
-        self.recorder.pat_ident(i);
-        syn::visit::visit_pat_ident(self, i)
-    }
-    fn visit_pat_struct(&mut self, i: &'ast PatStruct) {
-        self.recorder.qualified(i.qself.as_ref(), &i.path);
-        syn::visit::visit_pat_struct(self, i)
-    }
-    fn visit_pat_tuple_struct(&mut self, i: &'ast PatTupleStruct) {
-        self.recorder.qualified(i.qself.as_ref(), &i.path);
-        syn::visit::visit_pat_tuple_struct(self, i)
-    }
-    fn visit_type_param_bound(&mut self, i: &'ast TypeParamBound) {
-        self.recorder.bound(i);
-        syn::visit::visit_type_param_bound(self, i)
-    }
-    fn visit_item(&mut self, i: &'ast Item) {
-        self.recorder.item(i);
-        syn::visit::visit_item(self, i)
-    }
-    fn visit_item_use(&mut self, i: &'ast ItemUse) {
-        self.recorder.item_use(i);
-        syn::visit::visit_item_use(self, i)
-    }
-    fn visit_item_macro(&mut self, i: &'ast ItemMacro) {
-        self.recorder.item_macro(i);
-        syn::visit::visit_item_macro(self, i)
-    }
-    fn visit_item_mod(&mut self, i: &'ast ItemMod) {
-        self.recorder.item_mod(i);
-        syn::visit::visit_item_mod(self, i)
-    }
-    fn visit_impl_item(&mut self, i: &'ast ImplItem) {
-        if let ImplItem::Verbatim(tokens) = i {
-            self.recorder.tokens(|| tokens.clone());
-        }
-        syn::visit::visit_impl_item(self, i)
-    }
-    fn visit_trait_item(&mut self, i: &'ast TraitItem) {
-        if let TraitItem::Verbatim(tokens) = i {
-            self.recorder.tokens(|| tokens.clone());
-        }
-        syn::visit::visit_trait_item(self, i)
-    }
-    fn visit_foreign_item(&mut self, i: &'ast ForeignItem) {
-        if let ForeignItem::Verbatim(tokens) = i {
-            self.recorder.tokens(|| tokens.clone());
-        }
-        syn::visit::visit_foreign_item(self, i)
     }
     fn visit_macro(&mut self, i: &'ast Macro) {
         if self.skip_calls && is_call(i) {
             return;
         }
-        self.recorder.macro_call(i);
+        self.macro_call(i);
         syn::visit::visit_macro(self, i)
     }
-    fn visit_lifetime(&mut self, i: &'ast Lifetime) {
-        self.recorder.lifetime(i);
-        syn::visit::visit_lifetime(self, i)
-    }
-    fn visit_attribute(&mut self, i: &'ast Attribute) {
-        self.recorder.attribute(i);
-        syn::visit::visit_attribute(self, i)
+    recording! {visit
+        visit_path: Path => path,
+        visit_lifetime: Lifetime => lifetime,
+        visit_expr: Expr => expr,
+        visit_expr_path: ExprPath => expr_path,
+        visit_expr_struct: ExprStruct => expr_struct,
+        visit_pat: Pat => pat,
+        visit_pat_ident: PatIdent => pat_ident,
+        visit_pat_struct: PatStruct => pat_struct,
+        visit_pat_tuple_struct: PatTupleStruct => pat_tuple_struct,
+        visit_type_param_bound: TypeParamBound => bound,
+        visit_item: Item => item,
+        visit_item_use: ItemUse => item_use,
+        visit_item_macro: ItemMacro => item_macro,
+        visit_item_mod: ItemMod => item_mod,
+        visit_impl_item: ImplItem => impl_item,
+        visit_trait_item: TraitItem => trait_item,
+        visit_foreign_item: ForeignItem => foreign_item,
+        visit_attribute: Attribute => attribute,
     }
 }
 
 /// The arguments of a macro, which the visitor leaves as written.
-impl MacroArguments for Collector<'_> {
+impl MacroArguments for Recorder<'_> {
     fn expr(&mut self, expr: &Expr) {
         self.visit_expr(expr)
     }
@@ -537,10 +517,10 @@ impl MacroArguments for Collector<'_> {
         }
     }
     fn captured(&mut self, name: &Ident) {
-        self.recorder.name(name)
+        self.name(name)
     }
     fn unreadable(&mut self, call: TokenStream) {
-        self.recorder.tokens(|| call)
+        self.tokens(|| call)
     }
 }
 
@@ -557,11 +537,8 @@ impl BoundRecording {
     /// Records `bound`, a bound of the generics after the visit of `complete_args()`.
     pub(crate) fn used(&self, bound: &Path) {
         if let Some(record) = self.record.upgrade() {
-            let recorder = Recorder {
-                pending: Some(&self.pending),
-                record: &record,
-            };
-            recorder.scan_written(|collector| collector.visit_path(bound));
+            let recorder = Recorder::new(Some(&self.pending), &record);
+            recorder.scan(true, |walker| walker.visit_path(bound));
         }
     }
 }
@@ -648,24 +625,6 @@ enum Defaults {
     OwnTraitDefault,
 }
 
-/// How [`Referrer::find()`] compares the context of a type with those of the entries.
-///
-/// The context of the type, computed from the generics in scope and `self_ty`, must be the entry's.
-#[derive(Clone, Copy)]
-struct Matching<'a> {
-    /// What `Self` means here.
-    self_ty: Option<&'a SelfRequirement>,
-    /// `Self` means something else here, so no entry that names it matches.
-    no_self: bool,
-    /// `self_ty` is the `Self` of a struct, an enum or a union nested in the visited syntax, so a
-    /// type that does not name it but has a bound that does is for any type
-    /// ([`SelfRequirement::Any`]).
-    nested_type: bool,
-    /// The type is the default of a parameter of a nested trait, whose entry is the one analyzed
-    /// without `Self` if there is one (see [`Defaults::OwnTrait`]).
-    without_self_first: bool,
-}
-
 /// Where the visited syntax is in the item, for the parts: among its predicates, in an argument
 /// of a function, in a part, in the self type of an impl.
 #[derive(Clone, Copy, Debug, Default)]
@@ -687,17 +646,10 @@ struct PartPlace {
 struct SignatureScopes<'a>(&'a [Scope]);
 
 impl Anchoring for SignatureScopes<'_> {
-    fn is_projection(&self, path: &Path) -> bool {
-        path.segments.len() > 1
-            && path.leading_colon.is_none()
-            && matches!(path.segments.first(), Some(seg)
-                if seg.ident == "Self"
-                    || self.0.iter().any(|scope| scope.declares(&ident_name(&seg.ident))))
-    }
-
-    /// The copy replaces every entry, so no type is left to the Referrer.
-    fn is_optional_type(&mut self, _: &Type) -> bool {
-        false
+    fn is_generic(&self, ident: &Ident) -> bool {
+        self.0
+            .iter()
+            .any(|scope| scope.declares(&ident_name(ident)))
     }
 }
 
@@ -710,11 +662,21 @@ fn unit_type() -> Type {
     })
 }
 
-/// How `Referrer::find()` and `Referrer::part_of()` look a type up.
+/// How `Referrer::find()` and `Referrer::part_of()` look a type up. The context of the type,
+/// computed from the generics in scope and `self_ty`, must be the entry's.
 #[derive(Clone, Copy)]
 struct Lookup<'a> {
-    /// How the context of the type is compared with the entries'.
-    matching: Matching<'a>,
+    /// What `Self` means here.
+    self_ty: Option<&'a SelfRequirement>,
+    /// `Self` means something else here, so no entry that names it matches.
+    no_self: bool,
+    /// `self_ty` is the `Self` of a struct, an enum or a union nested in the visited syntax, so a
+    /// type that does not name it but has a bound that does is for any type
+    /// ([`SelfRequirement::Any`]).
+    nested_type: bool,
+    /// The type is the default of a parameter of a nested trait, whose entry is the one analyzed
+    /// without `Self` if there is one (see [`Defaults::OwnTrait`]).
+    without_self_first: bool,
     /// The entries that a visited item hides (see `Visitor::shadow_items()`).
     hidden: &'a HashSet<usize>,
     /// Where the visited syntax is among the predicates of the item.
@@ -866,10 +828,7 @@ impl Referrer {
     /// ```
     pub fn assume(mut self, rule: impl Allow) -> Self {
         let mut answers = Answers::default();
-        filter(
-            &mut |assumption, place| answers.allow_assumption(&rule, assumption, place),
-            &mut self.errors,
-        );
+        answers.filter(&rule, &mut self.errors);
         self.remove_vouched(&rule, &mut answers);
         self
     }
@@ -878,11 +837,10 @@ impl Referrer {
     /// only they used.
     fn remove_vouched<A: Allow>(&mut self, rule: &A, answers: &mut Answers) {
         let mut vouched = Vec::new();
-        for ix in self.live() {
-            let (ty, context) = self.entry(ix);
+        for (id, ty, context) in self.iter() {
             if !context.needs_self() {
                 if let Some(names) = vouched_entry(rule, answers, ty, &context.generics) {
-                    vouched.push((ix, names));
+                    vouched.push((id.index(), names));
                 }
             }
         }
@@ -912,15 +870,8 @@ impl Referrer {
             needed.insert(item.context);
             needed.extend(item.within.iter().map(|(_, anchor)| *anchor));
         }
-        for context in orphaned {
-            let scope = self
-                .contexts
-                .get(&context)
-                .map_or(true, |c| c.declared.is_some());
-            if !scope && !needed.contains(&context) {
-                self.contexts.remove(&context);
-            }
-        }
+        self.contexts
+            .retain(|id, c| c.declared.is_some() || needed.contains(id) || !orphaned.contains(id));
         if self.contexts.is_empty() {
             self.contexts.insert(ContextId::new(0), Context::none());
         }
@@ -1049,19 +1000,6 @@ impl Referrer {
             .unwrap_or_else(|| panic!("the context {} is not one of this Referrer", id))
     }
 
-    /// The id of the context of the entry `ix`, which is not removed.
-    fn entry_context(&self, ix: usize) -> ContextId {
-        self.entries[ix]
-            .as_ref()
-            .unwrap_or_else(|| panic!("the entry {} is removed", ix))
-            .1
-    }
-
-    /// The index of each entry that is not removed, in order.
-    fn live(&self) -> impl Iterator<Item = usize> + '_ {
-        (0..self.entries.len()).filter(move |&ix| self.entries[ix].is_some())
-    }
-
     /// The type and the context of the entry `ix`, which is not removed.
     fn entry(&self, ix: usize) -> (&Type, &Context) {
         let (ty, context) = self.entries[ix]
@@ -1088,9 +1026,9 @@ impl Referrer {
     /// assert_eq!(context.generics, parse_quote!(<T>)); // the entry uses `T`
     /// ```
     pub fn iter(&self) -> impl Iterator<Item = (EntryId, &Type, &Context)> {
-        self.live().map(move |ix| {
-            let (ty, context) = self.entry(ix);
-            (EntryId::new(ix), ty, context)
+        (self.entries.iter().enumerate()).filter_map(move |(ix, entry)| {
+            let (ty, context) = entry.as_ref()?;
+            Some((EntryId::new(ix), ty, self.context(*context)))
         })
     }
 
@@ -1100,13 +1038,7 @@ impl Referrer {
     /// An entry of a `pub` item's own `Self` counts, though its copy needs no host
     /// ([`SelfRequirement::Public`]).
     pub fn has_self(&self) -> bool {
-        self.live().any(|ix| self.needs_self(ix))
-    }
-
-    /// Returns `true` if the entry `ix` needs what `Self` stands for, as its context says
-    /// ([`Context::needs_self()`]).
-    fn needs_self(&self, ix: usize) -> bool {
-        self.entry(ix).1.needs_self()
+        self.iter().any(|(_, _, context)| context.needs_self())
     }
 
     /// Returns a [`Visitor`] that rewrites a copy of an analyzed item.
@@ -1318,23 +1250,18 @@ impl Referrer {
         let given: Vec<&GenericArgument> = given.into_iter().collect();
         let substitute = complete_params(&shell.generics, given.iter().copied(), recording)?;
         // The defaults that the impl takes are written as the visit left them.
-        if let Some(pending) = pending.as_deref() {
-            let recorder = Recorder {
-                pending: Some(pending),
-                record: &self.record,
-            };
-            for param in defaulted_params(&shell.generics, given.iter().copied()) {
-                recorder.scan_written(|collector| match param {
-                    GenericParam::Type(TypeParam {
-                        default: Some(ty), ..
-                    }) => collector.visit_type(ty),
-                    GenericParam::Const(ConstParam {
-                        default: Some(expr),
-                        ..
-                    }) => collector.visit_expr(expr),
-                    _ => (),
-                });
-            }
+        let recorder = Recorder::new(pending.as_deref(), &self.record);
+        for param in defaulted_params(&shell.generics, given.iter().copied()) {
+            recorder.scan(true, |walker| match param {
+                GenericParam::Type(TypeParam {
+                    default: Some(ty), ..
+                }) => walker.visit_type(ty),
+                GenericParam::Const(ConstParam {
+                    default: Some(expr),
+                    ..
+                }) => walker.visit_expr(expr),
+                _ => (),
+            });
         }
         Ok(substitute)
     }
@@ -1350,20 +1277,16 @@ impl Referrer {
         scopes: &[Scope],
         enclosing: &Enclosing,
     ) -> Option<usize> {
-        let Lookup {
-            matching, hidden, ..
-        } = at;
-        let no_self = matching.no_self;
         let mut best: Option<(usize, usize)> = None;
         for &ix in self.by_tokens.get(&TypeKey::new(ty))? {
-            if hidden.contains(&ix) {
+            if at.hidden.contains(&ix) {
                 continue;
             }
             let (entry_ty, entry) = self.entry(ix);
-            if no_self && (entry.self_ty.is_some() || type_mentions_self(entry_ty)) {
+            if at.no_self && (entry.self_ty.is_some() || type_mentions_self(entry_ty)) {
                 continue;
             }
-            if let Some(cost) = Self::cost(matching, ty, scopes, enclosing, entry) {
+            if let Some(cost) = Self::cost(at, ty, scopes, enclosing, entry) {
                 if best.map_or(true, |(better, _)| cost < better) {
                     best = Some((cost, ix));
                 }
@@ -1395,7 +1318,7 @@ impl Referrer {
         scopes: &[Scope],
         enclosing: &Enclosing,
     ) -> bool {
-        Self::cost(at.matching, ty, scopes, enclosing, self.context(context)).is_some()
+        Self::cost(at, ty, scopes, enclosing, self.context(context)).is_some()
     }
 
     /// Whether `ty` is copied whole ([`PartItem::whole`]), if it is a part: one with its tokens, in
@@ -1519,23 +1442,19 @@ impl Referrer {
     fn hidden_by(&self, names: &[Ident]) -> Vec<usize> {
         let mut hidden = Vec::new();
         for (key, entries) in self.by_tokens.iter() {
-            if !mentions_idents(key.ty(), names) {
-                continue;
-            }
+            let mut mentioned = HashSet::new();
+            type_names(key.ty(), &mut mentioned);
             for &ix in entries {
                 let (_, context) = self.entry(ix);
                 // A generic of the entry's context is the name in the type wherever the entry is
                 // found, and it hides the item of the same name there (the Leaker does not
                 // take it for the item either: `starts_with_generic()`).
-                let items = names.iter().filter(|name| {
-                    let name = ident_name(name);
-                    !context
-                        .generics
-                        .params
-                        .iter()
-                        .any(|param| generic_param_name(param) == name)
-                });
-                if mentions_idents(key.ty(), &items.cloned().collect::<Vec<_>>()) {
+                let generic = |name: &String| {
+                    (context.generics.params.iter()).any(|param| generic_param_name(param) == *name)
+                };
+                if (names.iter().map(ident_name))
+                    .any(|name| mentioned.contains(&name) && !generic(&name))
+                {
                     hidden.push(ix);
                 }
             }
@@ -1546,18 +1465,18 @@ impl Referrer {
     /// Returns the cost of `entry` for `ty`, or `None` if it does not match. It is `0` if the
     /// context of `ty` in `scopes` is `entry`'s.
     fn cost(
-        matching: Matching,
+        at: Lookup,
         ty: &Type,
         scopes: &[Scope],
         enclosing: &Enclosing,
         entry: &Context,
     ) -> Option<usize> {
-        let Matching {
+        let Lookup {
             self_ty,
             nested_type,
             without_self_first,
             ..
-        } = matching;
+        } = at;
         if without_self_first {
             let mut scopes = scopes.to_vec();
             if let Some(last) = scopes.last_mut() {
@@ -1632,11 +1551,8 @@ impl Referrer {
     pub fn repeater_impls(&self, projection: &Projection) -> Vec<RepeaterImpl> {
         projection.check_entries(!self.is_empty());
         check_repeater_path(&projection.path);
-        self.live()
-            .map(|ix| {
-                let (ty, context) = self.entry(ix);
-                projection.impl_of(EntryId::new(ix), ty, context)
-            })
+        (self.iter())
+            .map(|(id, ty, context)| projection.impl_of(id, ty, context))
             .collect()
     }
 }
@@ -1695,24 +1611,19 @@ impl Nested {
     }
 }
 
-/// How the folder writes an entry: `projection.of(self_ty, ..)`, with `Self` unless a host stands
-/// for it, or in a nested item what `nested_self` answers for its own `Self` (`Type`, `Bound`).
-/// Without an answer, or on a failure (the first is kept in `failed`), it is left as written.
-struct EntryProjector<'a, N> {
-    projection: &'a Projection,
-    self_ty: Option<&'a Type>,
-    failed: &'a RefCell<Option<EncodeError>>,
-    /// The nested item that declares the `Self` in force, if the visit is in one.
-    nested: Option<&'a Nested>,
-    nested_self: Option<&'a RefCell<N>>,
-}
-
 /// Folds a type, replacing the leaked types in it (see `Visitor::visit_type_mut()`).
 struct EntryFolder<'a, 'b, N> {
     referrer: &'a Referrer,
     at: Lookup<'b>,
     scopes: &'a mut Vec<Scope>,
-    projector: EntryProjector<'a, N>,
+    projection: &'a Projection,
+    /// The host that replaces `Self`, if any.
+    self_ty: Option<&'a Type>,
+    /// The first failure of `projection`.
+    failed: &'a RefCell<Option<EncodeError>>,
+    /// The nested item that declares the `Self` in force, if the visit is in one.
+    nested: Option<&'a Nested>,
+    nested_self: Option<&'a RefCell<N>>,
     enclosing: Enclosing,
     /// The parts whose anchor is a type around the one being folded.
     active: Vec<usize>,
@@ -1724,16 +1635,14 @@ struct EntryFolder<'a, 'b, N> {
 impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> EntryFolder<'a, 'b, N> {
     /// Replaces `Self` by the host, if there is one ([`Visitor::with_self()`]).
     fn replace_self(&self) -> Option<ReplaceSelf<'a>> {
-        self.projector
-            .self_ty
-            .map(|self_ty| ReplaceSelf { self_ty })
+        self.self_ty.map(|self_ty| ReplaceSelf { self_ty })
     }
 
     /// Folds the signature `i` with `fold`, with its binder in scope, and names its elided lifetime
     /// where the copy would break it: before the binder is in scope for the host that replaces
     /// `Self` ([`before_fold()`]), after the fold for the entries ([`after_fold()`]).
     fn fold_sig<S: FnSig>(&mut self, mut i: S, fold: impl FnOnce(&mut Self, S) -> S) -> S {
-        let elision = before_fold(&mut i, self.projector.self_ty, &self.scopes[..]);
+        let elision = before_fold(&mut i, self.self_ty, &self.scopes[..]);
         let depth = self.scopes.len();
         self.scopes.extend(i.binder().map(Scope::binder));
         let mut i = fold(self, i);
@@ -1779,21 +1688,14 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> EntryFolder<'a, 'b, N> 
     /// type to write. The probe of a signature writes `()`, which holds no lifetime.
     fn write(&self, ix: usize, original: &Type) -> Option<Type> {
         let (_, context) = self.referrer.entry(ix);
-        let EntryProjector {
-            projection,
-            self_ty,
-            failed,
-            nested,
-            nested_self,
-        } = &self.projector;
         let own;
-        let self_ty = match (nested, &context.self_ty) {
+        let self_ty = match (self.nested, &context.self_ty) {
             // The impl of the entry is for the Leaker's item, which the copy's `Self` is not.
             (Some(nested), Some(SelfRequirement::Type(_) | SelfRequirement::Bound(_))) => {
-                own = nested.self_ty(*nested_self)?;
+                own = nested.self_ty(self.nested_self)?;
                 &own
             }
-            _ => match self_ty {
+            _ => match self.self_ty {
                 Some(self_ty) => self_ty,
                 None => {
                     own = parse_quote!(Self);
@@ -1804,10 +1706,10 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> EntryFolder<'a, 'b, N> 
         if self.at.signature.map_or(false, SignatureFacts::probing) {
             return Some(unit_type());
         }
-        match projection.of(self_ty, context, EntryId::new(ix)) {
+        match self.projection.of(self_ty, context, EntryId::new(ix)) {
             Ok(written) => Some(located_at(written, original)),
             Err(error) => {
-                failed.borrow_mut().get_or_insert(error);
+                self.failed.borrow_mut().get_or_insert(error);
                 None
             }
         }
@@ -1877,79 +1779,24 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> Fold for EntryFolder<'a
         self.fold_sig(i, syn::fold::fold_trait_bound)
     }
     // What the fold leaves as written is recorded ([`Recorder`]).
-    fn fold_path(&mut self, i: Path) -> Path {
-        self.recorder.path(&i);
-        syn::fold::fold_path(self, i)
-    }
-    fn fold_lifetime(&mut self, i: Lifetime) -> Lifetime {
-        self.recorder.lifetime(&i);
-        syn::fold::fold_lifetime(self, i)
-    }
-    fn fold_expr_path(&mut self, i: ExprPath) -> ExprPath {
-        self.recorder.qualified(i.qself.as_ref(), &i.path);
-        syn::fold::fold_expr_path(self, i)
-    }
-    fn fold_expr_struct(&mut self, i: ExprStruct) -> ExprStruct {
-        self.recorder.qualified(i.qself.as_ref(), &i.path);
-        syn::fold::fold_expr_struct(self, i)
-    }
-    fn fold_pat(&mut self, i: Pat) -> Pat {
-        self.recorder.pat(&i);
-        syn::fold::fold_pat(self, i)
-    }
-    fn fold_pat_ident(&mut self, i: PatIdent) -> PatIdent {
-        self.recorder.pat_ident(&i);
-        syn::fold::fold_pat_ident(self, i)
-    }
-    fn fold_pat_struct(&mut self, i: PatStruct) -> PatStruct {
-        self.recorder.qualified(i.qself.as_ref(), &i.path);
-        syn::fold::fold_pat_struct(self, i)
-    }
-    fn fold_pat_tuple_struct(&mut self, i: PatTupleStruct) -> PatTupleStruct {
-        self.recorder.qualified(i.qself.as_ref(), &i.path);
-        syn::fold::fold_pat_tuple_struct(self, i)
-    }
-    fn fold_type_param_bound(&mut self, i: TypeParamBound) -> TypeParamBound {
-        self.recorder.bound(&i);
-        syn::fold::fold_type_param_bound(self, i)
-    }
-    fn fold_item(&mut self, i: Item) -> Item {
-        self.recorder.item(&i);
-        syn::fold::fold_item(self, i)
-    }
-    fn fold_item_use(&mut self, i: ItemUse) -> ItemUse {
-        self.recorder.item_use(&i);
-        syn::fold::fold_item_use(self, i)
-    }
-    fn fold_item_macro(&mut self, i: ItemMacro) -> ItemMacro {
-        self.recorder.item_macro(&i);
-        syn::fold::fold_item_macro(self, i)
-    }
-    fn fold_item_mod(&mut self, i: ItemMod) -> ItemMod {
-        self.recorder.item_mod(&i);
-        syn::fold::fold_item_mod(self, i)
-    }
-    fn fold_impl_item(&mut self, i: ImplItem) -> ImplItem {
-        if let ImplItem::Verbatim(tokens) = &i {
-            self.recorder.tokens(|| tokens.clone());
-        }
-        syn::fold::fold_impl_item(self, i)
-    }
-    fn fold_trait_item(&mut self, i: TraitItem) -> TraitItem {
-        if let TraitItem::Verbatim(tokens) = &i {
-            self.recorder.tokens(|| tokens.clone());
-        }
-        syn::fold::fold_trait_item(self, i)
-    }
-    fn fold_foreign_item(&mut self, i: ForeignItem) -> ForeignItem {
-        if let ForeignItem::Verbatim(tokens) = &i {
-            self.recorder.tokens(|| tokens.clone());
-        }
-        syn::fold::fold_foreign_item(self, i)
-    }
-    fn fold_attribute(&mut self, i: Attribute) -> Attribute {
-        self.recorder.attribute(&i);
-        syn::fold::fold_attribute(self, i)
+    recording! {fold
+        fold_path: Path => path,
+        fold_lifetime: Lifetime => lifetime,
+        fold_expr_path: ExprPath => expr_path,
+        fold_expr_struct: ExprStruct => expr_struct,
+        fold_pat: Pat => pat,
+        fold_pat_ident: PatIdent => pat_ident,
+        fold_pat_struct: PatStruct => pat_struct,
+        fold_pat_tuple_struct: PatTupleStruct => pat_tuple_struct,
+        fold_type_param_bound: TypeParamBound => bound,
+        fold_item: Item => item,
+        fold_item_use: ItemUse => item_use,
+        fold_item_macro: ItemMacro => item_macro,
+        fold_item_mod: ItemMod => item_mod,
+        fold_impl_item: ImplItem => impl_item,
+        fold_trait_item: TraitItem => trait_item,
+        fold_foreign_item: ForeignItem => foreign_item,
+        fold_attribute: Attribute => attribute,
     }
 }
 
@@ -2182,8 +2029,7 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
     /// assert!(visitor.with_self(parse_quote!(dyn Shape + 'static)).is_ok());
     /// ```
     pub fn with_self(mut self, self_ty: Type) -> std::result::Result<Self, EncodeError> {
-        for ix in self.referrer.live() {
-            let (_, context) = self.referrer.entry(ix);
+        for (_, _, context) in self.referrer.iter() {
             // The host is written only for the `Self` of the visited context: an entry of another
             // `Self` (another item of the Leaker, a nested item) is never found with it, and the
             // call of an entry of a `pub` item's own `Self` has none.
@@ -2289,12 +2135,10 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
         // written with `Self`, the others for the answer of `with_nested_self()` or as written. In
         // a `mod` inside it `Self` means nothing: no entry that names it is found.
         Lookup {
-            matching: Matching {
-                self_ty: self.state.self_req.as_ref(),
-                no_self: matches!(self.state.own_self, OwnSelf::InMod),
-                nested_type: self.nested_type(),
-                without_self_first: self.state.defaults == Defaults::OwnTraitDefault,
-            },
+            self_ty: self.state.self_req.as_ref(),
+            no_self: matches!(self.state.own_self, OwnSelf::InMod),
+            nested_type: self.nested_type(),
+            without_self_first: self.state.defaults == Defaults::OwnTraitDefault,
             hidden: &self.state.shadows.hidden,
             place: self.state.place,
             signature: self.state.signature.as_deref(),
@@ -2308,10 +2152,7 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
 
     /// What records the syntax that the visit leaves as written.
     fn recorder(&self) -> Recorder<'_> {
-        Recorder {
-            pending: self.pending.as_deref(),
-            record: &self.referrer.record,
-        }
+        Recorder::new(self.pending.as_deref(), &self.referrer.record)
     }
 
     /// Returns what replaces `Self` here ([`Visitor::with_self()`]), unless a nested item declares
@@ -2435,7 +2276,7 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
             visitor.visit_fn_arg_mut(input);
         }
         if let Some(variadic) = &sig.variadic {
-            visitor.recorder().scan(|c| c.visit_variadic(variadic));
+            (visitor.recorder()).scan(false, |c| c.visit_variadic(variadic));
         }
         visitor.state.signature = Some(Rc::new(facts));
         visitor.visit_return_type_mut(&mut sig.output);
@@ -2456,14 +2297,12 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
             referrer: self.referrer,
             at: self.lookup(),
             scopes: &mut scopes,
-            projector: EntryProjector {
-                projection: self.projection,
-                // In a nested item there is no host: `Self` is the item's own.
-                self_ty: self.replaced_self(),
-                failed: &self.failed,
-                nested,
-                nested_self: self.nested_self.as_deref(),
-            },
+            projection: self.projection,
+            // In a nested item there is no host: `Self` is the item's own.
+            self_ty: self.replaced_self(),
+            failed: &self.failed,
+            nested,
+            nested_self: self.nested_self.as_deref(),
             enclosing: Enclosing::default(),
             active: Vec::new(),
             recorder: self.recorder(),
@@ -2492,7 +2331,7 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
         }
         // The receiver type stays: rustc does not accept an associated type path there.
         self.visit_attrs(&mut i.attrs);
-        self.recorder().scan(|c| c.visit_receiver(i));
+        self.recorder().scan(false, |c| c.visit_receiver(i));
     }
     fn visit_predicate_type_mut(&mut self, i: &mut PredicateType) {
         let depth = self.state.scopes.len();
@@ -2568,7 +2407,7 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
     fn visit_const_param_mut(&mut self, i: &mut ConstParam) {
         // The type of a const parameter cannot be an associated type path, so it stays.
         self.visit_attrs(&mut i.attrs);
-        self.recorder().scan(|c| c.visit_type(&i.ty));
+        self.recorder().scan(false, |c| c.visit_type(&i.ty));
         if let Some(expr) = &mut i.default {
             self.visit_expr_mut(expr);
         }
@@ -2702,79 +2541,24 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
     }
     // What the visit leaves as written is recorded ([`Recorder`]). A type is recorded by its
     // folder, which knows the entries.
-    fn visit_path_mut(&mut self, i: &mut Path) {
-        self.recorder().path(i);
-        syn::visit_mut::visit_path_mut(self, i)
-    }
-    fn visit_lifetime_mut(&mut self, i: &mut Lifetime) {
-        self.recorder().lifetime(i);
-        syn::visit_mut::visit_lifetime_mut(self, i)
-    }
-    fn visit_macro_mut(&mut self, i: &mut Macro) {
-        self.recorder().macro_call(i);
-        syn::visit_mut::visit_macro_mut(self, i)
-    }
-    fn visit_expr_mut(&mut self, i: &mut Expr) {
-        self.recorder().expr(i);
-        syn::visit_mut::visit_expr_mut(self, i)
-    }
-    fn visit_expr_path_mut(&mut self, i: &mut ExprPath) {
-        self.recorder().qualified(i.qself.as_ref(), &i.path);
-        syn::visit_mut::visit_expr_path_mut(self, i)
-    }
-    fn visit_expr_struct_mut(&mut self, i: &mut ExprStruct) {
-        self.recorder().qualified(i.qself.as_ref(), &i.path);
-        syn::visit_mut::visit_expr_struct_mut(self, i)
-    }
-    fn visit_pat_mut(&mut self, i: &mut Pat) {
-        self.recorder().pat(i);
-        syn::visit_mut::visit_pat_mut(self, i)
-    }
-    fn visit_pat_ident_mut(&mut self, i: &mut PatIdent) {
-        self.recorder().pat_ident(i);
-        syn::visit_mut::visit_pat_ident_mut(self, i)
-    }
-    fn visit_pat_struct_mut(&mut self, i: &mut PatStruct) {
-        self.recorder().qualified(i.qself.as_ref(), &i.path);
-        syn::visit_mut::visit_pat_struct_mut(self, i)
-    }
-    fn visit_pat_tuple_struct_mut(&mut self, i: &mut PatTupleStruct) {
-        self.recorder().qualified(i.qself.as_ref(), &i.path);
-        syn::visit_mut::visit_pat_tuple_struct_mut(self, i)
-    }
-    fn visit_item_mut(&mut self, i: &mut Item) {
-        self.recorder().item(i);
-        syn::visit_mut::visit_item_mut(self, i)
-    }
-    fn visit_item_use_mut(&mut self, i: &mut ItemUse) {
-        self.recorder().item_use(i);
-        syn::visit_mut::visit_item_use_mut(self, i)
-    }
-    fn visit_item_macro_mut(&mut self, i: &mut ItemMacro) {
-        self.recorder().item_macro(i);
-        syn::visit_mut::visit_item_macro_mut(self, i)
-    }
-    fn visit_impl_item_mut(&mut self, i: &mut ImplItem) {
-        if let ImplItem::Verbatim(tokens) = i {
-            self.recorder().tokens(|| tokens.clone());
-        }
-        syn::visit_mut::visit_impl_item_mut(self, i)
-    }
-    fn visit_trait_item_mut(&mut self, i: &mut TraitItem) {
-        if let TraitItem::Verbatim(tokens) = i {
-            self.recorder().tokens(|| tokens.clone());
-        }
-        syn::visit_mut::visit_trait_item_mut(self, i)
-    }
-    fn visit_foreign_item_mut(&mut self, i: &mut ForeignItem) {
-        if let ForeignItem::Verbatim(tokens) = i {
-            self.recorder().tokens(|| tokens.clone());
-        }
-        syn::visit_mut::visit_foreign_item_mut(self, i)
-    }
-    fn visit_attribute_mut(&mut self, i: &mut Attribute) {
-        self.recorder().attribute(i);
-        syn::visit_mut::visit_attribute_mut(self, i)
+    recording! {visit_mut
+        visit_path_mut: Path => path,
+        visit_lifetime_mut: Lifetime => lifetime,
+        visit_macro_mut: Macro => macro_call,
+        visit_expr_mut: Expr => expr,
+        visit_expr_path_mut: ExprPath => expr_path,
+        visit_expr_struct_mut: ExprStruct => expr_struct,
+        visit_pat_mut: Pat => pat,
+        visit_pat_ident_mut: PatIdent => pat_ident,
+        visit_pat_struct_mut: PatStruct => pat_struct,
+        visit_pat_tuple_struct_mut: PatTupleStruct => pat_tuple_struct,
+        visit_item_mut: Item => item,
+        visit_item_use_mut: ItemUse => item_use,
+        visit_item_macro_mut: ItemMacro => item_macro,
+        visit_impl_item_mut: ImplItem => impl_item,
+        visit_trait_item_mut: TraitItem => trait_item,
+        visit_foreign_item_mut: ForeignItem => foreign_item,
+        visit_attribute_mut: Attribute => attribute,
     }
     fn visit_file_mut(&mut self, i: &mut File) {
         // The items of a file are declared together, as those of a module.
@@ -3555,11 +3339,12 @@ impl Referrer {
     /// a group with none, before the first group of a larger id.
     fn groups(&self) -> Vec<(ContextId, Vec<usize>)> {
         let mut runs: Vec<(ContextId, Vec<usize>)> = Vec::new();
-        for ix in self.live() {
-            let context = self.entry_context(ix);
-            match runs.last_mut() {
-                Some((last, run)) if *last == context => run.push(ix),
-                _ => runs.push((context, vec![ix])),
+        for (ix, entry) in self.entries.iter().enumerate() {
+            if let Some((_, context)) = entry {
+                match runs.last_mut() {
+                    Some((last, run)) if last == context => run.push(ix),
+                    _ => runs.push((*context, vec![ix])),
+                }
             }
         }
         let used: HashSet<ContextId> = runs.iter().map(|(context, _)| *context).collect();

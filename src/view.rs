@@ -1,9 +1,9 @@
 //! The [`View`], which a scope of the [`Leaker`](crate::Leaker) gives to its closure.
 
 use crate::analysis::CheckResult;
-use crate::analyze::{AnalyzeVisitor, ScopeSpec, Scopes};
+use crate::analyze::{AnalyzeVisitor, ScopeSpec};
 use crate::context::ContextId;
-use crate::result::Allow;
+use crate::error::Allow;
 
 use syn::*;
 
@@ -49,14 +49,10 @@ use syn::*;
 /// assert_eq!(leaker.into_referrer().iter().count(), 2);
 /// ```
 pub struct View<'v, 'a, A = ()> {
-    visitor: &'v mut AnalyzeVisitor<'a, A>,
+    pub(crate) visitor: &'v mut AnalyzeVisitor<'a, A>,
 }
 
 impl<'v, 'a, A: Allow> View<'v, 'a, A> {
-    pub(crate) fn new(visitor: &'v mut AnalyzeVisitor<'a, A>) -> Self {
-        Self { visitor }
-    }
-
     /// Tells whether `ty` must be leaked, and whether it can be ([`CheckResult`]).
     ///
     /// It finds what [`View::visit_type()`] would find in `ty` here, but leaves no entry, context
@@ -72,7 +68,7 @@ impl<'v, 'a, A: Allow> View<'v, 'a, A> {
         generics: &Generics,
         f: impl FnOnce(&mut View<'_, '_, A>) -> R,
     ) -> (ContextId, R) {
-        Scopes::enter_generics(self, generics, f)
+        self.visitor.enter(ScopeSpec::of_generics(generics), f)
     }
 
     /// Opens a scope for the parts of a struct, an enum or a union:
@@ -83,7 +79,7 @@ impl<'v, 'a, A: Allow> View<'v, 'a, A> {
         generics: &Generics,
         f: impl FnOnce(&mut View<'_, '_, A>) -> R,
     ) -> (ContextId, R) {
-        Scopes::enter_type(self, ident, generics, f)
+        self.visitor.enter(ScopeSpec::of_type(ident, generics), f)
     }
 
     /// Opens a scope for the parts of an impl: [`Leaker::enter_impl()`](crate::Leaker::enter_impl).
@@ -94,7 +90,8 @@ impl<'v, 'a, A: Allow> View<'v, 'a, A> {
         trait_: Option<&Path>,
         f: impl FnOnce(&mut View<'_, '_, A>) -> R,
     ) -> (ContextId, R) {
-        Scopes::enter_impl(self, generics, self_ty, trait_, f)
+        self.visitor
+            .enter(ScopeSpec::of_impl(generics, self_ty, trait_), f)
     }
 
     /// Opens a scope for the parts of a trait:
@@ -105,19 +102,8 @@ impl<'v, 'a, A: Allow> View<'v, 'a, A> {
         generics: &Generics,
         f: impl FnOnce(&mut View<'_, '_, A>) -> R,
     ) -> (ContextId, R) {
-        Scopes::enter_trait(self, ident, generics, f)
-    }
-}
-
-impl<A: Allow> Scopes for View<'_, '_, A> {
-    type Rule = A;
-
-    fn enter_spec<R>(
-        &mut self,
-        spec: ScopeSpec,
-        f: impl FnOnce(&mut View<'_, '_, A>) -> R,
-    ) -> (ContextId, R) {
-        self.visitor.enter(spec, f)
+        self.visitor
+            .enter(ScopeSpec::of_trait(ident, generics, Vec::new()), f)
     }
 }
 
@@ -136,28 +122,6 @@ macro_rules! forward {
 }
 
 impl<A: Allow> View<'_, '_, A> {
-    /// Walks the parts of an impl of the scope: the walk of `syn::visit::visit_item_impl()`, with
-    /// the self type checked.
-    pub(crate) fn walk_item_impl(&mut self, item: &ItemImpl) {
-        self.visitor.walk_item_impl(item)
-    }
-
-    pub(crate) fn walk_item_struct(&mut self, item: &ItemStruct) {
-        self.visitor.walk_item_struct(item)
-    }
-
-    pub(crate) fn walk_item_union(&mut self, item: &ItemUnion) {
-        self.visitor.walk_item_union(item)
-    }
-
-    pub(crate) fn walk_item_enum(&mut self, item: &ItemEnum) {
-        self.visitor.walk_item_enum(item)
-    }
-
-    pub(crate) fn walk_item_trait(&mut self, item: &ItemTrait) {
-        self.visitor.walk_item_trait(item)
-    }
-
     /// Analyzes a nested item (a struct, a trait, an impl, a function, ..).
     ///
     /// Its generics are local, and the generics around stay in scope. To make the generics of an
@@ -215,6 +179,8 @@ impl<A: Allow> View<'_, '_, A> {
 impl<'ast, A: Allow> syn::visit::Visit<'ast> for View<'_, '_, A> {
     forward! {
         visit_angle_bracketed_generic_arguments: AngleBracketedGenericArguments,
+        visit_attribute: Attribute,
+        visit_block: Block,
         visit_const_param: ConstParam,
         visit_expr: Expr,
         visit_expr_path: ExprPath,
@@ -234,6 +200,7 @@ impl<'ast, A: Allow> syn::visit::Visit<'ast> for View<'_, '_, A> {
         visit_item_trait_alias: ItemTraitAlias,
         visit_item_type: ItemType,
         visit_item_union: ItemUnion,
+        visit_label: Label,
         visit_lifetime: Lifetime,
         visit_macro: Macro,
         visit_parenthesized_generic_arguments: ParenthesizedGenericArguments,

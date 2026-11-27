@@ -5,7 +5,7 @@ use crate::util::{is_whole_reference, tokens_text};
 use safegraph::collection::IndexKey;
 use safegraph::graph::Graph;
 use safegraph::raw_graph::linked_adj_edge::{EdgeRepr, LinkedAdjEdgeGraph, NodeRepr};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use syn::*;
 use template_quote::ToTokens;
 
@@ -317,9 +317,8 @@ impl TypeGraph {
             to_sink,
             forbidden,
         };
-        for members in network.components(&reached).values() {
-            chosen.extend(network.cut_component(members));
-        }
+        let members: Vec<usize> = (0..n).filter(|&i| reached[i]).collect();
+        chosen.extend(network.cut(&members));
 
         let entries = |kind: bool| {
             let found = chosen.iter().filter(|&&i| covers_required[i] == kind);
@@ -371,27 +370,9 @@ struct Network {
 }
 
 impl Network {
-    /// The types that `reached` marks, grouped by the components of the network, each in
-    /// ascending order and keyed by its smallest index. Each is solved alone.
-    fn components(&self, reached: &[bool]) -> BTreeMap<usize, Vec<usize>> {
-        let n = reached.len();
-        let mut component: Vec<usize> = (0..n).collect();
-        for i in (0..n).filter(|&i| reached[i]) {
-            for &child in &self.next[i] {
-                let (a, b) = (find(&mut component, i), find(&mut component, child));
-                component[a.max(b)] = a.min(b);
-            }
-        }
-        let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        for i in (0..n).filter(|&i| reached[i]) {
-            groups.entry(find(&mut component, i)).or_default().push(i);
-        }
-        groups
-    }
-
-    /// The types of the component `members` that its minimum cut closest to the sink goes through,
-    /// in the order of `members`.
-    fn cut_component(&self, members: &[usize]) -> Vec<usize> {
+    /// The types of `members` that the minimum cut closest to the sink goes through, in their order.
+    /// `members` holds every type that `next` leads to from one of them.
+    fn cut(&self, members: &[usize]) -> Vec<usize> {
         // The nodes: `v_in` is `2 * v`, `v_out` is `2 * v + 1`, for the type `members[v]`.
         let local: HashMap<usize, usize> =
             members.iter().enumerate().map(|(v, &i)| (i, v)).collect();
@@ -559,13 +540,4 @@ impl Residual {
         }
         Some(path)
     }
-}
-
-/// Union-find: returns the representative of the set of `i`.
-fn find(component: &mut [usize], mut i: usize) -> usize {
-    while component[i] != i {
-        component[i] = component[component[i]];
-        i = component[i];
-    }
-    i
 }

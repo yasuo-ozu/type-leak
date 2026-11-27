@@ -23,7 +23,7 @@
 //!
 //! - A type is a path, a reference, a raw pointer, a slice, an array, a tuple, `!`, a type in
 //!   parentheses or in a group, or a function pointer without `for<..>`, `...` and attributes. The
-//!   output of a function pointer or of `Fn(..)` has no reference without a lifetime and no `'_`.
+//!   output of a function pointer or of `Fn(..)` has no elided lifetime of its own.
 //! - A type path has no `<T as Tr>`, and is one of:
 //!   - an absolute path of `::core`, or of a crate whose path the rule allows;
 //!   - a relative path that the rule allows (a primitive name only alone);
@@ -51,14 +51,14 @@
 //! - No name is written raw (`r#u8`).
 
 use crate::analyze::is_relaxed_sized;
+use crate::elided::output_is_elided;
+use crate::error::{Allow, Answers, Place};
 #[cfg(doc)]
 use crate::referrer::Referrer;
 use crate::repeater::is_const_param_ty;
-use crate::result::{Allow, Answers, Place, ALL_PLACES};
-use crate::util::{first, primitive_index, unwrap_type_group, IdentText};
+use crate::util::{first, predicates_of, primitive_index, unwrap_type_group, IdentText};
 use std::borrow::Cow;
 use syn::punctuated::{Pair, Punctuated};
-use syn::visit::Visit;
 use syn::*;
 
 /// An item that an `intern_*` method is given, which it scans first.
@@ -517,25 +517,6 @@ fn ensure(ok: bool) -> Option<()> {
     }
 }
 
-/// Returns `true` if `output` has a reference without a lifetime or `'_`: the elision of the
-/// signature, which a leaked type can break.
-fn output_is_elided(output: &ReturnType) -> bool {
-    struct Elided(bool);
-    impl<'ast> Visit<'ast> for Elided {
-        fn visit_type_reference(&mut self, i: &'ast TypeReference) {
-            self.0 |= i.lifetime.is_none();
-            syn::visit::visit_type_reference(self, i);
-        }
-
-        fn visit_lifetime(&mut self, i: &'ast Lifetime) {
-            self.0 |= i.ident == "_";
-        }
-    }
-    let mut elided = Elided(false);
-    elided.visit_return_type(output);
-    elided.0
-}
-
 /// The scan of a node or of a whole item, whose syntax lives for `'a`.
 struct Scan<'a, 's, A> {
     /// The Leaker's rule.
@@ -604,15 +585,12 @@ impl<'a, 's, A: Allow> Scan<'a, 's, A> {
         if self.kind == Kind::Entry {
             // An entry is written wherever a copy has its type: in a value and in a default too.
             return ensure(
-                ALL_PLACES
+                Place::ALL
                     .iter()
                     .all(|&place| self.answers.allow_path(self.rule, path, Some(first), place)),
             );
         }
-        let place = Place {
-            in_value: false,
-            in_default: self.in_default,
-        };
+        let place = Place::new(false, self.in_default);
         ensure(self.answers.allow_path(self.rule, path, Some(first), place))
     }
 
@@ -834,11 +812,7 @@ impl<'a, 's, A: Allow> Scan<'a, 's, A> {
                 }
             }
         }
-        for predicate in generics
-            .where_clause
-            .iter()
-            .flat_map(|w| each(&w.predicates))
-        {
+        for predicate in predicates_of(generics) {
             self.predicate(predicate)?;
         }
         Some(())

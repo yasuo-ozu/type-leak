@@ -12,8 +12,8 @@
 //! `T::Item` that a predicate in scope equates (E0275), makes it unstable.
 
 use crate::util::{
-    bounded_ident, ident_name, is_bare_self, is_named, names_in, tidy_str, token_names,
-    tokens_text, unwrap_type_group,
+    bounded_ident, ident_name, is_bare_self, is_named, is_std_crate_path, names_in, predicates_of,
+    tidy_str, token_names, tokens_text, unwrap_type_group,
 };
 use proc_macro2::TokenStream;
 use std::collections::HashSet;
@@ -125,10 +125,7 @@ pub(crate) fn hidden_projection(
             _ => continue,
         };
         let name = ident_name(&param.ident);
-        let predicates: Vec<&PredicateType> = generics
-            .where_clause
-            .iter()
-            .flat_map(|where_clause| &where_clause.predicates)
+        let predicates: Vec<&PredicateType> = predicates_of(generics)
             .filter_map(|predicate| match predicate {
                 WherePredicate::Type(predicate)
                     if bounded_ident(&predicate.bounded_ty).as_deref() == Some(&name) =>
@@ -150,9 +147,9 @@ pub(crate) fn hidden_projection(
             Some(hiding) => hiding,
             None => continue,
         };
-        let text = bound_text(hiding);
+        let text = tokens_text(hiding);
         let has = |bounds: &Punctuated<TypeParamBound, Token![+]>| {
-            bounds.iter().any(|bound| bound_text(bound) == text)
+            bounds.iter().any(|bound| tokens_text(bound) == text)
         };
         let bound = match predicates.iter().find(|predicate| has(&predicate.bounds)) {
             Some(predicate) if !has(&param.bounds) => quote!(#predicate),
@@ -184,7 +181,8 @@ fn may_hide(bound: &TypeParamBound, name: &str) -> bool {
                 && i.path
                     .get_ident()
                     .map_or(false, |ident| is_named(ident, self.name));
-            let std = i.qself.is_none() && is_std_root(&i.path);
+            let std =
+                i.qself.is_none() && i.path.leading_colon.is_some() && is_std_crate_path(&i.path);
             if names.contains(self.name) && !bare && !std {
                 self.found = true;
             }
@@ -225,9 +223,9 @@ pub(crate) fn equated_generics<'a>(
 }
 
 /// Finds the first associated type in a node that rustc normalizes (see the module).
-pub(crate) struct Projections<'a, F> {
-    /// Whether a name is a type parameter in scope.
-    is_param: F,
+pub(crate) struct Projections<'a> {
+    /// The names of the type parameters in scope.
+    params: &'a HashSet<String>,
     /// The `(bounded type, name)` of the equations `T: Tr<Name = ..>` in scope, and
     /// `(bounded type, ANY_NAME)` for a bound that may define any (see [`bindings()`]).
     bindings: &'a [(String, String)],
@@ -237,10 +235,10 @@ pub(crate) struct Projections<'a, F> {
     pub(crate) found: Option<Why>,
 }
 
-impl<'a, F: Fn(&str) -> bool> Projections<'a, F> {
-    pub(crate) fn new(is_param: F, bindings: &'a [(String, String)]) -> Self {
+impl<'a> Projections<'a> {
+    pub(crate) fn new(params: &'a HashSet<String>, bindings: &'a [(String, String)]) -> Self {
         Self {
-            is_param,
+            params,
             bindings,
             equated_only: false,
             found: None,
@@ -249,10 +247,10 @@ impl<'a, F: Fn(&str) -> bool> Projections<'a, F> {
 
     /// Like `new()`, for a where predicate that is no bound of a generic, which an impl proves:
     /// only a projection of a generic that an equation in scope defines counts.
-    fn equated_only(is_param: F, bindings: &'a [(String, String)]) -> Self {
+    fn equated_only(params: &'a HashSet<String>, bindings: &'a [(String, String)]) -> Self {
         Self {
             equated_only: true,
-            ..Self::new(is_param, bindings)
+            ..Self::new(params, bindings)
         }
     }
 
@@ -272,7 +270,7 @@ impl<'a, F: Fn(&str) -> bool> Projections<'a, F> {
                 if first.ident == "Self" {
                     return (!self.equated_only).then(|| Why::SelfAssoc(shown()));
                 }
-                if !(self.is_param)(&ident_name(&first.ident)) {
+                if !self.params.contains(&ident_name(&first.ident)) {
                     return None;
                 }
                 (ident_name(&first.ident), name)
@@ -304,7 +302,7 @@ impl<'a, F: Fn(&str) -> bool> Projections<'a, F> {
                     && path
                         .segments
                         .first()
-                        .map_or(false, |seg| (self.is_param)(&ident_name(&seg.ident)))
+                        .map_or(false, |seg| self.params.contains(&ident_name(&seg.ident)))
             }
             Type::Path(TypePath {
                 qself: Some(qself), ..
@@ -314,7 +312,7 @@ impl<'a, F: Fn(&str) -> bool> Projections<'a, F> {
     }
 }
 
-impl<'ast, 'a, F: Fn(&str) -> bool> Visit<'ast> for Projections<'a, F> {
+impl<'ast> Visit<'ast> for Projections<'_> {
     fn visit_type_path(&mut self, i: &'ast TypePath) {
         if self.found.is_none() {
             self.found = self.classify(i);
@@ -328,12 +326,12 @@ impl<'ast, 'a, F: Fn(&str) -> bool> Visit<'ast> for Projections<'a, F> {
 pub(crate) fn predicate_projection(
     predicate: &WherePredicate,
     on_environment: bool,
-    is_param: &impl Fn(&str) -> bool,
+    params: &HashSet<String>,
     bindings: &[(String, String)],
 ) -> Option<Why> {
     // What the predicate bounds is not a bound of it: only the bounds are normalized for the impl
     // that needs them (`Self::A: Clone` is proved by an impl).
-    let mut finder = Projections::new(is_param, bindings);
+    let mut finder = Projections::new(params, bindings);
     if let (true, WherePredicate::Type(predicate)) = (on_environment, predicate) {
         for bound in &predicate.bounds {
             finder.visit_type_param_bound(bound);
@@ -345,7 +343,7 @@ pub(crate) fn predicate_projection(
     // An impl proves the predicate, and normalizes the `Item` that a predicate in scope equates,
     // wherever it is named: the bounded type, and the bounds of a predicate that is not on a
     // generic.
-    let mut finder = Projections::equated_only(is_param, bindings);
+    let mut finder = Projections::equated_only(params, bindings);
     finder.visit_where_predicate(predicate);
     finder.found
 }
@@ -484,21 +482,9 @@ const STD_TRAITS: &[&str] = &[
 /// code, or of a crate that the Leaker cannot read.
 fn is_std_trait(path: &Path) -> bool {
     if path.leading_colon.is_some() {
-        return is_std_root(path);
+        return is_std_crate_path(path);
     }
     path.segments.len() == 1 && STD_TRAITS.contains(&ident_name(&path.segments[0].ident).as_str())
-}
-
-/// Returns `true` if `path` is an absolute path in `::core`, `::std` or `::alloc`.
-fn is_std_root(path: &Path) -> bool {
-    path.leading_colon.is_some()
-        && path.segments.first().map_or(false, |seg| {
-            matches!(ident_name(&seg.ident).as_str(), "core" | "std" | "alloc")
-        })
-}
-
-pub(crate) fn bound_text(bound: &TypeParamBound) -> String {
-    tokens_text(bound)
 }
 
 /// Returns `true` if `bound` is a trait bound with an equation of an associated type
@@ -530,15 +516,6 @@ fn arguments_mention(bound: &TypeParamBound, name: &str) -> bool {
     }
 }
 
-/// Returns `true` if the trait of `bound` is not one of the standard library, so a supertrait of
-/// it may equate an associated type that the Leaker cannot read (`trait Tr: Iterator<Item = u8>`).
-fn may_define_assoc(bound: &TypeParamBound) -> bool {
-    match bound {
-        TypeParamBound::Trait(bound) => !is_std_trait(&bound.path),
-        _ => false,
-    }
-}
-
 /// Returns those of `bounds` (all of the type parameter `name`) that are no equation and name
 /// `name` in their path's arguments (`T: Fn(X<T>)`), if another fixes an associated type (an
 /// equation, or a non-std trait that does not name `name`) or `equated` says one is in scope.
@@ -549,7 +526,8 @@ pub(crate) fn hiding_bounds<'b>(
 ) -> Vec<&'b TypeParamBound> {
     let fixes = equated
         || bounds.iter().any(|bound| {
-            binds_assoc(bound) || (may_define_assoc(bound) && !arguments_mention(bound, name))
+            let not_std = matches!(bound, TypeParamBound::Trait(b) if !is_std_trait(&b.path));
+            binds_assoc(bound) || (not_std && !arguments_mention(bound, name))
         });
     if !fixes {
         return Vec::new();

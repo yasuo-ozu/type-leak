@@ -8,10 +8,7 @@
 //! arm per digit pattern, so crate B never knows the number of traits or the partition.
 
 use crate::context::{Context, SelfRequirement};
-use crate::encode::{
-    encode_entry_args, encode_implied, public_self_tuple, with_trailing_comma,
-    without_encoded_bounds, EncodeError,
-};
+use crate::encode::{encode_entry_args, with_trailing_comma, without_encoded_bounds, EncodeError};
 use crate::referrer::EntryId;
 #[cfg(doc)]
 use crate::referrer::Referrer;
@@ -427,18 +424,7 @@ impl Projection {
         } else {
             parse_quote!(())
         };
-        let params: Vec<GenericParam> = context.generics.params.iter().cloned().collect();
-        let outlived = match &context.self_ty {
-            Some(SelfRequirement::Public(item)) => public_self_tuple(item, &params),
-            _ => host.clone(),
-        };
-        let mut args = encode_entry_args(
-            &params,
-            &outlived,
-            &context.self_outlives,
-            Slots::Call(&mac),
-        )?;
-        args.extend(encode_implied(&context.implied, &params));
+        let args = encode_entry_args(&context.generics, context, &host, Slots::Call(&mac))?;
         let call = Call::Entry {
             digits: hash_digits(self.id, entry)
                 .iter()
@@ -772,7 +758,7 @@ pub(crate) fn slot_const(
 /// library that looks into the types of a copy sees a call through it ([`visit_call()`],
 /// [`visit_call_mut()`], [`fold_call()`]), as it saw the type the call expands to: the host, then
 /// the arguments; the digits, the `KEY` and the path are not types.
-pub(crate) enum Call {
+enum Call {
     /// `D0 D1 D2 D3 HOST KEY (ARGS,)`: an entry. The host is a type, written as one token tree
     /// (`()`, `Self`, an identifier, else in parentheses); the arguments one parenthesized tuple.
     Entry {
@@ -1124,7 +1110,7 @@ pub struct RepeaterImpl {
     pub ty: Type,
     /// The [`id`](Projection::id) of the [`Projection`] given to `repeater_impls()`: the high bits
     /// of the `KEY`.
-    pub(crate) id: u64,
+    id: u64,
 }
 
 /// Writes the whole impl, with the `KEY` (see [`RepeaterImpl`]).
@@ -1259,29 +1245,15 @@ impl Projection {
             }
             _ => (entry_ty.clone(), context.generics.clone()),
         };
-        let params: Vec<GenericParam> = generics.params.iter().cloned().collect();
-        let outlived = match &context.self_ty {
-            Some(SelfRequirement::Public(item)) => public_self_tuple(item, &params),
-            _ => self_in_impl.clone(),
-        };
-        // It cannot fail: what `Self: 'a` names is a parameter, `Self` or the tuple of the arguments
-        // of a `pub` item's type, never a trait object (`UnboundedTraitObject`), and no context of
-        // an entry has a const without a slot (`UnsupportedConstType`): the analysis leaves such a
-        // type unleaked, and the parser refuses one.
-        let mut elems = encode_entry_args(
-            &params,
-            &outlived,
-            &context.self_outlives,
+        // `Self: 'a` names no trait object here, and no context of an entry has a const without
+        // a slot: the analysis leaves such a type unleaked, and the parser refuses one.
+        let elems = encode_entry_args(
+            &generics,
+            context,
+            &self_in_impl,
             Slots::Trait(&self.trait_path(0)),
         )
-        .unwrap_or_else(|error| {
-            unreachable!(
-                "the impl of an entry has `Self` as a parameter, a type or a tuple, and every \
-                 const of its context has a slot: {}",
-                error
-            )
-        });
-        elems.extend(encode_implied(&context.implied, &params));
+        .expect("the impl of an entry has no trait object for `Self` and a slot for each const");
         let args = Type::Tuple(TypeTuple {
             paren_token: Default::default(),
             elems: with_trailing_comma(elems),

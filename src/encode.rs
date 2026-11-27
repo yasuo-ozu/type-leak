@@ -1,12 +1,13 @@
 //! Encoding generic parameters and arguments into types, and the arguments of a use site.
 
+use crate::context::{Context, SelfRequirement};
 use crate::elided::{fold_bare_fn, fold_bound, FreshLifetimes, Site};
 use crate::referrer::BoundRecording;
 use crate::repeater::{fold_call, slot_const, Slots};
 use crate::util::{
     after_head, has_lifetime_bound, is_named, lifetime_name, parenthesize_bounded,
-    parenthesize_leading_qualified_path, parenthesize_pointee, projection, projection_head,
-    qself_of, same_lifetime, same_name, unwrap_type_group, ReplaceSelf, Sorted,
+    parenthesize_leading_qualified_path, parenthesize_pointee, predicates_of, projection,
+    projection_head, qself_of, same_lifetime, same_name, unwrap_type_group, ReplaceSelf, Sorted,
 };
 use proc_macro2::{Span, TokenStream, TokenTree};
 use std::collections::HashMap;
@@ -48,7 +49,7 @@ use template_quote::quote;
 #[non_exhaustive]
 pub enum EncodeError {
     /// The type of a const parameter is not a primitive type (`const N: MyAlias`). A type alias
-    /// is refused too: its const slot cannot be known. Only a [`Context`](crate::Context) that is
+    /// is refused too: its const slot cannot be known. Only a [`Context`] that is
     /// not one of a [`Referrer`](crate::Referrer) can have one: the analysis gives no entry such a
     /// context, and reports
     /// [`Reason::ConstWithoutSlot`](crate::Reason::ConstWithoutSlot) instead.
@@ -121,27 +122,28 @@ impl From<EncodeError> for syn::Error {
     }
 }
 
-/// The elements of the first argument of the Repeater for an entry, a tuple, made from the generics
-/// `iter` of the entry, each by its own name. Their tuple is the argument of `RepeaterImpl::path`
-/// for the generics an impl declares, and they are the `ARGS` that `Projection::of()` writes for
-/// the copy. An element for each parameter, then the encoded lifetime bounds:
+/// The elements of `ARGS` for an entry of `context`, whose generics are `generics` (with `Self`
+/// as the impl writes it), and `self_ty` for `Self`, in order:
 ///
-/// - a lifetime `'a` is `&'a ()`, and a type `T` is `T` (`*const T` with a `?Sized` bound, since a
-///   tuple needs `Sized` elements but the last);
-/// - a const is encoded into the slots of the Repeater, as `slots` says (`slot_const()`);
-/// - each bound of a generic on a lifetime is `&'a T` for `T: 'a` and `&'a &'b ()` for `'b: 'a`,
-///   and each lifetime `'a` of `lifetimes` (`Context::self_outlives`) adds `&'a Self`, with `Self`
-///   the type `self_ty` that stands for it.
+/// - each parameter: `'a` is `&'a ()`, `T` is `T` (`*const T` if `T: ?Sized`, as a tuple needs
+///   `Sized` elements), a const is in its slot (`slot_const()`);
+/// - each bound `T: 'a` is `&'a T`, and `'b: 'a` is `&'a &'b ()`;
+/// - each `Self: 'a` is `&'a self_ty` (`public_self_tuple()` for a `pub` item's own `Self`);
+/// - then `encode_implied()`.
 ///
 /// Fails with `UnboundedTraitObject` if `self_ty` is a trait object without the lifetime bound that
 /// `Self: 'a` needs, and with `UnsupportedConstType` for a const of a type that has no slot.
-pub(crate) fn encode_entry_args<'a>(
-    iter: impl IntoIterator<Item = &'a GenericParam>,
+pub(crate) fn encode_entry_args(
+    generics: &Generics,
+    context: &Context,
     self_ty: &Type,
-    lifetimes: &[Lifetime],
     slots: Slots,
 ) -> std::result::Result<Vec<Type>, EncodeError> {
-    let params: Vec<&'a GenericParam> = iter.into_iter().collect();
+    let params: Vec<&GenericParam> = generics.params.iter().collect();
+    let public = match &context.self_ty {
+        Some(SelfRequirement::Public(item)) => Some(public_self_tuple(item, &params)),
+        _ => None,
+    };
     let mut elems = params
         .iter()
         .map(|param| -> std::result::Result<Type, EncodeError> {
@@ -156,7 +158,10 @@ pub(crate) fn encode_entry_args<'a>(
         })
         .collect::<std::result::Result<Vec<Type>, _>>()?;
     elems.extend(encode_outlives_bounds(&params));
-    elems.extend(encode_self_outlives(&params, self_ty, lifetimes)?);
+    let outlived = public.as_ref().unwrap_or(self_ty);
+    let self_outlives = encode_self_outlives(&params, outlived, &context.self_outlives)?;
+    elems.extend(self_outlives);
+    elems.extend(encode_implied(&context.implied, &params));
     Ok(elems)
 }
 
@@ -266,7 +271,7 @@ pub(crate) fn encode_self_outlives(
 /// type arguments of the item's type `item`, `&'l ()` for `'l` and `T` (`*const T` if `params` have
 /// `T: ?Sized`). A const holds no lifetime. `item: 'a` holds when each argument outlives `'a`, so
 /// `&'a (..)` requires and implies what `&'a item` does, without naming it.
-pub(crate) fn public_self_tuple(item: &Type, params: &[GenericParam]) -> Type {
+fn public_self_tuple(item: &Type, params: &[&GenericParam]) -> Type {
     let mut elems = Vec::new();
     let arguments = match unwrap_type_group(item) {
         Type::Path(TypePath { qself: None, path }) => path.segments.last().map(|s| &s.arguments),
@@ -309,14 +314,14 @@ pub(crate) fn public_self_tuple(item: &Type, params: &[GenericParam]) -> Type {
 /// (`Context::implied`), after the others: `&'a T` for `T: 'a` and `&'a &'b ()` for `'b: 'a`,
 /// unless the bounds of `params` have it already. The impl of the entry is for `()`, so these
 /// elements, not its header, imply them.
-pub(crate) fn encode_implied(implied: &[WherePredicate], params: &[GenericParam]) -> Vec<Type> {
+fn encode_implied(implied: &[WherePredicate], params: &[&GenericParam]) -> Vec<Type> {
     // Whether the parameter that `named` finds has the bound `lifetime` written.
     fn written(
-        params: &[GenericParam],
+        params: &[&GenericParam],
         named: impl Fn(&GenericParam) -> bool,
         lifetime: &Lifetime,
     ) -> bool {
-        params.iter().any(|param| {
+        params.iter().any(|&param| {
             named(param)
                 && lifetime_bounds(param)
                     .iter()
@@ -623,10 +628,8 @@ fn parameter_projection(ty: &TypePath) -> Option<(&Ident, Path)> {
 /// bindings (`Iterator` for `T: Iterator<Item = u8>`). `None` for none, several, or one with a
 /// `for<'a>` binder, on the bound or on its where predicate; lifetime bounds and `?Sized` do not
 /// count.
-fn single_bound(param: &TypeParam, where_clause: Option<&WhereClause>) -> Option<Path> {
-    let predicates = where_clause
-        .into_iter()
-        .flat_map(|where_clause| where_clause.predicates.iter())
+fn single_bound(param: &TypeParam, generics: &Generics) -> Option<Path> {
+    let predicates = predicates_of(generics)
         .filter_map(|predicate| match predicate {
             WherePredicate::Type(PredicateType {
                 lifetimes,
@@ -750,7 +753,7 @@ impl ParamFold {
             .iter()
             .filter_map(|param| match param {
                 GenericParam::Type(param) => {
-                    let bound = single_bound(param, generics.where_clause.as_ref())?;
+                    let bound = single_bound(param, generics)?;
                     Some((param.ident.unraw(), bound))
                 }
                 _ => None,
@@ -992,7 +995,7 @@ fn substitute_in<F: FnMut(&Ident, Kind) -> Option<GenericArgument>>(
     mut args: Vec<&mut GenericArgument>,
     mode: Mode,
 ) -> std::result::Result<(), EncodeError> {
-    let mut answers = Answers::new(answer, matches!(mode, Mode::Impl(..)));
+    let mut answers = SiteAnswers::new(answer, matches!(mode, Mode::Impl(..)));
     // The first pass asks for the names; what it writes is dropped.
     let mut asking = SiteFold {
         answers: &mut answers,
@@ -1134,17 +1137,9 @@ impl VisitMut for Substitute {
     fn visit_expr_mut(&mut self, expr: &mut Expr) {
         let mut arg = GenericArgument::Const(expr.clone());
         self.write(&mut arg);
-        match arg {
-            GenericArgument::Const(written) => *expr = written,
-            // An identifier for a const name is a type.
-            GenericArgument::Type(Type::Path(TypePath { qself, path })) => {
-                *expr = Expr::Path(ExprPath {
-                    attrs: Vec::new(),
-                    qself,
-                    path,
-                })
-            }
-            _ => (),
+        // A type for a name that is a whole expression does not fit: it stays.
+        if let GenericArgument::Const(written) = arg {
+            *expr = written;
         }
     }
 
@@ -1245,7 +1240,7 @@ enum Kind {
 }
 
 /// What `answer` said, for each name once.
-struct Answers<F> {
+struct SiteAnswers<F> {
     answer: F,
     /// Whether a lifetime and a type of one name are two questions, each asked once.
     by_kind: bool,
@@ -1253,9 +1248,9 @@ struct Answers<F> {
     known: HashMap<(Kind, Ident), Option<GenericArgument>>,
 }
 
-impl<F: FnMut(&Ident, Kind) -> Option<GenericArgument>> Answers<F> {
+impl<F: FnMut(&Ident, Kind) -> Option<GenericArgument>> SiteAnswers<F> {
     fn new(answer: F, by_kind: bool) -> Self {
-        Answers {
+        SiteAnswers {
             answer,
             by_kind,
             known: HashMap::new(),
@@ -1282,7 +1277,7 @@ impl<F: FnMut(&Ident, Kind) -> Option<GenericArgument>> Answers<F> {
 
 /// The fold of [`substitute_args()`].
 struct SiteFold<'f, F> {
-    answers: &'f mut Answers<F>,
+    answers: &'f mut SiteAnswers<F>,
     names: FreshLifetimes,
     /// Whether it names the elided lifetime of a signature. The first pass writes nothing.
     naming: bool,

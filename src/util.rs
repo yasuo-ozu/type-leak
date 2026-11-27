@@ -1,5 +1,6 @@
 //! Helpers for paths and types and the names and `Self` in them, the text of messages (`tidy()`,
-//! `or_list()`), the prelude and primitive names (`KNOWN_NAMES`), `ReplaceSelf` and `Sorted`.
+//! `or_list()`), the prelude and primitive names (`KNOWN_NAMES`, `PRIMITIVES`), `ReplaceSelf` and
+//! `Sorted`.
 
 use crate::error::Syntax;
 use proc_macro2::{Span, TokenStream};
@@ -7,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 use syn::ext::IdentExt;
-use syn::punctuated::Punctuated;
+use syn::punctuated::{Pair, Punctuated};
 use syn::visit::Visit;
 use syn::*;
 use template_quote::{quote, ToTokens};
@@ -145,7 +146,7 @@ pub(crate) fn plain_self_head(path: &Path) -> Option<&PathSegment> {
     self_head(path).filter(|seg| seg.arguments.is_none())
 }
 
-/// How the Leaker treats a name of [`KNOWN_NAMES`].
+/// How the Leaker treats a name of [`KNOWN_NAMES`] or [`PRIMITIVES`].
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Known {
     /// A primitive type: `Rules::primitive()` allows it.
@@ -157,9 +158,8 @@ pub(crate) enum Known {
     Newer,
 }
 
-/// The names that the help gives an absolute path for (`use ::core::.. instead of ..`), and the
-/// option that allows each: the one source of the help, `Rules::primitive()` and
-/// `Rules::prelude()`.
+/// The names besides [`PRIMITIVES`] that the help gives an absolute path for (`use ::core::..
+/// instead of ..`), and the option that allows each.
 pub(crate) const KNOWN_NAMES: &[(&str, &str, Known)] = &[
     // The prelude of every edition (`std::prelude::v1`).
     ("Copy", "::core::marker::Copy", Known::Prelude),
@@ -218,35 +218,21 @@ pub(crate) const KNOWN_NAMES: &[(&str, &str, Known)] = &[
     ("size_of_val", "::core::mem::size_of_val", Known::Newer),
     ("align_of", "::core::mem::align_of", Known::Newer),
     ("align_of_val", "::core::mem::align_of_val", Known::Newer),
-    ("bool", "::core::primitive::bool", Known::Primitive),
-    ("char", "::core::primitive::char", Known::Primitive),
-    ("str", "::core::primitive::str", Known::Primitive),
-    ("u8", "::core::primitive::u8", Known::Primitive),
-    ("u16", "::core::primitive::u16", Known::Primitive),
-    ("u32", "::core::primitive::u32", Known::Primitive),
-    ("u64", "::core::primitive::u64", Known::Primitive),
-    ("u128", "::core::primitive::u128", Known::Primitive),
-    ("usize", "::core::primitive::usize", Known::Primitive),
-    ("i8", "::core::primitive::i8", Known::Primitive),
-    ("i16", "::core::primitive::i16", Known::Primitive),
-    ("i32", "::core::primitive::i32", Known::Primitive),
-    ("i64", "::core::primitive::i64", Known::Primitive),
-    ("i128", "::core::primitive::i128", Known::Primitive),
-    ("isize", "::core::primitive::isize", Known::Primitive),
-    ("f32", "::core::primitive::f32", Known::Primitive),
-    ("f64", "::core::primitive::f64", Known::Primitive),
 ];
 
-/// The kind of `name` (without `r#`) in [`KNOWN_NAMES`], if it is there.
+/// The kind of `name` (without `r#`), if it is in [`PRIMITIVES`] or [`KNOWN_NAMES`].
 fn known_kind(name: &str) -> Option<Known> {
+    if primitive_index(name).is_some() {
+        return Some(Known::Primitive);
+    }
     KNOWN_NAMES
         .iter()
         .find(|(known, _, _)| *known == name)
         .map(|(_, _, kind)| *kind)
 }
 
-/// The kind in [`KNOWN_NAMES`] of the name that `path` starts with, if it is relative and the name
-/// is there: the option that allows that kind allows the path.
+/// The [`known_kind()`] of the name that `path` starts with, if it is relative: the option that
+/// allows that kind allows the path.
 pub(crate) fn known_head(path: &Path) -> Option<Known> {
     match path.segments.pairs().next() {
         Some(seg) if path.leading_colon.is_none() => {
@@ -264,10 +250,6 @@ pub(crate) fn is_std_crate_path(path: &Path) -> bool {
     path.segments.pairs().next().map_or(false, |seg| {
         STD_CRATES.contains(&unraw_name(IdentText::of(&seg.value().ident).as_str()))
     })
-}
-
-pub(crate) fn is_primitive_name(ident: &Ident) -> bool {
-    known_kind(&ident_name(ident)) == Some(Known::Primitive)
 }
 
 /// Finds a type, compared by [`tokens_text()`], in the syntax that it visits.
@@ -373,48 +355,6 @@ pub(crate) fn type_names(ty: &Type, names: &mut HashSet<String>) {
     Names(names).visit_type(ty)
 }
 
-/// Returns `true` if `ty` refers to `idents` (as the first segment of a relative path).
-pub(crate) fn mentions_idents(ty: &Type, idents: &[Ident]) -> bool {
-    struct Visitor<'a> {
-        idents: &'a [Ident],
-        found: bool,
-    }
-    impl<'ast> Visit<'ast> for Visitor<'_> {
-        fn visit_path(&mut self, i: &'ast Path) {
-            if i.leading_colon.is_none()
-                && i.segments.first().map_or(false, |seg| {
-                    let name = ident_name(&seg.ident);
-                    self.idents.iter().any(|id| is_named(id, &name))
-                })
-            {
-                self.found = true;
-            }
-            syn::visit::visit_path(self, i)
-        }
-        fn visit_macro(&mut self, i: &'ast Macro) {
-            // The tokens of a macro are not parsed, so they are matched by name.
-            let names = names_in(&i.tokens);
-            if self
-                .idents
-                .iter()
-                .any(|ident| names.contains(&ident_name(ident)))
-            {
-                self.found = true;
-            }
-            syn::visit::visit_macro(self, i)
-        }
-    }
-    if idents.is_empty() {
-        return false;
-    }
-    let mut visitor = Visitor {
-        idents,
-        found: false,
-    };
-    visitor.visit_type(ty);
-    visitor.found
-}
-
 /// Returns the name of `ident` without `r#`, by which names are compared: its text, made once.
 pub(crate) fn ident_name(ident: &Ident) -> String {
     let mut text = ident.to_string();
@@ -483,32 +423,13 @@ pub(crate) fn unraw_name(name: &str) -> &str {
     name.strip_prefix("r#").unwrap_or(name)
 }
 
-/// The number of primitive names in [`KNOWN_NAMES`].
-const PRIMITIVE_COUNT: usize = {
-    let (mut count, mut at) = (0, 0);
-    while at < KNOWN_NAMES.len() {
-        if let Known::Primitive = KNOWN_NAMES[at].2 {
-            count += 1;
-        }
-        at += 1;
-    }
-    count
-};
+/// The primitive types, which `Rules::primitive()` allows.
+const PRIMITIVES: [&str; 17] = [
+    "bool", "char", "str", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64",
+    "i128", "isize", "f32", "f64",
+];
 
-/// The primitive names of [`KNOWN_NAMES`], in its order.
-const PRIMITIVES: [&str; PRIMITIVE_COUNT] = {
-    let (mut names, mut count, mut at) = ([""; PRIMITIVE_COUNT], 0, 0);
-    while at < KNOWN_NAMES.len() {
-        if let Known::Primitive = KNOWN_NAMES[at].2 {
-            names[count] = KNOWN_NAMES[at].0;
-            count += 1;
-        }
-        at += 1;
-    }
-    names
-};
-
-/// The index of `name` (without `r#`) among the primitive names of [`KNOWN_NAMES`], if it is one.
+/// The index of `name` (without `r#`) in [`PRIMITIVES`], if it is there.
 /// A set of primitive names is a `u64` with the bit of each index ([`first()`]).
 pub(crate) fn primitive_index(name: &str) -> Option<usize> {
     PRIMITIVES.iter().position(|known| *known == name)
@@ -566,24 +487,6 @@ pub(crate) fn tokens_text(tokens: impl ToTokens) -> String {
         unraw_tokens(tokens).to_string()
     } else {
         text
-    }
-}
-
-/// Writes each identifier without `r#`, in the syntax and in the tokens of a macro: the syntax that
-/// `==` compares by name.
-pub(crate) struct Unraw;
-
-impl syn::fold::Fold for Unraw {
-    fn fold_ident(&mut self, i: Ident) -> Ident {
-        i.unraw()
-    }
-
-    fn fold_macro(&mut self, i: Macro) -> Macro {
-        let i = syn::fold::fold_macro(self, i);
-        Macro {
-            tokens: unraw_tokens(i.tokens),
-            ..i
-        }
     }
 }
 
@@ -717,14 +620,13 @@ pub(crate) fn binder_lifetimes(
 
 /// Returns `true` if the binder `lifetimes` declares `wanted`.
 pub(crate) fn binder_declares(lifetimes: Option<&BoundLifetimes>, wanted: &Lifetime) -> bool {
-    let lifetimes = match lifetimes {
-        Some(lifetimes) if !lifetimes.lifetimes.is_empty() => lifetimes,
-        _ => return false,
-    };
-    let name = ident_name(&wanted.ident);
-    lifetimes.lifetimes.iter().any(|param| {
-        matches!(param, GenericParam::Lifetime(param) if is_named(&param.lifetime.ident, &name))
-    })
+    binder_lifetimes(lifetimes).any(|lifetime| same_lifetime(&lifetime, wanted))
+}
+
+/// The where predicates of `generics`.
+pub(crate) fn predicates_of(generics: &Generics) -> impl Iterator<Item = &WherePredicate> {
+    (generics.where_clause.iter())
+        .flat_map(|clause| clause.predicates.pairs().map(Pair::into_value))
 }
 
 /// Pushes `item` to `items` unless it is there already.
@@ -1118,6 +1020,21 @@ pub(crate) fn bounded_ident(ty: &Type) -> Option<String> {
     }
 }
 
+/// The name that `ty` starts with, as a generic does (`T`, `T::Item`, `<T as Tr>::Item`).
+pub(crate) fn predicate_head(ty: &Type) -> Option<String> {
+    match unwrap_type_group(ty) {
+        Type::Path(TypePath {
+            qself: Some(qself), ..
+        }) => bounded_ident(&qself.ty),
+        Type::Path(TypePath { qself: None, path }) if path.leading_colon.is_none() => path
+            .segments
+            .first()
+            .filter(|seg| seg.arguments.is_none())
+            .map(|seg| ident_name(&seg.ident)),
+        _ => None,
+    }
+}
+
 /// Finds the mentions of `Self`: a path starting with it (`Self`, `Self::X`, the self type of
 /// `<Self as ..>`), or the name in the tokens of a macro. `::p::Self` is not one.
 #[derive(Default)]
@@ -1206,31 +1123,6 @@ pub(crate) fn bound_mentions_self(bound: &TypeParamBound) -> bool {
         .is_empty()
 }
 
-/// Returns `predicate` without the bounds that mention `Self`, or `None` if nothing is left: a
-/// predicate on a type that mentions `Self` (`Self: Sized`, `Vec<Self>: Clone`) goes whole.
-pub(crate) fn without_self_bounds(predicate: &WherePredicate) -> Option<WherePredicate> {
-    match predicate {
-        WherePredicate::Type(predicate) => {
-            if type_mentions_self(&predicate.bounded_ty) {
-                return None;
-            }
-            let bounds: Punctuated<TypeParamBound, Token![+]> = predicate
-                .bounds
-                .iter()
-                .filter(|bound| !bound_mentions_self(bound))
-                .cloned()
-                .collect();
-            (!bounds.is_empty()).then(|| {
-                WherePredicate::Type(PredicateType {
-                    bounds,
-                    ..predicate.clone()
-                })
-            })
-        }
-        other => Some(other.clone()).filter(|predicate| !where_predicate_mentions_self(predicate)),
-    }
-}
-
 /// The first mention of `Self` in a generic parameter.
 pub(crate) fn self_in_param(param: &GenericParam) -> Option<Syntax> {
     find_self(|f| f.visit_generic_param(param))
@@ -1248,12 +1140,10 @@ pub(crate) fn self_in_predicate(predicate: &WherePredicate) -> Option<Syntax> {
 }
 
 pub(crate) fn first_self_in_generics(generics: &Generics) -> Option<Syntax> {
-    selves_in_generics(generics).into_iter().next()
-}
-
-/// Returns the mentions of `Self` in the bounds, defaults and where predicates of `generics`.
-pub(crate) fn selves_in_generics(generics: &Generics) -> Vec<Syntax> {
-    find_self(|f| f.visit_generics(generics)).found
+    find_self(|f| f.visit_generics(generics))
+        .found
+        .into_iter()
+        .next()
 }
 
 pub(crate) fn first_self_in_type(ty: &Type) -> Option<Syntax> {
@@ -1311,10 +1201,7 @@ pub(crate) fn without_defaults(generics: &Generics, n: usize) -> Generics {
         .skip(n)
         .map(generic_param_name)
         .collect();
-    let predicates = generics
-        .where_clause
-        .iter()
-        .flat_map(|wc| wc.predicates.iter())
+    let predicates = predicates_of(generics)
         .filter(|predicate| names_in(predicate).is_disjoint(&later))
         .cloned();
     let has_params = !params.is_empty();

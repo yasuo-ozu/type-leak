@@ -86,16 +86,6 @@ struct WrittenNames<'a> {
     taken: HashSet<String>,
 }
 
-impl<'a> WrittenNames<'a> {
-    /// Names for the signature `written` in `scopes`.
-    fn new(scopes: &'a [Scope], written: impl ToTokens) -> Self {
-        Self {
-            scopes,
-            taken: names_in(written),
-        }
-    }
-}
-
 impl Fresh for WrittenNames<'_> {
     fn fresh(&mut self, binder: Option<&BoundLifetimes>) -> Lifetime {
         visitor_lifetime(self.scopes, &self.taken, binder)
@@ -258,7 +248,8 @@ pub(crate) fn before_fold(
 /// as written show more than their one lifetime.
 pub(crate) fn after_fold(sig: &mut impl FnSig, elision: Option<Elision>, scopes: &[Scope]) {
     if let Some(elision) = elision {
-        let mut names = WrittenNames::new(scopes, &*sig);
+        let taken = names_in(&*sig);
+        let mut names = WrittenNames { scopes, taken };
         elision.name_written(&mut names, sig);
     }
 }
@@ -317,13 +308,9 @@ impl Elision {
         output: &ReturnType,
     ) -> Option<Self> {
         let output = match output {
-            ReturnType::Type(_, output) => output,
-            ReturnType::Default => return None,
+            ReturnType::Type(_, ty) if output_is_elided(output) => ty,
+            _ => return None,
         };
-        // The output has an elided lifetime (a function pointer or `Fn(..)` inside has its own).
-        if InputLifetimes::of(std::iter::once(&**output)).elided == 0 {
-            return None;
-        }
         let mut lifetimes = InputLifetimes::of(inputs);
         let (kept, hidden) = match (lifetimes.elided, lifetimes.named.len()) {
             (1, 0) => (None, false),
@@ -421,6 +408,77 @@ impl Elision {
         }
         added
     }
+
+    /// `Elision::of()` of a function pointer or `Fn(..)`, unless a path hides the lifetime
+    /// (`Ref<u8>`): it cannot be named, and the Leaker leaks such a signature whole or rejects it.
+    fn of_copy<'a>(
+        inputs: impl IntoIterator<Item = &'a Type>,
+        output: &ReturnType,
+    ) -> Option<Self> {
+        Self::of(0, true, inputs, output).filter(|elision| !elision.hidden)
+    }
+
+    /// Names the elided lifetime of `sig`, which the copy has written (what the paths through the
+    /// Repeater are in it), if its inputs show more than their one lifetime.
+    fn name_written(&self, fresh: &mut impl Fresh, sig: &mut impl FnSig) {
+        let (binder, inputs, output) = match sig.parts() {
+            Some(parts) => parts,
+            None => return,
+        };
+        let shown = InputLifetimes::of(inputs.iter().map(|input| &**input));
+        if shown.is_one() {
+            return;
+        }
+        match &self.kept {
+            // The lifetime that the inputs named is in what the Visitor wrote (the entry held it),
+            // as the site writes it: what the output takes is not known.
+            Some(kept) if !has_lifetime(&shown.named, kept) => return,
+            // Only the one elided lifetime that the original had can be named: what was written
+            // may have an elided lifetime of its own (`&str` in an argument), which cannot be told
+            // from it, and naming both would make them one.
+            None if shown.elided != 1 => return,
+            _ => (),
+        }
+        self.name(fresh, binder, inputs, output)
+    }
+
+    /// Names the elided lifetime: the output takes the lifetime that the inputs name, else it and
+    /// the elided one of the inputs get a lifetime that `binder` declares.
+    fn name(
+        &self,
+        fresh: &mut impl Fresh,
+        binder: &mut Option<BoundLifetimes>,
+        mut inputs: Vec<&mut Type>,
+        output: &mut ReturnType,
+    ) {
+        let output = match output {
+            ReturnType::Type(_, output) => output,
+            ReturnType::Default => return,
+        };
+        let name = match &self.kept {
+            Some(kept) => kept.clone(),
+            None => {
+                let name = fresh.fresh(binder.as_ref());
+                let param = GenericParam::Lifetime(LifetimeParam::new(name.clone()));
+                match binder {
+                    Some(binder) => binder.lifetimes.push(param),
+                    None => {
+                        *binder = Some(BoundLifetimes {
+                            for_token: Default::default(),
+                            lt_token: Default::default(),
+                            lifetimes: std::iter::once(param).collect(),
+                            gt_token: Default::default(),
+                        })
+                    }
+                }
+                for input in &mut inputs {
+                    Name(&name).visit_type_mut(input);
+                }
+                name
+            }
+        };
+        Name(&name).visit_type_mut(output);
+    }
 }
 
 /// Returns `true` if writing `self_ty` for `Self` in `types` or `generics` (the bounds and the where
@@ -494,79 +552,11 @@ pub(crate) fn self_breaks_elision<'a>(
     breaks.broken
 }
 
-/// The copy's side of an [`Elision`]: it names the lifetime where the inputs as written do not show
-/// it alone ([`before_fold()`], [`after_fold()`]).
-impl Elision {
-    /// `Elision::of()` of a function pointer or `Fn(..)`, unless a path hides the lifetime
-    /// (`Ref<u8>`): it cannot be named, and the Leaker leaks such a signature whole or rejects it.
-    fn of_copy<'a>(
-        inputs: impl IntoIterator<Item = &'a Type>,
-        output: &ReturnType,
-    ) -> Option<Self> {
-        Self::of(0, true, inputs, output).filter(|elision| !elision.hidden)
-    }
-
-    /// Names the elided lifetime of `sig`, which the copy has written (what the paths through the
-    /// Repeater are in it), if its inputs show more than their one lifetime.
-    fn name_written(&self, fresh: &mut impl Fresh, sig: &mut impl FnSig) {
-        let (binder, inputs, output) = match sig.parts() {
-            Some(parts) => parts,
-            None => return,
-        };
-        let shown = InputLifetimes::of(inputs.iter().map(|input| &**input));
-        if shown.is_one() {
-            return;
-        }
-        match &self.kept {
-            // The lifetime that the inputs named is in what the Visitor wrote (the entry held it),
-            // as the site writes it: what the output takes is not known.
-            Some(kept) if !has_lifetime(&shown.named, kept) => return,
-            // Only the one elided lifetime that the original had can be named: what was written
-            // may have an elided lifetime of its own (`&str` in an argument), which cannot be told
-            // from it, and naming both would make them one.
-            None if shown.elided != 1 => return,
-            _ => (),
-        }
-        self.name(fresh, binder, inputs, output)
-    }
-
-    /// Names the elided lifetime: the output takes the lifetime that the inputs name, else it and
-    /// the elided one of the inputs get a lifetime that `binder` declares.
-    fn name(
-        &self,
-        fresh: &mut impl Fresh,
-        binder: &mut Option<BoundLifetimes>,
-        mut inputs: Vec<&mut Type>,
-        output: &mut ReturnType,
-    ) {
-        let output = match output {
-            ReturnType::Type(_, output) => output,
-            ReturnType::Default => return,
-        };
-        let name = match &self.kept {
-            Some(kept) => kept.clone(),
-            None => {
-                let name = fresh.fresh(binder.as_ref());
-                let param = GenericParam::Lifetime(LifetimeParam::new(name.clone()));
-                match binder {
-                    Some(binder) => binder.lifetimes.push(param),
-                    None => {
-                        *binder = Some(BoundLifetimes {
-                            for_token: Default::default(),
-                            lt_token: Default::default(),
-                            lifetimes: std::iter::once(param).collect(),
-                            gt_token: Default::default(),
-                        })
-                    }
-                }
-                for input in &mut inputs {
-                    Name(&name).visit_type_mut(input);
-                }
-                name
-            }
-        };
-        Name(&name).visit_type_mut(output);
-    }
+/// Returns `true` if `output` has a reference without a lifetime or `'_`: the elision of the
+/// signature, which a leaked type can break. A function pointer or `Fn(..)` inside has its own.
+pub(crate) fn output_is_elided(output: &ReturnType) -> bool {
+    matches!(output, ReturnType::Type(_, ty)
+        if InputLifetimes::of(std::iter::once(&**ty)).elided > 0)
 }
 
 /// The lifetimes of the inputs of a signature as elision counts them: each elided one is its own,

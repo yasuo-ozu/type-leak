@@ -1,16 +1,15 @@
 //! The [`Leaker`], which finds the types depending on the type context.
 
 use crate::analysis::{drop_optional, names_self, Analysis, Effect, PartList};
-use crate::analyze::{AnalyzeVisitor, Finished, ScopeSpec, Scopes};
+use crate::analyze::{AnalyzeVisitor, Finished, ScopeSpec};
 use crate::context::{Context, ContextId, Contexts, Gat, SelfRequirement};
-use crate::error::ErrorItem;
 #[cfg(doc)]
 use crate::error::Reason;
+use crate::error::{Allow, Answers, ErrorItem};
 use crate::fastpath::{Fast, Members, Scanned};
 use crate::graph::TypeGraph;
 use crate::referrer::Referrer;
-use crate::result::{Allow, Answers};
-use crate::util::{first, primitive_index, same_name, unraw_name, IdentText};
+use crate::util::{first, primitive_index, unraw_name, IdentText};
 use crate::view::View;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
@@ -302,7 +301,7 @@ impl<A: Allow> Leaker<A> {
     pub fn intern_struct(&mut self, item: &ItemStruct) -> ContextId {
         let fields = item.fields.iter().map(|field| &field.ty);
         let spec = self.adt_spec(&item.vis, &item.ident, &item.generics, fields);
-        self.intern_spec(spec, Fast::Struct(item), |view| view.walk_item_struct(item))
+        self.intern_spec(spec, Fast::Struct(item), |v| v.walk_item_struct(item))
     }
 
     /// Analyzes an enum like [`intern_struct()`](Leaker::intern_struct).
@@ -310,14 +309,14 @@ impl<A: Allow> Leaker<A> {
         let fields =
             (item.variants.iter()).flat_map(|variant| variant.fields.iter().map(|field| &field.ty));
         let spec = self.adt_spec(&item.vis, &item.ident, &item.generics, fields);
-        self.intern_spec(spec, Fast::Enum(item), |view| view.walk_item_enum(item))
+        self.intern_spec(spec, Fast::Enum(item), |v| v.walk_item_enum(item))
     }
 
     /// Analyzes a union like [`intern_struct()`](Leaker::intern_struct).
     pub fn intern_union(&mut self, item: &ItemUnion) -> ContextId {
         let fields = item.fields.named.iter().map(|field| &field.ty);
         let spec = self.adt_spec(&item.vis, &item.ident, &item.generics, fields);
-        self.intern_spec(spec, Fast::Union(item), |view| view.walk_item_union(item))
+        self.intern_spec(spec, Fast::Union(item), |v| v.walk_item_union(item))
     }
 
     /// The scope of a struct, enum or union with the field types `fields`. A `pub` one gets
@@ -351,7 +350,7 @@ impl<A: Allow> Leaker<A> {
         // The scope checks the path of the trait, and the walk analyzes its arguments.
         let trait_path = item.trait_.as_ref().map(|(_, path, _)| path);
         let spec = ScopeSpec::of_impl(&item.generics, &item.self_ty, trait_path);
-        self.intern_spec(spec, Fast::Impl(item), |view| view.walk_item_impl(item))
+        self.intern_spec(spec, Fast::Impl(item), |v| v.walk_item_impl(item))
     }
 
     /// Analyzes a trait, and returns its top-level context. `Self` is the implementor
@@ -376,7 +375,7 @@ impl<A: Allow> Leaker<A> {
         // the context of an entry that names them.
         let gats = Gat::of_items(&item.items);
         let spec = ScopeSpec::of_trait(&item.ident, &item.generics, gats);
-        self.intern_spec(spec, Fast::Trait(item), |view| view.walk_item_trait(item))
+        self.intern_spec(spec, Fast::Trait(item), |v| v.walk_item_trait(item))
     }
 
     /// Records the whole item `fast` in the scope `spec` by what the scan finds in it if it is sure
@@ -385,7 +384,7 @@ impl<A: Allow> Leaker<A> {
         &mut self,
         spec: ScopeSpec,
         fast: Fast<'_>,
-        walk: impl FnOnce(&mut View<'_, '_, A>),
+        walk: impl FnOnce(&mut AnalyzeVisitor<'_, A>),
     ) -> ContextId {
         // The scan and the analysis share the answers of the rule.
         let mut answers = Answers::default();
@@ -402,7 +401,8 @@ impl<A: Allow> Leaker<A> {
             Scanned::Partial(members) => Some(members),
             Scanned::Unscanned => None,
         };
-        self.analyze(spec, &mut answers, members, walk).0
+        let (top_level, ()) = self.analyze(spec, &mut answers, members, |v| walk(v.visitor));
+        top_level
     }
 
     /// Analyzes types that use `generics`: runs `f` on a [`View`] in which they are declared, and
@@ -421,7 +421,7 @@ impl<A: Allow> Leaker<A> {
         generics: &Generics,
         f: impl FnOnce(&mut View<'_, '_, A>) -> R,
     ) -> (ContextId, R) {
-        Scopes::enter_generics(self, generics, f)
+        self.enter_spec(ScopeSpec::of_generics(generics), f)
     }
 
     /// Analyzes parts of the struct, enum or union `ident`, like
@@ -433,7 +433,7 @@ impl<A: Allow> Leaker<A> {
         generics: &Generics,
         f: impl FnOnce(&mut View<'_, '_, A>) -> R,
     ) -> (ContextId, R) {
-        Scopes::enter_type(self, ident, generics, f)
+        self.enter_spec(ScopeSpec::of_type(ident, generics), f)
     }
 
     /// Analyzes parts of an impl with `generics` for `self_ty`, like
@@ -451,7 +451,7 @@ impl<A: Allow> Leaker<A> {
         trait_: Option<&Path>,
         f: impl FnOnce(&mut View<'_, '_, A>) -> R,
     ) -> (ContextId, R) {
-        Scopes::enter_impl(self, generics, self_ty, trait_, f)
+        self.enter_spec(ScopeSpec::of_impl(generics, self_ty, trait_), f)
     }
 
     /// Analyzes parts of the trait `ident`, like [`enter_type()`](Leaker::enter_type). `Self` is
@@ -463,7 +463,7 @@ impl<A: Allow> Leaker<A> {
         generics: &Generics,
         f: impl FnOnce(&mut View<'_, '_, A>) -> R,
     ) -> (ContextId, R) {
-        Scopes::enter_trait(self, ident, generics, f)
+        self.enter_spec(ScopeSpec::of_trait(ident, generics, Vec::new()), f)
     }
 
     /// Ends the analysis, and returns the [`Referrer`] with the errors that remain. The entries
@@ -471,11 +471,6 @@ impl<A: Allow> Leaker<A> {
     /// type of another crate (`::foo::X`). Each group is sorted by context (in the order first
     /// met), then by tokens.
     pub fn into_referrer(mut self) -> Referrer {
-        let errors = std::mem::take(&mut self.errors);
-        self.referrer(errors)
-    }
-
-    fn referrer(mut self, errors: Vec<ErrorItem>) -> Referrer {
         // Not `reduce_roots()`: the graph of the kept entries would be built only to be read.
         let types = std::mem::take(&mut self.types);
         let (required, optional) = if types.is_reduced() {
@@ -519,7 +514,7 @@ impl<A: Allow> Leaker<A> {
             entries,
             context_map,
             self.parts.into_vec(),
-            errors,
+            self.errors,
             self.assumed_primitives,
         )
     }
@@ -551,9 +546,7 @@ impl<A: Allow> Leaker<A> {
     }
 }
 
-impl<A: Allow> Scopes for Leaker<A> {
-    type Rule = A;
-
+impl<A: Allow> Leaker<A> {
     fn enter_spec<R>(
         &mut self,
         spec: ScopeSpec,
@@ -561,9 +554,7 @@ impl<A: Allow> Scopes for Leaker<A> {
     ) -> (ContextId, R) {
         self.analyze(spec, &mut Answers::default(), None, f)
     }
-}
 
-impl<A: Allow> Leaker<A> {
     /// Analyzes the outermost scope `spec` with `f`, asking the rule through `answers`. `members`:
     /// what the scan knows of the item that an `intern_*` method is given.
     fn analyze<R>(
@@ -587,7 +578,9 @@ impl<A: Allow> Leaker<A> {
         visitor.swap_contexts(&mut self.contexts);
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             visitor.start(&spec);
-            let result = f(&mut View::new(&mut visitor));
+            let result = f(&mut View {
+                visitor: &mut visitor,
+            });
             let (finished, mut errors) = visitor.finish(&spec);
             // The errors that the rule accepts are dropped here, as `Referrer::assume()` drops
             // them later. It is user code too: if it panics, nothing is recorded.
@@ -635,12 +628,9 @@ impl<A: Allow> Leaker<A> {
             std::mem::take(&mut analysis.primitives)
         };
         for ident in primitives {
-            let new = match primitive_index(unraw_name(IdentText::of(ident).as_str())) {
-                Some(index) => first(&mut self.assumed, index),
-                // Each is a primitive name (`primitive_head()`, the type of a const parameter).
-                None => !(self.assumed_primitives.iter()).any(|known| same_name(known, ident)),
-            };
-            if new {
+            // Each is a primitive name (`primitive_head()`, the type of a const parameter).
+            let index = primitive_index(unraw_name(IdentText::of(ident).as_str()));
+            if first(&mut self.assumed, index.expect("a primitive name")) {
                 self.assumed_primitives.push(ident.clone());
             }
         }
