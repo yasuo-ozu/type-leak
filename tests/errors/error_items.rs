@@ -574,14 +574,54 @@ fn self_in_impl_self_type() -> LeakerResult {
 
 #[test]
 fn reason_self_in_impl_self_type() {
+    // The `Self` of the bound has no error of its own (F127): the self type is written as it is.
     let items = errors(self_in_impl_self_type);
-    assert_eq!(items.len(), 2);
+    assert_eq!(items.len(), 1);
     assert_item(&items[0], Reason::BoundCycle, "S < T >");
     assert_eq!(items[0].assumptions, [resolves(parse_quote!(S))]);
-    // The bound is an error of its own: rustc cannot prove it while it checks the bounds. No
-    // promise makes that copy compile: it assumes nothing, and no rule drops it.
-    assert_item(&items[1], Reason::BoundCycle, "Self");
-    assert!(items[1].assumptions.is_empty());
+}
+
+/// A required type in the self type of an impl, whose bound names a leaked type, and `Self` in the
+/// bound of a method: the copy writes the type as it is, with an error of its own (F127).
+fn self_in_impl_with_leaked_bound() -> LeakerResult {
+    let item: ItemImpl = parse_quote!(
+        impl<T: Into<R0>> S1<T> {
+            fn m<Y: AsRef<Self>>(y: Y) {}
+        }
+    );
+    run(leaker_from(common::p_config()), |leaker| {
+        leaker.intern_impl(&item)
+    })
+}
+
+#[test]
+fn reason_self_in_impl_with_leaked_bound() {
+    let items = errors(self_in_impl_with_leaked_bound);
+    assert_eq!(items.len(), 1);
+    assert_item(&items[0], Reason::BoundCycle, "S1 < T >");
+    assert_eq!(items[0].assumptions, [resolves(parse_quote!(S1))]);
+}
+
+/// `Self` in a predicate of a scope entered with `enter_impl`, whose self type the Leaker does not
+/// walk: it cannot write the self type as it is, so the error is about `Self`, and no promise makes
+/// that copy compile. It is the one error without an assumption.
+fn self_in_entered_impl() -> LeakerResult {
+    let generics: Generics = parse_quote!(<T: Into<R0>>);
+    let self_ty: Type = parse_quote!(S1<T>);
+    let method: Item = parse_quote!(
+        fn m<Y: AsRef<Self>>(y: Y) {}
+    );
+    let mut leaker = leaker_from(common::p_config());
+    leaker.enter_impl(&generics, &self_ty, None, |view| view.visit_item(&method));
+    leaker.result()
+}
+
+#[test]
+fn reason_self_in_entered_impl_has_no_assumption() {
+    let items = errors(self_in_entered_impl);
+    assert_eq!(items.len(), 1);
+    assert_item(&items[0], Reason::BoundCycle, "Self");
+    assert!(items[0].assumptions.is_empty());
 }
 
 /// A projection of `Self` in a predicate, where a bound of the generics names a leaked type.
@@ -1050,6 +1090,10 @@ fn every_trigger() -> Vec<(&'static str, Trigger)> {
         ("self_in_trait_predicate", self_in_trait_predicate),
         ("self_in_impl_self_type", self_in_impl_self_type),
         (
+            "self_in_impl_with_leaked_bound",
+            self_in_impl_with_leaked_bound,
+        ),
+        (
             "self_projection_in_a_predicate",
             self_projection_in_a_predicate,
         ),
@@ -1108,7 +1152,7 @@ fn the_triggers_have_every_reason_and_every_assumption() {
             reason
         );
     }
-    // Each assumption that the Leaker gives, and an error without one.
+    // Each assumption that the Leaker gives. No error of an item analyzed whole has none (F127).
     for expected in ["resolves", "projection", "tokens"] {
         assert!(
             items.iter().any(|item| item
@@ -1119,7 +1163,7 @@ fn the_triggers_have_every_reason_and_every_assumption() {
             expected
         );
     }
-    assert!(items.iter().any(|item| item.assumptions.is_empty()));
+    assert!(items.iter().all(|item| !item.assumptions.is_empty()));
 }
 
 #[test]
@@ -1493,8 +1537,7 @@ fn allowing_the_assumptions_of_every_trigger_accepts_the_item_and_leaves_the_rec
         let referrer = result.recovered();
         let parsed: Referrer = parse2(referrer.to_token_stream()).unwrap();
         assert_eq!(parsed, referrer, "{}", name);
-        // Each syntax is needed: without it, its errors, and only they, are reported, beside those
-        // that have no assumption (no rule drops them).
+        // Each syntax is needed: without it, its errors, and only they, are reported.
         for cause in &causes {
             let others: Vec<TokenStream> = causes
                 .iter()
@@ -1504,7 +1547,7 @@ fn allowing_the_assumptions_of_every_trigger_accepts_the_item_and_leaves_the_rec
             let result = allowing_causes(trigger, &others);
             let expected: Vec<&str> = items
                 .iter()
-                .filter(|item| same_syntax(&item.syntax, cause) || item.assumptions.is_empty())
+                .filter(|item| same_syntax(&item.syntax, cause))
                 .map(|item| item.message.as_str())
                 .collect();
             assert_eq!(
@@ -1558,14 +1601,13 @@ fn the_assumption_value_and_default_rules_give_the_same_errors_before_and_after_
         // An error that assumes paths resolve is accepted by them, which are path rules in the
         // config too: the result drops the error, and the config may find other errors
         // (`tests/allow/allow_stages.rs`). The other assumptions (a projection, tokens) are the
-        // same rule at both stages: the analysis asks none of them. An error without one stays.
+        // same rule at both stages: the analysis asks none of them.
         let errors = trigger().errors().to_vec();
         let paths_only = |error: &ErrorItem| {
-            !error.assumptions.is_empty()
-                && error
-                    .assumptions
-                    .iter()
-                    .all(|a| matches!(a, Assumption::Resolves(_)))
+            error
+                .assumptions
+                .iter()
+                .all(|a| matches!(a, Assumption::Resolves(_)))
         };
         for error in errors.iter().filter(|error| paths_only(error)) {
             let left = trigger().accept_syntax(&error.syntax);
@@ -1580,7 +1622,7 @@ fn the_assumption_value_and_default_rules_give_the_same_errors_before_and_after_
         }
         let causes: Vec<TokenStream> = errors
             .iter()
-            .filter(|error| !error.assumptions.is_empty() && !paths_only(error))
+            .filter(|error| !paths_only(error))
             .map(|error| error.syntax.clone())
             .collect();
         for cause in &causes {

@@ -378,10 +378,20 @@ pub(crate) fn starts_with(prefixes: Vec<Path>) -> impl Fn(&Assumption, Place) ->
     }
 }
 
-/// Allows every error that remains, each by its assumptions, and ignores (`LeakerResult::ignore()`)
-/// those that have none, which no rule drops (`Self` alone in a bound). The errors are a flat list,
-/// so the result has none left.
+/// Allows every error that remains, each by its assumptions. The errors are a flat list, so the
+/// result has none left. An error without an assumption, which no rule drops, is a panic
+/// (`ERROR WITHOUT ASSUMPTIONS`, which `tests/prop_cross_crate` reads).
 pub(crate) fn allow_every_cause(mut result: LeakerResult) -> LeakerResult {
+    if let Some(error) = result
+        .errors()
+        .iter()
+        .find(|error| error.assumptions.is_empty())
+    {
+        panic!(
+            "ERROR WITHOUT ASSUMPTIONS: no rule drops `{}`: {}",
+            error.syntax, error.message
+        );
+    }
     let each: Vec<Vec<Assumption>> = result
         .errors()
         .iter()
@@ -390,11 +400,11 @@ pub(crate) fn allow_every_cause(mut result: LeakerResult) -> LeakerResult {
     for allowed in each {
         result = result.allow(move |a: &Assumption, _: Place| allowed.contains(a));
     }
-    result.ignore_if(|error| error.assumptions.is_empty())
+    result
 }
 
-/// The Referrer of `result` after `allow()` of the assumptions of every error (and `ignore()` of an
-/// error without one): the parts that conflict are copied as written. `allow()` changes no entry,
+/// The Referrer of `result` after `allow()` of the assumptions of every error: the parts that
+/// conflict are copied as written. `allow()` changes no entry,
 /// so it is the Referrer of the analysis. The errors are a flat list, so none is left; if one is,
 /// the macro panics (`ALLOW LEFT ERRORS`, which `tests/prop_cross_crate` reads).
 pub(crate) fn recovered(result: LeakerResult) -> Referrer {

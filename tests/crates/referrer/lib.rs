@@ -553,6 +553,23 @@ pub mod accepted {
     use type_leak_test_leaker::kinds::{Other9287, Rel9287};
     type_leak_test_leaker::__tl_prop_9287!(path = ::type_leak_test_leaker::kinds, accept);
 
+    // A required type in the self type of an impl, whose bound names a leaked type, is written as it
+    // is when a bound or where predicate names `Self` (F127).
+    #[allow(unused_imports)]
+    use type_leak_test_leaker::kinds::{Rel9289, Sub9288, Target9288, Target9289};
+    type_leak_test_leaker::__tl_prop_9288!(path = ::type_leak_test_leaker::kinds, accept);
+    type_leak_test_leaker::__tl_prop_9289!(path = ::type_leak_test_leaker::kinds, accept);
+
+    // The self type is written as it is at the self type only: the same type elsewhere is an entry
+    // (F127).
+    #[allow(unused_imports)]
+    use type_leak_test_leaker::kinds::{Sub9291, Sub9292, Target9291};
+    type_leak_test_leaker::__tl_prop_9291!(path = ::type_leak_test_leaker::kinds, accept);
+    type_leak_test_leaker::__tl_prop_9292!(path = ::type_leak_test_leaker::kinds, accept);
+    // The whole self type of F123 (`ConstTwo9286` and `LEN9286` are imported above), and the same
+    // type in a method.
+    type_leak_test_leaker::__tl_prop_9293!(path = ::type_leak_test_leaker::kinds, accept);
+
     // `LeakerResult::ignore()`: one call drops the error of `Two<Leaf, Held<'_>>` and the error
     // inside it, and the copy writes the whole type as it is. `IgnoredEntry` writes its field with
     // an absolute path: it is copied as written (no entry, no impl), with the `Self` of the copy,

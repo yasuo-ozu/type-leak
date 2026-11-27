@@ -63,7 +63,8 @@ pub struct Referrer {
     /// group is found too.
     by_tokens: Sorted<HashMap<TypeKey, Vec<usize>>>,
     /// The types and bounds copied as written ([`PartItem`]). A part that is not whole, with no
-    /// anchor and no mark, is there for an error and inert until `LeakerResult::ignore()`.
+    /// anchor, no mark and no place (`self_type`), is there for an error and inert until
+    /// `LeakerResult::ignore()`.
     /// Serialized after the format tag.
     parts: Vec<PartItem>,
     /// The indices in `parts`, by the part.
@@ -194,7 +195,7 @@ struct Matching<'a> {
 }
 
 /// Where the visited syntax is in the item, for the parts: among its predicates, in an argument
-/// of a function, in a part.
+/// of a function, in a part, in the self type of an impl.
 #[derive(Clone, Copy, Debug, Default)]
 struct PartPlace {
     /// In a bound or a where predicate of the item, or in what is in them.
@@ -203,6 +204,9 @@ struct PartPlace {
     in_fn_arg: bool,
     /// In a part: it is left as written, so no entry is looked up.
     protected: bool,
+    /// In the self type of an impl, or in what is in it: set by `visit_item_impl_mut()` around the
+    /// self type, kept for its whole subtree, and cleared in a nested item.
+    in_self_type: bool,
 }
 
 /// The generics in scope of a signature that a copy writes, for the scan of its inputs for the
@@ -379,9 +383,10 @@ impl Referrer {
     /// `projection` is the one that crate A gave to
     /// [`repeater_impls()`](crate::LeakerResult::repeater_impls). The visitor writes each entry as
     /// `projection.of(Self, context, entry)` ([`Projection::of()`]). See [`Visitor`] for where it
-    /// finds the entries. An entry that needs the `Self` of a struct, enum or union that is not
-    /// `pub`, or of an impl, needs [`Visitor::with_self()`] where the copy's `Self` is another
-    /// type; one of a `pub` item's own `Self` does not ([`SelfRequirement::Public`]).
+    /// finds the entries, and for how to visit an impl. An entry that needs the `Self` of a struct,
+    /// enum or union that is not `pub`, or of an impl, needs [`Visitor::with_self()`] where the
+    /// copy's `Self` is another type; one of a `pub` item's own `Self` does not
+    /// ([`SelfRequirement::Public`]).
     ///
     /// The call that replaces a type has the location of that type. On rustc 1.94 and newer, an
     /// error that rustc finds in the copy at the call points at that type; on older rustc, it
@@ -607,8 +612,13 @@ impl Referrer {
     }
 
     /// Whether `ty` is copied whole ([`PartItem::whole`]), if it is a part: one with its tokens, in
-    /// a predicate as `at` says, with its context in `scopes`, and with an `active`
-    /// anchor ([`Referrer::anchors()`]), or without one a mark or `whole`.
+    /// a predicate and in the self type of an impl as `at` says, with its context in `scopes`, and
+    /// with an `active` anchor ([`Referrer::anchors()`]), or without one a mark, `whole` or
+    /// `self_type`.
+    ///
+    /// A part cut from the self type of an impl (`self_type`) matches there only: the same tokens
+    /// and context elsewhere are an entry. It matches the self type of any impl with that header in
+    /// the Referrer (another impl with the same header gets its self type written as written too).
     fn part_of(
         &self,
         cause: &Syntax,
@@ -624,16 +634,19 @@ impl Referrer {
             let PartItem {
                 context,
                 in_predicate,
+                self_type,
                 within,
                 mark,
                 whole,
                 ..
             } = &self.parts[ix];
-            // A head-only part is inert until `LeakerResult::ignore()` (see `PartItem`).
-            if !*whole && within.is_none() && mark.is_none() {
+            // A head-only part is inert until `LeakerResult::ignore()` (see `PartItem`), unless it
+            // is cut from the self type of an impl.
+            if !*whole && within.is_none() && mark.is_none() && !*self_type {
                 continue;
             }
             let matches = *in_predicate == at.place.in_predicate
+                && (!*self_type || at.place.in_self_type)
                 && (within.is_none() || active.contains(&ix))
                 && match (mark, at.signature) {
                     (None, _) => true,
@@ -1052,7 +1065,12 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> Fold for EntryFolder<'a
 /// Other rules:
 ///
 /// - The parts that the Leaker copies as written because of an error
-///   ([`ErrorItem`](crate::ErrorItem)) stay as they are.
+///   ([`ErrorItem`](crate::ErrorItem)) stay as they are. A part of the self type of an impl stays
+///   so only there, not where an entry has the same tokens and context (`x: S<T>` in a method), and
+///   the Visitor knows it is there only if it visits the impl with `visit_item_impl_mut()`. Visit
+///   an impl through it, or leave its header alone (write it by hand, as the README does). The self
+///   type visited alone with `visit_type_mut()` is replaced where an entry has its tokens and
+///   context.
 /// - An item or import declared in a block, a `mod` or a `File` hides the entries that name it
 ///   there. The name of a nested struct, enum, union or trait hides no entry inside that item.
 /// - Values and bodies are visited too. A type there is an entry only if the Leaker read it
@@ -1411,6 +1429,7 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
         self.visit_attrs(attrs);
         let mut visitor = self.clone();
         visitor.state.item_depth += 1;
+        visitor.state.place.in_self_type = false;
         // Only an item nested in the visited syntax that declares `Self` has one of its own: the
         // Leaker keeps the `Self` around for a function, a type alias or a trait alias. The layer
         // of the item is the Leaker's: entries that name its `Self` exist
@@ -1675,7 +1694,10 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
         if let Some((_, path, _)) = &mut i.trait_ {
             visitor.visit_path_mut(path);
         }
+        // A part cut from the self type applies in it only.
+        visitor.state.place.in_self_type = true;
         visitor.visit_type_mut(&mut i.self_ty);
+        visitor.state.place.in_self_type = false;
         for item in i.items.iter_mut() {
             visitor.visit_impl_item_mut(item);
         }
@@ -1754,7 +1776,7 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
 //     referrer    = tag [parts] [count] group ..
 //     tag         = "type-leak-format-N"        (N is `FORMAT_VERSION`)
 //     parts       = [ part , .. ]               (only if there is a part)
-//     part        = KIND ( CAUSE ) id [whole] [sig ( mark )] [predicate] [in ( Type ) id]
+//     part        = KIND ( CAUSE ) id [whole] [sig ( mark )] [predicate] [self_type] [in ( Type ) id]
 //     mark        = elided | 'x , ..
 //     count       = the number of groups        (only if it is not 1)
 //     group       = [# id] [declaration] ( Type , .. )
@@ -1782,6 +1804,9 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
 //   `lifetime`, `unknown`, `unreadable`) and the syntax; its `id` is that of its context, and
 //   after `in ( Type )` that of the context of its anchor. A bracket cannot start a group, so
 //   `parts` needs no marker. The count lets other tokens follow the Referrer.
+// - `self_type` is a part cut from the self type of an impl: the visitor leaves it as written only
+//   while it visits the self type (`visit_item_impl_mut()`), whole or not, and finds the same
+//   tokens and context elsewhere an entry. Any other head-only part is inert.
 // - A `LeakerResult` writes the errors after the Referrer: `@ [ { error } .. ]`, each error
 //   `( SYNTAX ) Reason "message" notes [help] [value] [default] [assumptions [..]] [id N]
 //   [part N] [inner [N, ..]]`, where `notes` is `[ ( tokens ) "note" , .. ]`, even if empty,
@@ -1936,6 +1961,11 @@ impl Referrer {
     //    - Serialized: a part always has a context. The word `unwritable` in its place (a part
     //      whose context names the `Self` of another scope, which only Rust that rustc refuses
     //      makes, E0401) is gone, and the parser refuses it.
+    //    - Serialized: a part cut from the self type of an impl (the type at fault in a bound that
+    //      names `Self`, or whose bound names a leaked type while `Self` is in a predicate) has the
+    //      word `self_type` after `predicate`, and the visitor leaves it as written only at the
+    //      self type of an impl: the same tokens and context in a method are an entry (a head-only
+    //      part was inert, and the visitor replaced the self type with that entry).
     //
     // Not serialized, but both macros must agree on it: the hash and its digits, the grammar of
     // the call, the layout of `Projection::key()`, and the slots of `repeater_definition()` and
@@ -2209,10 +2239,15 @@ impl Parse for PartItem {
         let part = Syntax::parse(&kind, &cause)?;
         let context = input.parse()?;
         let mut mark = None;
-        let (mut whole, mut in_predicate) = (false, false);
-        // `whole`, `sig (..)` and `predicate`, in this order: what the words so far allow is next.
+        let (mut whole, mut in_predicate, mut self_type) = (false, false, false);
+        // `whole`, `sig (..)`, `predicate` and `self_type`, in this order: what the words so far
+        // allow is next.
         let mut stage = 0;
-        while stage < 3 && input.peek(Ident) {
+        while stage < 4 && input.peek(Ident) {
+            // After `predicate` only `self_type` may come, and the caller reads what follows.
+            if stage == 3 && input.fork().parse::<Ident>()? != "self_type" {
+                break;
+            }
             let word: Ident = input.parse()?;
             match (word.to_string().as_str(), stage) {
                 ("whole", 0) => {
@@ -2229,11 +2264,15 @@ impl Parse for PartItem {
                     in_predicate = true;
                     stage = 3;
                 }
+                ("self_type", 0..=3) => {
+                    self_type = true;
+                    stage = 4;
+                }
                 _ => {
                     let expected = match stage {
-                        0 => "expected `whole`, `sig`, `predicate`, `in` or `,`",
-                        1 => "expected `sig`, `predicate`, `in` or `,`",
-                        _ => "expected `predicate`, `in` or `,`",
+                        0 => "expected `whole`, `sig`, `predicate`, `self_type`, `in` or `,`",
+                        1 => "expected `sig`, `predicate`, `self_type`, `in` or `,`",
+                        _ => "expected `predicate`, `self_type`, `in` or `,`",
                     };
                     return Err(Error::new(word.span(), expected));
                 }
@@ -2251,6 +2290,7 @@ impl Parse for PartItem {
             whole,
             context,
             in_predicate,
+            self_type,
             within,
             mark,
         })
@@ -2265,6 +2305,7 @@ impl ToTokens for PartItem {
             whole,
             context,
             in_predicate,
+            self_type,
             within,
             mark,
         } = self;
@@ -2274,6 +2315,7 @@ impl ToTokens for PartItem {
             #(if *whole) { whole }
             #(if let Some(mark) = mark) { sig (#mark) }
             #(if *in_predicate) { predicate }
+            #(if *self_type) { self_type }
             #(if let Some((anchor, anchor_context)) = within) {
                 in (#anchor) #anchor_context
             }

@@ -14,7 +14,7 @@ use common::{
     entries_with_generics as entries, intern_item, leaker_allowing, messages, s, Recovered,
 };
 use syn::*;
-use type_leak::{Allow, Leaker, LeakerResultError, Referrer};
+use type_leak::{Allow, Assumption, Leaker, LeakerResultError, Referrer};
 
 fn leaker() -> Leaker<impl Allow> {
     leaker_allowing(&[])
@@ -483,7 +483,7 @@ fn an_associated_type_of_self_in_a_predicate_is_rejected_if_the_trait_has_a_leak
 #[test]
 fn self_in_a_predicate_of_an_impl_is_rejected_if_its_self_type_is_leaked_with_a_leaked_bound() {
     // `Self` is the self type, which the copy writes through the Repeater for `W<V>`, and the
-    // impl for it needs `V: Fn(Rel)`.
+    // impl for it needs `V: Fn(Rel)`. The error is about `W<V>`, which is written as it is (F127).
     for item in [
         parse_quote!(
             impl<V: Fn(Rel)> W<V> {
@@ -499,10 +499,18 @@ fn self_in_a_predicate_of_an_impl_is_rejected_if_its_self_type_is_leaked_with_a_
         ),
     ] {
         let (headline, note) = rejected(item);
-        assert!(headline.contains(HEADLINE), "{}", headline);
-        assert!(note
-            .unwrap()
-            .contains("`Self` is the self type of the impl"));
+        assert_eq!(
+            headline,
+            "`W<V>` is in the self type of the impl, a bound of its generics names a leaked \
+             type, and `Self` is in a bound or where predicate"
+        );
+        assert!(
+            note.as_ref()
+                .unwrap()
+                .starts_with("`Self` is `W<V>`, the self type of the impl"),
+            "{:?}",
+            note
+        );
     }
     // The self type is not leaked, or the generic has no leaked bound.
     for item in [
@@ -545,7 +553,7 @@ fn self_in_a_predicate_of_an_impl_is_rejected_if_its_self_type_is_leaked_with_a_
 #[test]
 fn the_cycle_of_self_in_a_tuple_of_a_predicate_is_an_error() {
     // `Self` in the tuple `(V, Self)` of a predicate is the self type of the impl, whose generics
-    // have the bound `V: Fn(Rel)` that names a leaked type.
+    // have the bound `V: Fn(Rel)` that names a leaked type: `W<V>` is written as it is (F127).
     let item: ItemImpl = parse_quote!(
         impl<V: Fn(Rel)> W<V> {
             fn f(&self)
@@ -560,10 +568,13 @@ fn the_cycle_of_self_in_a_tuple_of_a_predicate_is_an_error() {
     let result = leaker.result();
     let err = result.errors();
     assert_eq!(err.len(), 1, "{}", messages(err));
-    assert!(messages(err).contains(HEADLINE), "{}", messages(err));
-    assert_eq!(s(&err[0].syntax), "Self");
-    // No promise makes the copy compile.
-    assert!(err[0].assumptions.is_empty());
+    assert!(
+        messages(err).contains("a bound of its generics names a leaked type, and `Self` is in a"),
+        "{}",
+        messages(err)
+    );
+    assert_eq!(s(&err[0].syntax), "W < V >");
+    assert_eq!(err[0].assumptions, [Assumption::Resolves(parse_quote!(W))]);
 }
 
 #[test]

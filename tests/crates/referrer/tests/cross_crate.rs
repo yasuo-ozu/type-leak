@@ -2159,12 +2159,10 @@ fn parts_that_name_self_are_left_as_written() {
             "::type_leak_test_leaker::kinds::ObjOf<'a,Self,dynSharedTr>"
         )]
     );
+    // The `Self` of the bound has no error of its own (F127).
     assert_eq!(
         errors(__tl_errors_9197!()),
-        [
-            error("BoundCycle", "Type", obj),
-            error("BoundCycle", "Type", "Self")
-        ]
+        [error("BoundCycle", "Type", obj)]
     );
     assert_eq!(__tl_errors_9198!(), "");
 
@@ -2500,7 +2498,7 @@ fn a_type_whose_own_path_conflicts_is_written_as_it_is_and_the_types_in_it_are_l
             .map(|(reason, _, _)| reason)
             .collect()
     };
-    assert_eq!(reasons(__tl_errors_9220!()), ["BoundCycle", "BoundCycle"]);
+    assert_eq!(reasons(__tl_errors_9220!()), ["BoundCycle"]);
 }
 
 /// Flat recovery: the types in a type written as it is that hold the lifetime of a method are
@@ -2598,16 +2596,13 @@ fn the_self_type_of_an_impl_that_a_bound_cuts_is_written_whole_for_a_const_in_it
     assert_reported!(9286, __tl_report_9286!(), allowed("impl-inherent", 1, 2, 2));
     assert_eq!(
         errors(__tl_errors_9286!()),
-        [
-            error(
-                "BoundCycle",
-                "Type",
-                "::type_leak_test_leaker::kinds::ConstTwo9286<T,LEN9286>"
-            ),
-            error("BoundCycle", "Type", "Self"),
-        ]
+        [error(
+            "BoundCycle",
+            "Type",
+            "::type_leak_test_leaker::kinds::ConstTwo9286<T,LEN9286>"
+        )]
     );
-    assert_eq!(error_paths(__tl_errors_9286!()), ["LEN9286", ""]);
+    assert_eq!(error_paths(__tl_errors_9286!()), ["LEN9286"]);
 }
 
 /// F124: the error of a type that is written whole for a bare identifier lists every relative path
@@ -2634,6 +2629,67 @@ fn the_error_of_a_type_written_whole_for_a_bare_identifier_lists_every_path_in_i
     );
     fn hosts<T: l::BareHolder9287>() {}
     hosts::<r::Host9287>();
+}
+
+/// F127: a required type in the self type of an impl, whose bound names a leaked type, with `Self`
+/// in a bound or where predicate. The copy wrote the type through the Repeater, so `Self` was a path
+/// whose impl needs `T: Into<Target9288>`, where the copy has `T: Into<path>` (E0277 in the
+/// Referrer's crate), and the error that said so had no assumption, so no rule dropped it. Now the
+/// type is written as it is, with one error whose assumption is its path (the Referrer's crate
+/// resolves it), and the bound's `Target9288` is the entry. 9289: the predicate is in the where
+/// clause of the impl, on a generic that the entry does not use, and the self type around it is cut
+/// by that bound too.
+#[test]
+fn the_self_type_is_written_as_it_is_when_its_bound_names_a_leaked_type_and_a_predicate_names_self()
+{
+    use type_leak_test_leaker::*;
+
+    assert_reported!(9288, __tl_report_9288!(), allowed("impl-inherent", 1, 2, 2));
+    assert_eq!(
+        errors(__tl_errors_9288!()),
+        [error("BoundCycle", "Type", "Sub9288<T>")]
+    );
+    assert_eq!(error_paths(__tl_errors_9288!()), ["Sub9288"]);
+    assert_reported!(9289, __tl_report_9289!(), allowed("impl-inherent", 1, 1, 1));
+    assert_eq!(
+        errors(__tl_errors_9289!()),
+        [error("BoundCycle", "Type", "Rel9289<U>")]
+    );
+    assert_eq!(error_paths(__tl_errors_9289!()), ["Rel9289"]);
+}
+
+/// F127's hole: the self type that a cut writes as it is (9291: its bound names a leaked type and a
+/// predicate names `Self`; 9292: a bound of the impl names `Self`) and the same type in an argument
+/// of a method, an entry with the same context. The Visitor replaced the self type with the entry
+/// too, so `Self` was a path through the Repeater, whose impl needs what the copy's header cannot
+/// prove (E0277, E0391). Now the part is written as it is at the self type only.
+#[test]
+fn the_cut_self_type_is_written_as_it_is_and_the_same_type_elsewhere_is_an_entry() {
+    use type_leak_test_leaker::*;
+
+    assert_reported!(9291, __tl_report_9291!(), allowed("impl-inherent", 2, 3, 3));
+    assert_eq!(
+        errors(__tl_errors_9291!()),
+        [error("BoundCycle", "Type", "Sub9291<T>")]
+    );
+    assert_eq!(error_paths(__tl_errors_9291!()), ["Sub9291"]);
+    assert_reported!(9292, __tl_report_9292!(), allowed("impl-inherent", 1, 2, 2));
+    assert_eq!(
+        errors(__tl_errors_9292!()),
+        [error("BoundCycle", "Type", "Sub9292<T>")]
+    );
+    assert_eq!(error_paths(__tl_errors_9292!()), ["Sub9292"]);
+    // 9293: the whole self type of 9286, and the same type in a method, an entry.
+    assert_reported!(9293, __tl_report_9293!(), allowed("impl-inherent", 1, 2, 2));
+    assert_eq!(
+        errors(__tl_errors_9293!()),
+        [error(
+            "BoundCycle",
+            "Type",
+            "::type_leak_test_leaker::kinds::ConstTwo9286<T,LEN9286>"
+        )]
+    );
+    assert_eq!(error_paths(__tl_errors_9293!()), ["LEN9286"]);
 }
 
 /// F64: `Wrap<Self>` in a predicate of a trait, next to a bound of the trait that names the generic

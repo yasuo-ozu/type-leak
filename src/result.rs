@@ -58,8 +58,9 @@ pub struct Place {
 /// [`place`](ErrorItem::place) of each error, about each of its
 /// [`assumptions`](ErrorItem::assumptions) (never about a path that starts with `Self`). It drops
 /// an error if the rule vouches for each; else the error stays without them. It never drops an
-/// error without assumptions. The Leaker drops errors in the same way when its outermost call
-/// returns.
+/// error without assumptions, which only a `Self` in a scope entered with
+/// [`Leaker::enter_impl()`](crate::Leaker::enter_impl) gives ([`Reason::BoundCycle`]). The Leaker
+/// drops errors in the same way when its outermost call returns.
 ///
 /// `()` vouches for nothing, a closure `Fn(&Assumption, Place) -> bool` is a rule, and `(A, B)`
 /// vouches for what either does. [`Rules`] builds the common rules. A closure needs the type of

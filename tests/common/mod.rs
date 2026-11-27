@@ -193,7 +193,7 @@ pub fn path_texts(error: &ErrorItem) -> Vec<String> {
 }
 
 /// The parts that the Referrer carries, as it serializes them after the format tag: `KIND (CAUSE)
-/// CONTEXT [predicate] [in (TYPE) CONTEXT]`, one string for each.
+/// CONTEXT [whole] [sig (MARK)] [predicate] [self_type] [in (TYPE) CONTEXT]`, one string for each.
 #[allow(dead_code)]
 pub fn parts_of(referrer: &Referrer) -> Vec<String> {
     let mut tokens = template_quote::ToTokens::to_token_stream(referrer)
@@ -1514,12 +1514,31 @@ impl AcceptSyntax for LeakerResult {
     }
 }
 
-/// Allows every error that remains, until none does, and returns how many rounds it took: each by
-/// its assumptions; an error without any (no rule drops it) is ignored instead. The errors are a
-/// flat list, so one round is enough.
+/// Panics if an error of `result` has no assumption: no rule drops it, and only a change of the
+/// item clears it. An item analyzed whole gives none (F127).
 #[allow(dead_code)]
+#[track_caller]
+pub fn assert_assumptions(result: &LeakerResult) {
+    if let Some(error) = result
+        .errors()
+        .iter()
+        .find(|error| error.assumptions.is_empty())
+    {
+        panic!(
+            "ERROR WITHOUT ASSUMPTIONS: no rule drops `{}`: {}",
+            error.syntax, error.message
+        );
+    }
+}
+
+/// Allows every error that remains, until none does, and returns how many rounds it took: each by
+/// its assumptions. The errors are a flat list, so one round is enough. Panics for an error
+/// without an assumption ([`assert_assumptions()`]).
+#[allow(dead_code)]
+#[track_caller]
 pub fn allow_every_cause(mut result: LeakerResult) -> (LeakerResult, usize) {
     let mut rounds = 0;
+    assert_assumptions(&result);
     while !result.errors().is_empty() {
         let each: Vec<Vec<Assumption>> = result
             .errors()
@@ -1529,15 +1548,15 @@ pub fn allow_every_cause(mut result: LeakerResult) -> (LeakerResult, usize) {
         for allowed in each {
             result = result.allow(move |a: &Assumption, _: Place| allowed.contains(a));
         }
-        result = result.ignore_if(|error| error.assumptions.is_empty());
         rounds += 1;
     }
     (result, rounds)
 }
 
 /// `result.recovered()`: the Referrer of a result after every error is allowed: the part of each
-/// is copied as written. An error that no rule drops (it has no assumption) is ignored. `allow()`
-/// drops errors and changes no entry, so it is the Referrer that the analysis made.
+/// is copied as written. An error that no rule drops (it has no assumption) is a panic
+/// ([`assert_assumptions()`]). `allow()` drops errors and changes no entry, so it is the Referrer
+/// that the analysis made.
 #[allow(dead_code)]
 pub trait Recovered {
     fn recovered(self) -> Referrer;
@@ -1546,8 +1565,8 @@ pub trait Recovered {
 impl Recovered for LeakerResult {
     #[track_caller]
     fn recovered(self) -> Referrer {
+        assert_assumptions(&self);
         self.allow(|_: &Assumption, _: Place| true)
-            .ignore_if(|error| error.assumptions.is_empty())
             .finish()
             .unwrap_or_else(|errors| panic!("errors left: {}", messages(&errors)))
     }

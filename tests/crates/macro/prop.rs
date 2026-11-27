@@ -2250,12 +2250,24 @@ fn rewrite_with(
             projector.bound_self = Some(host_type(host.as_ref().unwrap(), dyn_host));
         }
         Item::Impl(i) => {
-            // The self type is written in the Leaker's crate: rewrite it like any type. It cannot
-            // name `Self`.
-            let mut rewritten = (*i.self_ty).clone();
+            // The self type is written in the Leaker's crate: rewrite it like any type, as the
+            // self type of its impl (a part cut from it is written as written only there). It
+            // cannot name `Self`.
+            let mut shell = ItemImpl {
+                attrs: Vec::new(),
+                defaultness: None,
+                unsafety: None,
+                impl_token: i.impl_token,
+                generics: i.generics.clone(),
+                trait_: None,
+                self_ty: i.self_ty.clone(),
+                brace_token: i.brace_token,
+                items: Vec::new(),
+            };
             referrer
                 .visitor(context, &projector.projection)
-                .visit_type_mut(&mut rewritten);
+                .visit_item_impl_mut(&mut shell);
+            let mut rewritten = *shell.self_ty;
             let mut finish = Finish::new(&projector, None, false);
             finish.visit_type_mut(&mut rewritten);
             if let Some(e) = finish.error {
@@ -6325,18 +6337,14 @@ pub(crate) fn carry(input: TokenStream) -> Result<TokenStream> {
             if let Some(first) = result.errors().first().cloned() {
                 let assumptions = first.assumptions.clone();
                 let text = got[0].clone();
-                result = if assumptions.is_empty() {
-                    // No rule drops it: the errors about the same syntax that have no assumption
-                    // either are ignored instead.
-                    let same = |error: &ErrorItem| {
-                        error.assumptions.is_empty()
-                            && Assumption::SameTokens(error.syntax.clone())
-                                == Assumption::SameTokens(first.syntax.clone())
-                    };
-                    result.ignore_if(same)
-                } else {
-                    result.allow(move |a: &Assumption, _: Place| assumptions.contains(a))
-                };
+                if assumptions.is_empty() {
+                    // No rule drops it: no error of an item has none (F127).
+                    panic!(
+                        "ERROR WITHOUT ASSUMPTIONS: no rule drops `{}`: {}",
+                        first.syntax, first.message
+                    );
+                }
+                result = result.allow(move |a: &Assumption, _: Place| assumptions.contains(a));
                 if texts(&result).contains(&text) {
                     return Err(fail(format!(
                         "`allow()` of the assumptions of the first error did not drop it: {}",

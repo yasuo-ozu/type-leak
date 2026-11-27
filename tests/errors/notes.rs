@@ -305,9 +305,10 @@ fn self_assoc_in_a_predicate_has_a_note_on_the_impl_of_the_trait() {
     );
 }
 
-/// `Self` in a predicate, in an impl whose self type has an entry, and a bound of a generic of
-/// that entry names a leaked type: the copy writes `Self` as the self type, with the entry as a
-/// path through the Repeater.
+/// `Self` in a predicate, in an impl whose self type has a required entry, and a bound of a generic
+/// of that entry names a leaked type: the copy would write `Self` as the self type, with the entry
+/// as a path through the Repeater, whose impl needs the bound where the environment has the leaked
+/// type as a path. The entry is written as it is instead, and the note says so (F127).
 #[test]
 fn self_in_a_predicate_has_a_note_on_the_self_type_of_the_impl() {
     let item: ItemImpl = parse_quote!(
@@ -316,25 +317,28 @@ fn self_in_a_predicate_has_a_note_on_the_self_type_of_the_impl() {
     assert_eq!(
         shown(&error(&item)),
         [Shown::new(
-            "`Self` is in a bound or where predicate, and a bound of its generics names a leaked \
-             type",
-            "Self",
+            "`Rel<T>` is in the self type of the impl, a bound of its generics names a leaked \
+             type, and `Self` is in a bound or where predicate",
+            "Rel < T >",
             &[
-                "`Self` is the self type of the impl, which the copy writes with its leaked \
-               types as paths through the Repeater, and the bound `T : Fn (Rel2)` of their \
-               generics names a type that is leaked too, and rustc cannot normalize the one \
-               in a bound or where predicate while it checks the bounds (E0277, E0275)"
+                "`Self` is the self type `::p::W<Rel<T>, T, V>` of the impl, which contains \
+                 `Rel<T>`. The copy writes `Rel<T>` as a path through the Repeater, whose impl \
+                 needs the bound `T : Fn (Rel2)` of its generics, and that bound names a leaked \
+                 type, which the copy writes as a path through the Repeater too, and rustc \
+                 cannot normalize it in a bound or where predicate while it checks the bounds \
+                 (E0277, E0275)",
+                "it cannot be leaked as a whole because of `Self`",
             ],
-            "write the leaked type of the bound with an absolute path, or use `Self` outside the \
-             bounds and where predicates",
+            "write `Rel<T>` with an absolute path, or the bound or where predicate that names \
+             `Self` without it",
         )]
     );
 }
 
 /// An entry in the self type of an impl, whose bound names `Self`: no type can be written for
 /// `Self`, which is the one being replaced. The note starts with what `Self` is: the
-/// entry itself, or the self type that contains it. The `Self` in the bound is an error of its own,
-/// with the advice to write the bound without it.
+/// entry itself, or the self type that contains it. The `Self` in the bound has no error of its own
+/// (F127): the entry is already written as it is.
 #[test]
 fn the_self_type_of_an_impl_is_named_in_the_note() {
     let rest = "The copy writes `S<T>` as a path through the Repeater, whose impl is for \
@@ -345,39 +349,19 @@ fn the_self_type_of_an_impl_is_named_in_the_note() {
     let err = error(&item);
     assert_eq!(
         messages(&err),
-        "`S<T>` is in the self type of the impl, and a bound of its generics names `Self`\n\
-         `Self` is in a bound or where predicate, and a bound of its generics names `Self`, \
-         which is a leaked type"
+        "`S<T>` is in the self type of the impl, and a bound of its generics names `Self`"
     );
     assert_eq!(
         shown(&err),
-        [
-            Shown::new(
-                "`S<T>` is in the self type of the impl, and a bound of its generics names \
-                 `Self`",
-                "S < T >",
-                &[
-                    &format!("`Self` is `S<T>`, the self type of the impl. {}", rest),
-                    "it cannot be leaked as a whole because of `Self`",
-                ],
-                "write `S<T>` with an absolute path, or the bound of its generics without `Self`",
-            ),
-            Shown::new(
-                "`Self` is in a bound or where predicate, and a bound of its generics names \
-                 `Self`, which is a leaked type",
-                "Self",
-                &[
-                    "`Self` is the self type of the impl, which the copy writes with its leaked \
-                   types as paths through the Repeater, and the bound `T : AsRef<Option<\
-                   Self>>` of their generics names `Self`, which the copy writes as the self \
-                   type of the impl, a path through the Repeater that rustc has not \
-                   normalized yet in the environment, where it must prove the bound (E0277, \
-                   E0271)"
-                ],
-                "write the bound without `Self`, or use `Self` outside the bounds and where \
-                 predicates",
-            ),
-        ]
+        [Shown::new(
+            "`S<T>` is in the self type of the impl, and a bound of its generics names `Self`",
+            "S < T >",
+            &[
+                &format!("`Self` is `S<T>`, the self type of the impl. {}", rest),
+                "it cannot be leaked as a whole because of `Self`",
+            ],
+            "write `S<T>` with an absolute path, or the bound of its generics without `Self`",
+        )]
     );
     // The entry is a part of the self type: `Self` is the whole self type, which contains it.
     let item: ItemImpl = parse_quote!(
@@ -385,7 +369,7 @@ fn the_self_type_of_an_impl_is_named_in_the_note() {
     );
     let err = error(&item);
     let shown = shown(&err);
-    assert_eq!(shown.len(), 2, "{}", messages(&err));
+    assert_eq!(shown.len(), 1, "{}", messages(&err));
     assert_eq!(
         shown[0],
         Shown::new(
@@ -401,20 +385,6 @@ fn the_self_type_of_an_impl_is_named_in_the_note() {
             ],
             "write `Rel<T>` with an absolute path, or the bound of its generics without `Self`",
         )
-    );
-    assert_eq!(
-        shown[1].notes,
-        [
-            "`Self` is the self type of the impl, which the copy writes with its leaked types as \
-          paths through the Repeater, and the bound `T : AsRef<Self>` of their generics names \
-          `Self`, which the copy writes as the self type of the impl, a path through the \
-          Repeater that rustc has not normalized yet in the environment, where it must prove the \
-          bound (E0277, E0271)"
-        ]
-    );
-    assert_eq!(
-        shown[1].help,
-        "write the bound without `Self`, or use `Self` outside the bounds and where predicates"
     );
 }
 

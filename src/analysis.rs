@@ -201,6 +201,9 @@ pub(crate) struct Part {
     pub(crate) context: Context,
     /// In a bound or where predicate of the item (`Position::env_depth > 0`).
     pub(crate) in_predicate: bool,
+    /// Cut from the self type of an impl (`cut_conflicts()`): left as written only there, not
+    /// where an entry of the same type and context is written elsewhere.
+    pub(crate) self_type: bool,
     /// The innermost type around it that owns the cause of the conflict, with its context
     /// ([`anchor_parts()`]); the part is left as written only inside it.
     pub(crate) within: Option<(Type, Context)>,
@@ -225,6 +228,7 @@ impl Part {
             whole,
             context,
             in_predicate,
+            self_type: false,
             within: None,
             mark: None,
             primitives,
@@ -238,6 +242,7 @@ impl Part {
             whole: self.whole,
             context: contexts.intern(self.context.clone()),
             in_predicate: self.in_predicate,
+            self_type: self.self_type,
             within: self
                 .within
                 .as_ref()
@@ -246,11 +251,12 @@ impl Part {
         }
     }
 
-    /// Returns `true` if the Referrer needs to know the part: it is whole, or only its anchor or
-    /// signature tells it from an entry. Any other part has no entry of the same tokens and
-    /// context, so the visitor finds nothing to replace at its head anyway.
+    /// Returns `true` if the Referrer needs to know the part: it is whole, or only its anchor,
+    /// signature or place (the self type of an impl) tells it from an entry. Any other part has no
+    /// entry of the same tokens and context, so the visitor finds nothing to replace at its head
+    /// anyway.
     fn recorded(&self) -> bool {
-        self.whole || self.within.is_some() || self.mark.is_some()
+        self.whole || self.within.is_some() || self.mark.is_some() || self.self_type
     }
 }
 
@@ -268,6 +274,8 @@ pub(crate) struct PartItem {
     pub(crate) context: ContextId,
     /// In a bound or where predicate of the item.
     pub(crate) in_predicate: bool,
+    /// The part is left as written only in the self type of an impl.
+    pub(crate) self_type: bool,
     /// The type that owns the cause of the conflict, with its context: the part is left as written
     /// only inside it.
     pub(crate) within: Option<(Type, ContextId)>,
@@ -797,6 +805,24 @@ impl PendingType {
                 && ambiguous_types(&self.components).is_empty())
     }
 
+    /// Returns `true` if the copy writes the type whole as written, whatever the caller says
+    /// ([`PendingType::part()`]).
+    fn is_whole(&self) -> bool {
+        self.adopted || self.in_predicate || is_whole_reference(&self.ty)
+    }
+
+    /// Returns `true` if the copy writes the type whole where it writes it as written instead of
+    /// leaking it ([`PendingType::part()`] with a bare identifier in it as the caller's reason).
+    pub(crate) fn written_whole(&self) -> bool {
+        self.holds_bare_ident() || self.is_whole()
+    }
+
+    /// Returns `true` if the type is a required entry, or a reference with a required part, which
+    /// is copied whole as written instead of leaked if an obstacle takes it from the graph.
+    pub(crate) fn is_must(&self) -> bool {
+        self.required_candidate && (self.required || is_whole_reference(&self.ty))
+    }
+
     /// The effects of the types in it: `inside`, then `components`.
     pub(crate) fn into_inner(self) -> Vec<Effect> {
         let mut inner = self.inside;
@@ -815,7 +841,7 @@ impl PendingType {
     /// so is a type in a predicate, a type that holds one that depends on it, and one that the
     /// caller says is `whole`.
     pub(crate) fn part(&self, whole: bool) -> Part {
-        let whole = whole || self.adopted || self.in_predicate || is_whole_reference(&self.ty);
+        let whole = whole || self.is_whole();
         let mut primitives = Vec::new();
         if whole {
             primitives = self.primitives.clone();

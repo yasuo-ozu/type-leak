@@ -4300,11 +4300,11 @@ impl Gen {
         let draw = (state.finish() % 100) as u32;
         let scope = self.last_scope;
         let adt = matches!(kind, "struct" | "enum" | "union");
-        // `Self` in the header of an impl (a bound) is for `intern_impl`, which cuts the entries.
-        let header_self = || {
+        // `Self` in a bound of an impl or of a method is for `intern_impl`, which cuts the entries
+        // of the self type (`enter_impl` and the walk do not, F58, F127).
+        let item_self = || {
             let at = text.find("\nimpl").map_or(0, |at| at + 1);
-            let end = text[at..].find('{').map_or(text.len(), |end| at + end);
-            has_word(&text[at..end], "Self")
+            has_word(&text[at..], "Self")
         };
         let via = match (kind, scope) {
             _ if adt && scope.is_empty() => match draw {
@@ -4338,7 +4338,7 @@ impl Gen {
                 0..=39 => "some",
                 _ => "",
             },
-            ("impl-trait" | "impl-inherent", "") if !header_self() => match draw {
+            ("impl-trait" | "impl-inherent", "") if !item_self() => match draw {
                 0..=19 => "visit",
                 _ => "",
             },

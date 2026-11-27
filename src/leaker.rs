@@ -159,6 +159,16 @@ use template_quote::{quote, quote_spanned};
 /// predicate for every type, as the Leaker cannot tell. Without such a generic the impl proves the
 /// predicate by itself.
 ///
+/// In an impl, `Self` stands for the self type, which the copy writes through the Repeater where it
+/// can. A required type in the self type is an error if a bound of the impl names `Self`, or if a
+/// bound of its generics names a leaked type while `Self` is in a bound or where predicate of the
+/// impl or of a method (`impl<T: Into<R0>> S1<T> { fn m<Y: AsRef<Self>>(y: Y) {} }`: the error is
+/// about `S1<T>`, and `R0` stays an entry). The copy writes the type as written, at the self type
+/// only (`x: S1<T>` in a method is an entry), and the error assumes that its path resolves. The
+/// `Self` has no error of its own. [`Leaker::enter_impl()`] does not walk the self type, so it
+/// cannot write it as written: a `Self` there that has such a bound is an error that assumes
+/// nothing, which only a change of the item clears.
+///
 /// ## Bare identifiers and consts
 ///
 /// A bare identifier argument (`MyType<MY_CONST>`) may be a type or a const. The Leaker leaks the

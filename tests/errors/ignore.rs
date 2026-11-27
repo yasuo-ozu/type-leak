@@ -426,8 +426,9 @@ fn rows() -> Vec<Row> {
                 ),
             }],
         },
-        // The self type of an impl, and the `Self` of the bound: two parts. `Other` may be a const,
-        // so the self type is whole from the start, with it (F123).
+        // The self type of an impl, which a bound that names `Self` cuts: one error (the `Self` of
+        // the bound has none, F127). `Other` may be a const, so the self type is whole from the
+        // start, with it (F123).
         Row {
             name: "the self type of an impl",
             item: parse_quote!(
@@ -438,10 +439,7 @@ fn rows() -> Vec<Row> {
                     fn g(&self, y: Other) {}
                 }
             ),
-            errors: vec![
-                rt(BoundCycle, parse_quote!(S<T, Other>)),
-                rt(BoundCycle, parse_quote!(Self)),
-            ],
+            errors: vec![rt(BoundCycle, parse_quote!(S<T, Other>))],
             live: vec![(0, parse_quote!(Other))],
             copy: parse_quote!(
                 impl<T> S<T, Other>
@@ -451,36 +449,20 @@ fn rows() -> Vec<Row> {
                     fn g(&self, y: E0) {}
                 }
             ),
-            ignored: vec![
-                Ignored {
-                    error: 0,
-                    left: vec![rt(BoundCycle, parse_quote!(Self))],
-                    live: vec![(0, parse_quote!(Other))],
-                    impls: 1,
-                    copy: parse_quote!(
-                        impl<T> S<T, Other>
-                        where
-                            T: ::core::convert::AsRef<::core::option::Option<Self>>,
-                        {
-                            fn g(&self, y: E0) {}
-                        }
-                    ),
-                },
-                Ignored {
-                    error: 1,
-                    left: vec![rt(BoundCycle, parse_quote!(S<T, Other>))],
-                    live: vec![(0, parse_quote!(Other))],
-                    impls: 1,
-                    copy: parse_quote!(
-                        impl<T> S<T, Other>
-                        where
-                            T: ::core::convert::AsRef<::core::option::Option<Self>>,
-                        {
-                            fn g(&self, y: E0) {}
-                        }
-                    ),
-                },
-            ],
+            ignored: vec![Ignored {
+                error: 0,
+                left: vec![],
+                live: vec![(0, parse_quote!(Other))],
+                impls: 1,
+                copy: parse_quote!(
+                    impl<T> S<T, Other>
+                    where
+                        T: ::core::convert::AsRef<::core::option::Option<Self>>,
+                    {
+                        fn g(&self, y: E0) {}
+                    }
+                ),
+            }],
         },
         // Parts inside parts: the outer error drops the two inside it, and the `Deep<'_>` of the
         // other field is an error of its own with the same part. The deep one makes its part
@@ -933,15 +915,17 @@ fn errors_about_the_same_part_go_together() {
 
 #[test]
 fn independent_errors_are_ignored_in_either_order() {
+    // The self type is cut by the bound (`BoundCycle`), and `Held<'_>` is an error of its own.
     let item: Item = parse_quote!(
         impl<T> S<T, Other>
         where
             T: ::core::convert::AsRef<::core::option::Option<Self>>,
         {
-            fn g(&self, y: Other) {}
+            fn g(&self, y: Other, z: Held<'_>) {}
         }
     );
     let (result, top) = analyze(&item);
+    assert_eq!(result.errors().len(), 2);
     let (first, second) = (result.errors()[0].clone(), result.errors()[1].clone());
     let one = result.clone().ignore(&first).ignore(&second);
     let other = result.clone().ignore(&second).ignore(&first);

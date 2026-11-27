@@ -2164,7 +2164,7 @@ fn unexplained(tags: &std::collections::BTreeSet<String>, report: &Report) -> Ve
 /// list).
 #[derive(Debug, PartialEq)]
 struct AcceptFamily {
-    /// The number of the failure in `accept_families()`: `(i)` or `(ii)`.
+    /// The number of the failure in `accept_families()`: `(i)`, `(ii)` or `(iii)`.
     class: &'static str,
     name: &'static str,
     tags: Vec<Vec<String>>,
@@ -2192,10 +2192,22 @@ fn accept_family(class: &'static str, name: &'static str, tags: &[&[&str]]) -> A
 /// - (ii) The same cause with an alias bound (`T: Fn(<T as Iterator>::Item) -> u8` next to a bound
 ///   that fixes the `Item`): E0277 too, but rustc cannot implement the trait with a generic impl at
 ///   all, so nothing makes it compile. The item has the alias bound (`alias_bound`).
+/// - (iii) The self type of an impl, which a bound cuts from the entries (`BoundCycle`, the cause
+///   is the type, F127): the copy writes it as written, at the self type only (a part with the
+///   position `self_type`: the same type elsewhere is an entry). The harness's accept mode allows
+///   its path blindly, but the Referrer's crate declares the copy of the struct of that name in
+///   the same module (the self type of an inherent impl is the struct of its module), so the path
+///   names that copy, a type other than the Leaker's: E0053, E0276, E0277 or E0308 where the copy
+///   and the original are compared, and the diagnostic names the head of the path of the cut type
+///   (`S4_1` for `S4_1<'a, T, U>`). In a crate that the user's rule promises resolves, it is the
+///   same type. The item is an impl with a predicate that names `Self` (`self_in_predicate`) and a
+///   bound that names a leaked type (`bound_cycle`, or `relative_std`), the shape of the cut. A
+///   failure that does not name that path is not this one: a cut type that the copy writes right
+///   (`x: S1<T>` in a method is an entry, F127) fails for no reason that is listed.
 ///
 /// This is the list of the failures: anything else is a defect, or a new limitation to add here,
 /// with its shape.
-fn accept_families(code: &str, allowed: &[Rejection]) -> Vec<AcceptFamily> {
+fn accept_families(code: &str, text: &str, kind: &str, allowed: &[Rejection]) -> Vec<AcceptFamily> {
     let cause = |reason: &str, matches: &dyn Fn(&str) -> bool| {
         allowed.iter().any(|error| {
             let tokens: String = error.tokens.replace(char::is_whitespace, "");
@@ -2227,7 +2239,44 @@ fn accept_families(code: &str, allowed: &[Rejection]) -> Vec<AcceptFamily> {
         }
         _ => (),
     }
+    // The head of the path of a type that the copy writes as written because a bound cuts it: the
+    // diagnostic of a collision with the copy of its struct names it.
+    let names_cut = allowed.iter().any(|error| {
+        error.reason == "BoundCycle"
+            && error.kind == "Type"
+            && relative_head(&error.tokens).map_or(false, |head| text.contains(&head))
+    });
+    let impl_cut = kind.starts_with("impl") && names_cut;
+    if impl_cut && matches!(code, "E0053" | "E0276" | "E0277" | "E0308") {
+        families.push(accept_family(
+            "(iii)",
+            "the self type of an impl, written as written, names the copy of the struct that the Referrer's crate declares",
+            &[
+                &[gen::TAG_SELF_IN_PREDICATE],
+                &[gen::TAG_BOUND_CYCLE, gen::TAG_RELATIVE_STD],
+            ],
+        ));
+    }
     families
+}
+
+/// The first name of the path of `tokens`, the tokens of a type, if the path is relative and its
+/// head is not a generic (a name of more than one character, not `Self`), behind `&`, a lifetime
+/// and `mut`.
+fn relative_head(tokens: &str) -> Option<String> {
+    let mut words = tokens
+        .split_whitespace()
+        .skip_while(|word| matches!(*word, "&" | "mut" | "dyn") || word.starts_with('\''));
+    let head: String = words
+        .next()?
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '_')
+        .collect();
+    let named = head
+        .chars()
+        .next()
+        .map_or(false, |c| c.is_alphabetic() || c == '_');
+    (named && head.chars().count() > 1 && head != "Self").then(|| head)
 }
 
 /// The errors that were allowed, on one line.
@@ -2240,19 +2289,19 @@ fn describe_allowed(allowed: &[Rejection]) -> String {
 }
 
 /// What is wrong with the way the failures of the copy of an item accepted by `allow()` are
-/// explained, one line each, or the class of the first failure if all are: `codes` are the error
-/// codes of the diagnostics of rustc for the item. A diagnostic that is not a failure
-/// `accept_families()` lists ("NOT A KNOWN FAILURE"), or that the item has no shape for ("NO SHAPE
-/// THAT GIVES IT"), is a defect or a limitation to list.
+/// explained, one line each, or the class of the first failure if all are: `diagnostics` are the
+/// error codes and the texts of the diagnostics of rustc for the item. A diagnostic that is not a
+/// failure `accept_families()` lists ("NOT A KNOWN FAILURE"), or that the item has no shape for
+/// ("NO SHAPE THAT GIVES IT"), is a defect or a limitation to list.
 fn unexplained_accept(
     tags: &std::collections::BTreeSet<String>,
-    codes: &[&str],
+    diagnostics: &[(&str, &str)],
     report: &Report,
 ) -> Result<&'static str, Vec<String>> {
     let mut problems = Vec::new();
     let mut class = "";
-    for code in codes {
-        let families = accept_families(code, &report.rejections);
+    for (code, text) in diagnostics {
+        let families = accept_families(code, text, &report.kind, &report.rejections);
         if families.is_empty() {
             problems.push(format!(
                 "NOT A KNOWN FAILURE: {} on an item accepted by allow() for these errors: {}",
@@ -2362,7 +2411,10 @@ fn explain_copies(
         let verdict = match (report, item) {
             (Some(report), Some(item)) => {
                 let tags = item.tags.clone();
-                let codes: Vec<&str> = group.iter().map(|f| f.code.as_str()).collect();
+                let codes: Vec<(&str, &str)> = group
+                    .iter()
+                    .map(|f| (f.code.as_str(), f.text.as_str()))
+                    .collect();
                 if stage {
                     // (The errors that came up when the rule dropped one are in the second list only.)
                     let mut errors = report.plain.clone();
@@ -4062,23 +4114,30 @@ const ACCEPT_FAILED: &str = "ACCEPT FAILED: an error remains when the assumption
 const FAST_DIFFERS_TAG: &str = "FAST PATH DIFFERS";
 const FAST_DIFFERS: &str = "FAST PATH DIFFERS: the item that the scan reads gives another result than its twin that the analysis reads whole";
 
+/// The message of the panic of the macro when an error of an item has no assumption, so no rule
+/// drops it (`allow_every_cause()` in `tests/crates/macro/lib.rs`, F127).
+const NO_ASSUMPTIONS_TAG: &str = "ERROR WITHOUT ASSUMPTIONS";
+const NO_ASSUMPTIONS: &str = "ERROR WITHOUT ASSUMPTIONS: an error of an item has no assumption, so no rule drops it (the macro panicked, so the Leaker's crate does not build)";
+
 /// The class of a diagnostic of a Leaker's crate that does not compile with the macros: `class`,
-/// unless the macro panicked because `allow()` of the assumptions of every error left an error, or
-/// because the fast path differs.
+/// unless the macro panicked because `allow()` of the assumptions of every error left an error,
+/// because an error has no assumption, or because the fast path differs.
 fn leaker_diag_class(class: &'static str, text: &str) -> &'static str {
     if text.contains(ALLOW_LEFT) {
         ACCEPT_FAILED
     } else if text.contains(FAST_DIFFERS_TAG) {
         FAST_DIFFERS
+    } else if text.contains(NO_ASSUMPTIONS_TAG) {
+        NO_ASSUMPTIONS
     } else {
         class
     }
 }
 
-/// The text of that diagnostic, led by the message of the panic if it is one of `ALLOW_LEFT` or of
-/// `FAST_DIFFERS_TAG`.
+/// The text of that diagnostic, led by the message of the panic if it is one of `ALLOW_LEFT`,
+/// `FAST_DIFFERS_TAG` or `NO_ASSUMPTIONS_TAG`.
 fn leaker_diag_text(rendered: &str) -> String {
-    for tag in [ALLOW_LEFT, FAST_DIFFERS_TAG] {
+    for tag in [ALLOW_LEFT, FAST_DIFFERS_TAG, NO_ASSUMPTIONS_TAG] {
         if let Some(line) = rendered.lines().find(|line| line.contains(tag)) {
             return format!(
                 "{}\n\n{}",
@@ -7034,8 +7093,13 @@ mod checks {
     fn a_failure_of_an_accepted_copy_needs_a_documented_class_and_a_shape() {
         let unprovable_assoc = allowed_report(vec![allowed("BoundCycle", "Self :: A0")]);
         let unprovable_self = allowed_report(vec![allowed("BoundCycle", "Self")]);
+        // The diagnostic names the struct `S4_1`, as the one of a collision does.
+        let classify_text = |tags_of: &[&str], codes: &[&str], text: &str, report: &Report| {
+            let diagnostics: Vec<(&str, &str)> = codes.iter().map(|code| (*code, text)).collect();
+            unexplained_accept(&tags(tags_of), &diagnostics, report)
+        };
         let classify = |tags_of: &[&str], codes: &[&str], report: &Report| {
-            unexplained_accept(&tags(tags_of), codes, report)
+            classify_text(tags_of, codes, "expected `m0::n0::S4_1<'a, T, U>`", report)
         };
         // (i): a predicate that names `Self`, and a bound that names a leaked type.
         assert_eq!(
@@ -7069,6 +7133,73 @@ mod checks {
             Ok("(ii)")
         );
         assert!(classify(&["alias_bound"], &["E0277"], &unprovable_self).is_err());
+        // (iii): the self type of an impl that a bound cuts, whatever the error code that the copy
+        // gets, and only for an impl.
+        let cut = Report {
+            kind: "impl-inherent".into(),
+            allowed: true,
+            rejections: vec![allowed("BoundCycle", "S4_1 < 'a , T , U >")],
+            ..Default::default()
+        };
+        for code in ["E0053", "E0276", "E0277", "E0308"] {
+            assert_eq!(
+                classify(&["bound_cycle", "self_in_predicate"], &[code], &cut),
+                Ok("(iii)"),
+                "{}",
+                code
+            );
+        }
+        assert!(classify(&["bound_cycle", "self_in_predicate"], &["E0425"], &cut).is_err());
+        // A diagnostic that does not name the path of the cut type is not the collision, and a
+        // `Self` or a generic is no path of a struct.
+        let problems = classify_text(
+            &["bound_cycle", "self_in_predicate"],
+            &["E0308"],
+            "mismatched types: expected `u8`",
+            &cut,
+        )
+        .unwrap_err();
+        assert!(
+            problems[0].starts_with("NOT A KNOWN FAILURE"),
+            "{:?}",
+            problems
+        );
+        for tokens in [
+            "Self",
+            "T",
+            "T :: Item",
+            "< T as Tr > :: A",
+            ":: p :: S4_1 < T >",
+        ] {
+            let other = Report {
+                rejections: vec![allowed("BoundCycle", tokens)],
+                ..cut.clone()
+            };
+            assert!(
+                classify(&["bound_cycle", "self_in_predicate"], &["E0308"], &other).is_err(),
+                "{}",
+                tokens
+            );
+        }
+        // The head behind a reference.
+        let reference = Report {
+            rejections: vec![allowed("BoundCycle", "& 'a S4_1 < 'a , T , U >")],
+            ..cut.clone()
+        };
+        assert_eq!(
+            classify(
+                &["bound_cycle", "self_in_predicate"],
+                &["E0308"],
+                &reference
+            ),
+            Ok("(iii)")
+        );
+        let problems = classify(&["bound_cycle"], &["E0308"], &cut).unwrap_err();
+        assert!(
+            problems[0].starts_with("NO SHAPE THAT GIVES IT"),
+            "{:?}",
+            problems
+        );
         // Anything else is not a known failure: the lifetime that E0195 was about, another code, an
         // error that was not allowed, every diagnostic of the item counts.
         let all = &["bound_cycle", "self_in_predicate", "alias_bound"];
@@ -7391,6 +7522,25 @@ mod checks {
             ALLOW_LEFT
         );
         assert_eq!(leaker_diag_class(LEAKER_MACRO, &left), ACCEPT_FAILED);
+    }
+
+    /// A macro that panics because an error has no assumption is told from the rest.
+    #[test]
+    fn a_macro_that_panics_because_an_error_has_no_assumption_is_named() {
+        let panicked = format!(
+            "error: proc macro panicked\n = help: message: {}: no rule drops `Self`: a message",
+            NO_ASSUMPTIONS_TAG
+        );
+        for class in [LEAKER_MACRO, LEAKER_ACCEPT, LEAKER_STAGES] {
+            assert_eq!(leaker_diag_class(class, &panicked), NO_ASSUMPTIONS);
+        }
+        assert!(NO_ASSUMPTIONS.starts_with(NO_ASSUMPTIONS_TAG));
+        let text = leaker_diag_text(&panicked);
+        assert!(
+            text.starts_with("ERROR WITHOUT ASSUMPTIONS: no rule drops"),
+            "{}",
+            text
+        );
     }
 
     /// The summary of `TYPE_LEAK_PROP_FAST` counts the items that the scan applies to, and a macro

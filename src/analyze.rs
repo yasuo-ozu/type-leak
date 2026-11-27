@@ -637,7 +637,7 @@ struct ScopeMark {
     /// What `Self` meant.
     self_scope: SelfScope,
     /// `AnalyzeVisitor::self_type_walk`.
-    self_type_walk: Option<bool>,
+    self_type_walk: Option<Option<Syntax>>,
     /// `AnalyzeVisitor::inherent_impl`.
     inherent_impl: bool,
 }
@@ -726,9 +726,10 @@ pub(crate) struct AnalyzeVisitor<'a, A> {
     alone_defaults: Vec<AloneDefaults>,
     /// What `Self` means here.
     self_scope: SelfScope,
-    /// Set during [`AnalyzeVisitor::walk_item_impl()`]: whether a bare `Self` was found in a
-    /// predicate of the impl, so the walk calls [`AnalyzeVisitor::block_unstable_self_types()`].
-    self_type_walk: Option<bool>,
+    /// Set during [`AnalyzeVisitor::walk_item_impl()`]: the first bare `Self` found in a predicate
+    /// of the impl, if there is one, so the walk calls
+    /// [`AnalyzeVisitor::block_unstable_self_types()`].
+    self_type_walk: Option<Option<Syntax>>,
     /// The causes that depend on the context.
     musts: Vec<Must>,
     /// The causes that stop the type being visited from being leaked whole.
@@ -1272,7 +1273,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             item_depth: self.item_depth,
             alone_defaults: self.alone_defaults.len(),
             self_scope: self.self_scope.clone(),
-            self_type_walk: self.self_type_walk,
+            self_type_walk: self.self_type_walk.clone(),
             inherent_impl: self.inherent_impl,
         }
     }
@@ -1329,7 +1330,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.item_depth = mark.item_depth;
         self.alone_defaults.truncate(mark.alone_defaults);
         self.self_scope = mark.self_scope.clone();
-        self.self_type_walk = mark.self_type_walk;
+        self.self_type_walk = mark.self_type_walk.clone();
         self.inherent_impl = mark.inherent_impl;
     }
 
@@ -1990,11 +1991,14 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         // The self type of an impl needs a rewrite only if it names a leaked type.
         if projection || self.self_type_names_leaked(&context, false) {
             // `Self::A` needs the bounds of its context, `Self` of an impl those of the entries in
-            // the self type. One that the graph may choose, with unstable bounds, is left to its
-            // parts if the walk of the impl can tell the graph (`block_unstable_self_types()`).
+            // the self type. If the walk of the impl can tell the graph
+            // (`block_unstable_self_types()`), one that the graph may choose, with unstable bounds,
+            // is left to its parts, and a required one is an error, written as written: no error
+            // for `Self` then. Else (`enter_impl()`) the error of `Self` is the only one.
             let blockable = !projection && self.self_type_walk.is_some();
-            if blockable {
-                self.self_type_walk = Some(true);
+            // The first `Self` that a predicate names is the one that an error of the cut tells.
+            if let Some(mention) = self.self_type_walk.as_mut().filter(|_| blockable) {
+                mention.get_or_insert_with(|| Syntax::Type(ty.clone()));
             }
             let needs = if projection {
                 vec![context.clone()]
@@ -2512,6 +2516,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         entry_contexts(
             &effects,
             declared.as_ref(),
+            blockable,
             &mut blocked,
             optional,
             &mut found,
@@ -2766,7 +2771,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 self.visit_attribute(attr);
             }
         }
-        let outer = self.self_type_walk.replace(false);
+        let outer = self.self_type_walk.replace(None);
         let trait_ = i.trait_.as_ref().map(|(_, path, _)| self.impl_trait(path));
         let outer_trait = std::mem::replace(&mut self.self_scope.trait_, trait_);
         let (start, end) = if clean {
@@ -2787,31 +2792,54 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             visitor.visit_impl_item(item)
         });
         self.inherent_impl = inherent;
-        if self.self_type_walk == Some(true) {
-            self.block_unstable_self_types(start, end);
+        if let Some(Some(mention)) = self.self_type_walk.take() {
+            self.block_unstable_self_types(start, end, mention);
         }
         self.self_scope.trait_ = outer_trait;
         self.self_type_walk = outer;
     }
 
-    /// Called after the walk of an impl whose predicates name a bare `Self`, with `start..end` the
-    /// effects of its self type. rustc normalizes `Self` there, so a type there that the graph may
-    /// choose and whose bounds are unstable would be a cycle: its parts are the entries instead.
-    fn block_unstable_self_types(&mut self, start: usize, end: usize) {
+    /// Called after the walk of an impl whose predicates name a bare `Self` (`mention` is the first
+    /// one), with `start..end` the effects of its self type. rustc normalizes `Self` there, so a
+    /// type there whose bounds are unstable would be a cycle (see `self_env_cycle()`). A required
+    /// one is an error, copied as written ([`cut_conflicts()`]); one that the graph may choose is
+    /// not an entry, and its parts are the entries instead.
+    fn block_unstable_self_types(&mut self, start: usize, end: usize, mention: Syntax) {
+        let place = self.place();
+        let self_ty = self
+            .self_scope
+            .ty
+            .as_ref()
+            .and_then(SelfRequirement::item_type);
+        let self_ty = self_ty.cloned();
+        let mut not_optional = Vec::new();
+        let mut tail = self.frame.effects.split_off(end);
+        let found = self.frame.effects.split_off(start);
         // The bounds of a type are those of a type in a predicate.
-        let mut effects = std::mem::take(&mut self.frame.effects);
         self.position.env_depth += 1;
-        each_pending_mut(&mut effects[start..end], &mut |pending| {
-            let candidate = pending.required_candidate
-                && !pending.no_required_entry
-                && !pending.required
-                && !is_whole_reference(&pending.ty);
+        let mut found = cut_conflicts(found, place, &mut not_optional, &mut |pending| {
+            if !pending.is_must() {
+                return None;
+            }
+            let unstable = self.env_unstable_bound(&pending.context, false)?;
+            Some(self_bound_error(
+                pending,
+                self_ty.as_ref(),
+                &unstable,
+                mention.clone(),
+            ))
+        });
+        each_pending_mut(&mut found, &mut |pending| {
+            let candidate =
+                pending.required_candidate && !pending.no_required_entry && !pending.is_must();
             if candidate && self.env_unstable_bound(&pending.context, false).is_some() {
                 pending.no_required_entry = true;
             }
         });
         self.position.env_depth -= 1;
-        self.frame.effects = effects;
+        self.frame.effects.extend(found);
+        self.frame.effects.append(&mut tail);
+        self.records.not_optional.extend(not_optional);
     }
 
     /// Cuts the entries of the self type of an impl whose context depends on the `Self` that a
@@ -2821,7 +2849,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         let mut not_optional = Vec::new();
         let place = self.place();
         let found = self.frame.effects.split_off(start);
-        let found = cut_conflicts(found, generics, place, &mut not_optional);
+        let found = cut_conflicts(found, place, &mut not_optional, &mut |pending| {
+            self_type_conflict(pending, generics)
+        });
         self.frame.effects.extend(found);
         self.records.not_optional.extend(not_optional);
         self.frame.effects.len()
@@ -5136,15 +5166,15 @@ fn link_unconstrained(
     }
 }
 
-/// Cuts the entries in the self type of an impl that conflict with the `Self` that `declared`
-/// bound (`self_type_conflict()`). A required entry, or a reference with a required part, is an
-/// error, copied as written (whole if it holds a bare identifier); any other is no entry, and its
+/// Cuts the entries in the self type of an impl for which `conflict` gives an error. A required
+/// entry, or a reference with a required part, is that error, copied as written (whole if it holds
+/// a bare identifier) at the self type only (`Part::self_type`); any other is no entry, and its
 /// optional keys go to `not_optional`.
 fn cut_conflicts(
     effects: Vec<Effect>,
-    declared: &Generics,
     place: Place,
     not_optional: &mut Vec<(Context, String)>,
+    conflict: &mut impl FnMut(&PendingType) -> Option<Checked>,
 ) -> Vec<Effect> {
     let mut found = Vec::new();
     for effect in effects {
@@ -5155,12 +5185,14 @@ fn cut_conflicts(
                 continue;
             }
         };
-        if let Some(mut error) = self_type_conflict(&pending, declared) {
+        if let Some(mut error) = conflict(&pending) {
             let whole_reference = is_whole_reference(&pending.ty);
-            if pending.required_candidate && (pending.required || whole_reference) {
+            if pending.is_must() {
                 // The type is copied as written instead, whole if it holds a bare identifier (it
                 // may be a const: not leaked alone).
-                let part = pending.part(pending.holds_bare_ident());
+                let mut part = pending.part(pending.holds_bare_ident());
+                // Cut only at the self type: the same type elsewhere may be an entry.
+                part.self_type = true;
                 let whole = part.whole;
                 error.part = Some(part);
                 error.place = place;
@@ -5168,7 +5200,7 @@ fn cut_conflicts(
                 let mut inner = if whole {
                     as_written(inner, &mut error.paths)
                 } else {
-                    cut_conflicts(inner, declared, place, not_optional)
+                    cut_conflicts(inner, place, not_optional, conflict)
                 };
                 adopt(&mut inner, &error.origin.token);
                 found.push(Effect::Error(Box::new(error)));
@@ -5188,7 +5220,7 @@ fn cut_conflicts(
             }
         }
         let components = std::mem::take(&mut pending.components);
-        pending.components = cut_conflicts(components, declared, place, not_optional);
+        pending.components = cut_conflicts(components, place, not_optional, conflict);
         found.push(Effect::Type(pending));
     }
     found
@@ -5196,10 +5228,14 @@ fn cut_conflicts(
 
 /// Adds to `found` the contexts of the types in `effects` that may be entries of the copy
 /// ([`AnalyzeVisitor::self_type_entries()`]): not one that `declared` cuts or `blocked` refuses,
-/// and not the parts of a required entry.
+/// and not the parts of a required entry. With `walked`, the walk of the impl cuts its self type
+/// (`walk_item_impl()`): a required type that is cut or refused is an error, copied as written
+/// ([`cut_conflicts()`]), and the types in it are entries, unless it is whole. Without it the
+/// self type is not walked, and a required type stays an entry.
 fn entry_contexts(
     effects: &[Effect],
     declared: Option<&Generics>,
+    walked: bool,
     blocked: &mut impl FnMut(&Context) -> bool,
     optional: bool,
     found: &mut Vec<Context>,
@@ -5209,12 +5245,23 @@ fn entry_contexts(
             Effect::Type(pending) => pending,
             _ => continue,
         };
-        let must =
-            pending.required || (pending.required_candidate && is_whole_reference(&pending.ty));
-        let chosen = must || {
-            let cut = declared.map_or(false, |declared| {
-                self_type_conflict(pending, declared).is_some()
-            });
+        let cut = declared.map_or(false, |declared| {
+            self_type_conflict(pending, declared).is_some()
+        });
+        if pending.is_must() {
+            if (walked && cut) || blocked(&pending.context) {
+                if !pending.written_whole() {
+                    let inner = [&pending.inside, &pending.components];
+                    for effects in inner {
+                        entry_contexts(effects, declared, walked, blocked, optional, found);
+                    }
+                }
+            } else if !found.contains(&pending.context) {
+                found.push(pending.context.clone());
+            }
+            continue;
+        }
+        let chosen = {
             let entry = pending.required_candidate
                 && !pending.no_required_entry
                 && !blocked(&pending.context);
@@ -5224,9 +5271,14 @@ fn entry_contexts(
         if chosen && !found.contains(&pending.context) {
             found.push(pending.context.clone());
         }
-        if !must {
-            entry_contexts(&pending.components, declared, blocked, optional, found);
-        }
+        entry_contexts(
+            &pending.components,
+            declared,
+            walked,
+            blocked,
+            optional,
+            found,
+        );
     }
 }
 
@@ -5322,6 +5374,63 @@ fn self_type_conflict(pending: &PendingType, declared: &Generics) -> Option<Chec
             Reason::BoundCycle,
         )
     })
+}
+
+/// The conflict of `pending`, a required entry in the self type `self_ty` of an impl, whose context
+/// has the unstable bound `unstable` while a bound or where predicate names `Self`, the first of
+/// them `mention` (see [`AnalyzeVisitor::block_unstable_self_types()`]).
+fn self_bound_error(
+    pending: &PendingType,
+    self_ty: Option<&Type>,
+    unstable: &Unstable,
+    mention: Syntax,
+) -> Checked {
+    let ty = &pending.ty;
+    let shown = tidy(&quote!(#ty));
+    let what = match self_ty {
+        Some(self_ty) if tokens_text(self_ty) != tokens_text(ty) => format!(
+            "`Self` is the self type `{}` of the impl, which contains `{}`",
+            tidy(&quote!(#self_ty)),
+            shown
+        ),
+        _ => format!("`Self` is `{}`, the self type of the impl", shown),
+    };
+    let (names, why) = match &unstable.why {
+        Instability::Leaked => (
+            "a leaked type".to_string(),
+            "names a leaked type, which the copy writes as a path through the Repeater too, and \
+             rustc cannot normalize it in a bound or where predicate while it checks the bounds \
+             (E0277, E0275)"
+                .to_string(),
+        ),
+        Instability::Named(named) => (named.names(), named.explain()),
+    };
+    Checked {
+        note: Some(format!(
+            "{}. The copy writes `{}` as a path through the Repeater, whose impl needs the bound \
+             `{}` of its generics, and that bound {}",
+            what,
+            shown,
+            tidy(&unstable.bound),
+            why
+        )),
+        help: Some(format!(
+            "write `{}` with an absolute path, or the bound or where predicate that names `Self` \
+             without it",
+            shown
+        )),
+        headline: Some(format!(
+            "`{}` is in the self type of the impl, a bound of its generics names {}, and `Self` \
+             is in a bound or where predicate",
+            shown, names
+        )),
+        paths: pending.paths.clone(),
+        ..Checked::conflict(
+            vec![Syntax::Type(ty.clone())],
+            vec![mention],
+            Reason::BoundCycle,
+        )
+    }
 }
 
 /// What takes a method lifetime that the copy would leave unconstrained, as the note of the error

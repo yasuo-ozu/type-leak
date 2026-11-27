@@ -515,17 +515,22 @@ pub enum Reason {
     /// the Repeater, which rustc does not normalize while it proves the bound (E0277, E0275): a
     /// bound of its generics names a leaked type, `Self` or `Self::A`, it is in a where predicate
     /// that names `Self` in an item with generics, in a supertrait that names `Self`, or in the
-    /// self type of an impl whose bounds name `Self`
+    /// self type of an impl, where `Self` stands for it: a bound of the impl names `Self`, or a
+    /// bound of its generics names a leaked type and a bound or where predicate names `Self`
     /// ([Bounds that name leaked types](crate::Leaker#bounds-that-name-leaked-types)).
     ///
     /// ```ignore
     /// struct S<T>(T) where Rel<Self>: Copy;  // `Rel<Self>`: Resolves(Rel)
+    /// impl<T: Into<R0>> S1<T> { fn m<Y: AsRef<Self>>(y: Y) {} }  // `S1<T>`: Resolves(S1)
     /// ```
     ///
     /// A self type that holds a bare identifier (`W<T, LEN>`) is written whole, so it assumes that
     /// every relative path in it resolves. `Self::A` there assumes the projection
-    /// ([`Assumption::ProjectionResolves`]), and `Self` alone assumes nothing: no promise makes that
-    /// copy compile, so no rule drops the error.
+    /// ([`Assumption::ProjectionResolves`]). In an impl, the `Self` itself has no error: the type
+    /// that it stands for is the one at fault. Only a scope entered with
+    /// [`Leaker::enter_impl()`](crate::Leaker::enter_impl) gives an error for `Self` alone, which
+    /// assumes nothing, as the Leaker does not walk the self type there: no promise makes that copy
+    /// compile, so no rule drops the error.
     ///
     /// Write the type with an absolute path, or use it outside the bounds: allowing the error
     /// does not make the copy compile.
@@ -684,7 +689,9 @@ pub struct ErrorItem {
     /// const parameter ([`Reason::ConstWithoutSlot`]) is its type, which may be absolute.
     ///
     /// A rule drops the error if it vouches for each. If it is empty, no promise makes the copy
-    /// right, and no rule drops the error.
+    /// right, and no rule drops the error: only a `Self` in a predicate of a scope entered with
+    /// [`Leaker::enter_impl()`](crate::Leaker::enter_impl) gives such an error
+    /// ([`Reason::BoundCycle`]).
     pub assumptions: Vec<Assumption>,
     /// What the error is about in the Referrer, for
     /// [`LeakerResult::ignore()`](crate::LeakerResult::ignore).
@@ -1092,7 +1099,8 @@ pub(crate) fn report(conflict: &Checked) -> Option<ErrorItem> {
 /// What the copy of the error of `cause` assumes ([`ErrorItem::assumptions`]), where `paths` are
 /// the relative paths that it writes as written (bare): that each resolves. Without such a path,
 /// what it writes as written: a projection names the same type (`Self::A`), a path resolves, other
-/// syntax means the same; `Self` alone, nothing, as no promise makes that copy compile.
+/// syntax means the same; `Self` alone (a scope entered with `enter_impl()`), nothing, as no
+/// promise makes that copy compile.
 fn assumptions(paths: &[Syntax], cause: &Syntax) -> Vec<Assumption> {
     if !paths.is_empty() {
         // Only the type of a const parameter may be no path (refused Rust): no rule allowed it.

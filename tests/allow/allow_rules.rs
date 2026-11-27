@@ -2225,9 +2225,12 @@ fn accepting_self_in_a_predicate_leaves_the_bound_of_its_context_leaked() {
     );
 }
 
-/// The same for an impl, where the error is about `Self`: no promise makes that copy compile, so it
-/// has no assumption, and only `ignore()` drops it. A predicate on a type that is no path of `Self`
-/// is fine: accepted, it is copied as written, so it no longer goes through the Repeater.
+/// The same for an impl: `Self` in a predicate makes the type in the self type an error, written as
+/// it is (F127), as the copy would write `Self` through the Repeater, whose impl needs the bound
+/// `T: Into<R0>` where the copy has `T: Into<path>` (E0277). Accepting it leaves `R0`, the bound's
+/// type, an entry: the error has one assumption, that `S1` resolves. A predicate on a type that is
+/// no path of `Self` is fine: accepted, it is copied as written, so it no longer goes through the
+/// Repeater.
 #[test]
 fn accepting_a_predicate_in_an_impl_leaves_the_bound_of_its_context_leaked() {
     let on_self: ItemImpl = parse_quote!(
@@ -2244,17 +2247,20 @@ fn accepting_a_predicate_in_an_impl_leaves_the_bound_of_its_context_leaked() {
     let result = leaker.result();
     assert_eq!(
         described(result.errors()),
-        [(Reason::BoundCycle, "Self".to_string())]
+        [(Reason::BoundCycle, "S1 < T >".to_string())]
     );
-    assert!(result.errors()[0].assumptions.is_empty());
+    assert_eq!(
+        result.errors()[0].assumptions,
+        [Assumption::Resolves(parse_quote!(S1))]
+    );
     let syntax = result.errors()[0].syntax.clone();
-    let left = allowing(result.clone(), &[syntax]);
-    assert_eq!(left.errors().len(), 1);
-    let all: FnRule = |_, _| true;
-    assert_eq!(left.allow(all).errors().len(), 1);
-    let ignored = result.ignore_if(|error| error.assumptions.is_empty());
-    let entries = common::type_texts(&ignored.finish().unwrap());
-    assert!(entries.contains(&"R0".to_string()));
+    let left = allowing(result, &[syntax]);
+    assert!(left.errors().is_empty());
+    // `S1<T>` is written as written: it is no entry, and `R0` still is.
+    assert_eq!(
+        common::type_texts(&left.finish().unwrap()),
+        ["R0".to_string()]
+    );
     // A predicate on another type: its own cause is accepted, and `R0` is as before.
     let on_other: ItemImpl = parse_quote!(
         impl<T: Into<R0>> S1<T> {
