@@ -1,4 +1,4 @@
-//! The tests of the `Allow` rules, given to the Leaker and to the result, one module per file.
+//! The tests of the `Allow` rules, given to the Leaker and to the Referrer, one module per file.
 
 #[path = "../common/mod.rs"]
 mod common;

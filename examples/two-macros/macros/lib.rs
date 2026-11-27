@@ -41,6 +41,15 @@
 //!   B's macro replaces every one. A type of another crate (`::foo::X`) is an entry too; to have
 //!   the copy write it as it is, give the Leaker `Rules::external_crates()` (the crate must be the
 //!   same crate on both sides).
+//! - Crate A vouches that a primitive type (`usize`) is the same in crate B
+//!   (`Referrer::assume()` with `Rules::primitive()`): such a type is no entry, and the copy writes
+//!   it as written. Crate A emits `Referrer::assertions()` too, which fails if a primitive name is
+//!   shadowed there. Give a rule to `Leaker::with_rule()` instead if you can: it finds more.
+//! - The errors. Crate A reads the default bodies too (`check_bodies`), and refuses the errors
+//!   in the parts that crate B copies: the signatures. An error in a default body goes on, inside
+//!   the Referrer: crate B cuts the bodies (the impl it writes calls the wrapped type), so its
+//!   copy does not write that path. Crate B ends with `Referrer::finish()?`, which reports only
+//!   the errors that its copy writes.
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -53,7 +62,7 @@ use syn::{
     parse_macro_input, parse_quote, GenericArgument, GenericParam, Ident, ImplItem, ItemStruct,
     ItemTrait, Path, PathArguments, Token, TraitItem,
 };
-use type_leak::{repeater_definition, ContextId, ErrorItem, Leaker, Projection, Referrer};
+use type_leak::{repeater_definition, ContextId, ErrorItem, Leaker, Projection, Referrer, Rules};
 
 // ---------------------------------------------------------------------------------------------
 // Crate A: `define_repeater!` and `#[export_trait]`
@@ -75,16 +84,23 @@ pub fn export_trait(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let item_trait = parse_macro_input!(item as ItemTrait);
 
     // 1. Analyze the trait. The `ContextId` names the scope of its generics and `Self`: crate B
-    //    needs it to rewrite a copy. A type that names `Self` is leaked whole.
+    //    needs it to rewrite a copy. A type that names `Self` is leaked whole. The default bodies
+    //    are read too: crate B cuts them, so an error in one is not for this macro to refuse.
     let mut leaker = Leaker::new();
+    leaker.check_bodies = true;
     let top_level = leaker.intern_trait(&item_trait);
-    let referrer = leaker.into_referrer();
-    // This macro accepts no error (`assume()` would drop it). The Referrer goes to crate B.
-    if !referrer.errors().is_empty() {
-        // Each path that cannot be leaked, at its own span, with the notes and the help. The
-        // trait is still written as it is, which the crate needs. No copy is made of it: crate B
-        // gets neither the impls nor the macro.
-        let errors: TokenStream2 = referrer.errors().iter().map(ErrorItem::emit).collect();
+    // The copy writes a primitive type as written: it is the same type in crate B. So it is no
+    // entry, and `assertions()` checks that crate A does not shadow its name.
+    let referrer = leaker.into_referrer().assume(Rules::new().primitive());
+    // The other errors are in the parts that crate B copies. This macro accepts none of them. The
+    // trait is still written as it is, which the crate needs, and crate B gets neither the impls
+    // nor the macro.
+    let errors: TokenStream2 = (referrer.errors().iter())
+        .filter(|error| !error.place.in_value)
+        .map(ErrorItem::emit)
+        .collect();
+    if !errors.is_empty() {
+        // Each path that cannot be leaked, at its own span, with the notes and the help.
         return quote!(#item_trait #errors).into();
     }
 
@@ -93,12 +109,14 @@ pub fn export_trait(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let id = id_of(&item_trait);
     let projection = Projection::new(parse_quote!(crate::__repeater), id);
     let impls = referrer.repeater_impls(&projection);
+    let assertions = referrer.assertions();
 
     // 3. The macro that crate B calls. `$crate` is crate A, whatever the name B gives it.
     let macro_name = format_ident!("__tl_{}", item_trait.ident);
     quote! {
         #item_trait
         #(#impls)*
+        #assertions
         #[doc(hidden)]
         #[macro_export]
         macro_rules! #macro_name {
@@ -243,6 +261,9 @@ fn forward_impl(finish: Finish) -> syn::Result<TokenStream2> {
     };
 
     let mut items: Vec<ImplItem> = vec![];
+    // The impl has the signatures of the trait and a body of its own for each method. The default
+    // bodies of the trait are cut: they are not copied, so they are not visited, and an error about
+    // one is not reported.
     for item in &item_trait.items {
         match item {
             TraitItem::Type(ty) => {
@@ -288,6 +309,9 @@ fn forward_impl(finish: Finish) -> syn::Result<TokenStream2> {
             _ => {}
         }
     }
+    // 4. Report the errors that the copy writes: those that the visitor met in the signatures. An
+    //    error in a default body is not among them. `?` makes one `syn::Error` of the rest.
+    referrer.finish()?;
     Ok(quote! {
         #wrapper
         impl #impl_generics #trait_path for #name where #inner: #trait_path {

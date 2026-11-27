@@ -40,11 +40,11 @@ fn analyze_in<A: Allow>(
     leaker: Leaker<A>,
     item: &Item,
 ) -> std::result::Result<(ContextId, Referrer), ReferrerError> {
-    analyze_result_in(leaker, item).map(|(context, result)| (context, result.clean()))
+    analyze_referrer_in(leaker, item).map(|(context, result)| (context, result.clean()))
 }
 
-/// Like `analyze_in()`, with the result that writes the impls.
-fn analyze_result_in<A: Allow>(
+/// Like `analyze_in()`, with the Referrer that writes the impls.
+fn analyze_referrer_in<A: Allow>(
     mut leaker: Leaker<A>,
     item: &Item,
 ) -> std::result::Result<(ContextId, Referrer), ReferrerError> {
@@ -2409,11 +2409,11 @@ fn f19_copy_with<A: Allow>(
     leaker: Leaker<A>,
     item: &Item,
 ) -> std::result::Result<(Referrer, Item), ReferrerError> {
-    f19_result_with(leaker, item).map(|(_, referrer, copy)| (referrer, copy))
+    f19_referrer_with(leaker, item).map(|(_, referrer, copy)| (referrer, copy))
 }
 
-/// Like `f19_copy_with()`, with the result that writes the impls too.
-fn f19_result_with<A: Allow>(
+/// Like `f19_copy_with()`, with the Referrer that writes the impls too.
+fn f19_referrer_with<A: Allow>(
     mut leaker: Leaker<A>,
     item: &Item,
 ) -> std::result::Result<(Referrer, Referrer, Item), ReferrerError> {
@@ -3435,7 +3435,7 @@ fn repeater_impl_item(result: &Referrer, ix: usize, id: u64) -> ItemImpl {
     )
 }
 
-/// The Repeater key of the entry `n` of the Leaker `id`, as `result` numbers its entries.
+/// The Repeater key of the entry `n` of the Leaker `id`, as the Referrer `result` numbers its entries.
 fn key_of(result: &Referrer, id: u64, n: usize) -> u128 {
     common::key(id, common::entry_id_at(&result.clone().clean(), n))
 }
@@ -3497,7 +3497,7 @@ fn f26_alias_hides_projection_in_bound_of_entry_in_predicate() {
                 Rel<T>: Default;
         }
     );
-    let (result, referrer, copy) = f19_result_with(common::p_leaker(), &alias).unwrap();
+    let (result, referrer, copy) = f19_referrer_with(common::p_leaker(), &alias).unwrap();
     let ix = entry_index(&referrer, "Rel < T >");
     // The context leaves out `T: Fn(::p::WIt<T>)`: the Repeater's impl has `T: Iterator<Item = u8>`
     // only, and the copy is as written, with the entry in the predicate.
@@ -6048,7 +6048,7 @@ fn f36_a_bound_or_an_outlives_that_names_the_own_self() {
 }
 
 /// Analyzes `item` nested in a scope (`enter_generics(<>, |view| view.visit_item(item))`), and
-/// returns the result of the Leaker.
+/// returns the Referrer of the Leaker.
 fn nested_analysis(item: &Item) -> Referrer {
     let mut leaker = common::std_leaker();
     leaker.enter_generics(&Generics::default(), |view| view.visit_item(item));
@@ -7306,8 +7306,8 @@ fn values_leaker() -> Leaker<impl Allow> {
     leaker
 }
 
-/// Analyzes the trait `source` with `check_values`, and returns its result and its context.
-fn f40_result(source: &str) -> (ItemTrait, Referrer, ContextId) {
+/// Analyzes the trait `source` with `check_values`, and returns its Referrer and its context.
+fn f40_referrer(source: &str) -> (ItemTrait, Referrer, ContextId) {
     let item: ItemTrait = parse_str(source).unwrap_or_else(|e| panic!("{}: {}", source, e));
     let mut leaker = values_leaker();
     let context = leaker.intern_trait(&item);
@@ -7316,7 +7316,7 @@ fn f40_result(source: &str) -> (ItemTrait, Referrer, ContextId) {
 
 /// Analyzes the trait `source` with `check_values`, and returns its Referrer and its context.
 fn f40_trait(source: &str) -> (ItemTrait, Referrer, ContextId) {
-    let (item, result, context) = f40_result(source);
+    let (item, result, context) = f40_referrer(source);
     let referrer = assert_accepted_as(source, result.finished());
     (item, referrer, context)
 }
@@ -7370,7 +7370,7 @@ fn f40_a_type_in_the_default_of_an_associated_const_is_carried() {
     assert!(leaker.into_referrer().clean().is_empty());
 
     // Read with it: the type is an entry.
-    let (item, result, context) = f40_result(source);
+    let (item, result, context) = f40_referrer(source);
     let referrer = assert_accepted_as(source, result.clone().finished());
     assert_eq!(common::type_texts(&referrer), ["inner :: Local"]);
     assert_eq!(context_text(&referrer, 0), "");
@@ -7602,7 +7602,7 @@ fn f40_every_type_position_of_a_value_is_replaced() {
 fn f40_an_absolute_type_of_a_value_is_an_optional_entry() {
     let source =
         "trait Tr { fn f(&self) { let _: ::p::Wrap<inner::Local> = ::core::unimplemented!(); } }";
-    let (item, result, context) = f40_result(source);
+    let (item, result, context) = f40_referrer(source);
     let referrer = result.clone().clean();
     assert_eq!(
         entries_text(&referrer, true),
@@ -7619,7 +7619,7 @@ fn f40_an_absolute_type_of_a_value_is_an_optional_entry() {
     assert_eq!(f40_copy(&referrer, context, &item), s(&expected));
     // One with no relative type in it is an optional entry.
     let source = "trait Tr { fn f(&self) { let _: ::p::Wrap<()> = ::core::unimplemented!(); } }";
-    let (item, result, context) = f40_result(source);
+    let (item, result, context) = f40_referrer(source);
     let referrer = result.clone().clean();
     assert_eq!(entries_text(&referrer, true), [":: p :: Wrap < () >"]);
     assert_eq!(f40_copy(&referrer, context, &item), s(&expected));
@@ -8187,7 +8187,7 @@ fn f42_items() -> Vec<(Item, &'static str, &'static str)> {
 /// Fix: the entry is for any type that the bound holds for (`SelfRequirement::Any`), with `Self`
 /// the impl's parameter in the type too (`impl<T: AsRef<__S>, __S> .. for __S { type Type =
 /// Rel2<__S, T>; }`); the copy passes its own `Self`. `__S` is `?Sized` only where nothing needs
-/// `Sized`. The entry has the risk error `NestedSelfInBounds`, which `allow()` drops. Risks: a
+/// `Sized`. The entry has the risk error `NestedSelfInBounds`, which `assume()` drops. Risks: a
 /// bound on the parameter of the leaked type that gets `Self` (`struct Rel2<A: Clone, B>`) fails
 /// at the impl (E0277); rustc before 1.70 gives E0275 for the entry in a struct's last field.
 #[test]
@@ -9274,25 +9274,25 @@ fn f50_paths(result: &Referrer, at: usize) -> Vec<String> {
     result.errors()[at].assumptions.iter().map(s).collect()
 }
 
-/// F50 (fixed): a path rule given to the result dropped the error of a value's path and left the
+/// F50 (fixed): a path rule given to `assume()` dropped the error of a value's path and left the
 /// relative types in its arguments as written.
 ///
 /// Trigger: `core::mem::size_of::<*const Rel>()` in a default method, with `check_values` and
-/// `check_bodies`. The error's only path was `core::mem::size_of`, so `allow()` with
+/// `check_bodies`. The error's only path was `core::mem::size_of`, so `assume()` with
 /// `Rules::std_crates()` dropped it and `Rel` stayed relative in the copy, though a Leaker given
 /// the rule leaks it.
 ///
 /// Cause: the whole path of the value was copied as written, its arguments too.
 ///
 /// Fix: only the path of the value is written as it is; the types in its arguments are leaked as
-/// in any type position of a value. So the rule drops the error, and the result equals that of a
+/// in any type position of a value. So the rule drops the error, and the Referrer equals that of a
 /// Leaker given the rule. The same for `Vec::<Rel>::new()` with `prelude()` and the trait of a
 /// qualified path.
 #[test]
 fn f50_the_relative_types_in_the_arguments_of_a_value_path_are_leaked() {
-    // The value, the rule (`std`, `crate` or `prelude`) given to the result and to the config, the
+    // The value, the rule (`std`, `crate` or `prelude`) given to `assume()` and to the config, the
     // paths of the error, and the entries of the config that has the rule, which are those of the
-    // result.
+    // Referrer after `assume()`.
     struct Case {
         item: ItemTrait,
         rule: &'static str,
@@ -9379,7 +9379,7 @@ fn f50_the_relative_types_in_the_arguments_of_a_value_path_are_leaked() {
         let result = f50_analyze(&item, None);
         assert_eq!(result.errors().len(), 1, "{}", what);
         assert_eq!(f50_paths(&result, 0), paths, "{}", what);
-        // The result has the entries of the config already: the arguments are leaked, not written as
+        // The Referrer has the entries of the config already: the arguments are leaked, not written as
         // they are.
         let found: Vec<String> = result
             .clone()
@@ -9597,7 +9597,7 @@ fn f53_declared(result: &Referrer, entry: &str) -> (String, String) {
 #[test]
 fn f53_the_parameter_for_the_implementor_is_declared_before_the_const_parameters() {
     let analyze =
-        |item: Item| assert_accepted(&item, analyze_result_in(common::std_leaker(), &item)).1;
+        |item: Item| assert_accepted(&item, analyze_referrer_in(common::std_leaker(), &item)).1;
     let declared = |generics: Generics| with_where(&generics);
     // A trait: an entry for `()`, and one for the implementor (`Self::Out` is bound by it).
     let result = analyze(parse_quote! {
@@ -9684,7 +9684,7 @@ fn f54_an_entry_headed_by_a_path_keyword_serializes() {
             let tokens = template_quote::ToTokens::to_token_stream(&result);
             let referrer = result.clean();
             assert!(!referrer.is_empty(), "{}", what);
-            // The tokens parse back to the same Referrer, both as a Referrer and as a result.
+            // The tokens parse back to the same Referrer.
             assert_eq!(
                 parse2::<Referrer>(tokens.clone()).unwrap(),
                 referrer,
@@ -10053,7 +10053,7 @@ fn f57_the_primitive_names_in_a_part_copied_as_written_are_asserted() {
 
 // ── F58 ──────────────────────────────────────────────────────────────────────
 
-/// What `intern_impl()` and the scope are compared by: the serialized result (the Referrer and
+/// What `intern_impl()` and the scope are compared by: the serialized Referrer (with
 /// each error with its notes and help), and the headlines and helps of the errors, for a failure
 /// that can be read.
 fn f58_snapshot(result: Referrer) -> (String, Vec<String>, Vec<String>) {
@@ -11229,7 +11229,7 @@ enum F65Shape {
 
 const F65_SHAPES: [F65Shape; 2] = [F65Shape::InternTrait, F65Shape::EnterGenerics];
 
-/// Analyzes `tr` as `shape` says and returns the result and the context of the visitor that writes
+/// Analyzes `tr` as `shape` says and returns the Referrer and the context of the visitor that writes
 /// the defaults of the trait.
 fn f65_analysis(shape: F65Shape, tr: &ItemTrait) -> (Referrer, ContextId) {
     let mut leaker = common::std_leaker();
@@ -14904,8 +14904,8 @@ fn f93_the_debug_of_the_public_types_is_the_same_in_every_run() {
 /// its parts leaked, where the same rule given to the Leaker copies it whole (`UnknownKind`).
 ///
 /// Trigger: `struct S(Rel<N, [u8; { let _f = || 0; 3 }]>)` (the closure is a hard cause, `Rel`
-/// the type's own) or `Rel<N, Self::A>` in an impl, with `Leaker::new()`, then `allow()` of every
-/// cause and `finish()`: `N` was an entry, so the Repeater's impl wrote a const as a type (E0573)
+/// the type's own) or `Rel<N, Self::A>` in an impl, with `Leaker::new()`, then `assume()` of every
+/// assumption and `finish()`: `N` was an entry, so the Repeater's impl wrote a const as a type (E0573)
 /// and the copy wrote a type where rustc may expect a const (E0747). Fixture 9256.
 ///
 /// Cause: the search for bare identifiers stopped at a type that has a cause of its own, so the
@@ -14945,7 +14945,7 @@ fn f95_a_conflict_that_holds_a_bare_identifier_is_copied_whole() {
             "{}",
             case
         );
-        // The rule given to the result: the type has errors of its own, and `N` is among the paths
+        // The rule given to `assume()`: the type has errors of its own, and `N` is among the paths
         // of the one of the part.
         let mut late = Leaker::new();
         common::intern_item(&mut late, item);
@@ -15958,8 +15958,8 @@ fn f102_the_self_of_an_item_in_the_default_of_a_parameter_is_its_own() {
 /// relative.
 ///
 /// Trigger: `struct S<const N: Idx = { rel::X }> { a: [u8; N] }` reported `Idx` only. With a rule
-/// that allows `Idx` given to the Leaker, `rel::X` was reported; given to the result after the
-/// analysis (`allow()`), `finish()` was `Ok` and the copy wrote `{ rel::X }` unchecked.
+/// that allows `Idx` given to the Leaker, `rel::X` was reported; given to the Referrer after the
+/// analysis (`assume()`), `finish()` was `Ok` and the copy wrote `{ rel::X }` unchecked.
 ///
 /// Cause: `visit_const_param()` returned after the error for the type.
 ///
@@ -19641,7 +19641,7 @@ fn f122_leak<A: Allow>(rule: A, item: &ItemTrait) -> F122Leak {
 /// and the types in it are not reported again (the F63 rounds end there). Without a cause of its
 /// own, the error is the identifier's (`UnknownKind`, as for the trait object); with one
 /// (`Wrap<'x, Local>`), the error is its own (`UnconstrainedLifetime`), and the identifier is among
-/// its paths. A rule given to the Leaker that allows `Local` gives the same copy as `allow()` of
+/// its paths. A rule given to the Leaker that allows `Local` gives the same copy as `assume()` of
 /// the error.
 #[test]
 fn f122_a_type_leaked_whole_for_a_bare_identifier_that_keeps_a_method_lifetime_is_written_whole() {
@@ -19804,7 +19804,7 @@ fn f122_a_type_leaked_whole_for_a_bare_identifier_that_keeps_a_method_lifetime_i
         error.notes
     );
 
-    // The rule given to the Leaker gives the copy that `allow()` gives.
+    // The rule given to the Leaker gives the copy that `assume()` gives.
     let allow_local = |assumption: &Assumption, _: Place| {
         assumption.path().map_or(false, |p| p.is_ident("Local"))
     };
@@ -19841,7 +19841,7 @@ fn f122_a_type_leaked_whole_for_a_bare_identifier_that_keeps_a_method_lifetime_i
 /// entries replaced by `P<ix>` (every error allowed).
 type PathsLeak = (Vec<(Reason, Vec<String>)>, Vec<String>, String);
 
-/// Where the paths `names` are allowed: nowhere, in the rule of the Leaker, or on the result.
+/// Where the paths `names` are allowed: nowhere, in the rule of the Leaker, or in `assume()`.
 #[derive(Clone, Copy)]
 enum Names<'a> {
     Nowhere,
@@ -19933,8 +19933,8 @@ fn assert_paths_promise<A: Allow + Clone>(rule: A, item: &Item, what: &str) {
 }
 
 /// Like `assert_paths_promise()`; without `same`, the rule in the Leaker may write more as written
-/// than `allow()` of the result does (a type that the rule allows is no entry anywhere, one that
-/// `allow()` drops the error of is still an entry where it is not cut: F127's position), so only
+/// than `assume()` of the Referrer does (a type that the rule allows is no entry anywhere, one that
+/// `assume()` drops the error of is still an entry where it is not cut: F127's position), so only
 /// the checks that do not compare them are made.
 fn assert_paths_promise_with<A: Allow + Clone>(rule: A, item: &Item, what: &str, same: bool) {
     assert_eq!(
@@ -19944,12 +19944,12 @@ fn assert_paths_promise_with<A: Allow + Clone>(rule: A, item: &Item, what: &str,
         what
     );
     let listed = listed_paths(rule.clone(), item);
-    let on_result = paths_leak(rule.clone(), Names::OnResult(&listed), item);
-    assert_eq!(on_result.0, [], "{}: allowing every path", what);
+    let on_referrer = paths_leak(rule.clone(), Names::OnResult(&listed), item);
+    assert_eq!(on_referrer.0, [], "{}: allowing every path", what);
     if same {
         assert_eq!(
             paths_leak(rule.clone(), Names::InLeaker(&listed), item),
-            on_result,
+            on_referrer,
             "{}: the rule in the Leaker",
             what
         );
@@ -19971,8 +19971,8 @@ fn assert_paths_promise_with<A: Allow + Clone>(rule: A, item: &Item, what: &str,
         );
         if at == 0 && same {
             let in_leaker = paths_leak(rule.clone(), Names::InLeaker(&rest), item);
-            let on_result = paths_leak(rule.clone(), Names::OnResult(&rest), item);
-            assert_eq!(in_leaker, on_result, "{}: all but `{}`", what, left);
+            let on_referrer = paths_leak(rule.clone(), Names::OnResult(&rest), item);
+            assert_eq!(in_leaker, on_referrer, "{}: all but `{}`", what, left);
         }
     }
 }
@@ -19985,7 +19985,7 @@ fn assert_paths_promise_with<A: Allow + Clone>(rule: A, item: &Item, what: &str,
 /// with `Rules::new().primitive().prelude()`. `Rel` may be a const, and a hard cause (the trait
 /// object, which takes `'b`, and the holder alone keeps it) keeps the holder from being leaked
 /// whole: it is copied whole, and the error is `UnknownKind` for `Rel`, with the paths `[Rel]`. The
-/// copy wrote `Other<u8>` as written, so `allow(Rel)` made `finish()` `Ok`, and the copy had an
+/// copy wrote `Other<u8>` as written, so `assume()` of `Rel` made `finish()` `Ok`, and the copy had an
 /// `Other` that the user's rule had not promised to resolve. The rule given to the Leaker, which was
 /// asked `Other`, made it an entry: another copy.
 ///
@@ -20365,7 +20365,7 @@ fn f123_the_self_type_of_an_impl_that_a_bound_cuts_is_written_whole_for_a_bare_i
             );
         }
         // The promise of the paths is checked on the item without `Leaf` in the method, which
-        // the rule in the Leaker would write as written and the result leaves an entry.
+        // the rule in the Leaker would write as written and `assume()` leaves an entry.
         let item = in_impl(self_ty, "");
         for rule in [
             Rules::new().primitive().prelude(),
@@ -20435,7 +20435,7 @@ fn f123_the_self_type_of_an_impl_that_a_bound_cuts_is_written_whole_for_a_bare_i
 ///
 /// Hole (fixed): the cut self type has a part, which the Visitor found by its tokens and context
 /// only, so with `_x: S1<T>` in a method, an entry of the same context, it replaced the self type
-/// too: `Self` was a path through the Repeater again, and `allow(S1)` accepted a copy that failed
+/// too: `Self` was a path through the Repeater again, and `assume()` of `S1` accepted a copy that failed
 /// (E0277; E0391 for A). The part of a type that `cut_conflicts()` cuts from the self type has a
 /// position (`self_type`, written `self_type` in the serialized form), recorded whether it is whole
 /// or not: the Visitor applies it only while it visits the self type of an impl

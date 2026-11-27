@@ -330,7 +330,7 @@ pub fn leak_with(f: impl FnOnce(&mut Leaker)) -> Referrer {
     leaker.into_referrer().clean()
 }
 
-/// Runs `analyze` on `leaker` and returns its result.
+/// Runs `analyze` on `leaker` and returns its Referrer.
 #[allow(dead_code)]
 pub fn run<A: Allow, R>(
     mut leaker: Leaker<A>,
@@ -1385,7 +1385,7 @@ pub fn shown(err: &[ErrorItem]) -> Vec<Shown> {
 }
 
 /// Interns the items `items` of a trait `Tr` with the generics `generics` (e.g. `fn f(&self) ->
-/// Rel<Self>;`). The errors are those of `Leaker::result()`.
+/// Rel<Self>;`). The errors are those of `Leaker::into_referrer()`.
 #[allow(dead_code)]
 pub fn intern_fns<A: Allow>(
     leaker: &mut Leaker<A>,
@@ -1465,7 +1465,7 @@ pub fn analyze_values<A: Allow>(item: &ItemTrait, config: A) -> Referrer {
     analyze_trait(item, config, true)
 }
 
-/// The syntax of the errors of the result, as text.
+/// The syntax of the errors of the Referrer, as text.
 #[allow(dead_code)]
 pub fn syntax_of(result: &Referrer) -> Vec<String> {
     syntax_texts(result.errors())
@@ -1542,7 +1542,7 @@ pub fn assert_assumptions(referrer: &Referrer) {
 /// without an assumption ([`assert_assumptions()`]).
 #[allow(dead_code)]
 #[track_caller]
-pub fn allow_every_cause(mut referrer: Referrer) -> (Referrer, usize) {
+pub fn assume_every_cause(mut referrer: Referrer) -> (Referrer, usize) {
     let mut rounds = 0;
     assert_assumptions(&referrer);
     while !referrer.errors().is_empty() {
@@ -1624,7 +1624,7 @@ impl Clean for Referrer {
     }
 }
 
-/// One of the rules that a config and a result can be given, so that a test can give the same rule
+/// One of the rules that a config and `assume()` can be given, so that a test can give the same rule
 /// to either.
 #[allow(dead_code)]
 #[derive(Clone)]
@@ -1669,7 +1669,7 @@ impl Rule {
     }
 
     /// Gives the rule to the Referrer: it is applied after the analysis.
-    pub fn on_result(&self, referrer: Referrer) -> Referrer {
+    pub fn on_referrer(&self, referrer: Referrer) -> Referrer {
         referrer.assume(self.clone())
     }
 }
@@ -1940,7 +1940,7 @@ impl<'ast> syn::visit::Visit<'ast> for LeakedAlone<'_> {
 /// `rule` gives: the relative paths that the copy writes as written, after every error is allowed
 /// by its assumptions, and the paths that the errors assume resolve. Returns the problems, none if it holds:
 /// - a relative path (one that `rule` does not allow, and no generic of the item) that the copy
-///   writes outside an entry and that no error lists (`allow()` of the errors would not promise it
+///   writes outside an entry and that no error lists (`assume()` of the errors would not promise it
 ///   resolves);
 /// - a path that an error lists and that the copy writes nowhere (it is leaked: the user's promise
 ///   covers a path that is no concern);
@@ -1981,7 +1981,7 @@ fn check_paths<A: Allow + Clone>(rule: A, item: &Item, bare: bool) -> Vec<String
             }
         }
     }
-    let (allowed, _) = allow_every_cause(result);
+    let (allowed, _) = assume_every_cause(result);
     if let Err(errors) = allowed.clone().finish() {
         return vec![format!("errors left: {}", messages(&errors))];
     }

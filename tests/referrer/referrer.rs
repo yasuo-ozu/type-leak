@@ -718,7 +718,7 @@ fn test_visitor_with_self_names_the_elided_lifetime() {
 
 /// `with_self()` writes the host for `Self` in the tokens of a macro that the copy keeps as written
 /// (the bound of a generic whose type names `Self` is an error of the Leaker, `BoundCycle`,
-/// and the Referrer after `allow()` leaves it so): inside groups too, and nothing without it.
+/// and the Referrer after `assume()` leaves it so): inside groups too, and nothing without it.
 #[test]
 fn with_self_writes_the_host_in_the_tokens_of_a_macro() {
     let tr: ItemTrait = parse_quote!(
@@ -1478,7 +1478,7 @@ fn a_context_with_a_const_without_a_slot_has_no_entries() {
             "3 < const N : Size > ; () (Other) # 0 (Rel < N >)",
             refused(0, "const N : Size"),
         ),
-        // Through the result too.
+        // Through the Referrer with errors too.
         (
             "< const N : crate :: Size > ; (Rel < N >) @ [ ]",
             refused(0, "const N : crate::Size"),

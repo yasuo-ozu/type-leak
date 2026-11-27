@@ -1186,7 +1186,7 @@ mod two_macros {
             "{}",
             stderr
         );
-        assert!(stderr.contains("repo/lib.rs:50:16"), "{}", stderr);
+        assert!(stderr.contains("repo/lib.rs:63:16"), "{}", stderr);
         // The help says what to write.
         assert!(
             stderr.contains("help: use `::core::clone::Clone` instead of `Clone`"),

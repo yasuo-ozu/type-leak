@@ -2,7 +2,7 @@
 //!
 //! The rules: closures, tuples and the flags, which the convenience methods are made of. The tests
 //! are about what the rule is asked (each path as `Assumption::Resolves`, never `Self` or a
-//! generic, never arguments in the analysis) and about a rule that panics (on a result, and inside
+//! generic, never arguments in the analysis) and about a rule that panics (in `assume()`, and inside
 //! the closure of a scope).
 //!
 //! Accepting a conflict (from the section "accepting a conflict" on). The Leaker corrects every
@@ -27,7 +27,7 @@
 //!   entry with the same tokens) and looks up no entry in it, and the serialization.
 //!
 //! Every `Reason` is accepted by `tests/errors/error_items.rs`
-//! (`allowing_the_assumptions_of_every_trigger_accepts_the_item_and_leaves_the_recovered_referrer`),
+//! (`assuming_the_assumptions_of_every_trigger_leaves_the_referrer_of_the_analysis`),
 //! and an error with spans of its own by `tests/crates/spans`.
 //!
 //! The last section, the module `names`, is about the names that `Rules::primitive()` and
@@ -38,7 +38,7 @@ use crate::common::Clean;
 use crate::common::Finished;
 
 use common::{
-    allow_every_cause, analyze_trait, bare_path, s, starts_with, AcceptSyntax, Recovered,
+    analyze_trait, assume_every_cause, bare_path, s, starts_with, AcceptSyntax, Recovered,
 };
 use proc_macro2::TokenStream;
 use std::cell::{Cell, RefCell};
@@ -103,7 +103,7 @@ fn a_path_rule_leaves_the_paths_it_accepts_as_written() {
 }
 
 #[test]
-fn rules_add_up_on_a_result() {
+fn rules_add_up_on_a_referrer() {
     // The three traits of the trait object are written as they are: they are the paths of its one
     // error.
     let item: ItemStruct = parse_quote!(
@@ -176,7 +176,7 @@ fn the_rules_may_borrow_what_is_around() {
     let result = three_errors();
     let syntax = common::syntax_texts(result.errors());
     assert_eq!(syntax.len(), 3);
-    // A rule of a result borrows a list of assumptions that is not 'static.
+    // A rule given to `assume()` borrows a list of assumptions that is not 'static.
     let first_two: Vec<Assumption> = result.errors()[..2]
         .iter()
         .flat_map(|e| e.assumptions.clone())
@@ -650,7 +650,7 @@ fn paths_of(result: &Referrer) -> Vec<Vec<String>> {
 }
 
 #[test]
-fn a_rule_that_panics_on_a_result_panics_the_call_and_loses_that_result() {
+fn a_rule_that_panics_in_assume_panics_the_call_and_loses_the_referrer() {
     let result = three_errors();
     let before = texts(result.errors());
 
@@ -667,7 +667,7 @@ fn a_rule_that_panics_on_a_result_panics_the_call_and_loses_that_result() {
     }));
     assert!(outcome.is_err());
     assert_eq!(calls.get(), 2);
-    // The result that the call took is gone with the panic; the one it was cloned from is as it was.
+    // The Referrer that the call took is gone with the panic; the one it was cloned from is as it was.
     assert_eq!(texts(result.errors()), before);
     let all: FnRule = |_, _| true;
     assert!(result.clone().assume(all).errors().is_empty());
@@ -782,16 +782,16 @@ fn a_rule_that_accepts_self_does_not_hide_an_error_about_it() {
         assert_eq!(texts(by_rule.errors()), texts(plain.errors()), "{}", source);
         assert!(by_rule.recovered().is_empty(), "{}", source);
         assert!(!seen.starts_with("Self"), "{}: {:?}", source, seen.paths());
-        // Accepting the paths of `Self` only, on a result.
+        // Accepting the paths of `Self` only, in `assume()`.
         let paths_of_self: FnRule = |assumption, _| {
             assumption
                 .path()
                 .and_then(|path| path.segments.first())
                 .map_or(false, |seg| seg.ident == "Self")
         };
-        let on_result = plain.clone().assume(paths_of_self);
+        let on_referrer = plain.clone().assume(paths_of_self);
         assert_eq!(
-            texts(on_result.errors()),
+            texts(on_referrer.errors()),
             texts(plain.errors()),
             "{}",
             source
@@ -800,8 +800,8 @@ fn a_rule_that_accepts_self_does_not_hide_an_error_about_it() {
 }
 
 #[test]
-fn the_filter_does_not_ask_the_rule_about_a_path_of_self() {
-    // An error written by hand, with a path that starts with `Self`, read as a serialized result.
+fn assume_does_not_ask_the_rule_about_a_path_of_self() {
+    // An error written by hand, with a path that starts with `Self`, read as a serialized Referrer.
     let base = three_errors();
     let mut error = base.errors()[0].clone();
     error.assumptions = vec![Assumption::Resolves(parse_quote!(Self::A))];
@@ -879,7 +879,7 @@ fn the_rule_sees_a_path_without_arguments_in_both_forms() {
         );
     }
 
-    // Whatever it is given in the analysis or on a result has no arguments.
+    // Whatever it is given in the analysis or in `assume()` has no arguments.
     let seen = Rc::new(Seen::default());
     let item: ItemTrait = parse_quote!(
         trait Tr<T: m::Bound<Rel>> {
@@ -1078,7 +1078,7 @@ fn a_path_of_unknown_kind_is_asked_once() {
     assert!(analyze_trait(&item, Rules::new().or_if(rule), true)
         .errors()
         .is_empty());
-    // And on the result, also after a round trip through the serialization.
+    // And in `assume()`, also after a round trip through the serialization.
     let serialized: Referrer = parse2(plain.to_token_stream()).unwrap();
     for result in [plain.clone(), serialized] {
         assert!(result.clone().assume(rule).errors().is_empty());
@@ -1307,9 +1307,9 @@ fn values_writes_every_relative_path_in_a_value_as_it_is() {
         plain_without.to_token_stream().to_string()
     );
     // After the analysis it only drops the errors, and leaves the entries.
-    let on_result = plain.assume(Rules::new().values());
-    assert!(on_result.errors().is_empty());
-    assert!(common::type_texts(&on_result.clean())
+    let on_referrer = plain.assume(Rules::new().values());
+    assert!(on_referrer.errors().is_empty());
+    assert!(common::type_texts(&on_referrer.clean())
         .iter()
         .any(|ty| ty == "Local < Arg >"));
 }
@@ -1367,7 +1367,7 @@ fn assumption_starts_with_compares_identifiers_segment_by_segment() {
 
 // ── composition ──────────────────────────────────────────────────────────────────────────────
 
-/// The serialized result of `item` (with `values`) after `allow` given to the config.
+/// The serialized Referrer of `item` (with `values`) after `allow` given to the config.
 fn by_config<A: Allow>(item: &ItemTrait, allow: A, values: bool) -> String {
     analyze_trait(item, allow, values)
         .to_token_stream()
@@ -1449,22 +1449,22 @@ fn a_rule_built_by_flags_closures_tuples_or_or_is_one_rule() {
                     "{}",
                     what
                 );
-                // On the result of the analysis without it: the same errors, however it is built.
+                // In `assume()` after the analysis without it: the same errors, however it is built.
                 let plain = analyze_trait(item, Rules::new(), values);
-                let on_result = plain.clone().assume(flag.clone());
+                let on_referrer = plain.clone().assume(flag.clone());
                 let inner = flag.clone();
                 let by_closure = plain
                     .clone()
                     .assume(move |a: &Assumption, place: Place| inner.allow(a, place));
                 let by_tuple = plain.assume(((), flag.clone()));
                 assert_eq!(
-                    on_result.to_token_stream().to_string(),
+                    on_referrer.to_token_stream().to_string(),
                     by_closure.to_token_stream().to_string(),
                     "{}",
                     what
                 );
                 assert_eq!(
-                    on_result.to_token_stream().to_string(),
+                    on_referrer.to_token_stream().to_string(),
                     by_tuple.to_token_stream().to_string(),
                     "{}",
                     what
@@ -1509,7 +1509,7 @@ fn a_run_time_choice_through_rules_keeps_one_type() {
         // `Clone` is an error, `u8` and `Vec<char>` are entries, unless the flags allow them.
         assert_eq!(chosen.errors().is_empty(), prelude, "{}", what);
     }
-    // The result takes the same type.
+    // `assume()` takes the same type.
     let mut config = Rules::new();
     if item.supertraits.len() == 1 {
         config = config.prelude();
@@ -1549,7 +1549,7 @@ fn or_if_takes_a_closure_without_annotations_and_or_takes_any_rule() {
     let result = analyze_trait(&item, both, false);
     assert!(result.errors().is_empty());
     assert!(result.clean().is_empty());
-    // And on a result: an annotated closure, a function, a tuple, `()`.
+    // And in `assume()`: an annotated closure, a function, a tuple, `()`.
     let errored: ItemTrait = parse_quote!(
         trait Tr: Rel {}
     );
@@ -1582,7 +1582,7 @@ fn analyzed(item: &ItemImpl) -> Referrer {
     leaker.into_referrer()
 }
 
-/// `result` with the errors of this syntax allowed, by their assumptions.
+/// `result` after `assume()` of the assumptions of the errors of this syntax.
 fn allowing(mut result: Referrer, syntax: &[TokenStream]) -> Referrer {
     for syntax in syntax {
         result = result.accept_syntax(syntax);
@@ -2388,15 +2388,15 @@ fn paths() -> ItemTrait {
     )
 }
 
-fn result_of_paths() -> Referrer {
+fn referrer_of_paths() -> Referrer {
     let mut leaker = Leaker::new();
     leaker.intern_trait(&paths());
     leaker.into_referrer()
 }
 
 #[test]
-fn allow_std_crates_chains_with_allow() {
-    let mut result = result_of_paths();
+fn std_crates_chains_with_assume_of_the_syntax() {
+    let mut result = referrer_of_paths();
     let referrer = result.clone().recovered();
     // `Clone` and `Vec<..>` are prelude names, not paths of a crate. `Rel<'_>` is the error of the
     // type in `Vec<Rel<'_>>`, and of the one in the absolute `::std::vec::Vec<Rel<'_>>`.
@@ -2458,7 +2458,7 @@ fn allow_std_crates_reads_the_path_of_a_trait_a_macro_and_a_value() {
     // Only `inner::make` is left: the macro and the value of `core` are dropped.
     assert_eq!(common::syntax_of(&left), ["inner :: make"]);
     // Allowing the assumptions drops each of them, whatever its kind.
-    let (left, _) = allow_every_cause(analyze());
+    let (left, _) = assume_every_cause(analyze());
     assert!(left.errors().is_empty());
 }
 

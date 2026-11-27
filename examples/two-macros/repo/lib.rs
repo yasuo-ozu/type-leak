@@ -24,11 +24,18 @@ pub mod model {
     pub struct Record(pub u32);
 }
 
+/// A function that a default body of the trait below calls: a relative path (`helper::len`).
+pub mod helper {
+    pub fn len<T>(page: &super::Page<T>) -> usize {
+        page.0.len()
+    }
+}
+
 /// A generic wrapper: `Page<K>` uses the generic `K` of the trait.
 #[derive(Debug, PartialEq)]
 pub struct Page<T>(pub Vec<T>);
 
-/// A trait with the three kinds of types that cannot be copied as they are.
+/// A trait with the three kinds of types that cannot be copied as they are, and a default body.
 #[export_trait]
 pub trait Repo<K> {
     type Error;
@@ -41,6 +48,12 @@ pub trait Repo<K> {
     fn failures(&mut self) -> Page<Self::Error>;
     /// A generic wrapper of a generic of the method.
     fn many<U>(&self, items: Vec<U>) -> Page<U>;
+    /// A default body, which names `helper::len`: an error that `#[export_trait]` reads
+    /// (`check_bodies`) and passes on, since `#[forward]` cuts the bodies. `usize` is no entry:
+    /// the macro vouches for the primitive types.
+    fn count(&self, key: K) -> usize {
+        helper::len(&self.get(key))
+    }
 }
 
 /// A trait that cannot be exported: `Clone` is a relative path in a bound, and `Record<'_>` has

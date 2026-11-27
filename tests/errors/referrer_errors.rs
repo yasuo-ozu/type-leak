@@ -2,7 +2,7 @@
 //! `@ [ {error} {error} .. ]`; `assume()`, `finish()` and `ReferrerError`.
 //!
 //! A Leaker's macro emits the Referrer and the Referrer's macro reads it and decides what to
-//! assume. (A "result" below is a Referrer with its errors, as `Leaker::into_referrer()` gives it.)
+//! assume. (`result` below is a Referrer with its errors, as `Leaker::into_referrer()` gives it.)
 //!
 //! - Without errors: the tokens are those of the entries alone.
 //! - With errors: the errors, the entries and the tokens that are written again are the same.
@@ -14,16 +14,16 @@
 //!   a `std::error::Error`, writes a `compile_error!` for each error as tokens (not the serialized
 //!   Referrer), and becomes one `syn::Error` for `?`.
 //! - The errors of every kind: assuming them changes no entry and no part, and the Referrer reads
-//!   back the same (the tests that `ignore()` had and that were not about it).
+//!   back the same.
 //!
 //! The spans of the errors that are read back are checked by `tests/crates/spans`
-//! (`a_serialized_leaker_result_keeps_its_spans`).
+//! (`a_serialized_referrer_keeps_its_spans`).
 
 use crate::common;
 use crate::common::Clean;
 use crate::common::Finished;
 
-use common::{allow_every_cause, s, starts_with, AcceptSyntax, Recovered};
+use common::{assume_every_cause, s, starts_with, AcceptSyntax, Recovered};
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
 use std::cell::{Cell, RefCell};
 use syn::parse::Parser;
@@ -66,7 +66,7 @@ fn without_errors() -> Referrer {
     leaker.into_referrer()
 }
 
-/// Parses a result.
+/// Parses a Referrer with its errors.
 fn read(tokens: TokenStream) -> Result<Referrer> {
     parse2(tokens)
 }
@@ -101,10 +101,10 @@ fn describe_all(result: &Referrer) -> Vec<String> {
     result.errors().iter().map(describe).collect()
 }
 
-/// A result without errors is the tokens of its Referrer and nothing more, and it is read back:
-/// `finish()` is Ok and returns a Referrer equal to the original.
+/// A Referrer without errors is written as the tokens of its entries and nothing more, and it is
+/// read back equal to the original.
 #[test]
-fn a_result_without_errors_is_written_and_read_back() {
+fn a_referrer_without_errors_is_written_and_read_back() {
     let result = without_errors();
     assert!(result.errors().is_empty());
     let referrer = result.clone().clean();
@@ -117,12 +117,12 @@ fn a_result_without_errors_is_written_and_read_back() {
     assert_eq!(read.clean(), referrer);
 }
 
-/// A result with several errors is the tokens of its Referrer, then `@` and one bracket group with
+/// A Referrer with several errors is the tokens of its entries, then `@` and one bracket group with
 /// the tokens of each error in order. It is read back with the same errors, item by item, and a
 /// Referrer equal to the original; writing it twice, or writing the one that was read, gives the
 /// same tokens.
 #[test]
-fn a_result_with_errors_is_written_and_read_back() {
+fn a_referrer_with_errors_is_written_and_read_back() {
     let result = with_errors();
     assert!(result.errors().len() >= 5, "{:?}", describe_all(&result));
     let referrer = result.clone().recovered();
@@ -175,11 +175,11 @@ fn a_result_with_errors_is_written_and_read_back() {
     );
 }
 
-/// Allowing the assumptions of an error and `Rules::std_crates()` drop the same errors after the trip
-/// as before it, each step and all of them, and so does writing the rest again. Accepting every
-/// error leaves a Referrer that `finish()` returns, equal to the original.
+/// Assuming the assumptions of an error and `Rules::std_crates()` drop the same errors after the
+/// trip as before it, each step and all of them, and so does writing the rest again. Assuming
+/// every error leaves a Referrer without errors, equal to the original.
 #[test]
-fn allowing_after_the_round_trip_drops_the_same_errors() {
+fn assuming_after_the_round_trip_drops_the_same_errors() {
     let result = with_errors();
     let referrer = result.clone().recovered();
     let read_back = read(result.to_token_stream()).unwrap();
@@ -206,7 +206,7 @@ fn allowing_after_the_round_trip_drops_the_same_errors() {
     assert_eq!(describe_all(&rest), describe_all(&before));
     assert_eq!(rest.recovered(), referrer);
 
-    let (all, _) = allow_every_cause(read_back);
+    let (all, _) = assume_every_cause(read_back);
     assert!(all.errors().is_empty());
     assert_eq!(all.clean(), referrer);
 }
@@ -274,16 +274,16 @@ fn the_path_value_and_default_rules_give_the_same_errors_after_the_round_trip() 
     assert!(dropped_something >= 3);
 }
 
-/// `finish()` is the only way to the Referrer, and `allow()` drops errors and changes no entry:
-/// with every error allowed, `finish()` gives the Referrer that the result wrote before, whatever
-/// errors the analysis found.
+/// `assume()` drops errors and changes no entry (when no rule vouches for a whole entry): with every
+/// error assumed, the Referrer is the one that the analysis wrote before the errors, whatever
+/// errors it found.
 #[test]
-fn allowing_every_error_gives_the_referrer_of_the_analysis() {
+fn assuming_every_error_gives_the_referrer_of_the_analysis() {
     let result = with_errors();
     assert!(!result.errors().is_empty());
-    // The tokens of the result start with the tokens of the Referrer.
+    // The tokens of the Referrer with errors start with the tokens of the one without.
     let written = result.to_token_stream().to_string();
-    let (all, _) = allow_every_cause(result.clone());
+    let (all, _) = assume_every_cause(result.clone());
     assert!(all.errors().is_empty());
     let referrer = all.clone().clean();
     let own = referrer.to_token_stream().to_string();
@@ -299,12 +299,12 @@ fn allowing_every_error_gives_the_referrer_of_the_analysis() {
         let rest = result
             .clone()
             .assume(common::accepting(result.errors(), &error.syntax));
-        let (rest, _) = allow_every_cause(rest);
+        let (rest, _) = assume_every_cause(rest);
         assert_eq!(rest.clean(), referrer);
     }
 }
 
-/// `allow()` takes and returns the result, so it chains; a rule is applied at once, so it may count
+/// `assume()` takes and returns the Referrer, so it chains; a rule is applied at once, so it may count
 /// (through a `Cell`).
 #[test]
 fn the_rules_chain_and_a_rule_may_count() {
@@ -337,14 +337,14 @@ fn the_rules_chain_and_a_rule_may_count() {
     assert_eq!(describe_all(&chained), describe_all(&one_by_one));
 }
 
-/// The tokens after the result are left for the caller, whatever they are. A result with errors
-/// and one without, and a Referrer (which parses as a result without errors), are each followed by
-/// tokens: an ident, a brace group (`#result { item }`, which is no error: only an `@` and a
-/// bracket group are read), a group that has the shape of an error (it was read as one without the
-/// `@`), an `@` with anything but a bracket group after it, and an empty list.
+/// The tokens after the Referrer are left for the caller, whatever they are. A Referrer with errors
+/// and one without, and one whose errors were assumed, are each followed by tokens: an ident, a
+/// brace group (`#result { item }`, which is no error: only an `@` and a bracket group are read), a
+/// group that has the shape of an error (it was read as one without the `@`), an `@` with anything
+/// but a bracket group after it, and an empty list.
 #[test]
-fn the_tokens_after_the_result_are_left_to_the_caller() {
-    /// A result, then the rest.
+fn the_tokens_after_the_referrer_are_left_to_the_caller() {
+    /// A Referrer, then the rest.
     fn then_rest(input: parse::ParseStream) -> Result<(Referrer, String)> {
         let result: Referrer = input.parse()?;
         let rest: TokenStream = input.parse()?;
@@ -361,8 +361,8 @@ fn the_tokens_after_the_result_are_left_to_the_caller() {
         (referrer.to_token_stream(), Expected(Vec::new(), referrer))
     };
     let error_group = with_errors().errors()[0].to_token_stream();
-    // The label, the result as tokens with what it reads back as, what follows it, and what is left
-    // of that (all of it, unless the result takes some).
+    // The label, the Referrer as tokens with what it reads back as, what follows it, and what is
+    // left of that (all of it, unless the Referrer takes some).
     type Row = (
         &'static str,
         (TokenStream, Expected),
@@ -377,7 +377,7 @@ fn the_tokens_after_the_result_are_left_to_the_caller() {
             None,
         ),
         (
-            "an ident and a `;` after a result without errors",
+            "an ident and a `;` after a Referrer without errors",
             of_result(without_errors()),
             quote!(; after),
             None,
@@ -391,7 +391,7 @@ fn the_tokens_after_the_result_are_left_to_the_caller() {
             None,
         ),
         (
-            "a brace group after a result without errors",
+            "a brace group after a Referrer without errors",
             of_result(without_errors()),
             quote!({
                 struct Copy;
@@ -405,7 +405,7 @@ fn the_tokens_after_the_result_are_left_to_the_caller() {
             None,
         ),
         (
-            "a brace group after the Referrer of a result with errors",
+            "a brace group after a Referrer whose errors were assumed",
             of_referrer(with_errors()),
             quote!({ item }),
             None,
@@ -453,11 +453,11 @@ fn the_tokens_after_the_result_are_left_to_the_caller() {
         let (read, left) = then_rest.parse2(tokens).unwrap();
         assert_eq!(describe_all(&read), errors, "{}", label);
         assert_eq!(read.recovered(), referrer, "{}", label);
-        // What follows is left as it is, unless the result takes some of it.
+        // What follows is left as it is, unless the Referrer takes some of it.
         let rest = rest.map_or_else(|| after.to_string(), str::to_string);
         assert_eq!(left, rest, "{}", label);
     }
-    // Two results one after the other: the first stops where the second starts.
+    // Two Referrers one after the other: the first stops where the second starts.
     let (first, second) = (without_errors(), with_errors());
     let mut tokens = first.to_token_stream();
     tokens.extend(second.to_token_stream());
@@ -500,12 +500,12 @@ fn a_wrong_format_tag_fails_as_the_referrer_does() {
     }
 }
 
-/// A Referrer parses as a result without errors, and is written again as it was (the tokens after
-/// it are left to the caller: see `the_tokens_after_the_result_are_left_to_the_caller`), also the
-/// Referrer of a result with errors (a result without errors is
-/// `a_result_without_errors_is_written_and_read_back`).
+/// A Referrer whose errors were assumed is read back without them, and is written again as it was
+/// (the tokens after it are left to the caller: see
+/// `the_tokens_after_the_referrer_are_left_to_the_caller`; a Referrer that never had errors is
+/// `a_referrer_without_errors_is_written_and_read_back`).
 #[test]
-fn a_referrer_parses_as_a_result_without_errors() {
+fn a_referrer_whose_errors_were_assumed_is_read_back_without_them() {
     let referrer = with_errors().recovered();
     let tokens = referrer.to_token_stream();
     let read = read(tokens.clone()).unwrap();
@@ -551,7 +551,7 @@ fn a_malformed_error_list_is_refused() {
         assert!(!message.contains("incompatible type-leak"), "{}", message);
     }
 
-    // The list of the result itself is no such list.
+    // The list of the Referrer itself is no such list.
     assert_eq!(
         describe_all(&read(result.to_token_stream()).unwrap()),
         describe_all(&result)
@@ -561,7 +561,7 @@ fn a_malformed_error_list_is_refused() {
 /// `finish()` is `Ok` without errors, and `Err` with the errors of `errors()`, in the same order,
 /// which are never none.
 #[test]
-fn finish_gives_the_errors_of_the_result_in_order() {
+fn finish_gives_the_errors_of_the_referrer_in_order() {
     assert!(without_errors().finish().is_ok());
 
     let result = with_errors();
@@ -618,7 +618,7 @@ fn the_errors_read_as_a_vec_a_slice_and_an_iterator() {
 
 /// `Display` is the messages of the errors, one on each line.
 #[test]
-fn a_result_error_displays_the_messages_one_per_line() {
+fn a_referrer_error_displays_the_messages_one_per_line() {
     let errors = with_errors().finish().unwrap_err();
     let messages: Vec<&str> = errors.iter().map(|error| error.message.as_str()).collect();
     assert!(messages.len() > 1);
@@ -636,7 +636,7 @@ fn a_result_error_displays_the_messages_one_per_line() {
 
 /// It is a `std::error::Error`: a `Box<dyn Error>`, and `?` into one, hold it.
 #[test]
-fn a_result_error_is_a_std_error() {
+fn a_referrer_error_is_a_std_error() {
     let errors = with_errors().finish().unwrap_err();
     let boxed: Box<dyn std::error::Error> = Box::new(errors.clone());
     assert_eq!(boxed.to_string(), errors.to_string());
@@ -654,10 +654,9 @@ fn a_result_error_is_a_std_error() {
     );
 }
 
-/// `ToTokens` writes each error's `to_compile_error()`, in order: not the serialized result, which
-/// `Referrer` writes.
+/// `ToTokens` writes each error's `to_compile_error()`, in order: not the serialized Referrer.
 #[test]
-fn a_result_error_writes_the_compile_errors_as_tokens() {
+fn a_referrer_error_writes_the_compile_errors_as_tokens() {
     let result = with_errors();
     let errors = result.clone().finish().unwrap_err();
     let mut expected = TokenStream::new();
@@ -673,7 +672,7 @@ fn a_result_error_writes_the_compile_errors_as_tokens() {
             .count(),
         errors.len()
     );
-    // The tokens of the result are the serialized form, which holds an `@` and no `compile_error`.
+    // The tokens of the Referrer are the serialized form, which holds an `@` and no `compile_error`.
     assert_ne!(s(&errors), s(&result));
     assert!(!s(&result).contains("compile_error"));
 }
@@ -681,7 +680,7 @@ fn a_result_error_writes_the_compile_errors_as_tokens() {
 /// `syn::Error::from` makes one error with an item for each error, in order, written as the
 /// conversion of the error does, so `?` works in a function that returns `syn::Result`.
 #[test]
-fn a_result_error_becomes_one_syn_error_with_an_item_for_each() {
+fn a_referrer_error_becomes_one_syn_error_with_an_item_for_each() {
     let result = with_errors();
     let errors = result.clone().finish().unwrap_err();
     let expected: Vec<String> = result
@@ -1198,10 +1197,11 @@ fn assuming_the_inner_error_keeps_the_outer_one() {
     );
 }
 
-/// The parser refuses what format 16 wrote for `ignore()`: an entry it removed (`- Type`), the links
-/// of an error (`id N`, `part N`, `inner [..]`, `entry N`), and a part whose head alone conflicts.
+/// The parser refuses what format 16 wrote for the links: an entry that was removed (`- Type`), the
+/// links of an error (`id N`, `part N`, `inner [..]`, `entry N`), and a part whose head alone
+/// conflicts.
 #[test]
-fn the_parser_refuses_the_words_of_ignore() {
+fn the_parser_refuses_the_links_of_format_16() {
     let tag = format!("\"type-leak-format-{}\"", Referrer::FORMAT_VERSION);
     let message = |text: String| -> String {
         parse_str::<Referrer>(&text)

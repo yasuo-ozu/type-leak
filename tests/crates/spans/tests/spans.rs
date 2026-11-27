@@ -272,7 +272,7 @@ fn a_serialized_error_keeps_its_spans() {
 /// The same through a `Referrer`: the syntax of each error is where the source has the
 /// offending tokens after the trip, and the errors are read back in order.
 #[test]
-fn a_serialized_leaker_result_keeps_its_spans() {
+fn a_serialized_referrer_keeps_its_spans() {
     let source =
         "trait Tr: Clone {\n    fn f(&self, a: MyType<'_>, b: Box<dyn RelA + RelB<'_>>);\n}";
     let item: ItemTrait = parse_str(source).unwrap();

@@ -404,7 +404,7 @@ fn the_types_of_crates_only_merge_the_entries_of_the_leaker_that_allows_the_crat
 }
 
 /// The result and the top-level context of the trait.
-fn result_with_foo() -> (Referrer, ContextId) {
+fn referrer_with_foo() -> (Referrer, ContextId) {
     let item: ItemTrait = parse_quote! {
         trait T {
             fn f(&self, a: ::foo::X) -> Rel;
@@ -434,16 +434,16 @@ fn index_of(referrer: &Referrer, ty: &str) -> EntryId {
 /// it is. A rule for other paths removes nothing, in any order or after the trip as tokens.
 #[test]
 fn assume_removes_the_entry_of_an_allowed_crate_and_the_others_keep_their_indices() {
-    let (result, context) = result_with_foo();
+    let (result, context) = referrer_with_foo();
     let plain = result.clone().clean();
     let ix_foo = index_of(&plain, "::foo::X");
     let ix_rel = index_of(&plain, "Rel");
-    // A rule for other paths removes nothing: the tokens are those of the result.
+    // A rule for other paths removes nothing: the tokens are those of the Referrer.
     let other = result.clone().assume(Rules::new().primitive().prelude());
     assert_eq!(quote!(#other).to_string(), quote!(#result).to_string());
     // The entries are written without a mark of their kind.
     assert!(!quote!(#plain).to_string().contains('?'));
-    // A serialized Referrer, or result, parses as a result without errors that has the Referrer.
+    // A serialized Referrer parses as a Referrer with the same entries.
     let read = |tokens: proc_macro2::TokenStream| -> Referrer {
         let parsed: Referrer = parse2(tokens).unwrap();
         assert!(parsed.errors().is_empty());
@@ -592,7 +592,7 @@ fn a_type_of_a_crate_that_needs_self_is_replaced_by_the_referrer() {
 }
 
 /// `Rules::std_crates()` allows the absolute paths of `std` and `alloc` too: the Leaker makes no
-/// entry of them. On a result it removes the entries whose paths it vouches for.
+/// entry of them. In `Referrer::assume()` it removes the entries whose paths it vouches for.
 #[test]
 fn std_crates_allows_the_absolute_paths_of_std_and_alloc() {
     let item: ItemTrait = parse_quote!(
@@ -600,7 +600,7 @@ fn std_crates_allows_the_absolute_paths_of_std_and_alloc() {
             fn f(&self, a: ::std::vec::Vec<u8>, b: ::alloc::string::String, c: ::foo::X) -> Rel;
         }
     );
-    // As a result: `::std`, `::alloc` and `::foo` all make entries.
+    // Before `assume()`: `::std`, `::alloc` and `::foo` all make entries.
     let mut analyzer = leaker();
     analyzer.intern_trait(&item);
     let result = analyzer.into_referrer();
@@ -614,7 +614,7 @@ fn std_crates_allows_the_absolute_paths_of_std_and_alloc() {
             "::std::vec::Vec<u8>",
         ]
     );
-    // On the result, the rule removes `String`; `Vec<u8>` holds `u8`, which it does not vouch for.
+    // In `assume()`, the rule removes `String`; `Vec<u8>` holds `u8`, which it does not vouch for.
     let allowed = result.clone().assume(Rules::new().std_crates()).clean();
     assert_eq!(
         entries(&allowed),
@@ -639,8 +639,8 @@ fn std_crates_allows_the_absolute_paths_of_std_and_alloc() {
     );
 }
 
-/// `Rules::external_crates()` allows every absolute path: the Leaker makes no entry of them. On a
-/// result it removes the entries of the crates.
+/// `Rules::external_crates()` allows every absolute path: the Leaker makes no entry of them. In
+/// `Referrer::assume()` it removes the entries of the crates.
 #[test]
 fn external_crates_makes_no_entry_of_a_crate_in_the_leaker() {
     let item: ItemTrait = parse_quote!(

@@ -1,15 +1,16 @@
-//! The `allow*()` operations of `Allow` and `Referrer` mean the same thing.
+//! A rule given to the Leaker (the config) and the same rule given to `Referrer::assume()` mean the
+//! same thing.
 //!
-//! `Leaker::with_rule(config.allow_X()).into_referrer()` and
-//! `Leaker::with_rule(config).into_referrer().allow_X()`:
+//! `Leaker::with_rule((config, rule)).into_referrer()` (before) and
+//! `Leaker::with_rule(config).into_referrer().assume(rule)` (after):
 //!
-//! - the cause, value and default rules give the same errors and an equal Referrer
+//! - the assumption, value and default rules give the same errors and an equal Referrer
 //!   (`tests/errors/error_items.rs` checks every trigger of the errors; the cases of a value and of a default
 //!   are here);
 //! - the path rules (`Rules::or_if()`, `Rules::primitive()`, `Rules::prelude()`, `Rules::std_crates()`,
-//!   `Rules::crate_paths()`) make a path context-free during the analysis, which a result cannot do. So
-//!   the errors that remain are those of the paths that are not allowed, and a cause can be wider
-//!   after the analysis, the Referrer may keep entries that the config does not make (`Vec<u8>`),
+//!   `Rules::crate_paths()`) make a path context-free during the analysis, which `assume()` cannot
+//!   do. So the errors that remain are those of the paths that are not allowed, and an error can be
+//!   wider after the analysis, the Referrer may keep entries that the config does not make (`Vec<u8>`),
 //!   and an error can remain that the config does not have (`Self::A` in a predicate beside a leaked
 //!   `String`);
 //! - the errors are a flat list: a type whose own path conflicts is written as it is and what is in it
@@ -17,7 +18,7 @@
 //!   `Vec` and another for `Rel<'_>`, and a rule on `Vec` after the analysis leaves what the config
 //!   reports.
 //!
-//! The property test builds the copies after the result and after the config
+//! The property test builds the copies after `assume()` and after the config
 //! (`TYPE_LEAK_PROP_FEATURES=allow_stages`, `tests/prop_cross_crate/main.rs`): what the tests below
 //! say of the copies was found with it.
 
@@ -34,15 +35,15 @@ fn entries(result: &Referrer) -> Vec<String> {
     common::type_texts(&referrer)
 }
 
-/// The result of `item` with `rule` given to the config (`before`) and to its result (`after`), the
-/// other options being those of `base`.
+/// The Referrer of `item` with `rule` given to the config (`before`) and to `assume()` (`after`),
+/// the other options being those of `base`.
 fn stages<A: Allow>(
     item: &ItemTrait,
     base: impl Fn(Rules) -> A,
     rule: Rule,
 ) -> (Referrer, Referrer) {
     let before = rule.analyze_with(item, base(Rules::new()), false);
-    let after = rule.on_result(analyze(item, base(Rules::new())));
+    let after = rule.on_referrer(analyze(item, base(Rules::new())));
     (before, after)
 }
 
@@ -56,7 +57,7 @@ fn allow_prelude_reports_the_same_error_before_and_after() {
     );
     let (before, after) = stages(&item, |c| c.primitive(), Rule::Prelude);
     // `Clone` is dropped by both. The config does not leak `Vec`, so `Rel<'_>` is the error; the
-    // result has the errors of `Vec` and of `Rel<'_>`, and the rule drops the first.
+    // Referrer has the errors of `Vec` and of `Rel<'_>`, and the rule drops the first.
     assert_eq!(common::syntax_of(&before), ["Rel < '_ >"]);
     assert_eq!(common::syntax_of(&after), ["Rel < '_ >"]);
     let analyzed = analyze(&item, Rules::new().primitive());
@@ -69,7 +70,7 @@ fn allow_prelude_reports_the_same_error_before_and_after() {
     // still has the entry `Vec<u8>`, which a Referrer replaces as it does any entry.
     assert!(entries(&before).is_empty());
     assert_eq!(entries(&after), ["Vec < u8 >"]);
-    // The result with the same rule once more, and with the config's, is the same result.
+    // `assume()` with the same rule once more, and with the config's, changes nothing.
     let twice = after.clone().assume(Rules::new().prelude());
     assert_eq!(common::syntax_of(&twice), common::syntax_of(&after));
 }
@@ -276,14 +277,14 @@ fn places() -> Vec<(&'static str, ItemTrait)> {
 #[test]
 fn the_values_and_defaults_rules_give_the_same_errors_and_entries_at_both_stages() {
     // The config is asked about each path of a value or of a default, so it writes them as they
-    // are: no error is found. The result finds the errors and drops them; the entries are equal.
+    // are: no error is found. `assume()` finds the errors and drops them; the entries are equal.
     let mut dropped = 0;
     for (name, item) in places() {
         for rule in [Rule::Values, Rule::Default] {
             let before = rule.analyze_with(&item, common::std_config(), true);
             let after = analyze_values(&item, common::std_config());
             let all = after.errors().len();
-            let after = rule.on_result(after);
+            let after = rule.on_referrer(after);
             dropped += all - after.errors().len();
             let ser = |r: &Referrer| {
                 r.errors()
@@ -293,8 +294,8 @@ fn the_values_and_defaults_rules_give_the_same_errors_and_entries_at_both_stages
             };
             assert_eq!(ser(&before), ser(&after), "{}", name);
             assert_eq!(entries(&before), entries(&after), "{}", name);
-            // The entries and their contexts are the same. The parts are not: the result has the
-            // part that each error it dropped was about, which the config never found.
+            // The entries and their contexts are the same. The parts are not: the Referrer after `assume()`
+            // has the part that each error it dropped was about, which the config never found.
             let seen = |result: Referrer| {
                 let referrer = result.recovered();
                 let found: Vec<_> = referrer
@@ -344,12 +345,12 @@ fn a_trait_default_body_is_a_value_and_a_default() {
     assert!(defaults.errors().is_empty());
 }
 
-// ── what the result cannot do ────────────────────────────────────────────────────────────────
+// ── what assume() cannot do ──────────────────────────────────────────────────────────────────
 
 #[test]
 fn an_error_for_the_head_of_a_type_is_dropped_by_the_rule_and_leaves_what_is_in_it_leaked() {
     // With `crate` allowed, the config leaves `crate::Foo` as written, and `Rel`, a bare
-    // identifier, is leaked alone. The result writes `crate::Foo` as it is, in an error whose path
+    // identifier, is leaked alone. `assume()` writes `crate::Foo` as it is, in an error whose path
     // the rule allows, and leaks `Rel` as well: the same errors and the same entries.
     let item: ItemTrait = parse_quote!(
         trait Tr {
@@ -365,10 +366,10 @@ fn an_error_for_the_head_of_a_type_is_dropped_by_the_rule_and_leaves_what_is_in_
     assert_eq!(common::syntax_of(&plain), ["crate :: Foo < '_ , Rel >"]);
 }
 
-/// The result is the analysis without the option, whose errors it filters. The property test
-/// (`TYPE_LEAK_PROP_FEATURES=allow_stages`) counts them: 27 of 1255 items of seed 1 leave another
-/// number of errors, for the reasons below. It also builds the copies. The one after the result
-/// fails to build where the one after the config builds for (B): `Self::A` is unprovable (E0277,
+/// `assume()` takes the analysis without the option, and drops the errors that it vouches for. The
+/// property test (`TYPE_LEAK_PROP_FEATURES=allow_stages`) counts them: 27 of 1255 items of seed 1
+/// leave another number of errors, for the reasons below. It also builds the copies. The one after
+/// `assume()` fails to build where the one after the config builds for (B): `Self::A` is unprovable (E0277,
 /// the documented limitation of `Referrer::assume()`). Where (B) meets (C), in `trait Tr<T:
 /// ::p::BT1<String>> { type A0; fn m<X>(&self) where X: Into<Self::A0>; }`, the relative `String`
 /// stays an entry (the config leaves it as written), and the relative `Into<Self::A0>`
@@ -476,6 +477,6 @@ fn an_entry_that_the_config_does_not_make_and_a_bound_written_as_it_is_leave_an_
     // `String` is an entry of the analysis, which `assume(Rules::prelude())` removes: the copy
     // writes it as it is, as the config's copy does.
     assert!(entries(&after).is_empty());
-    // (With an absolute `Into` the result reports the same error in the first place: (B), and
+    // (With an absolute `Into` `assume()` reports the same error in the first place: (B), and
     // `tests/errors/flat_errors.rs`.)
 }

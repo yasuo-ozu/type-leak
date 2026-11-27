@@ -1,4 +1,4 @@
-//! The paths of the errors are the relative paths that the copy writes as written: `allow()` of an
+//! The paths of the errors are the relative paths that the copy writes as written: `assume()` of an
 //! error promises that they resolve in the Referrer's crate, so no path may be missing, and a path
 //! that an error lists must be written (`common::path_problems()`).
 

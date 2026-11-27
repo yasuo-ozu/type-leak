@@ -2,7 +2,7 @@
 //! has no entry and no error (the whole item, its header with the defaults of its type parameters,
 //! or a member) by its primitive names, without analyzing it. Everything that the Leaker gives back
 //! must be what it gives when the analysis reads every part: the context ids, `assertions()`, the
-//! result (its tokens, its `Debug`, its errors, `finish()` and `repeater_impls()`), also after later
+//! Referrer (its tokens, its `Debug`, its errors, `finish()` and `repeater_impls()`), also after later
 //! calls. Only the rule may be asked fewer times.
 //!
 //! Attributes tell what the analysis read. The scan accepts a plain attribute without asking the

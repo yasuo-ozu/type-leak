@@ -6,12 +6,12 @@
 //! in its arguments are entries, or have errors of their own, after it. A bound with a relative
 //! path, and a type in a predicate, are copied whole (a leaked type in a predicate may be
 //! unprovable), the relative paths in them are paths of their error, and the errors in them are
-//! listed after it as well. A rule after the analysis drops the errors it accepts and leaves the
+//! listed after it as well. `assume()` drops the errors that its rule vouches for and leaves the
 //! others where they were, so
 //!
 //! - the reduced case of `tests/allow/allow_stages.rs` (D): `X: Into<Self::A0>` is an error for
 //!   `Into` and, after it, one for `Self::A0`;
-//! - every rule that drops the first leaves the second, on a config and on a result alike;
+//! - every rule that drops the first leaves the second, on a config and in `assume()` alike;
 //! - a bound or a type with nothing wrong in its arguments has one error, or one for each of its
 //!   heads where it has several (`Vec<Rel<'_>>`);
 //! - the arguments of a path of a value are analyzed on their own;
@@ -25,7 +25,7 @@
 use crate::common;
 
 use common::{
-    accepting, allow_every_cause, analyze, analyze_values, assumptions_accepting, s, starts_with,
+    accepting, analyze, analyze_values, assume_every_cause, assumptions_accepting, s, starts_with,
     AcceptSyntax, Recovered, Rule,
 };
 use proc_macro2::TokenStream;
@@ -168,10 +168,10 @@ fn every_rule_that_drops_the_first_error_leaves_the_second() {
         "Self :: A0 [BoundCycle]"
     );
     // Allowing the assumption of the error that is left drops it, and nothing else is left.
-    let (all, rounds) = allow_every_cause(by_cause.clone());
+    let (all, rounds) = assume_every_cause(by_cause.clone());
     assert_eq!(rounds, 1);
     assert!(all.errors().is_empty());
-    // A result takes the rules after the trip as before it.
+    // `assume()` takes the rules after the trip as before it.
     let trip = parse2::<Referrer>(analyze(&reduced(), Rules::new()).to_token_stream()).unwrap();
     assert_eq!(
         shape(trip.assume(Rules::new().prelude()).errors()),
@@ -230,7 +230,7 @@ fn the_place_rules_are_the_same_before_and_after_the_analysis() {
         Rule::Path(parse_quote!(Into)),
     ] {
         let before = rule.analyze_with(&item, base.clone(), true);
-        let after = rule.on_result(analyze_values(&item, base.clone()));
+        let after = rule.on_referrer(analyze_values(&item, base.clone()));
         let both = |result: &Referrer| {
             result
                 .errors()
@@ -240,7 +240,7 @@ fn the_place_rules_are_the_same_before_and_after_the_analysis() {
         };
         match rule {
             // The config makes `Into` context-free in the analysis, and finds the errors in the
-            // order of the analysis, as the result does.
+            // order of the analysis, as `assume()` does.
             Rule::Path(_) | Rule::Assumptions(_) => {
                 assert_eq!(
                     common::syntax_texts(before.errors()),
@@ -303,7 +303,7 @@ fn a_type_in_the_arguments_of_a_bound_with_nothing_wrong_has_no_error() {
         ]
     );
     // Dropping them leaves nothing.
-    assert_eq!(allow_every_cause(result.clone()).1, 1);
+    assert_eq!(assume_every_cause(result.clone()).1, 1);
 }
 
 #[test]
@@ -589,7 +589,7 @@ fn a_type_that_cannot_be_leaked_has_what_is_wrong_inside_it_listed_after_it() {
         "Rel < Self :: A0 > [BoundCycle], Self :: A0 [BoundCycle]"
     );
     assert_eq!(common::path_texts(&result.errors()[0]), ["Rel"]);
-    // The config that allows `Rel` has the second error and not the first, as the result does
+    // The config that allows `Rel` has the second error and not the first, as `assume()` does
     // after the rule.
     let result_after = result.clone().assume(starts_with(parse_quote!(Rel)));
     assert_eq!(shape(result_after.errors()), "Self :: A0 [BoundCycle]");
@@ -991,10 +991,10 @@ fn an_optional_entry_a_reference_and_a_bare_identifier() {
     }
 }
 
-/// The error of the const has no part and no entry: `allow()` of its type drops it, with nothing
-/// else changed. It is written and read back with the result.
+/// The error of the const has no part and no entry: `assume()` of its type drops it, with nothing
+/// else changed. It is written and read back with the Referrer.
 #[test]
-fn the_error_of_a_const_without_a_slot_is_allowed_and_read_back() {
+fn the_error_of_a_const_without_a_slot_is_assumed_and_read_back() {
     let mut leaker = Leaker::new();
     common::intern_item(&mut leaker, &sized());
     let result = leaker.into_referrer();
@@ -1014,13 +1014,13 @@ fn the_error_of_a_const_without_a_slot_is_allowed_and_read_back() {
     );
     let entries = common::type_texts(&result.clone().recovered());
     let after = result.clone().assume(starts_with(parse_quote!(Size)));
-    // The error of the declaration is also about `Size`: `allow()` drops it too.
+    // The error of the declaration is also about `Size`: `assume()` drops it too.
     assert_eq!(
         shape(after.errors()),
         "Rel < N , Local > [ConstWithoutSlot]"
     );
     assert_eq!(common::type_texts(&after.recovered()), entries);
-    // Read back, the result is the same.
+    // Read back, the Referrer is the same.
     let read: Referrer = parse2(result.to_token_stream()).unwrap();
     assert_eq!(read.errors(), result.errors());
     assert_eq!(
@@ -1032,7 +1032,7 @@ fn the_error_of_a_const_without_a_slot_is_allowed_and_read_back() {
 
 // ── a list of errors, written by hand ───────────────────────────────────────────────────────
 
-/// A result with the errors `errors`, written by hand in the serialization.
+/// A Referrer with the errors `errors`, written by hand in the serialization.
 fn with_errors(errors: &str) -> Referrer {
     let referrer = Leaker::new().into_referrer().to_token_stream();
     let mut all = referrer;

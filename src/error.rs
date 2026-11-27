@@ -492,7 +492,8 @@ pub enum Reason {
     /// trait Tr { const C: usize = crate::LEN; } // `crate::LEN`, with `check_values`
     /// ```
     ///
-    /// Write an absolute path, or allow the path with an [`Allow`](crate::Allow) rule.
+    /// Write an absolute path, or vouch for the path with an [`Allow`](crate::Allow) rule
+    /// ([`Referrer::assume()`](crate::Referrer::assume)).
     NotAType,
     /// The type holds an elided lifetime, which no impl of the Repeater can name: `'_`, a
     /// reference without a lifetime, a trait object under such a reference (`&dyn Tr`), or a
@@ -577,7 +578,7 @@ pub enum Reason {
     /// assumes nothing, as the Leaker does not walk the self type there: no promise makes that copy
     /// compile, so no rule drops the error.
     ///
-    /// Write the type with an absolute path, or use it outside the bounds: allowing the error
+    /// Write the type with an absolute path, or use it outside the bounds: vouching for the error
     /// does not make the copy compile.
     BoundCycle,
     /// A type in the default of a parameter of a trait names `Self`: its entry needs `Self` to

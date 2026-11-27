@@ -1149,8 +1149,8 @@ fn an_impl_checks_the_path_of_its_trait_on_entering_the_scope() {
 // what has not changed: the entries, the panics and what `Self` means. The ids moved when the
 // generics of a scope as declared became a context of their own (numbered when the scope is left:
 // a nested one before the contexts of the entries, the outermost one after them). A scope that
-// finds errors keeps its corrected result, and its errors are recorded once, in place, in the list
-// of the outermost call (`Leaker::result()`).
+// finds errors keeps its corrected Referrer, and its errors are recorded once, in place, in the list
+// of the outermost call (`Leaker::into_referrer()`).
 
 /// The errors of a call, as a string: `ok` if there are none.
 fn outcome(errors: &[ErrorItem]) -> String {
@@ -1380,7 +1380,7 @@ fn nested_scopes_of_items_and_generics_take_the_same_ids() {
     pin("nested_ids", &nested_ids(), NESTED_IDS);
 }
 
-// ── a scope which fails keeps its corrected result ───────────────────────────────────────────
+// ── a scope which fails keeps its corrected Referrer ─────────────────────────────────────────
 
 /// The generics of a scope whose default is not internable (an error found when the scope is left).
 fn bad_generics() -> Generics {
@@ -1395,7 +1395,7 @@ fn accept_failing(result: Referrer) -> Referrer {
 }
 
 /// Enters a scope with a scope around which succeeds, one which does not if `fail` (`kind` is the
-/// scope), and one which succeeds. Returns the result, and the ids `outer`, `first` and `last`.
+/// scope), and one which succeeds. Returns the Referrer, and the ids `outer`, `first` and `last`.
 fn failing(kind: &str, fail: bool) -> (Referrer, [(&'static str, ContextId); 3]) {
     let mut leaker = Leaker::new();
     let (outer, (first, last)) = leaker.enter_generics(&Generics::default(), |view| {
@@ -1431,7 +1431,7 @@ fn failing(kind: &str, fail: bool) -> (Referrer, [(&'static str, ContextId); 3])
 }
 
 #[test]
-fn a_failing_scope_of_an_item_or_generics_keeps_its_corrected_result() {
+fn a_failing_scope_of_an_item_or_generics_keeps_its_corrected_referrer() {
     let (result, ids) = failing("struct", false);
     assert!(result.errors().is_empty());
     let ok = dump(&result, &ids);
@@ -1506,11 +1506,11 @@ use absolute path: 'Bad1<'_>'
 use absolute path: 'Bad<'_, A>'
 "#;
 
-/// A failing outermost scope keeps its corrected result: the ids and the Referrer are the same
+/// A failing outermost scope keeps its corrected Referrer: the ids and the Referrer are the same
 /// whatever is accepted afterwards. The errors of the calls are in one list, in the order of the
 /// calls.
 #[test]
-fn a_failing_outermost_scope_of_each_kind_keeps_its_corrected_result() {
+fn a_failing_outermost_scope_of_each_kind_keeps_its_corrected_referrer() {
     let mut leaker = Leaker::new();
     let mut ids = Vec::new();
     for kind in KINDS {
@@ -1531,7 +1531,7 @@ fn a_failing_outermost_scope_of_each_kind_keeps_its_corrected_result() {
     let accepted = accept_failing(result.clone());
     assert!(accepted.errors().is_empty());
     assert_eq!(accepted.clean().to_token_stream().to_string(), tokens);
-    // The ids are those of the corrected results, whatever is accepted afterwards. The first
+    // The ids are those of the corrected Referrers, whatever is accepted afterwards. The first
     // three declare the same generics and `Self`: one top-level context, numbered after the
     // scope inside and the contexts of the entries of the first.
     assert_eq!(ids, [3, 3, 3, 5, 7, 8]);
@@ -1594,7 +1594,7 @@ fn panicking(outer: &str, kind: &str, panic: bool, mention_self: bool) -> String
     if errors.is_empty() {
         dumped
     } else {
-        // The scope keeps the corrected result. Its context is the one of the scope around, which
+        // The scope keeps the corrected Referrer. Its context is the one of the scope around, which
         // is not the same for every kind: the entries are.
         let entries: Vec<&str> = dumped
             .lines()

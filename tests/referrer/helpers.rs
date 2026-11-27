@@ -26,12 +26,12 @@ fn impl_of(result: &Referrer, ix: usize) -> RepeaterImpl {
 /// Analyzes a whole item the way a downstream macro does. A `mod` stands for the items it holds,
 /// nested in a scope of no generics: each has its own `Self`.
 fn analyze(item: &Item) -> (Referrer, ContextId) {
-    let (result, context) = analyze_result(item);
+    let (result, context) = analyze_referrer(item);
     (result.clean(), context)
 }
 
-/// The same, with the result that writes the impls.
-fn analyze_result(item: &Item) -> (Referrer, ContextId) {
+/// The same, with the Referrer that writes the impls.
+fn analyze_referrer(item: &Item) -> (Referrer, ContextId) {
     let mut leaker = Leaker::with_rule(common::std_config());
     let context = common::intern_item(&mut leaker, item);
     let result = leaker.into_referrer();
@@ -152,7 +152,7 @@ fn a_trait_with_only_external_types_has_entries_that_declare_nothing() {
 
 #[test]
 fn repeater_impl_for_an_entry_that_does_not_name_self() {
-    let (result, _) = analyze_result(&parse_quote! {
+    let (result, _) = analyze_referrer(&parse_quote! {
         trait Tr<'a, T: 'a + Clone, U> where U: Into<T> {
             fn f(&self, x: &'a Wrap<T, U>) -> Rel;
         }
@@ -184,7 +184,7 @@ fn repeater_impl_for_an_entry_that_does_not_name_self() {
 
 #[test]
 fn repeater_impl_for_the_implementor_of_a_trait() {
-    let (result, _) = analyze_result(&parse_quote! {
+    let (result, _) = analyze_referrer(&parse_quote! {
         trait Tr<'a, T> {
             type A;
             fn f(&self, x: &'a Rel<Self::A>) -> Wrap<T, Self>;
@@ -270,7 +270,7 @@ fn repeater_impl_for_each_entry_of_a_trait() {
 
 #[test]
 fn repeater_impl_for_a_type_is_for_the_type() {
-    let (result, _) = analyze_result(&parse_quote! {
+    let (result, _) = analyze_referrer(&parse_quote! {
         struct S<'a, T: 'a> { f: &'a Rel<Self>, g: Wrap<T> }
     });
     let referrer = result.clone().clean();
@@ -359,7 +359,7 @@ fn assert_declared_in_order(generics: &Generics, what: &str) {
 fn the_generics_of_every_impl_are_declared_in_the_order_of_every_rustc() {
     let mut with_consts = 0;
     for item in host_samples() {
-        let (result, _) = analyze_result(&item);
+        let (result, _) = analyze_referrer(&item);
         for id in [5, 6, 77] {
             let impls = result.repeater_impls(&Projection::new(repeater(), id));
             for r in impls {
@@ -383,7 +383,7 @@ fn the_generics_of_every_impl_are_declared_in_the_order_of_every_rustc() {
 fn the_tokens_of_a_repeater_impl_are_the_impl_written_by_hand() {
     let mut compared = 0;
     for item in samples().into_iter().chain(host_samples()) {
-        let (result, _) = analyze_result(&item);
+        let (result, _) = analyze_referrer(&item);
         for id in [5, 6, 77] {
             let impls = result.repeater_impls(&Projection::new(repeater(), id));
             for r in impls {
@@ -533,7 +533,7 @@ fn the_impl_of_an_entry_that_needs_self_outlives_encodes_the_bound_and_never_dec
         },
     ];
     for item in items {
-        let (result, _) = analyze_result(&Item::Trait(item.clone()));
+        let (result, _) = analyze_referrer(&Item::Trait(item.clone()));
         let referrer = result.clone().clean();
         let what = s(&item);
         let context = common::entry(&referrer, 0);
@@ -634,7 +634,7 @@ fn the_impl_declares_the_generics_but_the_bounds_that_the_argument_encodes() {
     ];
     for (item, expected) in rows {
         let what = s(&item);
-        let (result, _) = analyze_result(&Item::Trait(item));
+        let (result, _) = analyze_referrer(&Item::Trait(item));
         let referrer = result.clone().clean();
         let (entry, _, context) = referrer.iter().next().unwrap();
         let r = impl_of(&result, 0);
@@ -724,7 +724,7 @@ fn the_pieces_of_every_repeater_impl_agree_with_the_entry_and_its_projection() {
     let self_param: Ident = parse_quote!(__S);
     let mut checked = 0;
     for item in samples() {
-        let (result, _) = analyze_result(&item);
+        let (result, _) = analyze_referrer(&item);
         let referrer = result.clone().clean();
         let impls = result.repeater_impls(&Projection::new(repeater(), 7));
         for (n, r) in impls.into_iter().enumerate() {
@@ -1008,7 +1008,7 @@ fn the_host_of_a_call_is_self_exactly_for_an_entry_that_needs_it() {
     let (mut hosted, mut other, mut generic_self, mut public, mut typed) = (0, 0, 0, 0, 0);
     let mut traits = std::collections::BTreeSet::new();
     for item in host_samples() {
-        let (result, _) = analyze_result(&item);
+        let (result, _) = analyze_referrer(&item);
         let referrer = result.clone().clean();
         for id in [0, 1, 7, 12345, u64::MAX] {
             let impls = result.repeater_impls(&Projection::new(repeater(), id));
@@ -1089,7 +1089,7 @@ fn projection_of_writes_the_host_of_the_impl_of_every_entry() {
     // The entries that need the host, and those that do not.
     let mut counts = [0; 2];
     for item in host_samples() {
-        let (result, _) = analyze_result(&item);
+        let (result, _) = analyze_referrer(&item);
         let referrer = result.clone().clean();
         for id in [0, 7, 12345] {
             let projection = Projection::new(repeater(), id);
@@ -1196,7 +1196,7 @@ fn projection_of_writes_the_host_only_for_an_entry_that_needs_self() {
     let mut hosted = 0;
     for (item, expected) in items {
         let what = s(&item);
-        let (result, _) = analyze_result(&Item::Trait(item));
+        let (result, _) = analyze_referrer(&Item::Trait(item));
         let referrer = result.clone().clean();
         assert_eq!(referrer.iter().count(), expected.len(), "{}", what);
         for ((entry, ty, context), (text, needs_self)) in referrer.iter().zip(expected) {
@@ -1383,7 +1383,7 @@ fn the_traits_of_the_impls_spread_over_ids_and_entries() {
 /// checks the host for every entry.)
 #[test]
 fn the_entry_of_a_default_whose_generics_name_self_is_for_a_parameter() {
-    let (result, _) = analyze_result(&parse_quote! {
+    let (result, _) = analyze_referrer(&parse_quote! {
         trait Tr<T: AsRef<Self>, U = Rel<T>> { fn f(&self, t: T) -> U; fn g(&self) -> Wrap<Self>; }
     });
     let referrer = result.clone().clean();
@@ -1404,7 +1404,7 @@ fn the_entry_of_a_default_whose_generics_name_self_is_for_a_parameter() {
 /// not in the context, so the replacement changes no const parameter.)
 #[test]
 fn the_const_parameters_of_an_impl_that_replaces_self_are_encoded_as_any_other() {
-    let (result, _) = analyze_result(&parse_quote! {
+    let (result, _) = analyze_referrer(&parse_quote! {
         trait Tr<const N: usize = { Self::LEN }> {
             const LEN: usize;
             fn f(&self) -> Wrap<N, Self>;

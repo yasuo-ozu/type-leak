@@ -2604,7 +2604,7 @@ fn the_declaration_is_written_as_tokens_and_read_back() {
 
 /// A `Referrer` keeps the declaration of a scope that has errors, with its errors.
 #[test]
-fn the_declaration_of_a_scope_with_errors_is_carried_by_the_result() {
+fn the_declaration_of_a_scope_with_errors_is_carried_by_the_referrer() {
     let tr: ItemTrait = parse_quote! {
         trait Tr<T, D = Wrap<T>> { fn f(&self, t: T, w: Bad<'_>) -> D; }
     };
@@ -2797,7 +2797,7 @@ fn a_default_is_written_for_the_self_type_of_the_impl_of_its_entry() {
 
 // ── Projection::unused() ─────────────────────────────────────────────────────────────────────
 
-/// A trait with no entry (`u8` is a primitive type), its context and its result.
+/// A trait with no entry (`u8` is a primitive type), its context and its Referrer.
 fn without_entries() -> (ItemTrait, ContextId, Referrer) {
     let tr: ItemTrait = parse_quote! {
         trait Tr<'a, K: 'a, const N: usize = 3, D = u8> { fn get(&self, key: &'a K) -> [D; N]; }
@@ -2809,7 +2809,7 @@ fn without_entries() -> (ItemTrait, ContextId, Referrer) {
     (tr, context, result)
 }
 
-/// A trait with an entry, its context and its result.
+/// A trait with an entry, its context and its Referrer.
 fn with_entry() -> (ItemTrait, ContextId, Referrer) {
     let tr: ItemTrait = parse_quote! {
         trait Tr<K, D = Wrap<K>> { fn get(&self, key: K) -> D; }
@@ -2890,9 +2890,9 @@ fn an_unused_projection_completes_the_arguments_of_a_use_site() {
     assert!(matches!(err, EncodeError::MissingArgument(_)), "{}", err);
 }
 
-/// Issue 10 of announce: a result with no entry has no Repeater impl to write.
+/// Issue 10 of announce: a Referrer with no entry has no Repeater impl to write.
 #[test]
-fn an_unused_projection_writes_no_impl_for_a_result_without_entries() {
+fn an_unused_projection_writes_no_impl_for_a_referrer_without_entries() {
     let (_, _, result) = without_entries();
     let impls = result.repeater_impls(&Projection::unused());
     assert!(impls.is_empty());

@@ -62,6 +62,8 @@ mod tests {
         assert_eq!(failures, Page(vec!["no failure".to_string()]));
         let many: Page<char> = cached.many(vec!['a']);
         assert_eq!(many, Page(vec!['a']));
+        // The default body of `count` is not copied: the wrapper calls `count` of `InMemory`.
+        assert_eq!(cached.count(2), 2);
     }
 
     #[test]

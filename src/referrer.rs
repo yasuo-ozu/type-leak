@@ -835,7 +835,7 @@ impl Referrer {
     ///
     /// - The part of an error may be larger than the syntax of the error: in `[u8; { let c = |a:
     ///   u8| a; 3 }]`, the error is about `u8`, and the copy writes the whole array as written.
-    /// - Allowing some errors does not make the copy compile
+    /// - Vouching for an error does not make the copy compile
     ///   ([`Reason::BoundCycle`](crate::Reason::BoundCycle)).
     /// - A rule here is coarser than the same rule given to
     ///   [`Leaker::with_rule()`](crate::Leaker::with_rule), which also leaks the parts of a type
@@ -1974,9 +1974,9 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> Fold for EntryFolder<'a
 ///   ([`ErrorItem`]) stay as they are. A part of the self type of an impl stays
 ///   so only there, not where an entry has the same tokens and context (`x: S<T>` in a method), and
 ///   the Visitor knows it is there only if it visits the impl with `visit_item_impl_mut()`. Visit
-///   an impl through it, or leave its header alone (write it by hand, as the README does). The self
-///   type visited alone with `visit_type_mut()` is replaced where an entry has its tokens and
-///   context.
+///   an impl through it, or leave its header alone (write it by hand, as `examples/two-macros`
+///   does). The self type visited alone with `visit_type_mut()` is replaced where an entry has its
+///   tokens and context.
 /// - An item or import declared in a block, a `mod` or a `File` hides the entries that name it
 ///   there. The name of a nested struct, enum, union or trait hides no entry inside that item.
 /// - Values and bodies are visited too. A type there is an entry only if the Leaker read it

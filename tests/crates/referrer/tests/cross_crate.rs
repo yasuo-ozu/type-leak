@@ -2259,7 +2259,7 @@ fn a_type_copied_as_written_for_a_lifetime_is_left_only_where_the_copy_leaves_it
 
 /// F50 (`stages = true`): `core::mem::size_of::<*const Rel>()` in a default method. The path of the
 /// value is written as it is and `Rel` in its arguments is an entry, so `Rules::std_crates()` given
-/// to the result after the analysis drops the only error, as the config that allows the crates has
+/// to `assume()` after the analysis drops the only error, as the config that allows the crates has
 /// none: the copy is made in the `clean` crate too, which names no `Rel` (it would be E0412 if the
 /// copy wrote `Rel` as written).
 #[test]
@@ -2269,7 +2269,7 @@ fn a_rule_after_the_analysis_drops_the_error_for_the_path_of_a_value_and_leaks_i
     use type_leak_test_referrer::stage_copies as r;
 
     // What the stages leave: the rule matters, one error without it, none in the config (`Rel` is
-    // an entry) and none after it in the result (the path of the value is dropped, `Rel` is an
+    // an entry) and none after `assume()` (the path of the value is dropped, `Rel` is an
     // entry too): the same errors, the same Referrer.
     let fields: Vec<&str> = __tl_stages_std_9205!().split('\u{1f}').collect();
     assert_eq!(fields[..4], ["1", "1", "0", "0"]);

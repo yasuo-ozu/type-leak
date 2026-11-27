@@ -1131,8 +1131,8 @@ pub(crate) fn names_self(effects: &[Effect], declared: &SelfRequirement) -> bool
 }
 
 /// Returns `true` if the part of `error`, if any, has a context that depends on `Self`: the
-/// Referrer then needs `Self` to find it. It counts a part that is not recorded too, as it did
-/// when `ignore()` could make such a part whole: the top-level context keeps its `Self`.
+/// Referrer then needs `Self` to find it. It counts a part that is not recorded too: the
+/// top-level context keeps its `Self`.
 pub(crate) fn part_names_self(error: &Checked, declared: &SelfRequirement) -> bool {
     (error.part.as_ref()).map_or(false, |part| depends_on_self(&part.context, declared))
 }

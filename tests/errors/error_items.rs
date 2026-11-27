@@ -32,7 +32,7 @@ use type_leak::*;
 
 thread_local! {
     /// The rules that `configured()` adds to the config of a trigger: the config stage of the
-    /// tests that compare it with the result stage. Empty in the thread of any other test.
+    /// tests that compare it with the `assume()` stage. Empty in the thread of any other test.
     static RULES: RefCell<Vec<Rule>> = RefCell::new(Vec::new());
 }
 
@@ -102,7 +102,7 @@ fn help_of(item: &ErrorItem) -> Option<(String, String)> {
 }
 
 /// The analysis of a trait with these items. `check_values` reads the values too.
-fn trait_result(source: &str, check_values: bool) -> Referrer {
+fn trait_referrer(source: &str, check_values: bool) -> Referrer {
     let item: ItemTrait = parse_str(source).unwrap();
     if check_values {
         let mut leaker = Leaker::with_rule(configured(common::std_config()));
@@ -118,7 +118,7 @@ fn trait_result(source: &str, check_values: bool) -> Referrer {
 
 /// The errors that a trait with these items gives. `check_values` reads the values too.
 fn trait_errors(source: &str, check_values: bool) -> Vec<ErrorItem> {
-    trait_result(source, check_values).errors().to_vec()
+    trait_referrer(source, check_values).errors().to_vec()
 }
 
 // ── the triggers: an item for each reason ────────────────────────────────────────────────────
@@ -192,7 +192,7 @@ fn a_self_without_meaning_is_no_error_but_another_fault_beside_it_is() {
 
 /// Syntax that the Leaker cannot read in a body, read with `check_values`.
 fn unreadable() -> Referrer {
-    trait_result(
+    trait_referrer(
         "trait Tr { fn f(&self) { macro_rules! m { () => {} } ::p::mac!(a b c); } }",
         true,
     )
@@ -236,7 +236,7 @@ fn reason_maybe_const() {
 
 /// A lifetime of a method that the copy would leave unconstrained.
 fn unconstrained_lifetime() -> Referrer {
-    trait_result(
+    trait_referrer(
         "trait Tr { fn f<'b>(&self, x: Wrap<'b>) -> &'b u8; }",
         false,
     )
@@ -282,7 +282,7 @@ fn reason_self_projection() {
 
 /// `Self` in the default of a parameter of a trait.
 fn self_in_default() -> Referrer {
-    trait_result("trait Tr<T: Default = Wrap<Self>> {}", false)
+    trait_referrer("trait Tr<T: Default = Wrap<Self>> {}", false)
 }
 
 #[test]
@@ -710,7 +710,7 @@ fn reason_const_without_slot() {
 
 /// `impl Trait` in a type.
 fn impl_trait() -> Referrer {
-    trait_result("trait Tr { fn f(&self, a: MyType<impl ::p::Tr>); }", false)
+    trait_referrer("trait Tr { fn f(&self, a: MyType<impl ::p::Tr>); }", false)
 }
 
 #[test]
@@ -723,7 +723,7 @@ fn reason_impl_trait() {
 
 /// `_` in a type of a body.
 fn inferred() -> Referrer {
-    trait_result(
+    trait_referrer(
         "trait Tr { fn f(&self) { let v: MyType<_> = ::core::default::Default::default(); } }",
         true,
     )
@@ -741,7 +741,7 @@ fn reason_inferred() {
 
 /// A path in a const expression (the default of a const parameter) and a path in a value.
 fn values() -> Referrer {
-    trait_result(
+    trait_referrer(
         "trait Tr<const N: usize = SIZE> { fn f(&self) { let _ = inner::N; let _ = Rel::<u8>::f(); } }",
         true,
     )
@@ -758,7 +758,7 @@ fn the_cause_of_a_path_in_a_value_is_a_value() {
 
 /// The path of a macro in a value, and the trait of a qualified path.
 fn macros_and_qualified_traits() -> Referrer {
-    trait_result(
+    trait_referrer(
         "trait Tr { fn f(&self) { mac!(1); let _ = <u8 as Rel>::f(); } }",
         true,
     )
@@ -1495,7 +1495,7 @@ fn messages(items: &[ErrorItem]) -> Vec<&str> {
     items.iter().map(|item| item.message.as_str()).collect()
 }
 
-/// The result of a trigger with the assumptions of the errors of this syntax allowed.
+/// The Referrer of a trigger after `assume()` of the assumptions of the errors of this syntax.
 fn allowing_causes(trigger: Trigger, syntax: &[TokenStream]) -> Referrer {
     let mut result = trigger();
     for syntax in syntax {
@@ -1528,7 +1528,7 @@ fn assert_same_referrer(recovered: &Referrer, allowed: &Referrer, what: &str) {
 }
 
 #[test]
-fn allowing_the_assumptions_of_every_trigger_accepts_the_item_and_leaves_the_recovered_referrer() {
+fn assuming_the_assumptions_of_every_trigger_leaves_the_referrer_of_the_analysis() {
     for (name, trigger) in every_trigger() {
         let result = trigger();
         let items = result.errors().to_vec();
@@ -1564,7 +1564,7 @@ fn allowing_the_assumptions_of_every_trigger_accepts_the_item_and_leaves_the_rec
 
 // ── the same rules before and after the analysis ────────────────────────────────────────────
 
-/// The errors of a result, as the tokens that serialize them.
+/// The errors of a Referrer, as the tokens that serialize them.
 fn serialized(result: &Referrer) -> Vec<String> {
     result
         .errors()
@@ -1574,7 +1574,7 @@ fn serialized(result: &Referrer) -> Vec<String> {
 }
 
 /// Asserts that the rules give the same errors and the same entries given to the config of a
-/// trigger and given to its result. The Referrer of the config may have fewer parts: a rule that
+/// trigger and given to `assume()` of its Referrer. The Referrer of the config may have fewer parts: a rule that
 /// allows a path (or a place) makes the analysis write it as it is without a conflict, where the
 /// result found the conflict, dropped its error and kept the part.
 #[track_caller]
@@ -1583,7 +1583,7 @@ fn assert_stages_agree(name: &str, trigger: Trigger, rules: &[Rule]) -> usize {
     let mut after = trigger();
     let dropped = after.errors().len();
     for rule in rules {
-        after = rule.on_result(after);
+        after = rule.on_referrer(after);
     }
     let dropped = dropped - after.errors().len();
     assert_eq!(serialized(&before), serialized(&after), "{}", name);
@@ -1600,7 +1600,7 @@ fn the_assumption_value_and_default_rules_give_the_same_errors_before_and_after_
     let (mut by_cause, mut by_value, mut by_default) = (0, 0, 0);
     for (name, trigger) in every_trigger() {
         // An error that assumes paths resolve is accepted by them, which are path rules in the
-        // config too: the result drops the error, and the config may find other errors
+        // config too: `assume()` drops the error, and the config may find other errors
         // (`tests/allow/allow_stages.rs`). The other assumptions (a projection, tokens) are the
         // same rule at both stages: the analysis asks none of them.
         let errors = trigger().errors().to_vec();

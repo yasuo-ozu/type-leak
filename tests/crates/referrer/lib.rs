@@ -609,7 +609,7 @@ pub mod unnamed {
     type_leak_test_leaker::__shared_apply_9245!(path = ::type_leak_test_leaker::kinds, copy(1));
 }
 
-/// The copies that `stages = true` makes after `Rules::std_crates()` given to the result (F50): the
+/// The copies that `stages = true` makes after `Rules::std_crates()` given to `assume()` (F50): the
 /// Leaker's `ValuePathArguments` has `core::mem::size_of::<*const Rel>()` in a default method. This
 /// module names `Rel`, so the copy that keeps the path as written (the error stays, and its cause is
 /// allowed) builds here.

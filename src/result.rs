@@ -1,5 +1,5 @@
-//! What the copy may write as it is: the [`Allow`] trait, the [`Rules`] that build one, and the
-//! filter that applies it to errors; and the [`ReferrerError`] that [`Referrer::finish()`] returns.
+//! What the copy may write as it is: the [`Allow`] trait and the [`Rules`] that build one, and the
+//! [`ReferrerError`] that [`Referrer::finish()`] returns.
 
 #[cfg(doc)]
 use crate::error::Reason;
@@ -52,12 +52,12 @@ pub struct Place {
 ///
 /// [`Referrer::assume()`] asks the rule at the [`place`](ErrorItem::place) of each error, about
 /// each of its [`assumptions`](ErrorItem::assumptions) (never about a path that starts with
-/// `Self`). It drops an error if the rule vouches for each; else the error stays without them. It never drops an
-/// error without assumptions, which only a `Self` in a scope entered with
-/// [`Leaker::enter_impl()`](crate::Leaker::enter_impl) gives ([`Reason::BoundCycle`]). The Leaker
-/// drops errors in the same way when its outermost call returns. It also asks the rule about each
-/// path in an entry that needs no `Self`, at every [`Place`], and removes the entry if the rule
-/// vouches for all of them.
+/// `Self`). It drops an error if the rule vouches for each of them; else the error stays, without
+/// the ones that the rule vouches for. It never drops an error without assumptions, which only a
+/// `Self` in a scope entered with [`Leaker::enter_impl()`](crate::Leaker::enter_impl) gives
+/// ([`Reason::BoundCycle`]). It also asks the rule about each path in an entry that needs no
+/// `Self`, at every [`Place`], and removes the entry if the rule vouches for all of them. The
+/// Leaker drops errors in the same way when its outermost call returns.
 ///
 /// `()` vouches for nothing, a closure `Fn(&Assumption, Place) -> bool` is a rule, and `(A, B)`
 /// vouches for what either does. [`Rules`] builds the common rules. A closure needs the type of

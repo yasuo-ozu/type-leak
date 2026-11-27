@@ -55,7 +55,10 @@ use syn::*;
 ///   that each of its relative paths resolves ([`ErrorItem::assumptions`]).
 ///
 /// If a closure or the [`Allow`] rule panics, the scope records nothing, and the panic goes on.
-/// Accept the errors with [`Referrer::assume()`].
+///
+/// [`Referrer::errors()`] lists the errors that remain. Drop those that you accept with
+/// [`Referrer::assume()`], and report the others with [`Referrer::finish()`] once the copy is
+/// written.
 ///
 /// # Limitations
 ///

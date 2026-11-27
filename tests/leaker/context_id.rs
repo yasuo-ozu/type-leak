@@ -1,7 +1,7 @@
 //! Tests for `ContextId`: the ids of the contexts are assigned by the Leaker when the requirements
 //! first appear, the top-level context of a call (the id of its generics) is returned by
 //! `Leaker::enter_generics()` and its relatives, and the ids are not renumbered by
-//! `Leaker::result()`, so the Referrer may have gaps.
+//! `Leaker::into_referrer()`, so the Referrer may have gaps.
 
 use crate::common;
 use crate::common::Clean;

@@ -6,7 +6,7 @@
 //! they replace (`Leaker::from_*()`), taken from the previous version of the crate: the item is
 //! analyzed with its own generics as those of the Leaker, which is what the top-level context has,
 //! as declared. Then come the configuration and the rules, the other ways to build a Leaker, the
-//! scopes (`enter_*()`), what `result()` gives, and the regressions (among them those of the
+//! scopes (`enter_*()`), what `into_referrer()` gives, and the regressions (among them those of the
 //! audit: the requirements of the leaked types, the causes found in trait objects, impls, macros
 //! and qualified paths, and the assumptions about primitive types).
 
@@ -500,7 +500,7 @@ fn allow_prelude_leaves_the_names_of_the_prelude_as_written() {
 
 /// `Referrer::assume()` drops the error, and the part is copied as written either way.
 #[test]
-fn allow_a_cause_copies_that_part_as_written() {
+fn assume_an_error_copies_that_part_as_written() {
     let item: ItemImpl = parse_quote! {
         impl ::p::S {
             fn f(_: ::p::W<'_, dyn RelTr>) {}  // an elided lifetime, and `RelTr` is relative
@@ -1300,7 +1300,7 @@ fn a_kept_optional_entry_becomes_required_when_it_holds_a_required_type() {
 }
 
 #[test]
-fn test_finish_order_is_deterministic() {
+fn test_into_referrer_order_is_deterministic() {
     // The leaked types (and so their indices) are the same in every run, whatever the order.
     let item: ItemStruct = parse_quote! {
         struct S { e: E, c: C, a: A, d: D, b: B, a2: A, t: (T2, A, T3) }
@@ -1369,9 +1369,10 @@ fn test_finish_order_is_deterministic() {
     );
 }
 
-/// `result()` puts the entries that depend on the context first, then the types of other crates.
+/// `into_referrer()` puts the entries that depend on the context first, then the types of other
+/// crates.
 #[test]
-fn result_lists_the_types_of_other_crates_last() {
+fn referrer_lists_the_types_of_other_crates_last() {
     let item: ItemTrait = parse_quote! {
         trait Tr { fn f(&self) -> ::foo::X; fn g(&self) -> Rel; }
     };
@@ -1846,7 +1847,7 @@ fn the_items_of_a_mod_in_an_expression_of_a_type_are_nested_items() {
 
 /// A `mod` item is not analyzed: `View::visit_item()` of one, or a walk of the View that meets
 /// one, gives one `Unreadable` error whose cause is `mod name`, with no paths, and nothing in it
-/// is leaked. `allow()` of the cause accepts it.
+/// is leaked. `assume()` of its assumption accepts it.
 #[test]
 fn a_mod_item_is_one_unreadable_error() {
     let module: ItemMod = parse_quote!(

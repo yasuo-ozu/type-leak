@@ -1999,10 +1999,10 @@ fn referrer_after(item: &Item, reductions: usize) -> Referrer {
     leaker.into_referrer().clean()
 }
 
-/// `reduce_roots()` is idempotent, and calling it changes nothing for `result()`: the Referrer is
+/// `reduce_roots()` is idempotent, and calling it changes nothing for `into_referrer()`: the Referrer is
 /// the same, serialized too. The entries are what one reduction at the end gives.
 #[test]
-fn test_reduce_roots_changes_nothing_for_result() {
+fn test_reduce_roots_changes_nothing_for_the_referrer() {
     let expected: [&[&str]; 5] = [
         &[
             ":: ext :: Wrap < Rel2 > 0",
@@ -2075,7 +2075,7 @@ fn test_reduce_roots_then_interning_adds_to_the_kept_entries() {
     assert_eq!(copy_of(&referrer, c2, &s2), copy2);
 }
 
-/// The kept entries keep their kind, and the result lists those that depend on the context first,
+/// The kept entries keep their kind, and the Referrer lists those that depend on the context first,
 /// whenever each was kept. A kept entry is not added twice by a later item that names it again.
 #[test]
 fn test_reduce_roots_kept_entries_keep_their_kind() {
