@@ -707,13 +707,125 @@ fn test_visitor_with_self_names_the_elided_lifetime() {
         rewrite_with_self(&tr, parse_quote!(__S), sig.clone()),
         quote!(#sig).to_string().replace("Self", "__S")
     );
-    // A lifetime that a path hides cannot be named: the signature is left as it is (the Leaker
-    // leaks it whole, or rejects the item).
-    let sig: Signature = parse_quote!(fn f(&self, x: fn(::core::slice::Iter<u8>, Self) -> &u8));
+    // A lifetime that a path hides is named where that path alone may hide it (F128).
+    check(
+        parse_quote!(fn f(&self, x: fn(::core::slice::Iter<u8>, Self) -> &u8)),
+        parse_quote!(
+            fn f(&self, x: for<'__tl_h0> fn(::core::slice::Iter<'__tl_h0, u8>, Host<'h>) -> &'__tl_h0 u8)
+        ),
+    );
+    // Else the signature is left as it is: `finish()` reports the error of the Leaker.
+    let sig: Signature =
+        parse_quote!(fn f(&self, x: fn(::core::slice::Iter<u8>, Bar, Self) -> &u8));
     assert_eq!(
         rewrite_with_self(&tr, host.clone(), sig.clone()),
         quote!(#sig).to_string().replace("Self", "Host < 'h >")
     );
+}
+
+/// F128: where a path hides the lifetime that the output takes, the visitor names it if that path
+/// alone may hide it: a fresh lifetime is its first argument, bound by the signature, and in the
+/// output. Else the signature is left as written, with the host.
+#[test]
+fn the_visitor_names_the_lifetime_that_one_path_alone_may_hide() {
+    let host: Type = parse_quote!(::p::S<'a, T, U>);
+    let copy = |predicate: WherePredicate| -> String {
+        let item: ItemStruct = parse_quote!(struct S<'a, T, U>(T, &'a u8, U) where #predicate;);
+        let rule = Rules::new()
+            .primitive()
+            .prelude()
+            .std_crates()
+            .external_crates();
+        let mut leaker = Leaker::with_rule(rule);
+        let context = leaker.intern_struct(&item);
+        let referrer = leaker.into_referrer();
+        let mut copy = item;
+        referrer
+            .visitor(context, common::test_projection())
+            .with_self(host.clone())
+            .unwrap()
+            .visit_item_struct_mut(&mut copy);
+        let _ = referrer.finish();
+        s(&copy.generics.where_clause.unwrap().predicates)
+    };
+    let named: [(WherePredicate, WherePredicate); 8] = [
+        (
+            parse_quote!(T: Fn(::core::slice::Iter<u8>, Self) -> &u8),
+            parse_quote!(T: for<'__tl_h0> Fn(::core::slice::Iter<'__tl_h0, u8>, ::p::S<'a, T, U>) -> &'__tl_h0 u8),
+        ),
+        (
+            parse_quote!(T: Fn(::std::vec::Vec<::core::slice::Iter<u8>>, Self) -> &u8),
+            parse_quote!(T: for<'__tl_h0> Fn(::std::vec::Vec<::core::slice::Iter<'__tl_h0, u8>>, ::p::S<'a, T, U>) -> &'__tl_h0 u8),
+        ),
+        // A path without arguments may hide one too (`Bar<'x>`).
+        (
+            parse_quote!(T: Fn(::p::Bar, Self) -> &u8),
+            parse_quote!(T: for<'__tl_h0> Fn(::p::Bar<'__tl_h0>, ::p::S<'a, T, U>) -> &'__tl_h0 u8),
+        ),
+        (
+            parse_quote!(T: Fn(::core::slice::Iter<u8>, ::std::boxed::Box<Self>) -> &u8),
+            parse_quote!(T: for<'__tl_h0> Fn(::core::slice::Iter<'__tl_h0, u8>, ::std::boxed::Box<::p::S<'a, T, U>>) -> &'__tl_h0 u8),
+        ),
+        // A generic hides none; each elided lifetime of the output is named.
+        (
+            parse_quote!(T: Fn((::core::slice::Iter<u8>, U), Self) -> (&u8, &str)),
+            parse_quote!(T: for<'__tl_h0> Fn((::core::slice::Iter<'__tl_h0, u8>, U), ::p::S<'a, T, U>) -> (&'__tl_h0 u8, &'__tl_h0 str)),
+        ),
+        // The binder of the signature declares it.
+        (
+            parse_quote!(T: for<'x> Fn(::core::slice::Iter<u8>, Self, fn(&'x u8)) -> &u8),
+            parse_quote!(T: for<'x, '__tl_h0> Fn(::core::slice::Iter<'__tl_h0, u8>, ::p::S<'a, T, U>, fn(&'x u8)) -> &'__tl_h0 u8),
+        ),
+        // A const argument; a path under a pointer and a slice.
+        (
+            parse_quote!(T: Fn(::p::Arr<3>, Self) -> &u8),
+            parse_quote!(T: for<'__tl_h0> Fn(::p::Arr<'__tl_h0, 3>, ::p::S<'a, T, U>) -> &'__tl_h0 u8),
+        ),
+        (
+            parse_quote!(T: Fn(*const [::core::slice::Iter<u8>], Self) -> &u8),
+            parse_quote!(T: for<'__tl_h0> Fn(*const [::core::slice::Iter<'__tl_h0, u8>], ::p::S<'a, T, U>) -> &'__tl_h0 u8),
+        ),
+    ];
+    for (predicate, expected) in named {
+        assert_eq!(copy(predicate), s(&expected));
+    }
+    let left: [WherePredicate; 8] = [
+        // Two paths may hide it.
+        parse_quote!(T: Fn(::core::slice::Iter<u8>, ::p::Bar, Self) -> &u8),
+        // None may: the item is E0106 by itself.
+        parse_quote!(T: Fn(u8, Self) -> &u8),
+        // `Self` in a signature of its own.
+        parse_quote!(T: Fn(::core::slice::Iter<u8>, ::std::boxed::Box<dyn Fn(Self)>) -> &u8),
+        // What the copy cannot tell: a binding, arguments before the last name.
+        parse_quote!(T: Fn(::p::Foo<Item = u8>, Self) -> &u8),
+        parse_quote!(T: Fn(::p::m::Foo::<u8>::Bar, Self) -> &u8),
+        // So may a trait object, and a path in the output.
+        parse_quote!(T: Fn(::core::slice::Iter<u8>, ::std::boxed::Box<dyn ::p::Tr>, Self) -> &u8),
+        parse_quote!(T: Fn(::core::slice::Iter<u8>, Self) -> (&u8, ::p::Bar)),
+        // A bound in a `for<..>` predicate gets no binder (E0316).
+        parse_quote!(for<'x> T: Fn(::core::slice::Iter<u8>, Self, fn(&'x u8)) -> &u8),
+    ];
+    for predicate in left {
+        let expected = s(&predicate).replace("Self", &s(&host));
+        assert_eq!(copy(predicate), expected);
+    }
+    // A host with an elided lifetime adds one too.
+    let item: ItemStruct = parse_quote!(
+        struct S<'a, T>(T, &'a u8)
+        where
+            T: Fn(::core::slice::Iter<u8>, Self) -> &u8;
+    );
+    let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude().std_crates());
+    let context = leaker.intern_struct(&item);
+    let referrer = leaker.into_referrer();
+    let mut copy = item;
+    referrer
+        .visitor(context, common::test_projection())
+        .with_self(parse_quote!(::p::S<'_, T>))
+        .unwrap()
+        .visit_item_struct_mut(&mut copy);
+    assert!(referrer.finish().is_ok());
+    assert!(s(&copy).contains("'__tl_h0"), "{}", s(&copy));
 }
 
 /// `with_self()` writes the host for `Self` in the tokens of a macro that the copy keeps as written

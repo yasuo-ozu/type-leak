@@ -166,6 +166,11 @@ impl Scope {
         self.self_ty.as_ref()
     }
 
+    /// Returns `true` for the scope of a `for<..>` binder.
+    pub(crate) fn is_binder(&self) -> bool {
+        self.is_binder
+    }
+
     pub(crate) fn declares(&self, name: &str) -> bool {
         self.names.iter().any(|known| known == name)
     }

@@ -7,7 +7,7 @@
 use crate::common;
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
-use quote::ToTokens;
+use quote::{quote, ToTokens};
 use std::path::Path as FsPath;
 use syn::visit::Visit;
 use syn::visit_mut::VisitMut;
@@ -239,8 +239,11 @@ impl Written {
     }
 
     /// Returns `true` if the copy writes one of the assumptions of `error` as written, or the error
-    /// has none.
+    /// has none but F128's, which a copy without a host never writes.
     fn writes(&self, error: &ErrorItem) -> bool {
+        if common::written_by_host(error) {
+            return false;
+        }
         error.assumptions.is_empty()
             || error.assumptions.iter().any(|assumption| match assumption {
                 Assumption::Resolves(path) | Assumption::IsType(path) => {
@@ -333,7 +336,11 @@ fn the_cut_copies_of_the_fixtures_report_every_error_that_they_still_write() {
                 .filter(|error| error.assumptions.is_empty())
                 .count();
             let (_, reported) = analyzed.visit(item);
-            if reported != analyzed.errors {
+            let whole: Vec<ErrorItem> = (analyzed.errors.iter())
+                .filter(|error| !common::written_by_host(error))
+                .cloned()
+                .collect();
+            if reported != whole {
                 problems.push(format!(
                     "the whole copy reports {} of {} errors: {}",
                     reported.len(),
@@ -699,45 +706,316 @@ fn a_projection_of_self_is_recorded_before_the_host_replaces_it() {
     assert!(visit(&copy).is_ok());
 }
 
-/// An error without assumptions counts as written by any visit, and no rule drops it: the `Self`
-/// of a signature that relies on elision (F128), and a `Self` in a predicate of a scope entered with
-/// `Leaker::enter_impl()`.
+/// `Self` in a predicate of a scope entered with `Leaker::enter_impl()`: the self type is cut at
+/// the end of the scope (F58), so a copy of the methods alone writes no error, and a copy that
+/// writes the self type does.
 #[test]
-fn an_error_without_assumptions_always_counts_as_written() {
-    let item: ItemStruct = parse_quote!(
-        struct S<'a, T>(T, &'a u8)
-        where
-            T: Fn(::core::slice::Iter<u8>, Self) -> &u8;
+fn the_self_type_of_an_entered_impl_is_an_error_where_the_copy_writes_it() {
+    let item: ItemImpl = parse_quote!(
+        impl<T: Into<R0>> S1<T> {
+            fn m<Y: AsRef<Self>>(y: Y) {}
+        }
     );
-    let rule = Rules::new().primitive().prelude();
-    let analyzed = Analyzed::of(Leaker::with_rule(rule), &Item::Struct(item));
-    assert_eq!(common::s(&analyzed.errors[0].syntax), "Self");
-    let generics: Generics = parse_quote!(<T: Into<R0>>);
-    let self_ty: Type = parse_quote!(S1<T>);
     let method: Item = parse_quote!(
         fn m<Y: AsRef<Self>>(y: Y) {}
     );
     let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude());
-    let (context, ()) =
-        leaker.enter_impl(&generics, &self_ty, None, |view| view.visit_item(&method));
-    let entered = Analyzed {
-        context,
-        tokens: leaker.into_referrer().to_token_stream(),
-        errors: Vec::new(),
+    let (context, ()) = leaker.enter_impl(&item.generics, &item.self_ty, None, |view| {
+        view.visit_item(&method)
+    });
+    let tokens = leaker.into_referrer().to_token_stream();
+    let referrer: Referrer = parse2(tokens.clone()).unwrap();
+    assert_eq!(common::s(&referrer.errors()[0].syntax), "S1 < T >");
+    // Without a visitor, every error counts.
+    assert_eq!(referrer.clone().finish().unwrap_err().len(), 1);
+    let finish = |copy: &mut Item| -> usize {
+        let referrer: Referrer = parse2(tokens.clone()).unwrap();
+        referrer
+            .visitor(context, common::test_projection())
+            .visit_item_mut(copy);
+        referrer.finish().map_or_else(|errors| errors.len(), |()| 0)
     };
-    for analyzed in [&analyzed, &entered] {
-        let referrer = analyzed.referrer();
-        assert!(referrer.errors()[0].assumptions.is_empty());
-        // Without a visitor, as with one that writes nothing of the item.
-        assert_eq!(referrer.clone().finish().unwrap_err().len(), 1);
-        let mut unrelated: Item = parse_quote!(
-            fn other() {}
+    assert_eq!(finish(&mut method.clone()), 0);
+    assert_eq!(finish(&mut Item::Impl(item)), 1);
+}
+
+/// The struct of F128 whose bound has the inputs `inputs`: `Self` there is an error without
+/// assumptions, as the host that the copy writes for it adds a lifetime.
+fn hidden_elision(inputs: TokenStream) -> (Analyzed, ItemStruct) {
+    let item: ItemStruct = parse_quote!(
+        struct S<'a, T>(T, &'a u8)
+        where
+            T: Fn(#inputs) -> &u8;
+    );
+    let rule = Rules::new().primitive().prelude();
+    let analyzed = Analyzed::of(Leaker::with_rule(rule), &Item::Struct(item.clone()));
+    assert_eq!(analyzed.errors.len(), 1, "{}", inputs);
+    assert_eq!(common::s(&analyzed.errors[0].syntax), "Self");
+    assert!(analyzed.errors[0].assumptions.is_empty());
+    (analyzed, item)
+}
+
+/// F128: the `Self` of a bound whose output takes the lifetime that a path hides is an error
+/// without assumptions, which no rule drops. The copy writes it only where the visitor writes a
+/// host there and cannot name that lifetime (E0106): it names it where one path alone may hide it.
+/// With `Self` kept, or the bound cut, the copy is right. Without a visitor, the error counts.
+#[test]
+fn the_error_of_a_self_that_breaks_a_hidden_elision_counts_where_the_host_is_written_unnamed() {
+    let host: Type = parse_quote!(::p::S<'a, T>);
+    let finish = |analyzed: &Analyzed, host: Option<&Type>, vouch: bool, copy: &ItemStruct| {
+        let mut referrer = analyzed.referrer();
+        if vouch {
+            referrer = referrer.assume(|_: &Assumption| true);
+        }
+        let mut copy = Item::Struct(copy.clone());
+        let visitor = referrer.visitor(analyzed.context, common::test_projection());
+        match host {
+            Some(host) => visitor
+                .with_self(host.clone())
+                .unwrap()
+                .visit_item_mut(&mut copy),
+            None => {
+                let mut visitor = visitor;
+                visitor.visit_item_mut(&mut copy)
+            }
+        }
+        referrer.finish().map_or_else(|errors| errors.len(), |()| 0)
+    };
+    let one = quote!(::core::slice::Iter<u8>, Self);
+    let two = quote!(::core::slice::Iter<u8>, ::p::Bar, Self);
+    for (inputs, named) in [(one, true), (two, false)] {
+        let (analyzed, item) = hidden_elision(inputs.clone());
+        let mut cut = item.clone();
+        cut.generics.where_clause = None;
+        let unnamed = usize::from(!named);
+        let host_static: Type = parse_quote!(::p::S<'static, T>);
+        let flows = [
+            ("keep `Self`", None, false, &item, 0),
+            ("host", Some(&host), false, &item, unnamed),
+            ("keep `Self`, vouch all", None, true, &item, 0),
+            ("host, vouch all", Some(&host), true, &item, unnamed),
+            (
+                "host `S<'static, T>`",
+                Some(&host_static),
+                false,
+                &item,
+                unnamed,
+            ),
+            ("host, the where clause cut", Some(&host), false, &cut, 0),
+        ];
+        for (flow, host, vouch, copy, expected) in flows {
+            let reported = finish(&analyzed, host, vouch, copy);
+            assert_eq!(reported, expected, "{}: {}", flow, inputs);
+        }
+        assert_eq!(
+            analyzed.referrer().finish().unwrap_err().len(),
+            1,
+            "no visitor"
         );
+    }
+}
+
+/// F128 where no path in the inputs may hide a lifetime: the output has none to take, so the
+/// original is wrong already (E0106 in crate A), and `Self` is no error.
+#[test]
+fn the_self_of_a_signature_whose_inputs_have_no_lifetime_is_no_error() {
+    for inputs in [
+        quote!(Self),
+        quote!(u8, Self),
+        quote!(T, ::std::vec::Vec<Self>),
+        quote!(fn(&u8) -> &u8, Self),
+    ] {
+        let item: ItemStruct = parse_quote!(
+            struct S<'a, T>(T, &'a u8)
+            where
+                T: Fn(#inputs) -> &u8;
+        );
+        let rule = Rules::new().primitive().prelude().std_crates();
+        let analyzed = Analyzed::of(Leaker::with_rule(rule), &Item::Struct(item));
+        assert!(analyzed.errors.is_empty(), "{}", inputs);
+    }
+}
+
+/// F128 in a type that holds the signature and cannot be leaked whole for an obstacle of its own
+/// (a const parameter without a slot, a trait object that takes its lifetime from a reference): the
+/// error of `Self` is apart, without assumptions, with the obstacle in its notes; the type has an
+/// error of its own only if the copy writes a relative path in it.
+#[test]
+fn the_self_in_a_type_that_cannot_be_leaked_whole_is_reported_apart() {
+    // The reason, the syntax and the number of assumptions of each error.
+    type Errors = &'static [(Reason, &'static str, usize)];
+    let rows: [(Item, Errors); 3] = [
+        (
+            parse_quote!(
+                pub struct S<'a, const N: Idx>(&'a u8, fn(::core::slice::Iter<u8>, Self) -> &u8);
+            ),
+            &[
+                (Reason::ConstWithoutSlot, "Idx", 1),
+                (Reason::ElidedLifetime, "Self", 0),
+                (Reason::ConstWithoutSlot, "Idx", 1),
+            ],
+        ),
+        (
+            parse_quote!(
+                pub struct S<'a, const N: Idx>(
+                    &'a u8,
+                    fn(::core::slice::Iter<u8>, Rel, Self) -> &u8,
+                );
+            ),
+            &[
+                (Reason::ConstWithoutSlot, "Idx", 1),
+                (Reason::ElidedLifetime, "Self", 0),
+                (
+                    Reason::ConstWithoutSlot,
+                    "fn (:: core :: slice :: Iter < u8 > , Rel , Self) -> & u8",
+                    1,
+                ),
+                (Reason::ConstWithoutSlot, "Idx", 1),
+            ],
+        ),
+        (
+            parse_quote!(
+                pub enum E<'a> {
+                    A(&'a u8),
+                    B(Box<dyn Fn(::core::slice::Iter<u8>, Self) -> &dyn Fn()>),
+                }
+            ),
+            &[(Reason::ElidedLifetime, "Self", 0)],
+        ),
+    ];
+    for (item, expected) in rows {
+        let rule = Rules::new().primitive().prelude();
+        let analyzed = Analyzed::of(Leaker::with_rule(rule), &item);
+        let got: Vec<(Reason, String, usize)> = (analyzed.errors.iter())
+            .map(|e| (e.reason, common::s(&e.syntax), e.assumptions.len()))
+            .collect();
+        let expected: Vec<(Reason, String, usize)> = (expected.iter())
+            .map(|(reason, syntax, n)| (*reason, syntax.to_string(), *n))
+            .collect();
+        assert_eq!(got, expected, "{}", common::s(&item));
+        let error = &analyzed.errors[expected.iter().position(|e| e.1 == "Self").unwrap()];
+        assert!(
+            error.message.contains("adds a lifetime"),
+            "{}",
+            error.message
+        );
+        // The host breaks the signature where the visitor cannot name the lifetime (`Rel` may
+        // hide it too).
+        let referrer = analyzed.referrer();
+        let mut copy = item.clone();
+        let host: Type = match &item {
+            Item::Struct(_) => parse_quote!(::p::S<'a, N>),
+            _ => parse_quote!(::p::E<'a>),
+        };
         referrer
             .visitor(analyzed.context, common::test_projection())
-            .visit_item_mut(&mut unrelated);
-        let referrer = referrer.assume(|_: &Assumption| true);
-        assert_eq!(referrer.finish().unwrap_err().len(), 1);
+            .with_self(host)
+            .unwrap()
+            .visit_item_mut(&mut copy);
+        let reported = referrer
+            .finish()
+            .map_or_else(|e| e.into_vec(), |()| Vec::new());
+        let unnamed = common::s(&item).contains("Rel");
+        assert_eq!(
+            reported.iter().any(common::written_by_host),
+            unnamed,
+            "{}",
+            common::s(&item)
+        );
+    }
+}
+
+/// The text of F128's error: what the host does, and how to name the lifetime, with the path that
+/// hides it where one path alone may.
+#[test]
+fn the_error_of_a_self_that_breaks_a_hidden_elision_tells_how_to_name_the_lifetime() {
+    let headline = "the type written for `Self` adds a lifetime, so the output's elided lifetime \
+                    is ambiguous";
+    let (analyzed, _) = hidden_elision(quote!(::core::slice::Iter<u8>, Self));
+    let error = &analyzed.errors[0];
+    assert_eq!(error.message, headline);
+    let help = &error.help.as_ref().unwrap().1;
+    assert_eq!(
+        help,
+        "name the lifetime that `::core::slice::Iter<u8>` hides: \
+         `for<'r> Fn(::core::slice::Iter<'r, u8>, Self) -> &'r u8`"
+    );
+    let (analyzed, _) = hidden_elision(quote!(::core::slice::Iter<u8>, ::p::Bar, Self));
+    let error = &analyzed.errors[0];
+    assert_eq!(error.message, headline);
+    let help = &error.help.as_ref().unwrap().1;
+    assert!(
+        help.starts_with("write the lifetime that a path in the inputs hides"),
+        "{}",
+        help
+    );
+    // The lifetime of the example is not one that the item declares.
+    let item: ItemStruct = parse_quote!(
+        struct S<'r, T>(T, &'r u8)
+        where
+            T: Fn(::core::slice::Iter<u8>, Self) -> &::core::primitive::u8;
+    );
+    let analyzed = Analyzed::of(
+        Leaker::with_rule(Rules::new().primitive().prelude()),
+        &Item::Struct(item),
+    );
+    let help = &analyzed.errors[0].help.as_ref().unwrap().1;
+    assert!(help.ends_with("-> &'r1 ::core::primitive::u8`"), "{}", help);
+}
+
+/// An error read back without assumptions, which is not F128's, counts as written by any visit.
+#[test]
+fn an_error_read_back_without_assumptions_counts_as_written_by_any_visit() {
+    let item: ItemStruct = parse_quote!(
+        struct S(Rel);
+    );
+    let analyzed = Analyzed::of(Leaker::new(), &Item::Struct(item));
+    let mut tokens = analyzed.tokens.clone();
+    tokens.extend(quote!(@ [{ (A) NotAType "m" [] (A) "h" }]));
+    let referrer: Referrer = parse2(tokens).unwrap();
+    assert!(referrer.errors()[0].assumptions.is_empty());
+    let mut unrelated: Item = parse_quote!(
+        fn other() {}
+    );
+    referrer
+        .visitor(analyzed.context, common::test_projection())
+        .visit_item_mut(&mut unrelated);
+    assert_eq!(referrer.finish().unwrap_err().len(), 1);
+}
+
+/// The type of a const parameter that is no path (`ty!()`, a projection; valid on stable and 1.56):
+/// the error of the parameter assumes it as written, as the error of the type does, so a rule that
+/// vouches for one drops both.
+#[test]
+fn the_type_of_a_const_parameter_that_is_no_path_is_assumed_as_written() {
+    for (ty, assumption) in [
+        (quote!(ty!()), Assumption::SameTokens(quote!(ty!()))),
+        (
+            quote!(<u8 as Tr>::A),
+            Assumption::ProjectionResolves(parse_quote!(<u8 as Tr>::A)),
+        ),
+    ] {
+        let item: ItemStruct = parse_quote!(pub struct S<const N: #ty>(Rel<{ N }>););
+        let analyzed = Analyzed::of(
+            Leaker::with_rule(Rules::new().primitive().prelude()),
+            &Item::Struct(item),
+        );
+        let reasons: Vec<Reason> = analyzed.errors.iter().map(|e| e.reason).collect();
+        assert_eq!(reasons, [Reason::ConstWithoutSlot; 3], "{}", ty);
+        assert_eq!(
+            analyzed.errors[0].assumptions,
+            std::slice::from_ref(&assumption)
+        );
+        assert_eq!(
+            analyzed.errors[2].assumptions,
+            std::slice::from_ref(&assumption)
+        );
+        let referrer = analyzed
+            .referrer()
+            .assume(move |a: &Assumption| *a == assumption);
+        assert_eq!(common::s(&referrer.errors()[0].syntax), "Rel < { N } >");
+        assert_eq!(referrer.errors().len(), 1);
+        let _ = referrer.finish();
     }
 }
 
@@ -1006,22 +1284,17 @@ fn a_finish_covers_what_was_recorded_before_it() {
     assert!(message.contains("Referrer::finish()"), "{}", message);
 }
 
-/// An error without assumptions counts as written by any visit: by one after the last `finish()`
-/// too.
+/// An error without assumptions counts as written by a visit after the last `finish()` too: here
+/// F128's, whose host the visitor cannot name.
 #[test]
 fn an_error_without_assumptions_is_written_by_a_visit_after_finish() {
-    let item: ItemStruct = parse_quote!(
-        struct S<'a, T>(T, &'a u8)
-        where
-            T: Fn(::core::slice::Iter<u8>, Self) -> &u8;
-    );
-    let rule = Rules::new().primitive().prelude();
-    let analyzed = Analyzed::of(Leaker::with_rule(rule), &Item::Struct(item.clone()));
-    assert!(analyzed.errors[0].assumptions.is_empty());
+    let (analyzed, item) = hidden_elision(quote!(::core::slice::Iter<u8>, ::p::Bar, Self));
     let visit = |referrer: &Referrer| {
         let mut copy = Item::Struct(item.clone());
         referrer
             .visitor(analyzed.context, common::test_projection())
+            .with_self(parse_quote!(::p::S<'a, T>))
+            .unwrap()
             .visit_item_mut(&mut copy);
     };
     let message = common::panic_message(|| {

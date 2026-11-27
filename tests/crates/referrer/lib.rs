@@ -401,6 +401,14 @@ pub mod kinds {
     type_leak_test_leaker::__tl_prop_9284!(path = ::type_leak_test_leaker::kinds);
     // The `Self` of an item in the default of a type parameter is the item's own (F102).
     type_leak_test_leaker::__tl_prop_9265!(path = ::type_leak_test_leaker::kinds);
+    // The host for `Self` in a bound whose output takes the lifetime that a path hides: the copy
+    // names it (F128). Before, the Leaker's macro rejected the item, and there was no copy to name.
+    type_leak_test_leaker::__tl_prop_9295!(path = ::type_leak_test_leaker::kinds);
+    #[allow(dead_code)]
+    type Copy9295<'a, T> = HiddenElision9295<'a, T>;
+    // The host for `Self` in an input beside the one that keeps `'a`: the copy names the output
+    // with it (F132).
+    type_leak_test_leaker::__tl_prop_9296!(path = ::type_leak_test_leaker::kinds);
     // The argument of a generic associated type replaces its parameter in its where clause (F89).
     type_leak_test_leaker::__tl_prop_9251!(path = ::type_leak_test_leaker::kinds);
     // The trait arguments in the path of a generic associated type are paired with the parameters

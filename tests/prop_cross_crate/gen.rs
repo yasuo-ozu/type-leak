@@ -105,6 +105,11 @@
 //! predicate. The type of the predicate is no entry, and the copy writes it as it is. Its impls have
 //! the predicate too. The tag is `optional_predicate` (`SHAPE_TAGS`); the Leaker accepts it.
 //!
+//! A where predicate `T: Fn(::core::slice::Iter<u8>, Self) -> &u8` of a struct, an enum or a union
+//! with a lifetime parameter (`HIDDEN_ELISION_PERCENT`, F128): the copy names the lifetime that
+//! `Iter<u8>` hides where it writes the host for `Self`, and must compile (`hidden_elision`). With
+//! a second path in the inputs it cannot, and the item is rejected (`forced:hidden_elision_two`).
+//!
 //! Not generated: type macros (the test macro's witness cannot return a type that a macro
 //! expands to), and unsized or `dyn` implementors. Const expressions with types in them, and the
 //! values of items, only with `Flags::values`; paths of `std` without the leading `::`, only with
@@ -717,6 +722,14 @@ pub const TAG_WIDE_CONST: &str = "wide_const";
 /// crate that holds only because the predicate says so (`::std::vec::Vec<T>: Clone`), F71; the
 /// Leaker accepts it, and the copy writes the type as it is. An impl of such an item has it too.
 pub const TAG_OPTIONAL_PREDICATE: &str = "optional_predicate";
+/// `hidden_elision`: a where predicate `T: Fn(::core::slice::Iter<u8>, Self) -> &u8` of a struct, an
+/// enum or a union with a lifetime parameter (F128); the copy names the lifetime that `Iter<u8>`
+/// hides, and the Leaker's error of `Self` is not written. It explains nothing.
+pub const TAG_HIDDEN_ELISION: &str = "hidden_elision";
+/// `forced:hidden_elision_two`: the same with a second path in the inputs (`::core::time::Duration`):
+/// the copy cannot name the lifetime, so it writes the error of `Self`. A forced shape (`main.rs`)
+/// of the declaration analyzed by itself ([`hidden_elision_two()`]).
+pub const TAG_HIDDEN_ELISION_TWO: &str = "forced:hidden_elision_two";
 /// The shapes the Leaker must reject, under the settings of every item (`main.rs`, `FORCED`, which
 /// says which `Reason` rejects each). Of the tags above `nested_self_in_bounds`,
 /// `self_in_default` and `unreadable_value` are such shapes. The others are
@@ -891,6 +904,14 @@ const ELIDED_ENTRY_PERCENT: u32 = 80;
 const OPTIONAL_PREDICATE_PERCENT: u32 = 50;
 /// ... and the share of those that have the field.
 const OPTIONAL_PREDICATE_FIELD_PERCENT: u32 = 60;
+/// The share of the structs, enums and unions with a lifetime parameter and a free type parameter
+/// `T` (no default) that get `T: Fn(::core::slice::Iter<u8>, Self) -> &u8` (F128,
+/// [`hidden_elision_predicate()`]): the host that the copy writes for `Self` adds a lifetime to the
+/// inputs, whose one lifetime `Iter<u8>` hides. The visitor names it, and the copy must compile.
+const HIDDEN_ELISION_PERCENT: u32 = 50;
+/// ... and the share of those with a second path that may hide the lifetime: the visitor cannot
+/// name it, and the item is rejected (`forced:hidden_elision_two`).
+const HIDDEN_ELISION_TWO_PERCENT: u32 = 30;
 
 // ---------------------------------------------------------------------------------------------
 // The model: bounds, types, the generics in scope.
@@ -4295,8 +4316,9 @@ impl Gen {
         let draw = (state.finish() % 100) as u32;
         let scope = self.last_scope;
         let adt = matches!(kind, "struct" | "enum" | "union");
-        // `Self` in a bound of an impl or of a method is for `intern_impl`, which cuts the entries
-        // of the self type (`enter_impl` and the walk do not, F58, F127).
+        // `Self` in a bound of an impl or of a method is for `intern_impl`: `enter_impl` cuts the
+        // self type at the end of its scope (F58), but the walk of syn visits it too, and that
+        // visit leaves its entries (one more entry than `intern_impl`, `VIA DIFFERS`).
         let item_self = || {
             let at = text.find("\nimpl").map_or(0, |at| at + 1);
             has_word(&text[at..], "Self")
@@ -4688,14 +4710,41 @@ impl Gen {
         }
         self.self_prob = saved_prob;
         self.defaults(&mut sk, false);
-        // Not for a parameter with a default: rustc checks the predicate for the default (`T =
-        // (Vec<u8>, ..)` does not satisfy `String: Into<Vec<T>>`).
         if let Some((param, predicate)) = optional_predicate {
             if !sk.defaults.iter().any(|(name, _)| *name == param) {
                 sk.preds.push(predicate);
                 self.tags.insert(TAG_OPTIONAL_PREDICATE.to_string());
             }
         }
+        // `T: Fn(::core::slice::Iter<u8>, Self) -> &u8` for a free type parameter without a default
+        // (`HIDDEN_ELISION_PERCENT`, F128), decided by the hash after the draws, so that nothing else
+        // changes. Only for an item analyzed by itself (in a scope `nested` `Self` is its own, in
+        // `enter_generics` it has no meaning), and not under `relative_std`, whose pass would draw for
+        // its paths.
+        let hidden_tag = format!("hidden_elision {}", name);
+        if scope.is_empty()
+            && !self.flags.relative_std
+            && !sk.lifetimes.is_empty()
+            && self.hash_percent(hidden_tag.as_bytes(), HIDDEN_ELISION_PERCENT)
+        {
+            let draw = self.hash_draw(format!("{} shape", hidden_tag).as_bytes());
+            let free: Vec<&TyParam> = (sk.tys.iter())
+                .filter(|t| {
+                    t.sized
+                        && t.bound_texts.iter().all(|text| marker_bound(text))
+                        && !elided_names.contains(&t.name)
+                        && !sk.defaults.iter().any(|(name, _)| *name == t.name)
+                })
+                .collect();
+            if !free.is_empty() {
+                let param = free[(draw / 100) as usize % free.len()].name.clone();
+                let two = (draw / 10_000) % 100 < u64::from(HIDDEN_ELISION_TWO_PERCENT);
+                sk.preds.push(hidden_elision_predicate(&param, two));
+                self.tags.insert(TAG_HIDDEN_ELISION.to_string());
+            }
+        }
+        // Not for a parameter with a default: rustc checks the predicate for the default (`T =
+        // (Vec<u8>, ..)` does not satisfy `String: Into<Vec<T>>`).
 
         let attr = self.attr_with(ann, scope);
         let params = sk.params_decl();
@@ -6783,7 +6832,29 @@ pub fn forced_in(text: &str) -> Vec<&'static str> {
     if forced_value_path(text) {
         out.push(FORCED_VALUE_PATH);
     }
+    if hidden_elision_two(text) {
+        out.push(TAG_HIDDEN_ELISION_TWO);
+    }
     out
+}
+
+/// The inputs of [`hidden_elision_predicate()`] with two paths.
+const HIDDEN_ELISION_TWO_INPUTS: &str =
+    "::core::slice::Iter<::core::primitive::u8>, ::core::time::Duration, Self)";
+
+/// Whether `text` is a struct, an enum or a union analyzed by itself (`scope = ""`) whose where
+/// clause has the predicate of F128 with two paths: an impl of it, or the item in a scope, is not
+/// rejected for it.
+fn hidden_elision_two(text: &str) -> bool {
+    let (attribute, body) = match text.split_once('\n') {
+        Some((line, body)) if line.starts_with("#[") => (line, body),
+        _ => return false,
+    };
+    attribute.contains("scope = \"\"")
+        && ["pub struct ", "pub enum ", "pub union "]
+            .iter()
+            .any(|head| body.trim_start().starts_with(head))
+        && body.contains(HIDDEN_ELISION_TWO_INPUTS)
 }
 
 /// Whether a body or a constant of `text` writes a path of a value that the Leaker must reject
@@ -7028,6 +7099,16 @@ fn elided_param_signature(param: &str, sized: bool, draw: u64) -> String {
 /// `Clone` bound): most hold only because the predicate says so (`Vec<T>` is `Clone` only for a
 /// `Clone` parameter), one is provable without it (`&Vec<T>: IntoIterator`, which the Leaker cannot
 /// tell from the others). `draw` chooses.
+/// The where predicate of F128 for the type parameter `param` (`HIDDEN_ELISION_PERCENT`): one path in
+/// its inputs hides the lifetime that its output takes, or two may (`two`).
+fn hidden_elision_predicate(param: &str, two: bool) -> String {
+    format!(
+        "{}: ::core::ops::Fn(::core::slice::Iter<::core::primitive::u8>, {}Self) -> &::core::primitive::u8",
+        param,
+        if two { "::core::time::Duration, " } else { "" }
+    )
+}
+
 fn optional_predicate(param: &str, draw: u64) -> String {
     match draw % 5 {
         0 => format!("::std::vec::Vec<{}>: ::core::clone::Clone", param),

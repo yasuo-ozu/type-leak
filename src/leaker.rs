@@ -123,6 +123,12 @@ use syn::*;
 /// reference receiver. Name the lifetimes (`fn g<'x>(x: &'x u8, y: Wrap<T>) -> &'x u8`), write
 /// the lifetime that a path hides (`Ref<'_, u8>`), or box the trait object.
 ///
+/// The host that a copy writes for `Self` adds its lifetimes too. The visitor names the output's
+/// lifetime with a `for<..>` binder where it can: where the inputs show one lifetime, and where one
+/// path alone may hide it (`T: Fn(Iter<u8>, Self) -> &u8`). The latter is still an error, which
+/// [`Referrer::finish()`] reports only where the visitor could not name the lifetime. Where no path
+/// may hide one (`Fn(u8, Self) -> &u8`), the item itself is E0106, and `Self` is no error.
+///
 /// ## Trait objects
 ///
 /// A `dyn Trait` without a lifetime bound takes its bound from where it is written, which the
@@ -450,7 +456,9 @@ impl<A: Allow> Leaker<A> {
     }
 
     /// Analyzes parts of an impl with `generics` for `self_ty`, like
-    /// [`enter_type()`](Leaker::enter_type). `Self` is `self_ty`.
+    /// [`enter_type()`](Leaker::enter_type). `Self` is `self_ty`. If a predicate names `Self`, it
+    /// analyzes `self_ty` too at the end, as [`intern_impl()`](Leaker::intern_impl) does: the error
+    /// of an entry there is at the self type only.
     ///
     /// `trait_` is the trait of the impl, or `None` for an inherent impl, whose methods are not
     /// compared with a trait's ([Method lifetimes](Leaker#method-lifetimes)). This call checks the

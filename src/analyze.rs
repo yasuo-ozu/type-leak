@@ -11,7 +11,9 @@ use crate::context::{Context, ContextId, Contexts, Enclosing, Gat, Scope, SelfRe
 use crate::elided::Elision;
 #[cfg(doc)]
 use crate::error::Assumption;
-use crate::error::{report, Allow, Answers, ErrorItem, Reason, Syntax, SELF_HELP, SELF_NOTE};
+use crate::error::{
+    report, Allow, Answers, ErrorItem, Reason, Syntax, SELF_ELISION_HEADLINE, SELF_HELP, SELF_NOTE,
+};
 use crate::fastpath::{each_field, Members, Node};
 #[cfg(doc)]
 use crate::leaker::Leaker;
@@ -122,6 +124,8 @@ struct Must {
     path: Option<Syntax>,
     /// What to write instead, if the error of the cause is to say more than the absolute path.
     help: Option<String>,
+    /// See [`Checked::hosted`].
+    hosted: Option<(String, String)>,
 }
 
 /// The causes that stop a type from being leaked whole, in order of appearance, each with its
@@ -558,6 +562,9 @@ struct Position {
     in_fn_arg: bool,
     /// What the type or path around the next type tells it.
     hints: ArgHints,
+    /// The trait of the `Fn(..) -> R` whose arguments are visited next: the example of its elision
+    /// names it ([`Elision::with_example()`]).
+    fn_trait: Option<Path>,
 }
 
 /// What a scope marks to leave it ([`AnalyzeVisitor::leave_scope()`]) and to roll it back
@@ -903,6 +910,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         if !must.is_empty() {
             result.is_own = must.first().map_or(false, |must| must.depth == depth);
             result.help = must.first().and_then(|must| must.help.clone());
+            result.hosted = must.first().and_then(|must| must.hosted.clone());
             result.must = must.iter().map(|must| must.cause.clone()).collect();
         }
         result.paths = self.own_paths(must_start, depth);
@@ -991,6 +999,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             covered: false,
             path,
             help: None,
+            hosted: None,
         });
         self.frame.min_depth = self.frame.min_depth.min(self.position.type_depth);
     }
@@ -1117,14 +1126,16 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Like `elision_broken()` for `ty` if it is `Self` or `Self::A`, which `Visitor::with_self()`
     /// writes as the Leaker's type (`::p::S<'a>`). Not for the `Self` of an impl or a receiver,
-    /// which the copy keeps, nor where the Visitor can name the lifetime (`Elision::binder`).
+    /// which the copy keeps, nor where the Visitor can name the lifetime (`Elision::binder`) or the
+    /// original has none to give (`Elision::lifetimeless`).
     fn self_elision_broken(&self, ty: &Type) -> Option<(Elision, Vec<Lifetime>)> {
         if self.position.in_receiver || self.self_scope.written || !is_self_path(ty) {
             return None;
         }
         let self_ty = self.self_scope.ty.as_ref()?.item_type()?;
         let elision = self.elisions.last()?.as_ref()?;
-        if elision.binder && !elision.hidden {
+        // The original is wrong already where no path hides a lifetime (E0106).
+        if elision.binder && (!elision.hidden || elision.lifetimeless) {
             return None;
         }
         let added = elision.added_by_self(self_ty);
@@ -1135,6 +1146,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// type parameters are analyzed alone, with the parameters before them, and may not leak
     /// `Self`. On an error the result is kept: the part is copied as written.
     pub(crate) fn finish(&mut self, spec: &ScopeSpec) -> (Finished, Vec<ErrorItem>) {
+        self.walk_self_type(spec);
         let generics = &spec.generics;
         let declared = DefaultSelf::of(spec.declared_self());
         let mut effects = std::mem::take(&mut self.frame.effects);
@@ -1211,6 +1223,11 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             self.self_scope.written = declared.written;
             self.self_scope.nested = false;
             self.self_scope.trait_ = trait_path.as_deref().map(|path| self.impl_trait(path));
+            // The self type of an impl is walked at the end of the scope if a predicate names
+            // `Self` ([`AnalyzeVisitor::walk_self_type()`]); `walk_item_impl()` walks its own.
+            if declared.written {
+                self.self_type_walk = Some(None);
+            }
         }
         let gats = spec.declared_gats();
         if root {
@@ -1304,6 +1321,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// Leaves a nested scope and returns its top-level context. The scope keeps what it recorded,
     /// and the outermost one reports the errors, in the order found.
     fn end_scope(&mut self, mark: ScopeMark, spec: &ScopeSpec) -> ContextId {
+        self.walk_self_type(spec);
         let generics = &spec.generics;
         for (index, _, default) in defaulted(generics) {
             self.analyze_default_inline(default, &without_defaults(generics, index));
@@ -1695,27 +1713,28 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             Some(broken) => broken,
             None => return Ok(None),
         };
-        let at = if elision.owner > 0 {
-            elision.owner
-        } else {
-            depth
-        };
+        let owned = elision.owner > 0;
+        let at = if owned { elision.owner } else { depth };
+        let advice = self_elision_advice(&added, &elision, owned);
+        // The owner that cannot be leaked whole reports `Self` apart (`split_hosted()`).
+        let hosted =
+            (owned && is_bare_self(ty)).then(|| (advice.note.clone(), advice.help.clone()));
         self.musts.push(Must {
             depth: at,
             cause: Syntax::Type(ty.clone()),
             covered: false,
             path: None,
             help: None,
+            hosted,
         });
         inner.min_depth = inner.min_depth.min(at);
-        if elision.owner > 0 {
-            let advice = self_elision_advice(&added, &elision, true);
+        if owned {
             inner.elision = Some((elision.owner, advice));
             return Err(Handoff::Owner(elision.owner));
         }
-        let advice = self_elision_advice(&added, &elision, false);
-        let conflict =
+        let mut conflict =
             self.owned_conflict(inner, depth, elision.output, Reason::ElidedLifetime, advice);
+        conflict.headline = Some(SELF_ELISION_HEADLINE.to_string());
         Ok(Some(conflict))
     }
 
@@ -1892,50 +1911,37 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             Some(context) => context,
             None => return false,
         };
-        // The self type of an impl needs a rewrite only if it names a leaked type.
-        if projection || self.self_type_names_leaked(&context, false) {
-            // `Self::A` needs the bounds of its context, `Self` of an impl those of the entries in
-            // the self type. If the walk of the impl can tell the graph
-            // (`block_unstable_self_types()`), one that the graph may choose, with unstable bounds,
-            // is left to its parts, and a required one is an error, written as written: no error
-            // for `Self` then. Else (`enter_impl()`) the error of `Self` is the only one.
-            let blockable = !projection && self.self_type_walk.is_some();
-            // The first `Self` that a predicate names is the one that an error of the cut tells.
-            if let Some(mention) = self.self_type_walk.as_mut().filter(|_| blockable) {
-                mention.get_or_insert_with(|| Syntax::Type(ty.clone()));
+        // The first `Self` that a predicate names is the one that an error of the cut tells; with
+        // it, the scope of `enter_impl()` walks its self type ([`AnalyzeVisitor::walk_self_type()`]).
+        if let Some(mention) = self.self_type_walk.as_mut().filter(|_| !projection) {
+            mention.get_or_insert_with(|| Syntax::Type(ty.clone()));
+        }
+        if projection {
+            // `Self::A` needs the bounds of its context.
+            if let Some(conflict) = self.self_env_cycle(ty, &context) {
+                // The type is left without an entry, and copied as written, with the arguments of
+                // `Self::G<Rel>`: the errors in them are dropped.
+                let mut conflict = self.with_part(conflict, ty, context, true, effects);
+                conflict.paths = self.own_paths(inner.must_start, depth);
+                written_paths(effects, true, &mut conflict.paths);
+                self.records.env_errors.push(conflict);
+                return true;
             }
-            let needs = if projection {
-                vec![context.clone()]
-            } else {
-                self.self_type_entries(&context, false, blockable)
-            };
-            for needed in &needs {
-                if let Some(conflict) = self.self_env_cycle(ty, needed) {
-                    // The type is left without an entry, and copied as written: `Self`
-                    // or `Self::A` has no types in it to leak.
-                    let mut conflict = self.with_part(conflict, ty, context, true, effects);
-                    conflict.paths = self.own_paths(inner.must_start, depth);
-                    // The arguments of `Self::G<Rel>` are written as written with it, and the
-                    // errors in them are dropped.
-                    written_paths(effects, true, &mut conflict.paths);
-                    self.records.env_errors.push(conflict);
-                    return true;
-                }
+            self.not_optional_in_bounds(&context);
+            if let Some(impl_context) = self.impl_context() {
+                self.not_optional_in_bounds(&impl_context);
             }
-            if projection {
+            return false;
+        }
+        // `Self` of an impl needs the bounds of the entries in the self type, if it names a leaked
+        // type. The walk of the impl leaves one with unstable bounds to its parts, or makes it an
+        // error at the self type (`block_unstable_self_types()`).
+        if self.self_type_names_leaked(&context, false) {
+            for context in self.self_type_entries(&context, true) {
                 self.not_optional_in_bounds(&context);
-                if let Some(impl_context) = self.impl_context() {
-                    self.not_optional_in_bounds(&impl_context);
-                }
-            } else {
-                for context in self.self_type_entries(&context, true, blockable) {
-                    self.not_optional_in_bounds(&context);
-                }
             }
         }
-        if !projection {
-            self.not_optional_in_self_type(&context);
-        }
+        self.not_optional_in_self_type(&context);
         false
     }
 
@@ -2225,21 +2231,18 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.env_cycle(ty, &plain)
     }
 
-    /// Like `env_cycle()` for `Self::A` and for `Self` of an impl. `Self::A` needs the bounds of
-    /// its context, and of the impl if it is in one. For `Self`, `context` is that of a type in
-    /// the self type that the copy writes through the Repeater (`self_type_entries()`).
+    /// Like `env_cycle()` for `Self::A`, which needs the bounds of its context, and of the impl if
+    /// it is in one.
     fn self_env_cycle(&mut self, ty: &Type, context: &Context) -> Option<Checked> {
-        let projection = is_self_projection(ty);
         let (unstable, owner) = match self.env_unstable_bound(context, false) {
             Some(unstable) => (unstable, "its generics"),
-            None if projection => {
+            None => {
                 let impl_context = self.impl_context()?;
                 (self.env_unstable_bound(&impl_context, false)?, "the impl")
             }
-            None => return None,
         };
-        let why = match (&unstable.why, projection) {
-            (Instability::Leaked, true) => format!(
+        let why = match &unstable.why {
+            Instability::Leaked => format!(
                 "the copy for a concrete implementor resolves `{}` by the impl of the trait, \
                  which needs the bound `{}` of {}, where the copy writes the leaked type \
                  as a path through the Repeater, and rustc cannot normalize the one in a bound or \
@@ -2248,25 +2251,12 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 tidy(&unstable.bound),
                 owner
             ),
-            (Instability::Leaked, false) => format!(
-                "`Self` is the self type of the impl, which the copy writes with its leaked types \
-                 as paths through the Repeater, and the bound `{}` of their generics names a type \
-                 that is leaked too, and rustc cannot normalize the one in a bound or where \
-                 predicate while it checks the bounds (E0277, E0275)",
-                tidy(&unstable.bound)
-            ),
-            (Instability::Named(named), true) => format!(
+            Instability::Named(named) => format!(
                 "the copy for a concrete implementor resolves `{}` by the impl of the trait, \
                  which needs the bound `{}` of {}, which {}",
                 tidy(&quote!(#ty)),
                 tidy(&unstable.bound),
                 owner,
-                named.explain()
-            ),
-            (Instability::Named(named), false) => format!(
-                "`Self` is the self type of the impl, which the copy writes with its leaked types \
-                 as paths through the Repeater, and the bound `{}` of their generics {}",
-                tidy(&unstable.bound),
                 named.explain()
             ),
         };
@@ -2392,14 +2382,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Returns the contexts of the entries in the self type of an impl (`context`), which rustc
-    /// normalizes `Self` with; with `optional`, of the optional ones too. With `blockable`, a type
-    /// with unstable bounds is left to its parts (`block_unstable_self_types()`).
-    fn self_type_entries(
-        &mut self,
-        context: &Context,
-        optional: bool,
-        blockable: bool,
-    ) -> Vec<Context> {
+    /// normalizes `Self` with; with `optional`, of the optional ones too. A type with unstable
+    /// bounds is left to its parts (`block_unstable_self_types()`).
+    fn self_type_entries(&mut self, context: &Context, optional: bool) -> Vec<Context> {
         let ty = match self.env_self_type(context) {
             Some(ty) => ty,
             None => return Vec::new(),
@@ -2413,13 +2398,11 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             probe.visit_type(ty);
             std::mem::take(&mut probe.frame.effects)
         });
-        let mut blocked =
-            |context: &Context| blockable && self.env_unstable_bound(context, false).is_some();
+        let mut blocked = |context: &Context| self.env_unstable_bound(context, false).is_some();
         let mut found = Vec::new();
         entry_contexts(
             &effects,
             declared.as_ref(),
-            blockable,
             &mut blocked,
             optional,
             &mut found,
@@ -2736,6 +2719,21 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         }
         self.self_scope.trait_ = outer_trait;
         self.self_type_walk = outer;
+    }
+
+    /// At the end of the scope of an impl entered with `enter_impl()`, whose predicates name a bare
+    /// `Self`: walks and cuts its self type as [`AnalyzeVisitor::walk_item_impl()`] does. An entry
+    /// in it whose bounds are unstable is an error at the self type only, with its paths, and one
+    /// whose context names `Self` is none.
+    fn walk_self_type(&mut self, spec: &ScopeSpec) {
+        if let (Some(Some(mention)), Some(SelfRequirement::Type(self_ty))) =
+            (self.self_type_walk.take(), spec.declared_self())
+        {
+            let start = self.frame.effects.len();
+            self.visit_type(self_ty);
+            let end = self.cut_self_cycles(start, &spec.generics);
+            self.block_unstable_self_types(start, end, mention);
+        }
     }
 
     /// Called after the walk of an impl whose predicates name a bare `Self` (`mention` is the first
@@ -4402,12 +4400,17 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
     }
 
     fn visit_type_bare_fn(&mut self, i: &TypeBareFn) {
+        let inputs: Vec<&Type> = i.inputs.iter().map(|arg| &arg.ty).collect();
         let elision = Elision::of(
             self.position.type_depth,
             true,
-            i.inputs.iter().map(|arg| &arg.ty),
+            inputs.iter().copied(),
             &i.output,
-        );
+        )
+        .map(|elision| {
+            let head = quote!(#{&i.unsafety} #{&i.abi} fn);
+            elision.with_example(head, &inputs, &i.output, &self.scopes)
+        });
         let group = || {
             let mut output =
                 output_lifetimes(i.lifetimes.as_ref(), |v| v.visit_return_type(&i.output));
@@ -4447,7 +4450,13 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
     }
 
     fn visit_parenthesized_generic_arguments(&mut self, i: &ParenthesizedGenericArguments) {
-        let elision = Elision::of(self.position.type_depth, true, &i.inputs, &i.output);
+        let head = self.position.fn_trait.take();
+        let elision =
+            Elision::of(self.position.type_depth, true, &i.inputs, &i.output).map(|elision| {
+                let inputs: Vec<&Type> = i.inputs.iter().collect();
+                let head = head.map_or_else(|| quote!(Fn), |head| quote!(#head));
+                elision.with_example(head, &inputs, &i.output, &self.scopes)
+            });
         self.with_bound_elided(|visitor| {
             for input in &i.inputs {
                 let elision = elision.as_ref().map(|e| e.for_input(input));
@@ -4515,6 +4524,11 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
         let start = self.frame.effects.len();
         let relative =
             self.position.type_depth == 0 && self.check_bound_path(&i.path, bound_cause(i));
+        let fn_trait = match i.path.segments.last().map(|seg| &seg.arguments) {
+            Some(PathArguments::Parenthesized(_)) => Some(without_arguments(&i.path)),
+            _ => None,
+        };
+        let outer = std::mem::replace(&mut self.position.fn_trait, fn_trait);
         let group = || vec![bound_group(i.lifetimes.as_ref(), i, None)];
         self.with_bound_lifetimes(i.lifetimes.as_ref(), group, |v| {
             // As `syn::visit::visit_trait_bound()`, with the path told to be that of a trait.
@@ -4525,6 +4539,7 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
             let cause = Syntax::Trait(i.path.clone());
             v.visit_path_of(&i.path, &cause, &cause);
         });
+        self.position.fn_trait = outer;
         if relative {
             self.bound_as_written(start, start + 1, bound_cause(i), &i.path);
         } else if self.position.type_depth == 0 {
@@ -5048,14 +5063,12 @@ fn cut_conflicts(
 
 /// Adds to `found` the contexts of the types in `effects` that may be entries of the copy
 /// ([`AnalyzeVisitor::self_type_entries()`]): not one that `declared` cuts or `blocked` refuses,
-/// and not the parts of a required entry. With `walked`, the walk of the impl cuts its self type
-/// (`walk_item_impl()`): a required type that is cut or refused is an error, copied as written
-/// ([`cut_conflicts()`]), and the types in it are entries, unless it is whole. Without it the
-/// self type is not walked, and a required type stays an entry.
+/// and not the parts of a required entry. The walk of the impl cuts its self type: a required type
+/// that is cut or refused is an error, copied as written ([`cut_conflicts()`]), and the types in
+/// it are entries, unless it is whole.
 fn entry_contexts(
     effects: &[Effect],
     declared: Option<&Generics>,
-    walked: bool,
     blocked: &mut impl FnMut(&Context) -> bool,
     optional: bool,
     found: &mut Vec<Context>,
@@ -5069,11 +5082,11 @@ fn entry_contexts(
             self_type_conflict(pending, declared).is_some()
         });
         if pending.is_must() {
-            if (walked && cut) || blocked(&pending.context) {
+            if cut || blocked(&pending.context) {
                 if !pending.written_whole() {
                     let inner = [&pending.inside, &pending.components];
                     for effects in inner {
-                        entry_contexts(effects, declared, walked, blocked, optional, found);
+                        entry_contexts(effects, declared, blocked, optional, found);
                     }
                 }
             } else if !found.contains(&pending.context) {
@@ -5091,14 +5104,7 @@ fn entry_contexts(
         if chosen && !found.contains(&pending.context) {
             found.push(pending.context.clone());
         }
-        entry_contexts(
-            &pending.components,
-            declared,
-            walked,
-            blocked,
-            optional,
-            found,
-        );
+        entry_contexts(&pending.components, declared, blocked, optional, found);
     }
 }
 
@@ -5410,9 +5416,23 @@ fn self_elision_advice(added: &[Lifetime], elision: &Elision, owned: bool) -> Ad
             ""
         }
     );
+    // The Referrer names the lifetime where one path alone may hide it: an example of that.
+    // (Only a path that hides the lifetime of a function pointer or `Fn(..)` makes the error.)
+    let help = match &elision.example {
+        Some((path, example)) => {
+            format!(
+                "name the lifetime that `{}` hides: `{}`",
+                tidy(&quote!(#path)),
+                example
+            )
+        }
+        None => "write the lifetime that a path in the inputs hides, and name it in the output \
+                 (e.g. `for<'r> Fn(Iter<'r, u8>, Self) -> &'r u8`)"
+            .to_string(),
+    };
     Advice {
         note,
-        help: or_list(elision_options(elision, None)),
+        help,
         obstacle: Reason::ElidedLifetime,
     }
 }

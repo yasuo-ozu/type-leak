@@ -1987,6 +1987,13 @@ fn family(error: &Rejection) -> Option<Family> {
             Agree::Type,
         ),
         "UnknownKind" => bare_name_family(),
+        // F128: the host that the copy writes for `Self` adds a lifetime to the inputs of a bound
+        // whose output takes the one that a path hides, and a second path may hide it too
+        // (`gen::hidden_elision_predicate()`): the visitor cannot name it.
+        "ElidedLifetime" if error.tokens.trim() == "Self" => family_of(
+            "`Self` in the inputs of `Fn(..)` whose lifetime one of two paths hides",
+            &[gen::TAG_HIDDEN_ELISION_TWO],
+        ),
         // A path that the copy writes as written, for what keeps the type around it from being
         // leaked whole (`use absolute path: '..'`).
         "NotAType" | "ElidedLifetime" | "ImplTrait" | "Inferred" | "UnknownTrait"
@@ -2846,6 +2853,10 @@ const SHAPE_TAGS: &[(&str, &str)] = &[
     (gen::TAG_MACRO_CALL, "macro call"),
     (gen::TAG_WIDE_CONST, "wide const type"),
     (gen::TAG_OPTIONAL_PREDICATE, "optional type in a predicate"),
+    (
+        gen::TAG_HIDDEN_ELISION,
+        "`Self` in `Fn(..)` whose lifetime a path hides",
+    ),
     (gen::FORCED_VALUE_PATH, "relative path in a value"),
 ];
 
@@ -3042,6 +3053,15 @@ const FORCED: &[Forced] = &[
     // it, in a body or a constant: it reads them with `check_values` (`values = true`), whatever the
     // scope but `enter_impl`. The note tells a value from the default of a
     // const parameter and a discriminant, which have the same reason and cause.
+    // F128 with two paths that may hide the lifetime: the host breaks it where the visitor cannot
+    // name it.
+    Forced {
+        tag: gen::TAG_HIDDEN_ELISION_TWO,
+        shape: gen::TAG_HIDDEN_ELISION,
+        expect: &[Expect::reason("ElidedLifetime").tokens("Self")],
+        in_body: false,
+        values: false,
+    },
     Forced {
         tag: gen::FORCED_VALUE_PATH,
         shape: gen::FORCED_VALUE_PATH,

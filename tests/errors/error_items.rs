@@ -603,9 +603,8 @@ fn reason_self_in_impl_with_leaked_bound() {
     assert_eq!(items[0].assumptions, [resolves(parse_quote!(S1))]);
 }
 
-/// `Self` in a predicate of a scope entered with `enter_impl`, whose self type the Leaker does not
-/// walk: it cannot write the self type as it is, so the error is about `Self`, and no promise makes
-/// that copy compile. It is the one error without an assumption.
+/// `Self` in a predicate of a scope entered with `enter_impl`: the Leaker walks and cuts the self
+/// type at the end of the scope, as `intern_impl` does (F58).
 fn self_in_entered_impl() -> Referrer {
     let generics: Generics = parse_quote!(<T: Into<R0>>);
     let self_ty: Type = parse_quote!(S1<T>);
@@ -618,11 +617,11 @@ fn self_in_entered_impl() -> Referrer {
 }
 
 #[test]
-fn reason_self_in_entered_impl_has_no_assumption() {
+fn reason_self_in_entered_impl_cuts_the_self_type() {
     let items = errors(self_in_entered_impl);
     assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::BoundCycle, "Self");
-    assert!(items[0].assumptions.is_empty());
+    assert_item(&items[0], Reason::BoundCycle, "S1 < T >");
+    assert_eq!(items[0].assumptions, [resolves(parse_quote!(S1))]);
 }
 
 /// A projection of `Self` in a predicate, where a bound of the generics names a leaked type.

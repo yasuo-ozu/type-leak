@@ -1531,15 +1531,23 @@ impl AcceptSyntax for Referrer {
     }
 }
 
-/// Panics if an error of `referrer` has no assumption: no rule drops it, and only a change of the
-/// item clears it. An item analyzed whole gives none (F127).
+/// F128: the error of a `Self` whose host adds a lifetime to a signature whose output takes the one
+/// that a path hides (syntax `Self`, no assumption, not `BoundCycle`). No rule drops it, and
+/// `finish()` reports it only where a visitor wrote a host there and could not name the lifetime.
+#[allow(dead_code)]
+pub fn written_by_host(error: &ErrorItem) -> bool {
+    error.assumptions.is_empty()
+        && error.reason != type_leak::Reason::BoundCycle
+        && s(&error.syntax) == "Self"
+}
+
+/// Panics if an error of `referrer` has no assumption but F128's ([`written_by_host()`]): no rule
+/// drops it, and only a change of the item clears it. An item analyzed whole gives none (F127).
 #[allow(dead_code)]
 #[track_caller]
 pub fn assert_assumptions(referrer: &Referrer) {
-    if let Some(error) = referrer
-        .errors()
-        .iter()
-        .find(|error| error.assumptions.is_empty())
+    if let Some(error) = (referrer.errors().iter())
+        .find(|error| error.assumptions.is_empty() && !written_by_host(error))
     {
         panic!(
             "ERROR WITHOUT ASSUMPTIONS: no rule drops `{}`: {}",
@@ -1548,15 +1556,15 @@ pub fn assert_assumptions(referrer: &Referrer) {
     }
 }
 
-/// Assumes every error that remains, until none does, and returns how many rounds it took: each by
-/// its assumptions ([`vouching()`]). The errors are a flat list, so one round is enough. Panics for
-/// an error without an assumption ([`assert_assumptions()`]).
+/// Assumes every error that remains, until none does but F128's, and returns how many rounds it
+/// took: each by its assumptions ([`vouching()`]). The errors are a flat list, so one round is
+/// enough. Panics for another error without an assumption ([`assert_assumptions()`]).
 #[allow(dead_code)]
 #[track_caller]
 pub fn assume_every_cause(mut referrer: Referrer) -> (Referrer, usize) {
     let mut rounds = 0;
     assert_assumptions(&referrer);
-    while !referrer.errors().is_empty() {
+    while !referrer.errors().iter().all(written_by_host) {
         let each: Vec<ErrorItem> = referrer.errors().to_vec();
         for error in each {
             referrer = referrer.assume(vouching(std::slice::from_ref(&error)));
@@ -1590,7 +1598,7 @@ impl Recovered for Referrer {
         assert_assumptions(&self);
         let rule = vouching(self.errors());
         let referrer = self.assume(rule);
-        if !referrer.errors().is_empty() {
+        if !referrer.errors().iter().all(written_by_host) {
             panic!("errors left: {}", messages(referrer.errors()));
         }
         referrer
@@ -1996,7 +2004,10 @@ fn check_paths<A: Allow + Clone>(rule: A, item: &Item, bare: bool) -> Vec<String
     }
     let (allowed, _) = assume_every_cause(result);
     if let Err(errors) = allowed.clone().finish() {
-        return vec![format!("errors left: {}", messages(&errors))];
+        let left: Vec<ErrorItem> = errors.into_iter().filter(|e| !written_by_host(e)).collect();
+        if !left.is_empty() {
+            return vec![format!("errors left: {}", messages(&left))];
+        }
     }
     let referrer = allowed;
     let mut copy = item.clone();

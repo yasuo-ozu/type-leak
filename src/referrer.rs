@@ -20,7 +20,7 @@ use crate::util::{
     parenthesize_bounded, parenthesize_leading_qualified_path, path_type, same_name, tidy,
     trait_head, type_mentions_self, type_names, ReplaceSelf, Sorted,
 };
-use proc_macro2::{Literal, Punct, Spacing, Span, TokenStream};
+use proc_macro2::{Literal, Punct, Spacing, Span, TokenStream, TokenTree};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::{Rc, Weak};
@@ -152,6 +152,9 @@ struct Record {
     seen: HashMap<Key, u64>,
     /// When [`Referrer::finish()`] was last called, on the Referrer or a clone.
     finished: Option<u64>,
+    /// When a visitor last wrote the host for `Self` where it breaks an elision that it cannot name
+    /// ([`after_fold()`]): what writes the errors of [`written_by_host()`].
+    host_broke: Option<u64>,
 }
 
 impl Record {
@@ -167,6 +170,9 @@ impl Record {
     /// dropped it).
     fn wrote_since(&self, error: &ErrorItem, since: u64) -> bool {
         let visited = self.visited.map_or(false, |at| at > since);
+        if written_by_host(error) {
+            return self.host_broke.map_or(false, |at| at > since);
+        }
         if error.assumptions.is_empty() {
             return visited;
         }
@@ -176,6 +182,17 @@ impl Record {
                 || (visited && !self.watched.contains(&key))
         })
     }
+}
+
+/// Returns `true` for the error of a `Self` in a signature whose output takes the lifetime that a
+/// path hides (syntax `Self`, no assumption, not a [`BoundCycle`](crate::Reason::BoundCycle)): the
+/// copy is right with `Self`, and wrong only where the host adds a lifetime that the visitor cannot
+/// name.
+fn written_by_host(error: &ErrorItem) -> bool {
+    let mut tokens = error.syntax.clone().into_iter();
+    error.assumptions.is_empty()
+        && error.reason != crate::Reason::BoundCycle
+        && matches!((tokens.next(), tokens.next()), (Some(TokenTree::Ident(ident)), None) if ident == "Self")
 }
 
 /// Two Referrers are equal if they have the same entries, contexts, parts copied as written and
@@ -215,16 +232,19 @@ struct Pending {
     paths: bool,
     /// Some key is tokens: the tokens of the syntax are compared too.
     tokens: bool,
+    /// Some error is one of [`written_by_host()`].
+    by_host: bool,
 }
 
 impl Pending {
-    /// The keys of the assumptions of `errors`, or `None` if they have none: a visit then records
-    /// nothing.
+    /// The keys of the assumptions of `errors`, or `None` if they have none and none is one of
+    /// [`written_by_host()`]: a visit then records nothing.
     fn of(errors: &[ErrorItem]) -> Option<Rc<Pending>> {
         let keys: HashSet<Key> = (errors.iter())
             .flat_map(|error| error.assumptions.iter().map(|assumption| assumption.key()))
             .collect();
-        if keys.is_empty() {
+        let by_host = errors.iter().any(written_by_host);
+        if keys.is_empty() && !by_host {
             return None;
         }
         let paths = keys.iter().any(|key| matches!(key, Key::Path(_)));
@@ -233,6 +253,7 @@ impl Pending {
             keys,
             paths,
             tokens,
+            by_host,
         }))
     }
 }
@@ -275,6 +296,14 @@ impl<'a> Recorder<'a> {
             if pending.tokens {
                 self.insert(pending, Key::of_tokens(path.to_token_stream()));
             }
+        }
+    }
+
+    /// The host written for `Self` where it breaks an elision that the visitor cannot name.
+    fn host_broke(&self) {
+        if self.pending.map_or(false, |pending| pending.by_host) {
+            let mut record = self.record.borrow_mut();
+            record.host_broke = Some(record.tick());
         }
     }
 
@@ -933,15 +962,19 @@ impl Referrer {
     ///
     /// An error counts as written if a [`Visitor`] of this Referrer or of a clone left one of its
     /// [`assumptions`](ErrorItem::assumptions) as written, if no visitor looked for one of them (a
-    /// clone visited after `assume()` dropped the error), or if it has none. If no visitor was
-    /// made, every remaining error counts: in crate A, it reports them all. Drop the errors that
+    /// clone visited after `assume()` dropped the error), or if it has none. The error of `Self`
+    /// alone in a signature whose output takes the lifetime that a path hides
+    /// (`T: Fn(Iter<u8>, Self) -> &u8`) counts only if a visitor wrote a host there and could not
+    /// name that lifetime. If no visitor was made, every remaining error counts: in crate A, it
+    /// reports them all. Drop the errors that
     /// you accept with [`assume()`](Referrer::assume), and report the others. In a proc macro, `?`
     /// turns them into one [`syn::Error`] that holds them all.
     ///
     /// Call it last: after visiting, after the [`Substitute`] of
     /// [`complete_args()`](Referrer::complete_args) wrote the impl. It takes the Referrer; a
     /// clone's `finish()` covers what the visitors of all clones recorded until then. Syntax that a
-    /// macro writes without a visitor is not checked: such a macro reports
+    /// macro writes without a visitor is not checked, nor the host that
+    /// [`substitute_args()`](crate::substitute_args) writes for `Self`: such a macro reports
     /// [`errors()`](Referrer::errors) itself.
     ///
     /// If a visitor recorded a remaining error and `finish()` is not called after it, dropping the
@@ -1644,12 +1677,14 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> EntryFolder<'a, 'b, N> 
     /// where the copy would break it: before the binder is in scope for the host that replaces
     /// `Self` ([`before_fold()`]), after the fold for the entries ([`after_fold()`]).
     fn fold_sig<S: FnSig>(&mut self, mut i: S, fold: impl FnOnce(&mut Self, S) -> S) -> S {
-        let elision = before_fold(&mut i, self.self_ty, &self.scopes[..]);
+        let folding = before_fold(&mut i, self.self_ty, &self.scopes[..], true);
         let depth = self.scopes.len();
         self.scopes.extend(i.binder().map(Scope::binder));
         let mut i = fold(self, i);
         self.scopes.truncate(depth);
-        after_fold(&mut i, elision, &self.scopes[..]);
+        if after_fold(&mut i, folding, &self.scopes[..]) {
+            self.recorder.host_broke();
+        }
         i
     }
 
@@ -2356,7 +2391,9 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
         // A bound of the generics is not in a type, which the same rewriting handles. A bound whose
         // trait path the Leaker could not leak is copied as written, with the types in it.
         let part = self.is_part_bound(|| bound_cause(i), &i.path);
-        let elision = before_fold(i, self.replaced_self(), &self.state.scopes[..]);
+        // A bound in a `for<..>` predicate gets no binder of its own (E0316).
+        let bind = !self.state.scopes.last().map_or(false, Scope::is_binder);
+        let folding = before_fold(i, self.replaced_self(), &self.state.scopes[..], bind);
         let depth = self.state.scopes.len();
         self.state
             .scopes
@@ -2367,7 +2404,9 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
             syn::visit_mut::visit_trait_bound_mut(self, i);
         }
         self.state.scopes.truncate(depth);
-        after_fold(i, elision, &self.state.scopes[..]);
+        if after_fold(i, folding, &self.state.scopes[..]) {
+            self.recorder().host_broke();
+        }
     }
     fn visit_type_param_mut(&mut self, i: &mut TypeParam) {
         let defaults = self.state.defaults;

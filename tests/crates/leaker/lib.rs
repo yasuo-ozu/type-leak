@@ -2967,6 +2967,31 @@ pub mod kinds {
         pub fn h(&self, _y: ::type_leak_test_leaker::kinds::ConstTwo9286<T, LEN9286>) {}
     }
 
+    // F128 (`tests/errors/written_errors.rs`): the host that the copy writes for `Self` in a bound
+    // whose output takes the lifetime that a path hides. It fails to build on the code before the
+    // fix.
+
+    /// 9295: the output of the bound takes the lifetime that `Iter<u8>` hides, and the host of the
+    /// copy for `Self` has `'a`: the copy was `Fn(Iter<u8>, S<'a, T>) -> &u8`, E0106 in the
+    /// Referrer's crate, and `finish()` reported the error of `Self`. Now the visitor names the
+    /// lifetime (`for<'h> Fn(Iter<'h, u8>, S<'a, T>) -> &'h u8`), and `finish()` reports nothing.
+    #[prop_leak(id = 9295, prelude = true)]
+    pub struct HiddenElision9295<'a, T>(pub T, pub &'a u8)
+    where
+        T: Fn(::core::slice::Iter<u8>, Self) -> &u8;
+
+    // F132 (`tests/findings/findings.rs`): rustc counts the lifetimes of each input apart. It fails
+    // to build on the code before the fix.
+
+    /// 9296: the host that the copy writes for `Self` names `'a`, which the other input keeps: two
+    /// inputs have a lifetime (E0106 in the Referrer's crate), and the impl of `Wrap<Self>` in this
+    /// crate wrote `KeptElsewhere9296<'a, T>` for `Self` there (E0106 here). Now the copy names the
+    /// output `&'a u8`, and the impl keeps `Self`.
+    #[prop_leak(id = 9296, prelude = true)]
+    pub struct KeptElsewhere9296<'a, T>(pub T, pub &'a u8, pub Wrap<Self>)
+    where
+        T: Fn(Self, &'a u8) -> &u8;
+
     // F102 (`tests/findings/findings.rs`): the `Self` of an item in the default of a type parameter
     // is its own. It fails to build on the code before the fix.
 

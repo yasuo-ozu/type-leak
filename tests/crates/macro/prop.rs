@@ -4725,7 +4725,7 @@ fn syntax_kind(error: &ErrorItem) -> &'static str {
 /// ERRORS`, which `tests/prop_cross_crate` reads).
 fn allow_all(result: Referrer, what: &str) -> Referrer {
     let allowed = crate::allow_every_cause(result);
-    if !allowed.errors().is_empty() {
+    if !allowed.errors().iter().all(crate::written_by_host) {
         panic!(
             "ALLOW LEFT ERRORS: {}: allow() of the assumptions of every error left {}: {}",
             what,
@@ -4842,12 +4842,38 @@ pub(crate) fn leak(attr: TokenStream, item: TokenStream, mode: Mode) -> Result<T
     } else {
         original.clone()
     };
+    // With `cut`, an item whose errors the cut copy does not write (`finish()` reports none after
+    // it, which includes an item with no error) is copied in the Referrer's crate that has none of
+    // the Leaker's names, whatever the mode: the copy must compile there. Else the item is left
+    // alone as a rejection (`Mode::Plain`), or copied in the crate of the accepted items.
+    //
+    // F128's errors ([`crate::written_by_host()`]) are written only where the copy cannot name the
+    // lifetime that the host breaks: without `cut`, an item whose whole copy writes no error is as
+    // one without errors, and one whose copy writes such an error is rejected in every mode (no
+    // rule drops it).
+    let written = if args.cut {
+        Some(cut_written(&result, context, &original, &args)?)
+    } else if errors.iter().any(crate::written_by_host) {
+        let dummy: Path = parse_quote!(::__dummy);
+        Some(whole_reported(&result, context, &original, &args, &dummy, false)?.0)
+    } else {
+        None
+    };
+    let cut_clean = written.as_ref().is_some_and(Vec::is_empty);
+    let host_written = (written.iter().flatten()).any(crate::written_by_host);
+    // The report lists F128's errors only where the copy writes them.
+    let shown: Vec<ErrorItem> = (errors.iter())
+        .filter(|error| {
+            !crate::written_by_host(error) || written.as_ref().is_none_or(|w| w.contains(error))
+        })
+        .cloned()
+        .collect();
     // `__tl_carry_<id>!` hands the result, with its errors, to a macro of another crate
-    // ([`carry()`]), with the tokens of the errors as the Leaker has them.
+    // ([`carry()`]), with the tokens of the errors as the Leaker has them (those of the report).
     let carry_macro = {
         let carry_name = ident(&format!("__tl_carry_{}", id));
         let carried = result.to_token_stream();
-        let expected = errors
+        let expected = shown
             .iter()
             .map(|e| e.to_token_stream().to_string())
             .collect::<Vec<_>>()
@@ -4864,26 +4890,17 @@ pub(crate) fn leak(attr: TokenStream, item: TokenStream, mode: Mode) -> Result<T
             }
         }
     };
-    // With `cut`, an item whose errors the cut copy does not write (`finish()` reports none after
-    // it, which includes an item with no error) is copied in the Referrer's crate that has none of
-    // the Leaker's names, whatever the mode: the copy must compile there. Else the item is left
-    // alone as a rejection (`Mode::Plain`), or copied in the crate of the accepted items.
-    let cut_clean = if args.cut {
-        cut_written(&result, context, &original, &args)?.is_empty()
-    } else {
-        false
-    };
     if !errors.is_empty() {
-        // With `accept`, every error is allowed by its assumptions, which must drop every error: the
-        // Referrer is the recovered one either way.
+        // With `accept`, every error is allowed by its assumptions, which must drop every error but
+        // F128's: the Referrer is the recovered one either way.
         if accept {
             allow_all(result.clone(), &format!("item {}", id));
         }
-        if mode == Mode::Plain && !cut_clean {
+        if (mode == Mode::Plain || host_written) && !cut_clean {
             // The item is not leaked: the Leaker's crate still has it.
-            let reason = crate::messages(&errors).replace(['\n', '|'], " ");
+            let reason = crate::messages(&shown).replace(['\n', '|'], " ");
             let report = format!("{}|{}|rej|{}", id, kind, reason);
-            let errors = rejection_text(&errors);
+            let errors = rejection_text(&shown);
             // The copy of `allow_stages` is made all the same, and compares with the witnesses,
             // which the item has no other output for.
             let (head, tail, stage_macros) = if stage_copies.is_empty() {
@@ -4933,12 +4950,12 @@ pub(crate) fn leak(attr: TokenStream, item: TokenStream, mode: Mode) -> Result<T
 
     let status = if args.accepted {
         "acc"
-    } else if !errors.is_empty() {
+    } else if !shown.is_empty() && args.cut {
         "cut"
     } else {
         "ok"
     };
-    let errors = rejection_text(&errors);
+    let errors = rejection_text(&shown);
     // Count what the Referrer will check, by rewriting a copy here too.
     let counted = count_copy(&result, context, &subject, &args, status, twin, &checked)?;
     let mut impls = counted.impls;
@@ -5903,6 +5920,15 @@ fn stage_copy(
         &format!("item {}, the copy after the rule `{}`", id, rule.name()),
     );
     let status = if errors.is_empty() { "ok" } else { "acc" };
+    // No rule drops F128's error: where the whole copy writes it, there is no stage copy.
+    if result.errors().iter().any(crate::written_by_host) {
+        let dummy: Path = parse_quote!(::__dummy);
+        let written = whole_reported(&result, context, original, args, &dummy, false)
+            .map_or_else(|_| Vec::new(), |(written, _)| written);
+        if written.iter().any(crate::written_by_host) {
+            return nothing(format!("{}|{}|skip|", id, kind), String::new());
+        }
+    }
     // The Referrer's crate of the stage copies: the arguments of the macro say so.
     let mut copy_args = args.clone();
     copy_args.primitive = true;
@@ -5910,7 +5936,7 @@ fn stage_copy(
     copy_args.stages = false;
     copy_args.stage = rule.number(side);
     copy_args.accepted = true;
-    let referrer = result.clone().finished().unwrap();
+    let referrer = result.clone();
     let text = rejection_text(&errors);
     let counted = match count_copy(&result, context, original, &copy_args, status, false, &[]) {
         Ok(counted) => counted,
@@ -6119,8 +6145,14 @@ fn finished_copy(
         return Ok(errors);
     };
     let differs = |what: String| Error::new(Span::call_site(), format!("FINISH DIFFERS: {}", what));
+    // F128's errors are written only where the visitor could not name the lifetime: the build of the
+    // copy tells.
+    let expected: Vec<ErrorItem> = (errors.iter())
+        .filter(|error| !crate::written_by_host(error) || written.contains(error))
+        .cloned()
+        .collect();
     match whole {
-        None if written != errors => {
+        None if written != expected => {
             let missed: Vec<String> = errors
                 .iter()
                 .filter(|error| !written.contains(error))
@@ -6461,14 +6493,6 @@ pub(crate) fn carry(input: TokenStream) -> Result<TokenStream> {
         seed,
     } = parse2(input)?;
     let fail = |what: String| Error::new(Span::call_site(), format!("CARRY: {}", what));
-    let texts = |result: &Referrer| -> Vec<String> {
-        result
-            .errors()
-            .iter()
-            .map(|e| e.to_token_stream().to_string())
-            .collect()
-    };
-    let got = texts(&result);
     let want: Vec<String> = expected
         .split('\u{1d}')
         .filter(|text| !text.is_empty())
@@ -6477,6 +6501,18 @@ pub(crate) fn carry(input: TokenStream) -> Result<TokenStream> {
     // The spacing of the tokens depends on where they come from (`-32768` read back is `- 32768`),
     // so the texts are compared without whitespace.
     let bare = |text: &String| text.split_whitespace().collect::<String>();
+    // F128's errors that the copy does not write are not in the report: they are left out here.
+    let wanted: Vec<String> = want.iter().map(bare).collect();
+    let listed = |e: &ErrorItem| {
+        !crate::written_by_host(e) || wanted.contains(&bare(&e.to_token_stream().to_string()))
+    };
+    let texts = |result: &Referrer| -> Vec<String> {
+        (result.errors().iter())
+            .filter(|e| listed(e))
+            .map(|e| e.to_token_stream().to_string())
+            .collect()
+    };
+    let got = texts(&result);
     if got.len() != want.len() || got.iter().zip(&want).any(|(g, w)| bare(g) != bare(w)) {
         let first = got
             .iter()
@@ -6496,7 +6532,9 @@ pub(crate) fn carry(input: TokenStream) -> Result<TokenStream> {
     let mode = seed % 3;
     match mode {
         1 => {
-            if let Some(first) = result.errors().first().cloned() {
+            // No rule drops F128's error: it stays.
+            let first = result.errors().first().cloned();
+            if let Some(first) = first.filter(|first| !crate::written_by_host(first)) {
                 let assumptions = first.assumptions.clone();
                 let text = got[0].clone();
                 if assumptions.is_empty() {
@@ -6517,7 +6555,7 @@ pub(crate) fn carry(input: TokenStream) -> Result<TokenStream> {
         }
         2 => {
             result = crate::allow_every_cause(result);
-            if !result.errors().is_empty() {
+            if !result.errors().iter().all(crate::written_by_host) {
                 return Err(fail(
                     "`allow()` of the assumptions of every error left some".to_string(),
                 ));
@@ -6526,7 +6564,7 @@ pub(crate) fn carry(input: TokenStream) -> Result<TokenStream> {
         _ => (),
     }
     let mut out = TokenStream::new();
-    for error in result.errors() {
+    for error in result.errors().iter().filter(|e| listed(e)) {
         let pure = error.to_compile_error();
         if pure.to_string() != error.to_compile_error().to_string()
             || !pure.to_string().contains("compile_error")
@@ -6545,7 +6583,7 @@ pub(crate) fn carry(input: TokenStream) -> Result<TokenStream> {
         out.extend(emitted);
     }
     // A Referrer with no error carries no `@ [ .. ]`.
-    let reported = result.errors().len();
+    let reported = result.errors().iter().filter(|e| listed(e)).count();
     if total == 0 && reported != 0 {
         return Err(fail("errors out of none".to_string()));
     }

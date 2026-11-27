@@ -251,8 +251,12 @@ impl Written {
     }
 
     /// Whether the copy writes one of the assumptions of `error` as written, or the error has none
-    /// (the visitor counts such an error as written always).
+    /// (the visitor counts such an error as written always, but F128's: the build of the copy tells
+    /// whether the host breaks the lifetime, [`crate::written_by_host()`]).
     pub(crate) fn writes(&self, error: &ErrorItem) -> bool {
+        if crate::written_by_host(error) {
+            return false;
+        }
         error.assumptions.is_empty()
             || error.assumptions.iter().any(|assumption| match assumption {
                 Assumption::Resolves(path) | Assumption::IsType(path) => {

@@ -435,14 +435,24 @@ pub(crate) fn removed_unvouched(
     None
 }
 
+/// F128: the error of a `Self` whose host adds a lifetime to a signature whose output takes the one
+/// that a path hides (syntax `Self`, no assumption, not `BoundCycle`). No rule drops it, and
+/// `finish()` reports it only where the visitor wrote a host there and could not name the lifetime.
+pub(crate) fn written_by_host(error: &ErrorItem) -> bool {
+    error.assumptions.is_empty()
+        && error.reason != Reason::BoundCycle
+        && error.syntax.to_string() == "Self"
+}
+
 /// Assumes the assumptions of every error that remains, and nothing else ([`vouching()`]). The
-/// errors are a flat list, so none is left. An error without an assumption, which no rule drops, is
-/// a panic (`ERROR WITHOUT ASSUMPTIONS`, which `tests/prop_cross_crate` reads).
+/// errors are a flat list, so none is left but F128's ([`written_by_host()`]). Another error
+/// without an assumption, which no rule drops, is a panic (`ERROR WITHOUT ASSUMPTIONS`, which
+/// `tests/prop_cross_crate` reads).
 pub(crate) fn allow_every_cause(referrer: Referrer) -> Referrer {
     if let Some(error) = referrer
         .errors()
         .iter()
-        .find(|error| error.assumptions.is_empty())
+        .find(|error| error.assumptions.is_empty() && !written_by_host(error))
     {
         panic!(
             "ERROR WITHOUT ASSUMPTIONS: no rule drops `{}`: {}",
@@ -458,11 +468,11 @@ pub(crate) fn allow_every_cause(referrer: Referrer) -> Referrer {
 }
 
 /// `referrer` after [`allow_every_cause()`]: the parts that conflict are copied as written, and the
-/// entries whose paths are all vouched go. The errors are a flat list, so none is left; if one is,
-/// the macro panics (`ALLOW LEFT ERRORS`, which `tests/prop_cross_crate` reads).
+/// entries whose paths are all vouched go. The errors are a flat list, so none is left but F128's;
+/// if one is, the macro panics (`ALLOW LEFT ERRORS`, which `tests/prop_cross_crate` reads).
 pub(crate) fn recovered(referrer: Referrer) -> Referrer {
     let referrer = allow_every_cause(referrer);
-    if !referrer.errors().is_empty() {
+    if !referrer.errors().iter().all(written_by_host) {
         panic!(
             "ALLOW LEFT ERRORS: allow() of the assumptions of every error left {}: {}",
             referrer.errors().len(),

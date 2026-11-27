@@ -542,6 +542,8 @@ fn a_pub_item_whose_type_breaks_an_elision_keeps_its_type() {
             false,
         ),
         ("pub struct S<'a>(fn(&u8, Self) -> &u8, &'a u8, Rel<Self>);", false),
+        // The input that keeps `'a` is another: rustc counts each input apart (F132).
+        ("pub struct S<'a>(fn(&'a u8, Self) -> &u8, Rel<Self>);", false),
         // A parameter named like the item.
         ("pub struct T<T>(Rel<Self>, T);", false),
         // The same elision is kept.
@@ -555,7 +557,7 @@ fn a_pub_item_whose_type_breaks_an_elision_keeps_its_type() {
              Rel<Self>);",
             true,
         ),
-        ("pub struct S<'a>(fn(&'a u8, Self) -> &u8, Rel<Self>);", true),
+        ("pub struct S<'a>(fn((&'a u8, Self)) -> &u8, Rel<Self>);", true),
         ("pub struct S<'a>(fn(::core::slice::Iter<u8>, Self) -> u8, &'a u8, Rel<Self>);", true),
     ];
     for (item, public) in cases {

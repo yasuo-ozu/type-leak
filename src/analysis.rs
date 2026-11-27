@@ -6,7 +6,7 @@ use crate::context::{Context, ContextId, Contexts, SelfRequirement};
 use crate::elided::Elision;
 #[cfg(doc)]
 use crate::error::Assumption;
-use crate::error::{report, ErrorItem, Reason, Syntax};
+use crate::error::{report, split_hosted, ErrorItem, Reason, Syntax};
 use crate::graph::{NodeKey, TypeGraph};
 #[cfg(doc)]
 use crate::leaker::Leaker;
@@ -126,6 +126,10 @@ pub(crate) struct Checked {
     /// arguments: the heads of the type that conflicts (the [`Assumption::Resolves`] of
     /// [`ErrorItem::assumptions`]).
     pub(crate) paths: Vec<Syntax>,
+    /// F128: the first of `must` is a `Self` whose host breaks the elision of a signature in the
+    /// type, which cannot be leaked whole: the note and the help of the error of `Self`, which is
+    /// reported apart ([`split_hosted()`](crate::error::split_hosted)).
+    pub(crate) hosted: Option<(String, String)>,
     /// The const parameters whose type has no slot that keep the type from being an entry
     /// ([`Reason::ConstWithoutSlot`]): each gets an error of its own too.
     pub(crate) without_slot: Vec<Ident>,
@@ -1022,7 +1026,11 @@ pub(crate) fn scope_errors(effects: &[Effect], conflicts: &[Checked]) -> Vec<Err
     let mut errors = Vec::new();
     collect_errors(effects, &mut errors);
     errors.extend(conflicts.iter().cloned());
-    errors.iter().filter_map(report).collect()
+    errors
+        .iter()
+        .flat_map(split_hosted)
+        .filter_map(|conflict| report(&conflict))
+        .collect()
 }
 
 /// Copies as written the types among `effects` (outermost first) that `corrected` gives a part:

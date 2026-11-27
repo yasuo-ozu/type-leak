@@ -10214,16 +10214,19 @@ fn f58_the_scope_of_an_impl_gives_what_intern_impl_gives() {
     assert!(errors >= 8, "{}", errors);
 }
 
-/// F58 (limitation): the walk of the whole impl in `enter_impl()` does not cut the entries of the
-/// self type of an impl whose bound names `Self`.
+/// F58 (fixed): the walk of the whole impl in `enter_impl()` did not cut the entries of the self
+/// type of an impl whose bound names `Self`.
 ///
 /// `impl<T> ::p::S<Rel<T>> where T: AsRef<Self> {}`: `intern_impl()` reports `Rel<T>` in the self
 /// type (`BoundCycle`: the copy would write `Self` as a projection that stands for itself,
 /// E0391), and copies an optional self type (`impl<T> ::p::S<T> ..`) as written, as it walks the
 /// self type apart. `syn::visit::visit_item_impl(view, &item)` visits the self type like any type:
-/// it reports the `Self` of the bound only, which has no assumption (no rule drops it: the self
-/// type is not cut, so only a change of the item clears it), and `::p::S<T>` is an optional entry.
-/// For such an impl use `intern_impl()` (or `View::visit_item()` in a scope).
+/// it reported the `Self` of the bound only, which had no assumption, and `::p::S<T>` was an
+/// optional entry.
+///
+/// Fix: at the end of the scope of `enter_impl()`, a predicate that names `Self` makes the Leaker
+/// walk and cut the self type as `intern_impl()` does: the same error, at the self type only, and
+/// no optional entry.
 #[test]
 fn f58_the_walk_in_the_scope_does_not_cut_the_self_type_of_the_impl() {
     let reasons =
@@ -10247,16 +10250,14 @@ fn f58_the_walk_in_the_scope_does_not_cut_the_self_type_of_the_impl() {
     assert_eq!(s(&interned.errors()[0].syntax), "Rel < T >");
     assert!(!interned.errors()[0].assumptions.is_empty());
     let entered = analyze(&item, false);
-    assert_eq!(reasons(entered.errors()), [Reason::BoundCycle]);
-    assert_eq!(s(&entered.errors()[0].syntax), "Self");
-    assert!(entered.errors()[0].assumptions.is_empty());
+    assert_eq!(entered.errors(), interned.errors());
     let item: ItemImpl = parse_quote!(
         impl<T> ::p::S<T> where T: AsRef<Self> {}
     );
     let entries =
         |interned: bool| -> Vec<String> { entries_text(&analyze(&item, interned).clean(), true) };
     assert!(entries(true).is_empty());
-    assert_eq!(entries(false), [":: p :: S < T >"]);
+    assert!(entries(false).is_empty());
 }
 
 // ── F59 and F60 ──────────────────────────────────────────────────────────────
@@ -19544,7 +19545,12 @@ fn f121_the_scopes_give_the_error_and_a_nested_struct_is_left_as_it_was() {
     leaker.enter_impl(&item.generics, &item.self_ty, None, |view| {
         view.visit_where_clause(where_clause)
     });
-    assert_eq!(f121_report(leaker.into_referrer()), expected("inner::G<T>"));
+    let entered = f121_report(leaker.into_referrer());
+    assert_eq!(entered.0[0], expected("inner::G<T>").0[0]);
+    // The self type, whose context has that predicate, is cut as `intern_impl()` cuts it.
+    let mut leaker = Leaker::with_rule(rules());
+    leaker.intern_impl(&item);
+    assert_eq!(entered.0, f121_report(leaker.into_referrer()).0);
     // A struct nested in the analyzed syntax: its `Self` is the copy's own, and the entry is left
     // as before (the copy writes it as it is, unless a macro gives the self type).
     let nested: Item = parse_quote!(
@@ -20804,8 +20810,8 @@ fn f127_a_bare_self_in_a_predicate_has_no_error_of_its_own() {
         [Assumption::ProjectionResolves(_)]
     ));
     assert_eq!(common::type_texts(&result.recovered()), ["R0"]);
-    // `View::enter_impl()` and the walk of the impl: the self type is not cut, and the error is
-    // the one of `Self`, which nothing but a change of the item clears.
+    // `View::enter_impl()` and the walk of the impl: the self type is cut at the end of the scope,
+    // as `intern_impl()` cuts it (F58).
     let item: ItemImpl = parse_quote!(
         impl<T> ::p::S<Rel<T>> where T: AsRef<Self> {}
     );
@@ -20815,8 +20821,11 @@ fn f127_a_bare_self_in_a_predicate_has_no_error_of_its_own() {
     });
     let result = leaker.into_referrer();
     assert_eq!(result.errors().len(), 1);
-    assert_eq!(s(&result.errors()[0].syntax), "Self");
-    assert!(result.errors()[0].assumptions.is_empty());
+    assert_eq!(s(&result.errors()[0].syntax), "Rel < T >");
+    assert_eq!(
+        result.errors()[0].assumptions,
+        [Assumption::Resolves(parse_quote!(Rel))]
+    );
     // Another impl with the same header, in the same Leaker: its self type is written as it is too,
     // and its argument is the entry (the position matches the self type of any impl with the tokens
     // and the context of the part).
@@ -20976,4 +20985,83 @@ fn f127_the_position_holds_for_an_impl_nested_in_a_scope() {
             assert_eq!(s(&copy), s(&expected), "{:?}: {}", nest, source);
         }
     }
+}
+
+/// F132 (fixed): rustc counts the lifetimes of each input of a signature apart, so the host that the
+/// copy writes for `Self` breaks the elision of `Fn(Self, &'a u8) -> &u8` although it only names
+/// `'a`, the lifetime that the inputs keep: two inputs have a lifetime (E0106, rustc stable and
+/// 1.56).
+///
+/// Trigger: `pub struct S<'a, T>(pub T, pub &'a u8) where T: Fn(Self, &'a u8) -> &u8;` with the
+/// host `S<'a, T>` (also a field `fn(Self, &'a u8) -> &u8`). With `pub Rel<Self>`, the entry was
+/// `SelfRequirement::Public`, so crate A's own impl wrote `S<'a, T>` for `Self` there (E0106).
+///
+/// Cause: `Elision::added_by_self()` left out the kept lifetime in every input, and the visitor
+/// counted the named lifetimes of all the inputs at once.
+///
+/// Fix: the kept lifetime is left out only in the input that names it, and the visitor names the
+/// output with it where it is in two inputs (`-> &'a u8`). The entry of `Rel<Self>` keeps
+/// `SelfRequirement::Type` (`self_breaks_elision()`).
+#[test]
+fn f132_the_host_for_self_counts_the_lifetimes_of_each_input_apart() {
+    let rule = Rules::new().primitive().prelude();
+    let host: Type = parse_quote!(::p::S<'a, T>);
+    let rows: [(ItemStruct, WherePredicate); 2] = [
+        (
+            parse_quote!(
+                pub struct S<'a, T>(pub T, pub &'a u8)
+                where
+                    T: Fn(Self, &'a u8) -> &u8;
+            ),
+            parse_quote!(T: Fn(::p::S<'a, T>, &'a u8) -> &'a u8),
+        ),
+        // One input that names `'a` twice: elision is kept.
+        (
+            parse_quote!(
+                pub struct S<'a, T>(pub T, pub &'a u8)
+                where
+                    T: Fn((Self, &'a u8)) -> &u8;
+            ),
+            parse_quote!(T: Fn((::p::S<'a, T>, &'a u8)) -> &u8),
+        ),
+    ];
+    for (item, expected) in rows {
+        let mut leaker = Leaker::with_rule(rule.clone());
+        let context = leaker.intern_struct(&item);
+        let referrer = leaker.into_referrer();
+        assert!(referrer.errors().is_empty(), "{}", s(&item));
+        let mut copy = item.clone();
+        referrer
+            .visitor(context, common::test_projection())
+            .with_self(host.clone())
+            .unwrap()
+            .visit_item_struct_mut(&mut copy);
+        assert!(referrer.finish().is_ok());
+        assert_eq!(
+            s(&copy.generics.where_clause.unwrap().predicates),
+            s(&expected)
+        );
+    }
+    // The entry of a `pub` item's own `Self` is for the item's type, not for `()`.
+    let item: ItemStruct = parse_quote!(
+        pub struct S<'a, T>(pub T, pub &'a u8, pub Rel<Self>)
+        where
+            T: Fn(Self, &'a u8) -> &u8;
+    );
+    let mut leaker = Leaker::with_rule(rule.clone());
+    leaker.intern_struct(&item);
+    let referrer = leaker.into_referrer();
+    let (_, _, context) = referrer.iter().next().unwrap();
+    assert!(matches!(context.self_ty, Some(SelfRequirement::Type(_))));
+    // Where `Self` is in the input that keeps `'a`, it stays `Public`.
+    let item: ItemStruct = parse_quote!(
+        pub struct S<'a, T>(pub T, pub &'a u8, pub Rel<Self>)
+        where
+            T: Fn((Self, &'a u8)) -> &u8;
+    );
+    let mut leaker = Leaker::with_rule(rule);
+    leaker.intern_struct(&item);
+    let referrer = leaker.into_referrer();
+    let (_, _, context) = referrer.iter().next().unwrap();
+    assert!(matches!(context.self_ty, Some(SelfRequirement::Public(_))));
 }

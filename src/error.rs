@@ -496,8 +496,7 @@ impl Hash for Assumption {
 /// [`Referrer::assume()`] asks the rule about each [`assumption`](ErrorItem::assumptions) of each
 /// error (never about a path that starts with `Self`). It drops an error if the rule vouches for
 /// each of them; else the error stays, without the ones that the rule vouches for. It never drops
-/// an error without assumptions, which only a `Self` in a scope entered with
-/// [`Leaker::enter_impl()`](crate::Leaker::enter_impl) gives ([`Reason::BoundCycle`]). It also
+/// an error without assumptions ([`ErrorItem::assumptions`]). It also
 /// asks the rule about each path in an entry that needs no `Self`, and removes the entry if the
 /// rule vouches for all of them. The Leaker drops errors in the same way when its outermost call
 /// returns.
@@ -951,10 +950,8 @@ pub enum Reason {
     /// A self type that holds a bare identifier that the rule does not vouch to be a type (`W<T,
     /// LEN>`) is written whole, so it assumes that every relative path in it resolves. `Self::A` there assumes the projection
     /// ([`Assumption::ProjectionResolves`]). In an impl, the `Self` itself has no error: the type
-    /// that it stands for is the one at fault. Only a scope entered with
-    /// [`Leaker::enter_impl()`](crate::Leaker::enter_impl) gives an error for `Self` alone, which
-    /// assumes nothing, as the Leaker does not walk the self type there: no promise makes that copy
-    /// compile, so no rule drops the error.
+    /// that it stands for is the one at fault, also in a scope entered with
+    /// [`Leaker::enter_impl()`](crate::Leaker::enter_impl).
     ///
     /// Write the type with an absolute path, or use it outside the bounds: vouching for the error
     /// does not make the copy compile.
@@ -1082,9 +1079,10 @@ pub struct ErrorItem {
     /// const parameter ([`Reason::ConstWithoutSlot`]) is its type, which may be absolute.
     ///
     /// A rule drops the error if it vouches for each. If it is empty, no promise makes the copy
-    /// right, and no rule drops the error: only a `Self` in a predicate of a scope entered with
-    /// [`Leaker::enter_impl()`](crate::Leaker::enter_impl) gives such an error
-    /// ([`Reason::BoundCycle`]).
+    /// right, and no rule drops the error. Only `Self` alone gives such an error, in a signature
+    /// whose output takes the lifetime that a path hides (`T: Fn(Iter<u8>, Self) -> &u8`), where
+    /// the host that the copy writes adds one ([`Referrer::finish()`](crate::Referrer::finish)
+    /// tells when it counts).
     pub assumptions: Vec<Assumption>,
 }
 
@@ -1535,6 +1533,42 @@ pub(crate) const SELF_NOTE: &str =
 
 pub(crate) const SELF_HELP: &str = "write the type instead of `Self`";
 
+/// The headline of F128's error: the host for `Self` breaks the elision of a signature.
+pub(crate) const SELF_ELISION_HEADLINE: &str =
+    "the type written for `Self` adds a lifetime, so the output's elided lifetime is ambiguous";
+
+/// The conflicts that `conflict` reports. A type that holds a `Self` whose host breaks an elision,
+/// and that cannot be leaked whole for an obstacle of its own ([`Checked::hosted`]), gives two:
+/// the error of `Self`, without assumptions (`Referrer::finish()` counts it where a host breaks
+/// the signature), and, if the copy writes a relative path in the type, that of the type, with
+/// its paths.
+pub(crate) fn split_hosted(conflict: &Checked) -> Vec<Checked> {
+    let (note, help) = match &conflict.hosted {
+        Some(hosted) => hosted.clone(),
+        None => return vec![conflict.clone()],
+    };
+    let mut errors = vec![Checked {
+        must: conflict.must[..1].to_vec(),
+        paths: Vec::new(),
+        note: Some(note),
+        help: Some(help),
+        headline: Some(SELF_ELISION_HEADLINE.to_string()),
+        reason: Some(Reason::ElidedLifetime),
+        hosted: None,
+        ..conflict.clone()
+    }];
+    if let (false, Some(part)) = (conflict.paths.is_empty(), &conflict.part) {
+        errors.push(Checked {
+            must: vec![part.cause.clone()],
+            note: None,
+            help: None,
+            hosted: None,
+            ..conflict.clone()
+        });
+    }
+    errors
+}
+
 /// The error of a conflict, reported at the first of its causes that depend on the context. A
 /// conflict without any is no error.
 pub(crate) fn report(conflict: &Checked) -> Option<ErrorItem> {
@@ -1581,9 +1615,17 @@ pub(crate) fn report(conflict: &Checked) -> Option<ErrorItem> {
             format!("`{}` also depends on the type context", tidy(&shown)),
         )
     }));
+    let assumptions = assumptions(&conflict.paths, &cause);
+    // Only F128's error assumes nothing: a `Self` whose host breaks a signature, which
+    // `Referrer::finish()` tells from the others by its syntax and its reason.
+    debug_assert!(
+        !assumptions.is_empty() || reason != Reason::BoundCycle,
+        "an error without assumptions that is not F128's: {}",
+        tidy(&tokens)
+    );
     Some(ErrorItem {
         syntax: cause.to_token_stream(),
-        assumptions: assumptions(&conflict.paths, &cause),
+        assumptions,
         reason,
         message: conflict
             .headline
@@ -1596,26 +1638,34 @@ pub(crate) fn report(conflict: &Checked) -> Option<ErrorItem> {
 
 /// What the copy of the error of `cause` assumes ([`ErrorItem::assumptions`]), where `paths` are
 /// the relative paths that it writes as written (bare): that each resolves. Without such a path,
-/// what it writes as written: a projection names the same type (`Self::A`), a path resolves, other
-/// syntax means the same; `Self` alone (a scope entered with `enter_impl()`), nothing, as no
-/// promise makes that copy compile.
+/// what it writes as written ([`written()`]); `Self` alone, nothing, as no promise makes that copy
+/// compile.
 fn assumptions(paths: &[Syntax], cause: &Syntax) -> Vec<Assumption> {
     if !paths.is_empty() {
-        // Only the type of a const parameter may be no path (refused Rust): no rule allowed it.
-        return paths
-            .iter()
-            .map(|path| path.path().cloned().map(Assumption::Resolves))
-            .collect::<Option<_>>()
-            .unwrap_or_default();
+        // The type of a const parameter may be no path (`const N: ty!()`).
+        return (paths.iter())
+            .map(|path| match path.path() {
+                Some(path) => Assumption::Resolves(path.clone()),
+                None => written(path),
+            })
+            .collect();
     }
     match cause {
         Syntax::Type(ty) if is_bare_self(ty) => Vec::new(),
-        Syntax::Type(ty) if is_projection(ty) => vec![Assumption::ProjectionResolves(ty.clone())],
-        _ => match cause.path() {
+        _ => vec![written(cause)],
+    }
+}
+
+/// What the copy assumes of `syntax` that it writes as written: a projection names the same type
+/// (`Self::A`), a path resolves, other syntax means the same.
+fn written(syntax: &Syntax) -> Assumption {
+    match syntax {
+        Syntax::Type(ty) if is_projection(ty) => Assumption::ProjectionResolves(ty.clone()),
+        _ => match syntax.path() {
             Some(path) if path.segments.iter().all(|seg| seg.arguments.is_none()) => {
-                vec![Assumption::Resolves(path.clone())]
+                Assumption::Resolves(path.clone())
             }
-            _ => vec![Assumption::SameTokens(cause.to_token_stream())],
+            _ => Assumption::SameTokens(syntax.to_token_stream()),
         },
     }
 }

@@ -2714,6 +2714,24 @@ fn the_cut_self_type_is_written_as_it_is_and_the_same_type_elsewhere_is_an_entry
     assert_eq!(error_paths(__tl_errors_9293!()), ["LEN9286"]);
 }
 
+/// F128: the host of the copy for `Self` adds `'a` to the inputs of a bound whose output takes the
+/// lifetime that `Iter<u8>` hides. The visitor names that lifetime, so `finish()` reports nothing:
+/// the Leaker's macro takes the item as one without errors, and the copy builds.
+#[test]
+fn the_host_for_self_in_a_bound_whose_lifetime_a_path_hides_is_named() {
+    use type_leak_test_leaker::*;
+    assert_eq!(reported(9295, __tl_report_9295!()), ok("struct", 0, 2, 0));
+    assert_eq!(__tl_errors_9295!(), "");
+}
+
+/// F132: the host of the copy for `Self` names `'a`, which the other input of the bound keeps. The
+/// copy names the output with it, and the impl of `Wrap<Self>` in the Leaker's crate keeps `Self`.
+#[test]
+fn the_host_for_self_beside_an_input_that_keeps_the_lifetime_is_named() {
+    use type_leak_test_leaker::*;
+    assert_eq!(reported(9296, __tl_report_9296!()), ok("struct", 1, 3, 0));
+}
+
 /// F64: `Wrap<Self>` in a predicate of a trait, next to a bound of the trait that names the generic
 /// through a type alias (`U: Fn(WIt<U>)`, `WIt<U>` is `<U as Iterator>::Item`). The Repeater's
 /// impl of the entry needs the bound, which rustc proves in the environment of the copy only as
