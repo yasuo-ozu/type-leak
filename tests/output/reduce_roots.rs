@@ -2238,13 +2238,14 @@ fn test_reduce_roots_a_kept_entry_stays_when_a_later_scope_forbids_it() {
     assert_eq!(copy, expected);
 }
 
-/// A type that many entries hold (`Hub` in `(R<i>, Hub)`) joins them in one component of the cut,
-/// whose max flow took time quadratic in the number of fields (4 s at 2000 fields, 30 times
-/// `(R<i>, Q<i>)` at 1000). Both are timed here in one process, the best of three, so the bound
-/// does not depend on the machine. The cut keeps the tuples.
+/// A type that many entries hold (`Hub` in `(R<i>, Hub)`) joins them in one component of the cut.
+/// The time of the cut is linear in the number of fields: 1200 such fields take about as long as
+/// 1200 fields that share nothing (`(R<i>, Q<i>)`), and a quadratic cut takes many times longer at
+/// this size. Both are timed here in one process, the best of three, and the bound is the ratio of
+/// the two, so it does not depend on the machine. The cut keeps the tuples.
 #[test]
 fn test_reduce_roots_a_part_that_many_entries_hold_is_not_quadratic() {
-    let n = 600;
+    let n = 1200;
     let item = |shared: bool| -> ItemStruct {
         let fields = (0..n).map(|i| {
             let (r, q) = (format_ident!("R{}", i), format_ident!("Q{}", i));
@@ -2272,7 +2273,8 @@ fn test_reduce_roots_a_part_that_many_entries_hold_is_not_quadratic() {
     let (alone, _) = time(&item(false));
     assert!(
         shared < alone * 5,
-        "{:?} with a shared part, {:?} without",
+        "{} fields: {:?} with a shared part, {:?} without",
+        n,
         shared,
         alone
     );

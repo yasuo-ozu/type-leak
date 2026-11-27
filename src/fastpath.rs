@@ -1,10 +1,17 @@
-//! The fast path of the `intern_*` methods ([`Leaker::enable_fast_path`]): a scan that is sure
-//! that the analysis of an item finds no entry and no error, and that finds the primitive names
-//! that the analysis records for [`Leaker::assertions()`], in its order.
+//! The scan that is sure that the analysis of a part of an item finds no entry and no error, and
+//! that finds the primitive names that the analysis records for [`Leaker::assertions()`], in its
+//! order. One definition serves two uses:
 //!
-//! The scan decides no error: when it is not sure, it declines the item, and the analysis runs. It
-//! asks the rule what the analysis asks about the paths that it accepts (the same cause at the
-//! same place), each question once. It accepts an item if all of these hold where the analysis
+//! - A *node* is a member of the item that an `intern_*` method is given: a field (of a struct, a
+//!   union or a variant of an enum), or an item of a trait or of an impl. The analysis records a
+//!   node that the scan accepts by its primitive names, and does not analyze it ([`Members`]).
+//! - The fast path ([`Leaker::enable_fast_path`]) scans the whole item: the parts around the nodes,
+//!   each node, then the defaults of the type parameters. If it accepts every part, the Leaker
+//!   records the item without analyzing it. Else the analysis takes the nodes that it accepted.
+//!
+//! The scan decides no error: when it is not sure, it declines, and the analysis runs. It asks the
+//! rule what the analysis asks about the paths that it accepts (the same cause at the same place),
+//! through the answers of the call. It accepts a part if all of these hold where the analysis
 //! reads it:
 //!
 //! - A type is a path, a reference, a raw pointer, a slice, an array, a tuple, `!`, a type in
@@ -38,13 +45,12 @@
 //! - No name is written raw (`r#u8`).
 
 use crate::analyze::is_relaxed_sized;
-use crate::error::Cause;
 #[cfg(doc)]
 use crate::leaker::Leaker;
 use crate::repeater::is_const_param_ty;
-use crate::result::{Allow, Place};
-use crate::util::{unwrap_type_group, without_arguments, Known, KNOWN_NAMES};
-use std::collections::HashMap;
+use crate::result::{Allow, Answers, Place};
+use crate::util::{unwrap_type_group, Known, KNOWN_NAMES};
+use std::borrow::Cow;
 use syn::visit::Visit;
 use syn::*;
 
@@ -57,41 +63,223 @@ pub(crate) enum Fast<'a> {
     Impl(&'a ItemImpl),
 }
 
-impl Fast<'_> {
-    /// The primitive names that the analysis of the item records, in its order, if the scan is
-    /// sure that it finds no entry and no error; else `None`. `rule` is the Leaker's.
-    pub(crate) fn scan<A: Allow>(
-        &self,
-        rule: &A,
-        check_values: bool,
-        check_bodies: bool,
-    ) -> Option<Vec<Ident>> {
-        let kind = match self {
+impl<'a> Fast<'a> {
+    fn kind(&self) -> Kind {
+        match self {
             Fast::Trait(_) => Kind::Trait,
             Fast::Impl(_) => Kind::Impl,
             _ => Kind::Type,
+        }
+    }
+
+    fn generics(&self) -> &'a Generics {
+        match self {
+            Fast::Struct(item) => &item.generics,
+            Fast::Enum(item) => &item.generics,
+            Fast::Union(item) => &item.generics,
+            Fast::Trait(item) => &item.generics,
+            Fast::Impl(item) => &item.generics,
+        }
+    }
+
+    /// What the analysis of the item needs to record the nodes that the scan accepts, or `None` if
+    /// a generic of the item is written raw (then the scan accepts none).
+    pub(crate) fn members(&self, check_values: bool, check_bodies: bool) -> Option<Members> {
+        let generics = self.generics();
+        Some(Members {
+            kind: self.kind(),
+            names: Names::of(generics, generics.params.len())?,
+            check_values,
+            check_bodies,
+            known: Vec::new(),
+            primitives: Vec::new().into_iter(),
+            met: 0,
+            taken: 0,
+            declined: 0,
+            recorded: 0,
+        })
+    }
+
+    /// Scans the whole item for the fast path. Returns the primitive names that its analysis
+    /// records, the first of each name, in its order, if the scan is sure that it finds no entry
+    /// and no error. Else returns the [`Members`] for the analysis, with the nodes that the scan
+    /// accepted. `rule` is the Leaker's, asked through `answers`.
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn scan<A: Allow>(
+        &self,
+        rule: &A,
+        answers: &mut Answers,
+        check_values: bool,
+        check_bodies: bool,
+    ) -> std::result::Result<Vec<Ident>, Option<Members>> {
+        let generics = self.generics();
+        let names = match Names::of(generics, generics.params.len()) {
+            Some(names) => names,
+            None => return Err(None),
         };
         let mut scan = Scan {
             rule,
+            answers,
+            kind: self.kind(),
             check_values,
             check_bodies,
-            kind,
-            scopes: Vec::new(),
+            item: Cow::Owned(names),
+            method: None,
             in_bound: false,
             in_default: false,
-            answers: Default::default(),
             seen: 0,
-            primitives: Vec::new(),
+            found: Vec::new(),
+            nodes: Vec::new(),
         };
-        match self {
-            Fast::Struct(item) => scan.item_struct(item)?,
-            Fast::Enum(item) => scan.item_enum(item)?,
-            Fast::Union(item) => scan.item_union(item)?,
-            Fast::Trait(item) => scan.item_trait(item)?,
-            Fast::Impl(item) => scan.item_impl(item)?,
+        let accepted = match self {
+            Fast::Struct(item) => scan.item_struct(item),
+            Fast::Enum(item) => scan.item_enum(item),
+            Fast::Union(item) => scan.item_union(item),
+            Fast::Trait(item) => scan.item_trait(item),
+            Fast::Impl(item) => scan.item_impl(item),
+        };
+        if accepted.is_some() {
+            return Ok(scan
+                .found
+                .into_iter()
+                .map(|(_, ident)| ident.clone())
+                .collect());
         }
-        Some(scan.primitives)
+        let mut members = self.members(check_values, check_bodies);
+        if let Some(members) = &mut members {
+            // The analysis meets the accepted nodes in order: the first node also gives the names
+            // found before it.
+            let end = scan.nodes.last().map_or(0, |&(_, end)| end);
+            members.primitives = scan.found[..end]
+                .iter()
+                .map(|&(index, ident)| (index, ident.clone()))
+                .collect::<Vec<_>>()
+                .into_iter();
+            members.known = scan.nodes;
+        }
+        Err(members)
     }
+}
+
+/// A node of the item (see the module docs), as the analysis meets it.
+#[derive(Clone, Copy)]
+pub(crate) enum Node<'a> {
+    Field(&'a Field),
+    TraitFn(&'a TraitItemFn),
+    TraitType(&'a TraitItemType),
+    TraitConst(&'a TraitItemConst),
+    ImplFn(&'a ImplItemFn),
+    ImplType(&'a ImplItemType),
+    ImplConst(&'a ImplItemConst),
+}
+
+impl Node<'_> {
+    /// The address of its syntax, which tells it apart in the item.
+    fn address(self) -> usize {
+        match self {
+            Node::Field(node) => node as *const Field as usize,
+            Node::TraitFn(node) => node as *const TraitItemFn as usize,
+            Node::TraitType(node) => node as *const TraitItemType as usize,
+            Node::TraitConst(node) => node as *const TraitItemConst as usize,
+            Node::ImplFn(node) => node as *const ImplItemFn as usize,
+            Node::ImplType(node) => node as *const ImplItemType as usize,
+            Node::ImplConst(node) => node as *const ImplItemConst as usize,
+        }
+    }
+}
+
+/// What the analysis of an item that an `intern_*` method is given needs to record the nodes of the
+/// item that the scan accepts: what `Self` is, the generics of the item, the flags, and the nodes
+/// that the scan of the whole item accepted before it declined.
+pub(crate) struct Members {
+    kind: Kind,
+    /// The names of the generics of the item.
+    names: Names,
+    check_values: bool,
+    check_bodies: bool,
+    /// The nodes that the scan of the whole item accepted, in order: the address of each, and the
+    /// number of `primitives` up to its end.
+    known: Vec<(usize, usize)>,
+    /// The primitive names of the `known` nodes, one node after the other, each with its
+    /// [`primitive_index()`]: only the first of each name.
+    primitives: std::vec::IntoIter<(usize, Ident)>,
+    /// The number of `known` nodes that the analysis met.
+    met: usize,
+    /// The number of `primitives` of those nodes.
+    taken: usize,
+    /// The number of nodes in a row that the scan declined, or that it did not scan: after
+    /// [`DECLINED`] of them, it scans only every [`DECLINED`]th node until it accepts one.
+    declined: usize,
+    /// The [`primitive_index()`] of each name that the recorded nodes gave, as bits: the Leaker
+    /// keeps only the first of each name, so a later node leaves these out.
+    recorded: u64,
+}
+
+/// See [`Members::declined`]: a scan that declines costs what it read, and saves nothing.
+const DECLINED: usize = 8;
+
+impl Members {
+    /// Gives `record` the primitive names that the analysis of `node` records, in its order, and
+    /// returns `true`, if the scan is sure that it finds no entry and no error there; else returns
+    /// `false`. The analysis asks about each node of the item, in the order of its walk, where it
+    /// is directly in the scope of the item. A name that an earlier recorded node gave is left out
+    /// ([`Members::recorded`]).
+    pub(crate) fn clean<A: Allow>(
+        &mut self,
+        rule: &A,
+        answers: &mut Answers,
+        node: Node<'_>,
+        mut record: impl FnMut(Ident),
+    ) -> bool {
+        if let Some(&(address, end)) = self.known.get(self.met) {
+            if address == node.address() {
+                let count = end - self.taken;
+                self.met += 1;
+                self.taken = end;
+                for (index, ident) in self.primitives.by_ref().take(count) {
+                    if first(&mut self.recorded, index) {
+                        record(ident);
+                    }
+                }
+                return true;
+            }
+        }
+        self.declined += 1;
+        if self.declined > DECLINED && self.declined % DECLINED != 0 {
+            return false;
+        }
+        let mut scan = Scan {
+            rule,
+            answers,
+            kind: self.kind,
+            check_values: self.check_values,
+            check_bodies: self.check_bodies,
+            item: Cow::Borrowed(&self.names),
+            method: None,
+            in_bound: false,
+            in_default: false,
+            seen: self.recorded,
+            found: Vec::new(),
+            nodes: Vec::new(),
+        };
+        if scan.node(node).is_none() {
+            return false;
+        }
+        self.declined = 0;
+        self.recorded = scan.seen;
+        for &(_, ident) in &scan.found {
+            record(ident.clone());
+        }
+        true
+    }
+}
+
+/// Returns `true` if `index` is not among the bits of `seen` yet, and adds it.
+fn first(seen: &mut u64, index: usize) -> bool {
+    let bit = 1 << index;
+    let first = *seen & bit == 0;
+    *seen |= bit;
+    first
 }
 
 /// What `Self` is in the item.
@@ -106,7 +294,7 @@ enum Kind {
 }
 
 /// The names that a scope declares.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Names {
     /// The type and const parameters.
     params: Vec<String>,
@@ -138,24 +326,34 @@ fn plain(ident: &Ident) -> Option<String> {
     (!name.starts_with("r#") && !name.starts_with('$')).then(|| name)
 }
 
+/// The number of primitive names in [`KNOWN_NAMES`].
+const PRIMITIVE_COUNT: usize = {
+    let (mut count, mut at) = (0, 0);
+    while at < KNOWN_NAMES.len() {
+        if let Known::Primitive = KNOWN_NAMES[at].2 {
+            count += 1;
+        }
+        at += 1;
+    }
+    count
+};
+
+/// The primitive names of [`KNOWN_NAMES`], in its order.
+const PRIMITIVES: [&str; PRIMITIVE_COUNT] = {
+    let (mut names, mut count, mut at) = ([""; PRIMITIVE_COUNT], 0, 0);
+    while at < KNOWN_NAMES.len() {
+        if let Known::Primitive = KNOWN_NAMES[at].2 {
+            names[count] = KNOWN_NAMES[at].0;
+            count += 1;
+        }
+        at += 1;
+    }
+    names
+};
+
 /// The index of `name` among the primitive names of [`KNOWN_NAMES`], if it is one.
 fn primitive_index(name: &str) -> Option<usize> {
-    KNOWN_NAMES
-        .iter()
-        .filter(|(_, _, kind)| *kind == Known::Primitive)
-        .position(|(known, _, _)| *known == name)
-}
-
-/// The text of `path` without its arguments (`::std::vec::Vec`).
-fn path_text(path: &Path) -> String {
-    let mut text = String::new();
-    for (index, seg) in path.segments.iter().enumerate() {
-        if index > 0 || path.leading_colon.is_some() {
-            text.push_str("::");
-        }
-        text.push_str(&seg.ident.to_string());
-    }
-    text
+    PRIMITIVES.iter().position(|known| *known == name)
 }
 
 /// `Some(())` if `ok`.
@@ -186,99 +384,116 @@ fn output_is_elided(output: &ReturnType) -> bool {
     elided.0
 }
 
-struct Scan<'r, A> {
+/// The scan of a node or of a whole item, whose syntax lives for `'a`.
+struct Scan<'a, 's, A> {
     /// The Leaker's rule.
-    rule: &'r A,
+    rule: &'s A,
+    /// The answers of the rule in the call.
+    answers: &'s mut Answers,
+    /// What `Self` is.
+    kind: Kind,
     /// The Leaker reads the values of associated consts.
     check_values: bool,
     /// The Leaker reads the bodies of methods.
     check_bodies: bool,
-    /// What `Self` is.
-    kind: Kind,
-    /// The generics in scope, innermost last.
-    scopes: Vec<Names>,
+    /// The names of the generics of the item in scope: all, or those before a default.
+    item: Cow<'s, Names>,
+    /// The names of the generics of the method being scanned.
+    method: Option<Names>,
     /// In the arguments of a trait path of a bound or of an impl, where `Self` and `T::A` are left
     /// to the analysis.
     in_bound: bool,
     /// In the default of a type parameter, which the analysis reads alone at the end, at a place
     /// in a default.
     in_default: bool,
-    /// The answers of the rule, by the kind of the cause and the place (see [`Scan::ask()`]), and
-    /// the path as text.
-    answers: [HashMap<String, bool>; 4],
-    /// The primitive names in `primitives`, as bits (their [`primitive_index()`]).
+    /// The [`primitive_index()`] of each name that `found` has, or that is recorded already, as
+    /// bits.
     seen: u64,
-    /// The primitive names that the analysis records, each with its first occurrence, in its
-    /// order. The Leaker keeps the same names: it keeps the first of each.
-    primitives: Vec<Ident>,
+    /// The primitive names that the analysis records, in its order, each with its
+    /// [`primitive_index()`]: only the first of each name (see `seen`).
+    found: Vec<(usize, &'a Ident)>,
+    /// In the scan of a whole item, the nodes accepted: the address of each, and the length of
+    /// `found` at its end.
+    nodes: Vec<(usize, usize)>,
 }
 
-impl<A: Allow> Scan<'_, A> {
+impl<'a, A: Allow> Scan<'a, '_, A> {
     /// Asks the rule about `path`, a trait if `trait_`, else a type, where the scan is: as the
-    /// analysis does, without the arguments. `first` is the name of its first segment. The rule is
-    /// asked once about each question.
+    /// analysis does, without the arguments. `first` is the name of its first segment.
     fn ask(&mut self, trait_: bool, path: &Path, first: &str) -> Option<()> {
-        let text;
-        let key = if path.leading_colon.is_none() && path.segments.len() == 1 {
-            first
-        } else {
-            text = path_text(path);
-            &text
-        };
-        let answers = &mut self.answers[usize::from(trait_) * 2 + usize::from(self.in_default)];
-        if let Some(&allowed) = answers.get(key) {
-            return ensure(allowed);
-        }
-        let bare = without_arguments(path);
-        let cause = if trait_ {
-            Cause::Trait(bare)
-        } else {
-            Cause::type_path(&bare)
-        };
         let place = Place {
             in_value: false,
             in_default: self.in_default,
         };
-        let allowed = self.rule.allow(&cause, place);
-        answers.insert(key.to_string(), allowed);
-        ensure(allowed)
+        ensure(
+            self.answers
+                .allow_path(self.rule, trait_, path, first, place),
+        )
     }
 
-    /// Records the primitive name `ident` (`name`), copied as written, if it is the first of its
-    /// name.
-    fn primitive(&mut self, ident: &Ident, name: &str) -> Option<()> {
-        let bit = 1 << primitive_index(name)?;
-        if self.seen & bit == 0 {
-            self.seen |= bit;
-            self.primitives.push(ident.clone());
-        }
+    /// Records the primitive name `ident` (`name`), copied as written.
+    fn primitive(&mut self, ident: &'a Ident, name: &str) -> Option<()> {
+        let index = primitive_index(name)?;
+        self.found_primitive(index, ident);
         Some(())
     }
 
+    /// Notes the primitive name `ident`, of the [`primitive_index()`] `index`, if it is the first.
+    fn found_primitive(&mut self, index: usize, ident: &'a Ident) {
+        if first(&mut self.seen, index) {
+            self.found.push((index, ident));
+        }
+    }
+
+    fn names(&self) -> impl Iterator<Item = &Names> {
+        std::iter::once(&*self.item).chain(&self.method)
+    }
+
     fn is_param(&self, name: &str) -> bool {
-        self.scopes
-            .iter()
+        self.names()
             .any(|names| names.params.iter().any(|param| param == name))
+    }
+
+    /// Scans the node `node`.
+    fn node(&mut self, node: Node<'a>) -> Option<()> {
+        match node {
+            Node::Field(field) => self.field(field),
+            Node::TraitFn(item) => self.trait_fn(item),
+            Node::TraitType(item) => self.trait_type(item),
+            Node::TraitConst(item) => self.trait_const(item),
+            Node::ImplFn(item) => self.impl_fn(item),
+            Node::ImplType(item) => self.impl_type(item),
+            Node::ImplConst(item) => self.impl_const(item),
+        }
+    }
+
+    /// Scans the node `node` of the whole item, and notes it accepted.
+    fn item_node(&mut self, node: Node<'a>) -> Option<()> {
+        self.node(node)?;
+        self.nodes.push((node.address(), self.found.len()));
+        Some(())
     }
 
     /// Runs `f` with the generics `generics` of a method in scope.
     fn with_generics(
         &mut self,
-        generics: &Generics,
+        generics: &'a Generics,
         f: impl FnOnce(&mut Self) -> Option<()>,
     ) -> Option<()> {
-        self.scopes
-            .push(Names::of(generics, generics.params.len())?);
+        self.method = Some(Names::of(generics, generics.params.len())?);
         let result = self.generics(generics, false).and_then(|()| f(self));
-        self.scopes.pop();
+        self.method = None;
         result
     }
 
-    /// Scans the item with the generics `generics` by `f`, then the defaults of its type
-    /// parameters, as the analysis reads them: each alone, at the end, with the parameters before.
-    fn item(&mut self, generics: &Generics, f: impl FnOnce(&mut Self) -> Option<()>) -> Option<()> {
-        self.scopes
-            .push(Names::of(generics, generics.params.len())?);
+    /// Scans the item with the generics `generics` (in scope already) by `f`, then the defaults of
+    /// its type parameters, as the analysis reads them: each alone, at the end, with the
+    /// parameters before.
+    fn item(
+        &mut self,
+        generics: &'a Generics,
+        f: impl FnOnce(&mut Self) -> Option<()>,
+    ) -> Option<()> {
         self.generics(generics, true)?;
         f(self)?;
         for (index, param) in generics.params.iter().enumerate() {
@@ -287,7 +502,7 @@ impl<A: Allow> Scan<'_, A> {
                 ..
             }) = param
             {
-                self.scopes = vec![Names::of(generics, index)?];
+                self.item = Cow::Owned(Names::of(generics, index)?);
                 self.in_default = true;
                 self.ty(default)?;
                 self.in_default = false;
@@ -296,13 +511,13 @@ impl<A: Allow> Scan<'_, A> {
         Some(())
     }
 
-    fn item_struct(&mut self, item: &ItemStruct) -> Option<()> {
+    fn item_struct(&mut self, item: &'a ItemStruct) -> Option<()> {
         self.attrs(&item.attrs)?;
         self.vis(&item.vis)?;
         self.item(&item.generics, |scan| scan.fields(&item.fields))
     }
 
-    fn item_enum(&mut self, item: &ItemEnum) -> Option<()> {
+    fn item_enum(&mut self, item: &'a ItemEnum) -> Option<()> {
         self.attrs(&item.attrs)?;
         self.vis(&item.vis)?;
         self.item(&item.generics, |scan| {
@@ -317,13 +532,13 @@ impl<A: Allow> Scan<'_, A> {
         })
     }
 
-    fn item_union(&mut self, item: &ItemUnion) -> Option<()> {
+    fn item_union(&mut self, item: &'a ItemUnion) -> Option<()> {
         self.attrs(&item.attrs)?;
         self.vis(&item.vis)?;
         self.item(&item.generics, |scan| scan.fields(&item.fields.named))
     }
 
-    fn item_trait(&mut self, item: &ItemTrait) -> Option<()> {
+    fn item_trait(&mut self, item: &'a ItemTrait) -> Option<()> {
         self.attrs(&item.attrs)?;
         self.vis(&item.vis)?;
         self.item(&item.generics, |scan| {
@@ -331,13 +546,19 @@ impl<A: Allow> Scan<'_, A> {
                 scan.bound(bound)?;
             }
             for item in &item.items {
-                scan.trait_item(item)?;
+                let node = match item {
+                    TraitItem::Fn(item) => Node::TraitFn(item),
+                    TraitItem::Type(item) => Node::TraitType(item),
+                    TraitItem::Const(item) => Node::TraitConst(item),
+                    _ => return None,
+                };
+                scan.item_node(node)?;
             }
             Some(())
         })
     }
 
-    fn item_impl(&mut self, item: &ItemImpl) -> Option<()> {
+    fn item_impl(&mut self, item: &'a ItemImpl) -> Option<()> {
         self.attrs(&item.attrs)?;
         self.item(&item.generics, |scan| {
             if let Some((_, path, _)) = &item.trait_ {
@@ -345,74 +566,88 @@ impl<A: Allow> Scan<'_, A> {
             }
             scan.ty(&item.self_ty)?;
             for item in &item.items {
-                scan.impl_item(item)?;
+                let node = match item {
+                    ImplItem::Fn(item) => Node::ImplFn(item),
+                    ImplItem::Type(item) => Node::ImplType(item),
+                    ImplItem::Const(item) => Node::ImplConst(item),
+                    _ => return None,
+                };
+                scan.item_node(node)?;
             }
             Some(())
         })
     }
 
-    fn trait_item(&mut self, item: &TraitItem) -> Option<()> {
-        match item {
-            TraitItem::Const(item) => {
-                self.attrs(&item.attrs)?;
-                self.no_generics(&item.generics)?;
-                self.ty(&item.ty)?;
-                match &item.default {
-                    Some((_, value)) if self.check_values => self.value(value),
-                    _ => Some(()),
-                }
-            }
-            TraitItem::Fn(item) => {
-                self.attrs(&item.attrs)?;
-                ensure(!(self.check_bodies && item.default.is_some()))?;
-                self.signature(&item.sig)
-            }
-            TraitItem::Type(item) => {
-                self.attrs(&item.attrs)?;
-                self.no_generics(&item.generics)?;
-                ensure(item.default.is_none())?;
-                for bound in &item.bounds {
-                    self.bound(bound)?;
-                }
-                Some(())
-            }
-            _ => None,
+    /// The fields of the whole item, each a node.
+    fn fields(&mut self, fields: impl IntoIterator<Item = &'a Field>) -> Option<()> {
+        for field in fields {
+            self.item_node(Node::Field(field))?;
+        }
+        Some(())
+    }
+
+    fn field(&mut self, field: &'a Field) -> Option<()> {
+        self.attrs(&field.attrs)?;
+        self.vis(&field.vis)?;
+        self.ty(&field.ty)
+    }
+
+    fn trait_const(&mut self, item: &'a TraitItemConst) -> Option<()> {
+        self.attrs(&item.attrs)?;
+        self.no_generics(&item.generics)?;
+        self.ty(&item.ty)?;
+        match &item.default {
+            Some((_, value)) if self.check_values => self.value(value),
+            _ => Some(()),
         }
     }
 
-    fn impl_item(&mut self, item: &ImplItem) -> Option<()> {
-        match item {
-            ImplItem::Const(item) => {
-                self.attrs(&item.attrs)?;
-                self.vis(&item.vis)?;
-                self.no_generics(&item.generics)?;
-                self.ty(&item.ty)?;
-                if self.check_values {
-                    self.value(&item.expr)?;
-                }
-                Some(())
-            }
-            ImplItem::Fn(item) => {
-                self.attrs(&item.attrs)?;
-                self.vis(&item.vis)?;
-                ensure(!self.check_bodies)?;
-                self.signature(&item.sig)
-            }
-            ImplItem::Type(item) => {
-                self.attrs(&item.attrs)?;
-                self.vis(&item.vis)?;
-                self.no_generics(&item.generics)?;
-                self.ty(&item.ty)
-            }
-            _ => None,
+    fn trait_fn(&mut self, item: &'a TraitItemFn) -> Option<()> {
+        self.attrs(&item.attrs)?;
+        ensure(!(self.check_bodies && item.default.is_some()))?;
+        self.signature(&item.sig)
+    }
+
+    fn trait_type(&mut self, item: &'a TraitItemType) -> Option<()> {
+        self.attrs(&item.attrs)?;
+        self.no_generics(&item.generics)?;
+        ensure(item.default.is_none())?;
+        for bound in &item.bounds {
+            self.bound(bound)?;
         }
+        Some(())
+    }
+
+    fn impl_const(&mut self, item: &'a ImplItemConst) -> Option<()> {
+        self.attrs(&item.attrs)?;
+        self.vis(&item.vis)?;
+        self.no_generics(&item.generics)?;
+        self.ty(&item.ty)?;
+        if self.check_values {
+            self.value(&item.expr)?;
+        }
+        Some(())
+    }
+
+    fn impl_fn(&mut self, item: &'a ImplItemFn) -> Option<()> {
+        self.attrs(&item.attrs)?;
+        self.vis(&item.vis)?;
+        ensure(!self.check_bodies)?;
+        self.signature(&item.sig)
+    }
+
+    fn impl_type(&mut self, item: &'a ImplItemType) -> Option<()> {
+        self.attrs(&item.attrs)?;
+        self.vis(&item.vis)?;
+        self.no_generics(&item.generics)?;
+        self.ty(&item.ty)
     }
 
     fn no_generics(&self, generics: &Generics) -> Option<()> {
         ensure(generics.params.is_empty() && generics.where_clause.is_none())
     }
 
-    fn signature(&mut self, sig: &Signature) -> Option<()> {
+    fn signature(&mut self, sig: &'a Signature) -> Option<()> {
         ensure(sig.asyncness.is_none() && sig.variadic.is_none())?;
         self.with_generics(&sig.generics, |scan| {
             for input in &sig.inputs {
@@ -448,7 +683,7 @@ impl<A: Allow> Scan<'_, A> {
 
     /// The parameters of `generics` and its where clause. Only the item's type parameters have a
     /// default, which [`Scan::item()`] scans.
-    fn generics(&mut self, generics: &Generics, item: bool) -> Option<()> {
+    fn generics(&mut self, generics: &'a Generics, item: bool) -> Option<()> {
         for param in &generics.params {
             match param {
                 GenericParam::Lifetime(param) => {
@@ -489,7 +724,7 @@ impl<A: Allow> Scan<'_, A> {
         Some(())
     }
 
-    fn predicate(&mut self, predicate: &WherePredicate) -> Option<()> {
+    fn predicate(&mut self, predicate: &'a WherePredicate) -> Option<()> {
         match predicate {
             WherePredicate::Type(predicate) => {
                 ensure(predicate.lifetimes.is_none())?;
@@ -519,7 +754,7 @@ impl<A: Allow> Scan<'_, A> {
         }
     }
 
-    fn bound(&mut self, bound: &TypeParamBound) -> Option<()> {
+    fn bound(&mut self, bound: &'a TypeParamBound) -> Option<()> {
         match bound {
             TypeParamBound::Trait(bound) => {
                 ensure(bound.lifetimes.is_none() && bound.paren_token.is_none())?;
@@ -536,7 +771,7 @@ impl<A: Allow> Scan<'_, A> {
 
     /// The trait of a bound or of an impl, which the analysis checks like a relative path, then
     /// its arguments.
-    fn trait_path(&mut self, path: &Path) -> Option<()> {
+    fn trait_path(&mut self, path: &'a Path) -> Option<()> {
         let first = path.segments.first()?;
         let name = plain(&first.ident)?;
         if path.leading_colon.is_none() {
@@ -549,7 +784,7 @@ impl<A: Allow> Scan<'_, A> {
         result
     }
 
-    fn ty(&mut self, ty: &Type) -> Option<()> {
+    fn ty(&mut self, ty: &'a Type) -> Option<()> {
         match ty {
             Type::Path(TypePath { qself: None, path }) => self.type_path(path),
             Type::Reference(reference) => {
@@ -581,14 +816,14 @@ impl<A: Allow> Scan<'_, A> {
         }
     }
 
-    fn return_type(&mut self, output: &ReturnType) -> Option<()> {
+    fn return_type(&mut self, output: &'a ReturnType) -> Option<()> {
         match output {
             ReturnType::Type(_, ty) => self.ty(ty),
             ReturnType::Default => Some(()),
         }
     }
 
-    fn type_path(&mut self, path: &Path) -> Option<()> {
+    fn type_path(&mut self, path: &'a Path) -> Option<()> {
         let first = path.segments.first()?;
         let name = plain(&first.ident)?;
         let len = path.segments.len();
@@ -619,17 +854,17 @@ impl<A: Allow> Scan<'_, A> {
             );
         }
         // A relative path: the rule decides. A primitive name is copied as written.
-        let primitive = primitive_index(&name).is_some();
-        ensure(!primitive || (len == 1 && first.arguments.is_none()))?;
+        let primitive = primitive_index(&name);
+        ensure(primitive.is_none() || (len == 1 && first.arguments.is_none()))?;
         self.ask(false, path, &name)?;
-        if primitive {
-            self.primitive(&first.ident, &name)?;
+        if let Some(index) = primitive {
+            self.found_primitive(index, &first.ident);
         }
         self.arguments(path)
     }
 
     /// The arguments of the segments of `path`.
-    fn arguments(&mut self, path: &Path) -> Option<()> {
+    fn arguments(&mut self, path: &'a Path) -> Option<()> {
         for seg in &path.segments {
             match &seg.arguments {
                 PathArguments::None => {}
@@ -662,7 +897,7 @@ impl<A: Allow> Scan<'_, A> {
         let name = plain(&lifetime.ident)?;
         ensure(
             name == "static"
-                || self.scopes.iter().any(|names| {
+                || self.names().any(|names| {
                     names
                         .lifetimes
                         .iter()
@@ -710,15 +945,6 @@ impl<A: Allow> Scan<'_, A> {
             }
             _ => None,
         }
-    }
-
-    fn fields<'f>(&mut self, fields: impl IntoIterator<Item = &'f Field>) -> Option<()> {
-        for field in fields {
-            self.attrs(&field.attrs)?;
-            self.vis(&field.vis)?;
-            self.ty(&field.ty)?;
-        }
-        Some(())
     }
 
     /// The analysis reads the path of an attribute (the rule decides only whether it records a

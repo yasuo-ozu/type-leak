@@ -217,7 +217,7 @@ impl Anchoring for SignatureScopes<'_> {
     }
 
     /// The copy replaces every entry, so no type is left to the Referrer.
-    fn is_optional_type(&self, _: &Type) -> bool {
+    fn is_optional_type(&mut self, _: &Type) -> bool {
         false
     }
 }
@@ -1534,7 +1534,7 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
         // in.
         if self.referrer.marks_unconstrained(facts.unconstrained()) {
             let copy = visitor.inputs_without_entries(sig);
-            facts = facts.in_copy(&SignatureScopes(&visitor.state.scopes), sig, &copy);
+            facts = facts.in_copy(&mut SignatureScopes(&visitor.state.scopes), sig, &copy);
         }
         for input in sig.inputs.iter_mut() {
             visitor.state.signature = Some(Rc::new(facts.for_input(input)));

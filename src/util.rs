@@ -406,6 +406,78 @@ pub(crate) fn ident_name(ident: &Ident) -> String {
     text
 }
 
+/// The text of an identifier, as `to_string()` makes it, kept inline if it is short.
+pub(crate) enum IdentText {
+    Inline { len: u8, bytes: [u8; 22] },
+    Heap(String),
+}
+
+impl IdentText {
+    pub(crate) fn of(ident: &Ident) -> Self {
+        use fmt::Write;
+        let mut text = IdentText::Inline {
+            len: 0,
+            bytes: [0; 22],
+        };
+        // Writing to it cannot fail.
+        let _ = write!(text, "{}", ident);
+        text
+    }
+
+    fn bytes(&self) -> &[u8] {
+        match self {
+            IdentText::Inline { len, bytes } => &bytes[..usize::from(*len)],
+            IdentText::Heap(text) => text.as_bytes(),
+        }
+    }
+
+    /// The bytes of the name without `r#`.
+    fn name_bytes(&self) -> &[u8] {
+        let bytes = self.bytes();
+        bytes.strip_prefix(b"r#").unwrap_or(bytes)
+    }
+
+    /// Returns `true` if both are one name, each written raw or not ([`same_name()`]).
+    pub(crate) fn same_name(&self, other: &Self) -> bool {
+        self.name_bytes() == other.name_bytes()
+    }
+}
+
+impl fmt::Write for IdentText {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        match self {
+            IdentText::Inline { len, bytes } => {
+                let at = usize::from(*len);
+                match bytes.get_mut(at..at + s.len()) {
+                    Some(slot) => {
+                        slot.copy_from_slice(s.as_bytes());
+                        *len += s.len() as u8;
+                    }
+                    None => {
+                        let mut text = String::from(&**self);
+                        text.push_str(s);
+                        *self = IdentText::Heap(text);
+                    }
+                }
+            }
+            IdentText::Heap(text) => text.push_str(s),
+        }
+        Ok(())
+    }
+}
+
+impl Deref for IdentText {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        match self {
+            // Whole `str`s are written to it, so the bytes are UTF-8.
+            IdentText::Inline { .. } => std::str::from_utf8(self.bytes()).unwrap_or_default(),
+            IdentText::Heap(text) => text,
+        }
+    }
+}
+
 /// Returns `true` if `ident` is `name`, written raw (`r#Sized`) or not.
 pub(crate) fn is_named(ident: &Ident, name: &str) -> bool {
     ident_name(ident) == name

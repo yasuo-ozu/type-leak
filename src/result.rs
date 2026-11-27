@@ -13,9 +13,10 @@ use crate::referrer::Referrer;
 #[cfg(doc)]
 use crate::repeater::ImplSelf;
 use crate::repeater::{Projection, RepeaterImpl};
-use crate::util::{is_std_crate_path, known_head, self_head, Known};
+use crate::util::{is_std_crate_path, known_head, self_head, without_arguments, Known};
 use proc_macro2::{Span, TokenStream};
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 use syn::parse::{Parse, ParseStream};
 use syn::*;
 use template_quote::{quote, ToTokens};
@@ -55,8 +56,9 @@ pub struct Place {
 ///   macro, a path that an attribute names).
 ///
 /// It does not ask about a path that starts with `Self`, a generic in scope, or a name that a
-/// block declares. It does not leak an allowed path. It calls the rule for every check of a path,
-/// so keep the rule cheap. If the rule panics, the call to the Leaker is rolled back and panics.
+/// block declares. It does not leak an allowed path. In one call, the Leaker may ask the rule each
+/// question (the kind of the cause, the path and the place) only once, so the rule should be pure.
+/// If the rule panics, the call to the Leaker is rolled back and panics.
 ///
 /// [`LeakerResult::allow()`](crate::LeakerResult::allow) asks the rule at the
 /// [`place`](ErrorItem::place) of each error. It drops an error with [`paths`](ErrorItem::paths)
@@ -273,6 +275,133 @@ fn is_crate_path(path: &Path) -> bool {
             .segments
             .first()
             .map_or(false, |seg| seg.ident == "crate")
+}
+
+/// The answers of the rule during one call of the [`Leaker`], so that it is asked each question
+/// once: by the kind of the cause, the place, and the path without its generic arguments as text.
+#[derive(Default)]
+pub(crate) struct Answers {
+    /// By the kind of the cause and the place (see [`Answers::answer()`]), then by the text.
+    known: [HashMap<String, bool, BuildHasherDefault<Fnv>>; 20],
+    /// The text of the path being looked up.
+    text: String,
+}
+
+impl Answers {
+    /// Returns `true` if `rule` allows `cause` at `place`. A cause with a path is asked without the
+    /// generic arguments of the path ([`Cause::bare()`]), once for each text of the path.
+    pub(crate) fn allow<A: Allow + ?Sized>(
+        &mut self,
+        rule: &A,
+        cause: &Cause,
+        place: Place,
+    ) -> bool {
+        let kind = match cause {
+            Cause::Type(_) => 0,
+            Cause::Trait(_) => 1,
+            Cause::Expr(_) => 2,
+            Cause::Macro(_) => 3,
+            Cause::Unknown(_) => 4,
+            _ => return rule.allow(cause, place),
+        };
+        let path = match cause.path() {
+            Some(path) => path,
+            None => return rule.allow(cause, place),
+        };
+        self.answer(kind, path, None, place, || {
+            // Most causes are their own bare form: those are asked as they are, without a copy.
+            if cause.is_bare() {
+                rule.allow(cause, place)
+            } else {
+                rule.allow(&cause.bare(), place)
+            }
+        })
+    }
+
+    /// Like [`Answers::allow()`] for the path of a trait (`trait_`) or of a type, which is made a
+    /// cause only if the rule is asked. `first` is the text of the first name of `path`.
+    pub(crate) fn allow_path<A: Allow + ?Sized>(
+        &mut self,
+        rule: &A,
+        trait_: bool,
+        path: &Path,
+        first: &str,
+        place: Place,
+    ) -> bool {
+        self.answer(usize::from(trait_), path, Some(first), place, || {
+            let bare = without_arguments(path);
+            let cause = if trait_ {
+                Cause::Trait(bare)
+            } else {
+                Cause::Type(Type::Path(TypePath {
+                    qself: None,
+                    path: bare,
+                }))
+            };
+            rule.allow(&cause, place)
+        })
+    }
+
+    /// The answer about `path`, a path of a cause of the `kind` (0 to 4), at `place`: the known one,
+    /// or what `ask` returns. `first` is the text of its first name, if known.
+    fn answer(
+        &mut self,
+        kind: usize,
+        path: &Path,
+        first: Option<&str>,
+        place: Place,
+        ask: impl FnOnce() -> bool,
+    ) -> bool {
+        use std::fmt::Write;
+        let Answers { known, text } = self;
+        let text = match first {
+            Some(first) if path.leading_colon.is_none() && path.segments.len() == 1 => first,
+            _ => {
+                text.clear();
+                for (index, seg) in path.segments.iter().enumerate() {
+                    if index > 0 || path.leading_colon.is_some() {
+                        text.push_str("::");
+                    }
+                    match first {
+                        Some(first) if index == 0 => text.push_str(first),
+                        _ => {
+                            let _ = write!(text, "{}", seg.ident);
+                        }
+                    }
+                }
+                text.as_str()
+            }
+        };
+        let slot = kind * 4 + usize::from(place.in_value) * 2 + usize::from(place.in_default);
+        let known = &mut known[slot];
+        if let Some(&allowed) = known.get(text) {
+            return allowed;
+        }
+        let allowed = ask();
+        known.insert(text.to_string(), allowed);
+        allowed
+    }
+}
+
+/// The FNV-1a hash, for the short texts of [`Answers`].
+struct Fnv(u64);
+
+impl Default for Fnv {
+    fn default() -> Self {
+        Fnv(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl Hasher for Fnv {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
 }
 
 /// Returns `true` if `rule` allows `path`, one of [`ErrorItem::paths`], at `place`. A path that

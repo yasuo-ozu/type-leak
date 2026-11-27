@@ -788,6 +788,69 @@ fn ignore_if_asks_about_the_errors_in_the_order_found() {
     assert_eq!(causes(&rest), found[1..]);
 }
 
+/// The closure sees each error as if the errors dropped before were gone: the link to the errors
+/// inside its part, which `==` compares, does not name one that is dropped.
+#[test]
+fn ignore_if_does_not_show_a_link_to_an_error_that_an_earlier_one_dropped() {
+    // The two `Deep<'_>` are about one part: ignoring one drops both. `Outer` and `Middle` hold
+    // the one inside `Outer` (the last error), and have one link less after it is gone.
+    let (result, _) = analyze(&parse_quote!(
+        struct S(Deep<'_>, Outer<'_, Middle<'_, Deep<'_>>>);
+    ));
+    let errors = result.errors().to_vec();
+    let after = result.clone().ignore(&errors[0]);
+    assert_eq!(
+        causes(&after),
+        [errors[1].cause.clone(), errors[2].cause.clone()]
+    );
+    assert_ne!(after.errors()[0], errors[1]);
+    assert_ne!(after.errors()[1], errors[2]);
+
+    // In one call: the closure picks the first error, then it is shown the others as `ignore()`
+    // leaves them.
+    let mut seen = Vec::new();
+    let left = result.clone().ignore_if(|error| {
+        seen.push(error.clone());
+        *error == errors[0]
+    });
+    let expected = [
+        errors[0].clone(),
+        after.errors()[0].clone(),
+        after.errors()[1].clone(),
+    ];
+    assert_eq!(seen, expected);
+    assert_eq!(left.errors(), after.errors());
+
+    // In another call, after `ignore()`.
+    let mut seen = Vec::new();
+    after.clone().ignore_if(|error| {
+        seen.push(error.clone());
+        false
+    });
+    assert_eq!(seen, after.errors());
+
+    // The inner `Deep<'_>` is the one that is picked: `Outer` and `Middle` were shown with their
+    // links, as it was not dropped yet, and are left without the one that is.
+    let (result, _) = analyze(&parse_quote!(
+        struct S(Outer<'_, Middle<'_, Deep<'_>>>, Deep<'_>);
+    ));
+    let errors = result.errors().to_vec();
+    assert_eq!(errors.len(), 4);
+    let mut seen = Vec::new();
+    let left = result.clone().ignore_if(|error| {
+        seen.push(error.clone());
+        *error == errors[2]
+    });
+    assert_eq!(seen, errors[..3]);
+    assert_eq!(
+        causes(&left),
+        [errors[0].cause.clone(), errors[1].cause.clone()]
+    );
+    assert_ne!(left.errors()[0], errors[0]);
+    assert_ne!(left.errors()[1], errors[1]);
+    assert_eq!(left.errors(), result.ignore(&errors[2]).errors());
+}
+
 #[test]
 fn an_error_that_is_none_of_the_errors_changes_nothing() {
     let (result, _) = analyze(&parse_quote!(

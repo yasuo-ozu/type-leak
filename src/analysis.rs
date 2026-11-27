@@ -341,7 +341,7 @@ impl SignatureFacts {
     /// the signature with the leaked types replaced ([`unconstrained_in_copy()`]).
     pub(crate) fn in_copy(
         mut self,
-        scope: &impl Anchoring,
+        scope: &mut impl Anchoring,
         sig: &Signature,
         copy: &[FnArg],
     ) -> Self {
@@ -436,12 +436,12 @@ pub(crate) trait Anchoring {
     /// Returns `true` if the Referrer may replace `ty` as an optional entry, so a careful scan
     /// finds no anchor in it (a path of an external crate, an external trait object, an array
     /// whose length names a crate, or a reference to such an object).
-    fn is_optional_type(&self, ty: &Type) -> bool;
+    fn is_optional_type(&mut self, ty: &Type) -> bool;
 }
 
 /// Scans the inputs of a signature for the occurrences of `lifetime` (see [`scan_anchors()`]).
 pub(crate) fn scan_inputs<'a>(
-    scope: &impl Anchoring,
+    scope: &mut impl Anchoring,
     inputs: impl IntoIterator<Item = &'a FnArg>,
     lifetime: &Lifetime,
     careful: bool,
@@ -468,7 +468,7 @@ pub(crate) fn scan_inputs<'a>(
 /// Finds the occurrences of `used.lifetime` in `ty` that constrain it (not in an associated type
 /// path, an array length, `impl Trait` or a type macro), each with its chain of types: it anchors
 /// only if no type on it is leaked whole. See [Binder lifetimes](crate::Leaker#binder-lifetimes).
-pub(crate) fn scan_anchors(scope: &impl Anchoring, ty: &Type, used: &mut OutputUse) {
+pub(crate) fn scan_anchors(scope: &mut impl Anchoring, ty: &Type, used: &mut OutputUse) {
     let address = ty as *const Type as usize;
     if used.careful && !used.entered.contains(&address) && scope.is_optional_type(ty) {
         used.stopped.push(address);
@@ -528,7 +528,7 @@ pub(crate) fn scan_anchors(scope: &impl Anchoring, ty: &Type, used: &mut OutputU
     used.chain.pop();
 }
 
-fn scan_arguments(scope: &impl Anchoring, arguments: &PathArguments, used: &mut OutputUse) {
+fn scan_arguments(scope: &mut impl Anchoring, arguments: &PathArguments, used: &mut OutputUse) {
     match arguments {
         PathArguments::AngleBracketed(args) => {
             for arg in &args.args {
@@ -554,7 +554,7 @@ fn scan_arguments(scope: &impl Anchoring, arguments: &PathArguments, used: &mut 
     }
 }
 
-fn scan_output(scope: &impl Anchoring, output: &ReturnType, used: &mut OutputUse) {
+fn scan_output(scope: &mut impl Anchoring, output: &ReturnType, used: &mut OutputUse) {
     if let ReturnType::Type(_, ty) = output {
         scan_anchors(scope, ty, used);
     }
@@ -655,12 +655,12 @@ pub(crate) fn unconstrained_in_output(sig: &Signature) -> Vec<Lifetime> {
 /// ([`scan_anchors()`]) and no input of `copy` does: `copy` is the inputs with the leaked types
 /// replaced by types that hold no lifetime.
 pub(crate) fn unconstrained_in_copy(
-    scope: &impl Anchoring,
+    scope: &mut impl Anchoring,
     sig: &Signature,
     copy: &[FnArg],
 ) -> Vec<Lifetime> {
     fn anchored<'a>(
-        scope: &impl Anchoring,
+        scope: &mut impl Anchoring,
         inputs: impl IntoIterator<Item = &'a FnArg>,
         lifetime: &Lifetime,
     ) -> bool {
@@ -816,25 +816,25 @@ pub(crate) enum Effect {
     Primitive(Ident),
 }
 
-/// What the effects of the analysis add up to.
+/// What the effects of the analysis add up to. It borrows the primitive names of the effects.
 #[derive(Default)]
-pub(crate) struct Analysis {
+pub(crate) struct Analysis<'e> {
     /// The types that may be entries.
     pub(crate) types: TypeGraph,
     /// The primitive names that the copy writes as they are.
-    pub(crate) primitives: Vec<Ident>,
+    pub(crate) primitives: Vec<&'e Ident>,
     /// The parts that the Referrer leaves as written, in order and distinct.
     pub(crate) parts: PartList,
 }
 
-impl Analysis {
+impl<'e> Analysis<'e> {
     /// Adds the types among `effects` that may be entries to the graph, and records the parts and
     /// primitive names. A type that may be none is not added; its components hang on `parent`.
     /// Returns `true` if a type that depends on the context was added, or hangs on `parent`.
     pub(crate) fn apply(
         &mut self,
         contexts: &mut Contexts,
-        effects: &[Effect],
+        effects: &'e [Effect],
         parent: Option<&NodeKey>,
     ) -> bool {
         let mut holds_required = false;
@@ -875,13 +875,13 @@ impl Analysis {
                 Effect::Error(error) => {
                     // The contexts are interned as an entry's is.
                     if let Some(part) = &error.part {
-                        self.primitives.extend(part.primitives.iter().cloned());
+                        self.primitives.extend(&part.primitives);
                         if part.recorded() {
                             self.parts.push_once(part.item(contexts));
                         }
                     }
                 }
-                Effect::Primitive(ident) => self.primitives.push(ident.clone()),
+                Effect::Primitive(ident) => self.primitives.push(ident),
             }
         }
         holds_required

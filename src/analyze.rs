@@ -13,10 +13,11 @@ use crate::context::{
 };
 use crate::elided::Elision;
 use crate::error::{report, Cause, ErrorItem, Reason, SELF_HELP, SELF_NOTE};
+use crate::fastpath::{Members, Node};
 #[cfg(doc)]
 use crate::leaker::Leaker;
 use crate::repeater::is_const_param_ty;
-use crate::result::{Allow, Place};
+use crate::result::{Allow, Answers, Place};
 use crate::unstable::{
     bindings, equated_generics, hidden_projection, predicate_projection, Instability, Projections,
     Unstable, Why,
@@ -639,6 +640,8 @@ pub(crate) struct Finished {
 pub(crate) struct AnalyzeVisitor<'a, A> {
     /// The Leaker's rule, asked at every check. A throwaway visitor borrows it again.
     rule: &'a mut A,
+    /// The answers of the rule in this call of the Leaker. A throwaway visitor borrows them again.
+    answers: &'a mut Answers,
     /// What the visitor is set to when it is made.
     mode: Mode,
     /// What it records for the Leaker, apart from the effects.
@@ -678,6 +681,9 @@ pub(crate) struct AnalyzeVisitor<'a, A> {
     inherent_impl: bool,
     /// Where the walk is in the type, signature or value being visited.
     position: Position,
+    /// What the scan knows of the item that the Leaker interns, to record its nodes that are
+    /// certainly clean without analyzing them (see [`AnalyzeVisitor::clean_node()`]).
+    members: Option<Members>,
 }
 
 /// A method signature being visited (see `AnalyzeVisitor::signatures`).
@@ -732,12 +738,14 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// [`Leaker::check_bodies`](crate::Leaker::check_bodies)).
     pub(crate) fn new(
         rule: &'a mut A,
+        answers: &'a mut Answers,
         generics: &Generics,
         check_values: bool,
         check_bodies: bool,
     ) -> Self {
         Self {
             rule,
+            answers,
             mode: Mode {
                 outer_place: Place::default(),
                 check_values,
@@ -759,7 +767,13 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             signatures: Vec::new(),
             inherent_impl: false,
             position: Position::default(),
+            members: None,
         }
+    }
+
+    /// Sets what the scan knows of the item that the Leaker interns ([`Members`]).
+    pub(crate) fn set_members(&mut self, members: Option<Members>) {
+        self.members = members;
     }
 
     /// Exchanges the table of contexts with `other`, which cannot fail. The outermost scope of the
@@ -774,14 +788,15 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Runs `f` on a throwaway visitor with the generics `generics`, which asks the rule `rule` at
-    /// `place`.
+    /// `place`, with the `answers` known.
     fn throwaway<'b, R>(
         rule: &'b mut A,
+        answers: &'b mut Answers,
         generics: &Generics,
         place: Place,
         f: impl FnOnce(&mut AnalyzeVisitor<'b, A>) -> R,
     ) -> R {
-        let mut visitor = AnalyzeVisitor::new(rule, generics, false, false);
+        let mut visitor = AnalyzeVisitor::new(rule, answers, generics, false, false);
         visitor.mode.outer_place = place;
         f(&mut visitor)
     }
@@ -791,13 +806,14 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// the effects and the mentions of `Self` that have no meaning.
     fn analyze_default(
         rule: &mut A,
+        answers: &mut Answers,
         ty: &Type,
         generics: &Generics,
         declares_self: bool,
         check_values: bool,
         check_bodies: bool,
     ) -> (Vec<Effect>, Vec<SelfMention>) {
-        Self::throwaway(rule, generics, Place::default(), |visitor| {
+        Self::throwaway(rule, answers, generics, Place::default(), |visitor| {
             visitor.mode.check_values = check_values;
             visitor.mode.check_bodies = check_bodies;
             // Inside the scope, as the visitor that the Leaker makes is after `enter_scope()`: an
@@ -968,7 +984,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Returns `true` if `path` is a relative path in the sense of the Leaker: it means something
     /// else wherever it is written, so it is leaked, or rejected where it cannot be.
-    fn is_relative_path(&self, cause: &Cause) -> bool {
+    fn is_relative_path(&mut self, cause: &Cause) -> bool {
         cause.path().map_or(false, |path| {
             path.leading_colon.is_none()
                 && self_head(path).is_none()
@@ -1115,6 +1131,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             let root = without_defaults(generics, index);
             let (mut found, self_errors) = Self::analyze_default(
                 &mut *self.rule,
+                &mut *self.answers,
                 default,
                 &root,
                 declares_self,
@@ -2289,6 +2306,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     ) -> R {
         Self::throwaway(
             &mut *self.rule,
+            &mut *self.answers,
             &context.generics,
             Place::default(),
             |probe| {
@@ -2650,7 +2668,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// The trait `path` of an impl, for the messages that name it.
-    fn impl_trait(&self, path: &Path) -> ImplTrait {
+    fn impl_trait(&mut self, path: &Path) -> ImplTrait {
         ImplTrait {
             path: path.clone(),
             absolute: self.is_free_path(&Cause::Trait(path.clone())),
@@ -2668,7 +2686,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// Returns `true` if the path of `cause` is absolute, starts with `$crate`, or is allowed, at
     /// the place of the visitor. A type with an absolute path may still be an optional entry (see
     /// `is_optional_path()`).
-    fn is_free_path(&self, cause: &Cause) -> bool {
+    fn is_free_path(&mut self, cause: &Cause) -> bool {
         cause.path().map_or(false, |path| {
             path.leading_colon.is_some()
                 || matches!(
@@ -2684,7 +2702,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Returns `true` for an absolute path to an external crate (not `::core`, not allowed). The
     /// Referrer may replace such a type, so nothing in it is anchored (see `scan_anchors()`).
-    fn is_optional_path(&self, cause: &Cause) -> bool {
+    fn is_optional_path(&mut self, cause: &Cause) -> bool {
         cause.path().map_or(false, |path| {
             path.leading_colon.is_some()
                 && !matches!(path.segments.first(), Some(seg) if is_named(&seg.ident, "core"))
@@ -2694,13 +2712,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Asks the rule about the path of `cause`, without its generic arguments, at the place of the
     /// visitor.
-    fn call_rule(&self, cause: &Cause) -> bool {
-        // Most causes are their own bare form: those are asked as they are, without a copy.
-        if cause.is_bare() {
-            self.rule.allow(cause, self.place())
-        } else {
-            self.rule.allow(&cause.bare(), self.place())
-        }
+    fn call_rule(&mut self, cause: &Cause) -> bool {
+        let place = self.place();
+        self.answers.allow(&*self.rule, cause, place)
     }
 
     fn is_generic(&self, ident: &Ident) -> bool {
@@ -2977,7 +2991,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// copy, each with the address of its type. Adds to `kept_optional` the optional types that
     /// only keep a `risky` lifetime constrained.
     fn unconstrained_conflicts(
-        &self,
+        &mut self,
         sig: &Signature,
         facts: &SignatureFacts,
         leaked: &HashMap<usize, (Vec<Lifetime>, CheckResult)>,
@@ -3061,7 +3075,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// inside them on the way to it (`Vec<Box<dyn Fn() + 'x>>`: both): a Referrer that replaces
     /// them leaves it in a projection only (E0195). The `culprits` keep what is in them.
     fn optional_anchors(
-        &self,
+        &mut self,
         sig: &Signature,
         lifetime: &Lifetime,
         used: &OutputUse,
@@ -3147,26 +3161,30 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     fn is_not_a_cause(&mut self, object: &TypeTraitObject, in_scope: &Generics) -> bool {
         let ty = Type::TraitObject(object.clone());
         let place = self.place();
-        let result = Self::throwaway(&mut *self.rule, in_scope, place, |visitor| {
-            visitor.found(&ty)
-        });
+        let result = Self::throwaway(
+            &mut *self.rule,
+            &mut *self.answers,
+            in_scope,
+            place,
+            |visitor| visitor.found(&ty),
+        );
         // The Referrer may replace an external trait object, with the reference holding it.
         !result.is_own && !result.optional && result.impossible.is_empty()
     }
 
-    /// Runs `f` with the lifetimes of a `for<..>` binder in scope. `groups` are its outputs and
-    /// inputs. `f` may run twice.
-    fn with_bound_lifetimes(
+    /// Runs `f` with the lifetimes of a `for<..>` binder in scope. `groups` makes its outputs and
+    /// inputs, only if there is a binder. `f` may run twice.
+    fn with_bound_lifetimes<'g>(
         &mut self,
         lifetimes: Option<&BoundLifetimes>,
-        groups: Vec<BinderGroup>,
+        groups: impl FnOnce() -> Vec<BinderGroup<'g>>,
         f: impl Fn(&mut Self),
     ) {
         let lifetimes = match lifetimes {
             Some(lifetimes) => lifetimes,
             None => return f(self),
         };
-        let uses = self.binder_uses(groups);
+        let uses = self.binder_uses(groups());
         let output = self.unanchored(lifetimes, &uses, &f);
         let tracked = !output.is_empty();
         if tracked {
@@ -3228,7 +3246,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         leaked
     }
 
-    fn binder_uses(&self, groups: Vec<BinderGroup>) -> Vec<OutputUse> {
+    fn binder_uses(&mut self, groups: Vec<BinderGroup>) -> Vec<OutputUse> {
         let mut uses = Vec::new();
         for group in groups {
             for lifetime in &group.output {
@@ -3252,13 +3270,13 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Returns `true` if `ty` is an external trait object without a lifetime bound, so the Referrer
     /// may replace what holds it.
-    fn is_external_object(&self, ty: &Type) -> bool {
+    fn is_external_object(&mut self, ty: &Type) -> bool {
         trait_object_of(ty).map_or(false, |object| {
             self.names_external_crate(object) && !has_lifetime_bound(object)
         })
     }
 
-    fn holds_external_object(&self, path: &Path) -> bool {
+    fn holds_external_object(&mut self, path: &Path) -> bool {
         match path.segments.last().map(|seg| &seg.arguments) {
             Some(PathArguments::AngleBracketed(args)) => args
                 .args
@@ -3271,7 +3289,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         }
     }
 
-    fn names_external_crate_in_expr(&self, expr: &Expr) -> bool {
+    fn names_external_crate_in_expr(&mut self, expr: &Expr) -> bool {
         let mut finder = AnyPath {
             pred: |path: &Path| self.is_optional_path(&Cause::Unknown(path.clone())),
             found: false,
@@ -3280,7 +3298,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         finder.found
     }
 
-    fn names_external_crate(&self, object: &TypeTraitObject) -> bool {
+    fn names_external_crate(&mut self, object: &TypeTraitObject) -> bool {
         object.bounds.iter().any(|bound| {
             matches!(bound, TypeParamBound::Trait(bound) if self.is_optional_path(&Cause::Trait(bound.path.clone())))
         })
@@ -3368,7 +3386,7 @@ impl<A: Allow> Anchoring for AnalyzeVisitor<'_, A> {
         path.segments.len() > 1 && self.heads_own_name(path)
     }
 
-    fn is_optional_type(&self, ty: &Type) -> bool {
+    fn is_optional_type(&mut self, ty: &Type) -> bool {
         match ty {
             Type::Reference(reference) => self.is_external_object(&reference.elem),
             Type::Array(array) => self.names_external_crate_in_expr(&array.len),
@@ -3771,6 +3789,67 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
         }
     }
 
+    /// Records `node`, a member of the item that the Leaker interns, by its primitive names if the
+    /// scan is sure that its analysis finds nothing else ([`Members::clean()`]); else returns
+    /// `false`, and the walk analyzes it.
+    fn clean_node(&mut self, node: Node<'_>) -> bool {
+        // Only directly in the scope of the item, not in a type, a method, a nested item, a
+        // predicate or a default. There a clean node depends only on itself, the generics of the
+        // item and `Self` (no `Self` requirement of its own, elision, binder, cycle check or
+        // candidate for an entry), and its analysis records only its primitive names, as effects:
+        // no cause, impossible cause, entry, error, part, context or `Self` without meaning.
+        let in_scope = self.item_depth == 1
+            && self.scopes.len() == 1
+            && self.position.type_depth == 0
+            && self.position.env_depth == 0
+            && self.position.in_default.is_none()
+            && self.signatures.is_empty()
+            && self.binders.is_empty();
+        let members = match &mut self.members {
+            Some(members) if in_scope => members,
+            _ => return false,
+        };
+        // The effects of the recorded nodes stay in the frame of the item, in order, so a name
+        // that an earlier one gave stays first: `Members::clean()` leaves it out.
+        let effects = &mut self.frame.effects;
+        members.clean(&*self.rule, &mut *self.answers, node, |ident| {
+            effects.push(Effect::Primitive(ident))
+        })
+    }
+
+    /// Visits each of `fields`, or records it as [`AnalyzeVisitor::clean_node()`] does.
+    fn walk_fields<'f>(&mut self, fields: impl IntoIterator<Item = &'f Field>) {
+        for field in fields {
+            if !self.clean_node(Node::Field(field)) {
+                self.visit_field(field);
+            }
+        }
+    }
+
+    /// Walks `i` as `syn::visit::visit_item_struct()` does, with its fields as
+    /// [`AnalyzeVisitor::walk_fields()`] walks them.
+    pub(crate) fn walk_item_struct(&mut self, i: &ItemStruct) {
+        for attr in &i.attrs {
+            self.visit_attribute(attr);
+        }
+        self.visit_visibility(&i.vis);
+        self.visit_ident(&i.ident);
+        self.visit_generics(&i.generics);
+        self.walk_fields(&i.fields);
+    }
+
+    /// Walks `i` as `syn::visit::visit_item_union()` does, with its fields as
+    /// [`AnalyzeVisitor::walk_fields()`] walks them.
+    pub(crate) fn walk_item_union(&mut self, i: &ItemUnion) {
+        for attr in &i.attrs {
+            self.visit_attribute(attr);
+        }
+        self.visit_visibility(&i.vis);
+        self.visit_ident(&i.ident);
+        self.visit_generics(&i.generics);
+        self.walk_fields(&i.fields.named);
+    }
+
     /// Visits a struct, an enum or a union `ident` with `generics` by `f`: its `Self` is its type.
     fn with_adt(&mut self, ident: &Ident, generics: &Generics, f: impl FnOnce(&mut Self)) {
         let self_ty = SelfRequirement::of_item(ident, generics);
@@ -3815,6 +3894,9 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
     }
 
     fn visit_trait_item_fn(&mut self, i: &TraitItemFn) {
+        if self.clean_node(Node::TraitFn(i)) {
+            return;
+        }
         for attr in &i.attrs {
             self.visit_attribute(attr);
         }
@@ -3834,6 +3916,9 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
     }
 
     fn visit_trait_item_type(&mut self, i: &TraitItemType) {
+        if self.clean_node(Node::TraitType(i)) {
+            return;
+        }
         self.with_local_generics(&i.generics, |visitor| {
             syn::visit::visit_trait_item_type(visitor, i)
         });
@@ -3867,6 +3952,9 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
     }
 
     fn visit_trait_item_const(&mut self, i: &TraitItemConst) {
+        if self.clean_node(Node::TraitConst(i)) {
+            return;
+        }
         self.with_local_generics(&i.generics, |visitor| {
             for attr in &i.attrs {
                 visitor.visit_attribute(attr);
@@ -3880,6 +3968,9 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
     }
 
     fn visit_impl_item_fn(&mut self, i: &ImplItemFn) {
+        if self.clean_node(Node::ImplFn(i)) {
+            return;
+        }
         self.visit_head(&i.attrs, &i.vis);
         self.method_signature(&i.sig, |visitor| {
             visitor.check_body(&i.sig, &i.block, false)
@@ -3887,12 +3978,18 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
     }
 
     fn visit_impl_item_type(&mut self, i: &ImplItemType) {
+        if self.clean_node(Node::ImplType(i)) {
+            return;
+        }
         self.with_local_generics(&i.generics, |visitor| {
             syn::visit::visit_impl_item_type(visitor, i)
         });
     }
 
     fn visit_impl_item_const(&mut self, i: &ImplItemConst) {
+        if self.clean_node(Node::ImplConst(i)) {
+            return;
+        }
         self.with_local_generics(&i.generics, |visitor| {
             visitor.visit_head(&i.attrs, &i.vis);
             visitor.visit_generics(&i.generics);
@@ -4097,22 +4194,23 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
             i.inputs.iter().map(|arg| &arg.ty),
             &i.output,
         );
-        let mut output = output_lifetimes(i.lifetimes.as_ref(), |v| v.visit_return_type(&i.output));
-        // An elided output has the only lifetime of the inputs, which the binder may declare.
-        let elided = elision.as_ref().and_then(|elision| elision.kept.clone());
-        output.extend(elided.filter(|kept| {
-            binder_declares(i.lifetimes.as_ref(), kept) && !has_lifetime(&output, kept)
-        }));
-        let group = BinderGroup {
-            output,
-            inputs: i
+        let group = || {
+            let mut output =
+                output_lifetimes(i.lifetimes.as_ref(), |v| v.visit_return_type(&i.output));
+            // An elided output has the only lifetime of the inputs, which the binder may declare.
+            let elided = elision.as_ref().and_then(|elision| elision.kept.clone());
+            output.extend(elided.filter(|kept| {
+                binder_declares(i.lifetimes.as_ref(), kept) && !has_lifetime(&output, kept)
+            }));
+            let inputs = i
                 .inputs
                 .iter()
                 .map(|arg| BinderInput::Type(&arg.ty))
-                .collect(),
+                .collect();
+            vec![BinderGroup { output, inputs }]
         };
         // As `syn::visit::visit_type_bare_fn()`, with the inputs apart from the output.
-        self.with_bound_lifetimes(i.lifetimes.as_ref(), vec![group], |v| {
+        self.with_bound_lifetimes(i.lifetimes.as_ref(), group, |v| {
             v.with_bound_elided(|v| {
                 if let Some(lifetimes) = &i.lifetimes {
                     v.visit_bound_lifetimes(lifetimes);
@@ -4170,18 +4268,19 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
 
     fn visit_predicate_type(&mut self, i: &PredicateType) {
         // rustc checks each bound on its own, with the bounded type among its inputs.
-        let groups = i
-            .bounds
-            .iter()
-            .filter_map(|bound| match bound {
-                TypeParamBound::Trait(bound) => Some(bound_group(
-                    i.lifetimes.as_ref(),
-                    bound,
-                    Some(&i.bounded_ty),
-                )),
-                _ => None,
-            })
-            .collect();
+        let groups = || {
+            i.bounds
+                .iter()
+                .filter_map(|bound| match bound {
+                    TypeParamBound::Trait(bound) => Some(bound_group(
+                        i.lifetimes.as_ref(),
+                        bound,
+                        Some(&i.bounded_ty),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        };
         self.position.env_depth += 1;
         self.with_bound_lifetimes(i.lifetimes.as_ref(), groups, |v| {
             syn::visit::visit_predicate_type(v, i)
@@ -4201,8 +4300,8 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
         let start = self.frame.effects.len();
         let relative =
             self.position.type_depth == 0 && self.check_bound_path(&i.path, bound_cause(i));
-        let group = bound_group(i.lifetimes.as_ref(), i, None);
-        self.with_bound_lifetimes(i.lifetimes.as_ref(), vec![group], |v| {
+        let group = || vec![bound_group(i.lifetimes.as_ref(), i, None)];
+        self.with_bound_lifetimes(i.lifetimes.as_ref(), group, |v| {
             // As `syn::visit::visit_trait_bound()`, with the path told to be that of a trait.
             v.visit_trait_bound_modifier(&i.modifier);
             if let Some(lifetimes) = &i.lifetimes {
@@ -4268,7 +4367,7 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
             self.visit_attribute(attr);
         }
         self.visit_ident(&i.ident);
-        self.visit_fields(&i.fields);
+        self.walk_fields(&i.fields);
         if let Some((_, expr)) = &i.discriminant {
             self.read_expr(format!("the discriminant of `{}`", i.ident), expr);
         }
@@ -4541,7 +4640,7 @@ struct AnyPath<F> {
     found: bool,
 }
 
-impl<'ast, F: Fn(&Path) -> bool> Visit<'ast> for AnyPath<F> {
+impl<'ast, F: FnMut(&Path) -> bool> Visit<'ast> for AnyPath<F> {
     fn visit_path(&mut self, i: &'ast Path) {
         self.found |= (self.pred)(i);
         syn::visit::visit_path(self, i)

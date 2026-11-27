@@ -202,30 +202,394 @@ fn rules_are_clone_and_debug_where_their_rule_is() {
 }
 
 #[test]
-fn a_rule_of_a_config_is_called_on_every_check_of_a_path() {
+fn a_rule_is_asked_each_question_once_in_a_call() {
     let item: ItemStruct = parse_quote!(
         struct S {
             a: Foo,
             b: Foo,
         }
     );
-    let calls = Rc::new(Cell::new(0usize));
-    let saw_foo = Rc::new(Cell::new(false));
+    let foo_calls = Rc::new(Cell::new(0usize));
     let rule = {
-        let (calls, saw_foo) = (calls.clone(), saw_foo.clone());
+        let foo_calls = foo_calls.clone();
         move |cause: &Cause, _: Place| {
-            calls.set(calls.get() + 1);
             if bare_path(cause).map_or(false, |path| path.is_ident("Foo")) {
-                saw_foo.set(true);
+                foo_calls.set(foo_calls.get() + 1);
             }
             false
         }
     };
-    let result = analyze(&item, Rules::new().or_if(rule));
-    assert!(result.errors().is_empty());
-    // `Foo` is checked for each of the fields, and nothing is remembered between the checks.
-    assert!(calls.get() >= 2, "{} calls", calls.get());
-    assert!(saw_foo.get());
+    let mut leaker = Leaker::with_rule(Rules::new().or_if(rule));
+    leaker.intern_struct(&item);
+    // `Foo` is asked about once for both fields: the answer is kept for the rest of the call.
+    assert_eq!(foo_calls.get(), 1);
+    // The next call asks again.
+    leaker.intern_struct(&item);
+    assert_eq!(foo_calls.get(), 2);
+    assert!(leaker.result().errors().is_empty());
+}
+
+/// A question to the rule, as `kind(path) in value in default`: what the answers are kept by.
+fn question(cause: &Cause, place: Place) -> String {
+    let mut text = common::kinded(cause);
+    if place.in_value {
+        text.push_str(" in value");
+    }
+    if place.in_default {
+        text.push_str(" in default");
+    }
+    text
+}
+
+/// The answers of the rule are kept by the kind of the cause, the names of its path as written (`r#`
+/// and a leading `::` count) and the place, so two questions that differ in one of them get their
+/// own answers. A row is one call about the name `Foo` and a rule that says yes to the `allowed`
+/// questions only: the rule is asked each of the `asked` ones (the questions about other names are
+/// left out), a type that is denied is an entry, and a path that is denied and cannot be an entry
+/// is an error. The same item is in several rows, with the rule allowing another question.
+#[test]
+fn a_rule_is_asked_apart_the_questions_that_differ_in_spelling_kind_or_place() {
+    struct Row {
+        name: &'static str,
+        item: &'static str,
+        values: bool,
+        allowed: &'static [&'static str],
+        /// The distinct questions, sorted.
+        asked: &'static [&'static str],
+        /// The texts of the entries, and the kinds and paths of the errors, in order.
+        entries: &'static [&'static str],
+        errors: &'static [&'static str],
+    }
+    let rows = [
+        // `r#Foo` and `Foo` are one type, and two questions.
+        Row {
+            name: "raw then plain, only the raw spelling allowed",
+            item: "struct S { a: r#Foo, b: Foo }",
+            values: false,
+            allowed: &["type(r#Foo)"],
+            asked: &["type(Foo)", "type(r#Foo)"],
+            entries: &["Foo"],
+            errors: &[],
+        },
+        Row {
+            name: "plain then raw, only the plain spelling allowed",
+            item: "struct S { a: Foo, b: r#Foo }",
+            values: false,
+            allowed: &["type(Foo)"],
+            asked: &["type(Foo)", "type(r#Foo)"],
+            entries: &["r#Foo"],
+            errors: &[],
+        },
+        Row {
+            name: "raw then plain, only the plain spelling allowed",
+            item: "struct S { a: r#Foo, b: Foo }",
+            values: false,
+            allowed: &["type(Foo)"],
+            asked: &["type(Foo)", "type(r#Foo)"],
+            entries: &["r#Foo"],
+            errors: &[],
+        },
+        Row {
+            name: "plain then raw, only the raw spelling allowed",
+            item: "struct S { a: Foo, b: r#Foo }",
+            values: false,
+            allowed: &["type(r#Foo)"],
+            asked: &["type(Foo)", "type(r#Foo)"],
+            entries: &["Foo"],
+            errors: &[],
+        },
+        Row {
+            name: "a raw segment, only the raw path allowed",
+            item: "struct S { a: m::r#Foo, b: m::Foo }",
+            values: false,
+            allowed: &["type(m :: r#Foo)"],
+            asked: &["type(m :: Foo)", "type(m :: r#Foo)"],
+            entries: &["m :: Foo"],
+            errors: &[],
+        },
+        Row {
+            name: "a raw trait, only the plain trait allowed",
+            item: "struct S<T: r#Foo, U: Foo> { a: T, b: U }",
+            values: false,
+            allowed: &["trait(Foo)"],
+            asked: &["trait(Foo)", "trait(r#Foo)"],
+            entries: &[],
+            errors: &["trait(r#Foo)"],
+        },
+        Row {
+            name: "a raw trait, only the raw trait allowed",
+            item: "struct S<T: r#Foo, U: Foo> { a: T, b: U }",
+            values: false,
+            allowed: &["trait(r#Foo)"],
+            asked: &["trait(Foo)", "trait(r#Foo)"],
+            entries: &[],
+            errors: &["trait(Foo)"],
+        },
+        // `::Foo` and `Foo`.
+        Row {
+            name: "relative then absolute, only the relative path allowed",
+            item: "struct S { a: Foo, b: ::Foo }",
+            values: false,
+            allowed: &["type(Foo)"],
+            asked: &["type(:: Foo)", "type(Foo)"],
+            entries: &[":: Foo"],
+            errors: &[],
+        },
+        Row {
+            name: "absolute then relative, only the absolute path allowed",
+            item: "struct S { a: ::Foo, b: Foo }",
+            values: false,
+            allowed: &["type(:: Foo)"],
+            asked: &["type(:: Foo)", "type(Foo)"],
+            entries: &["Foo"],
+            errors: &[],
+        },
+        Row {
+            name: "relative then absolute, only the absolute path allowed",
+            item: "struct S { a: Foo, b: ::Foo }",
+            values: false,
+            allowed: &["type(:: Foo)"],
+            asked: &["type(:: Foo)", "type(Foo)"],
+            entries: &["Foo"],
+            errors: &[],
+        },
+        Row {
+            name: "absolute then relative, only the relative path allowed",
+            item: "struct S { a: ::Foo, b: Foo }",
+            values: false,
+            allowed: &["type(Foo)"],
+            asked: &["type(:: Foo)", "type(Foo)"],
+            entries: &[":: Foo"],
+            errors: &[],
+        },
+        // The same, for the trait of a qualified path (an entry if the trait is denied).
+        Row {
+            name: "a qualified path with an absolute trait, then a relative one: only the absolute trait allowed",
+            item: "struct S { a: <Bar as ::Foo>::X, b: <Bar as Foo>::Y }",
+            values: false,
+            allowed: &["type(Bar)", "trait(:: Foo)"],
+            asked: &["trait(:: Foo)", "trait(Foo)"],
+            entries: &["< Bar as Foo > :: Y"],
+            errors: &[],
+        },
+        Row {
+            name: "a qualified path with an absolute trait, then a relative one: only the relative trait allowed",
+            item: "struct S { a: <Bar as ::Foo>::X, b: <Bar as Foo>::Y }",
+            values: false,
+            allowed: &["type(Bar)", "trait(Foo)"],
+            asked: &["trait(:: Foo)", "trait(Foo)"],
+            entries: &["< Bar as :: Foo > :: X"],
+            errors: &[],
+        },
+        Row {
+            name: "a qualified path with a relative trait, then an absolute one: only the absolute trait allowed",
+            item: "struct S { a: <Bar as Foo>::Y, b: <Bar as ::Foo>::X }",
+            values: false,
+            allowed: &["type(Bar)", "trait(:: Foo)"],
+            asked: &["trait(:: Foo)", "trait(Foo)"],
+            entries: &["< Bar as Foo > :: Y"],
+            errors: &[],
+        },
+        Row {
+            name: "a qualified path with a relative trait, then an absolute one: only the relative trait allowed",
+            item: "struct S { a: <Bar as Foo>::Y, b: <Bar as ::Foo>::X }",
+            values: false,
+            allowed: &["type(Bar)", "trait(Foo)"],
+            asked: &["trait(:: Foo)", "trait(Foo)"],
+            entries: &["< Bar as :: Foo > :: X"],
+            errors: &[],
+        },
+        // A trait and a type, a type and the root of a `use`.
+        Row {
+            name: "a trait bound then a type, only the trait allowed",
+            item: "struct S<T: Foo> { a: Foo, b: T }",
+            values: false,
+            allowed: &["trait(Foo)"],
+            asked: &["trait(Foo)", "type(Foo)"],
+            entries: &["Foo"],
+            errors: &[],
+        },
+        Row {
+            name: "a trait bound then a type, only the type allowed",
+            item: "struct S<T: Foo> { a: Foo, b: T }",
+            values: false,
+            allowed: &["type(Foo)"],
+            asked: &["trait(Foo)", "type(Foo)"],
+            entries: &[],
+            errors: &["trait(Foo)"],
+        },
+        Row {
+            name: "a type then a `use` root, only the type allowed",
+            item: "struct S { a: Foo, b: [u8; { use Foo; 0 }] }",
+            values: false,
+            allowed: &["type(Foo)"],
+            asked: &["type(Foo)", "unknown(Foo)"],
+            entries: &["[u8 ; { use Foo ; 0 }]"],
+            errors: &[],
+        },
+        Row {
+            name: "a type then a `use` root, only the root allowed",
+            item: "struct S { a: Foo, b: [u8; { use Foo; 0 }] }",
+            values: false,
+            allowed: &["unknown(Foo)"],
+            asked: &["type(Foo)", "unknown(Foo)"],
+            entries: &["Foo"],
+            errors: &[],
+        },
+        // A type, a value and a macro, in a default body.
+        Row {
+            name: "a type, a value and a macro, only the macro allowed",
+            item: "trait Tr { fn g(&self) { let _: Foo = Foo; Foo!(); } }",
+            values: true,
+            allowed: &["macro(Foo !) in value in default"],
+            asked: &["expr(Foo) in value in default", "macro(Foo !) in value in default", "type(Foo) in value in default"],
+            entries: &["Foo"],
+            errors: &["expr(Foo)"],
+        },
+        Row {
+            name: "a type, a value and a macro, only the value allowed",
+            item: "trait Tr { fn g(&self) { let _: Foo = Foo; Foo!(); } }",
+            values: true,
+            allowed: &["expr(Foo) in value in default"],
+            asked: &["expr(Foo) in value in default", "macro(Foo !) in value in default", "type(Foo) in value in default"],
+            entries: &["Foo"],
+            errors: &["macro(Foo !)"],
+        },
+        Row {
+            name: "a type, a value and a macro, only the type allowed",
+            item: "trait Tr { fn g(&self) { let _: Foo = Foo; Foo!(); } }",
+            values: true,
+            allowed: &["type(Foo) in value in default"],
+            asked: &["expr(Foo) in value in default", "macro(Foo !) in value in default", "type(Foo) in value in default"],
+            entries: &[],
+            errors: &["expr(Foo)", "macro(Foo !)"],
+        },
+        // One type in a signature, a default and a default body (a trait), then in a signature and
+        // a value (an impl).
+        Row {
+            name: "a type outside a value and a default, only it allowed",
+            item: "trait Tr<U = Foo> { fn f(&self, a: Foo, u: U); fn g(&self) { let _: Foo = Foo; } }",
+            values: true,
+            allowed: &["type(Foo)", "expr(Foo) in value in default"],
+            asked: &["expr(Foo) in value in default", "type(Foo)", "type(Foo) in default", "type(Foo) in value in default"],
+            entries: &["Foo"],
+            errors: &[],
+        },
+        Row {
+            name: "a type in a default, only it allowed",
+            item: "trait Tr<U = Foo> { fn f(&self, a: Foo, u: U); fn g(&self) { let _: Foo = Foo; } }",
+            values: true,
+            allowed: &["type(Foo) in default", "expr(Foo) in value in default"],
+            asked: &["expr(Foo) in value in default", "type(Foo)", "type(Foo) in default", "type(Foo) in value in default"],
+            entries: &["Foo"],
+            errors: &[],
+        },
+        Row {
+            name: "a type in a default body, only it allowed",
+            item: "trait Tr<U = Foo> { fn f(&self, a: Foo, u: U); fn g(&self) { let _: Foo = Foo; } }",
+            values: true,
+            allowed: &["type(Foo) in value in default", "expr(Foo) in value in default"],
+            asked: &["expr(Foo) in value in default", "type(Foo)", "type(Foo) in default", "type(Foo) in value in default"],
+            entries: &["Foo"],
+            errors: &[],
+        },
+        Row {
+            name: "a type, all but the plain place allowed",
+            item: "trait Tr<U = Foo> { fn f(&self, a: Foo, u: U); fn g(&self) { let _: Foo = Foo; } }",
+            values: true,
+            allowed: &["type(Foo) in default", "type(Foo) in value in default", "expr(Foo) in value in default"],
+            asked: &["expr(Foo) in value in default", "type(Foo)", "type(Foo) in default", "type(Foo) in value in default"],
+            entries: &["Foo"],
+            errors: &[],
+        },
+        Row {
+            name: "a type, all but the default allowed",
+            item: "trait Tr<U = Foo> { fn f(&self, a: Foo, u: U); fn g(&self) { let _: Foo = Foo; } }",
+            values: true,
+            allowed: &["type(Foo)", "type(Foo) in value in default", "expr(Foo) in value in default"],
+            asked: &["expr(Foo) in value in default", "type(Foo)", "type(Foo) in default", "type(Foo) in value in default"],
+            entries: &["Foo"],
+            errors: &[],
+        },
+        Row {
+            name: "a type, all but the default body allowed",
+            item: "trait Tr<U = Foo> { fn f(&self, a: Foo, u: U); fn g(&self) { let _: Foo = Foo; } }",
+            values: true,
+            allowed: &["type(Foo)", "type(Foo) in default", "expr(Foo) in value in default"],
+            asked: &["expr(Foo) in value in default", "type(Foo)", "type(Foo) in default", "type(Foo) in value in default"],
+            entries: &["Foo"],
+            errors: &[],
+        },
+        Row {
+            name: "a type in an impl, only the plain place allowed",
+            item: "impl S { fn f(&self, a: Foo) { let _: Foo = Foo; } }",
+            values: true,
+            allowed: &["type(Foo)", "expr(Foo) in value"],
+            asked: &["expr(Foo) in value", "type(Foo)", "type(Foo) in value"],
+            entries: &["Foo"],
+            errors: &[],
+        },
+        Row {
+            name: "a type in an impl, only the value allowed",
+            item: "impl S { fn f(&self, a: Foo) { let _: Foo = Foo; } }",
+            values: true,
+            allowed: &["type(Foo) in value", "expr(Foo) in value"],
+            asked: &["expr(Foo) in value", "type(Foo)", "type(Foo) in value"],
+            entries: &["Foo"],
+            errors: &[],
+        },
+    ];
+    let mut failures = Vec::new();
+    for row in rows {
+        let item: Item = parse_str(row.item).unwrap();
+        let asked = RefCell::new(Vec::<String>::new());
+        let rule = |cause: &Cause, place: Place| {
+            // The causes of errors with arguments are asked at the end, and by the same paths.
+            if bare_path(cause).is_none() {
+                return false;
+            }
+            let question = question(cause, place);
+            let allowed = row.allowed.contains(&question.as_str());
+            asked.borrow_mut().push(question);
+            allowed
+        };
+        let mut leaker = Leaker::with_rule(Rules::new().or_if(rule));
+        leaker.check_values = row.values;
+        leaker.check_bodies = row.values;
+        match &item {
+            Item::Struct(item) => leaker.intern_struct(item),
+            Item::Trait(item) => leaker.intern_trait(item),
+            Item::Impl(item) => leaker.intern_impl(item),
+            _ => unreachable!(),
+        };
+        let result = leaker.result();
+        // The other names of the items (`S`, `u8`) are no part of the question.
+        let ours = |text: &String| text.contains("Foo");
+        let mut asked = asked.into_inner();
+        asked.sort();
+        asked.dedup();
+        let errors: Vec<String> = result
+            .errors()
+            .iter()
+            .flat_map(|error| error.paths.iter().map(common::kinded))
+            .collect();
+        let entries = common::type_texts(&result.recovered());
+        let found = (
+            asked.into_iter().filter(ours).collect::<Vec<_>>(),
+            entries.into_iter().filter(ours).collect::<Vec<_>>(),
+            errors.into_iter().filter(ours).collect::<Vec<_>>(),
+        );
+        let owned = |list: &[&str]| list.iter().map(|text| text.to_string()).collect::<Vec<_>>();
+        let expected = (owned(row.asked), owned(row.entries), owned(row.errors));
+        if found != expected {
+            failures.push(format!(
+                "{} ({}): found {:?}, expected {:?}",
+                row.name, row.item, found, expected
+            ));
+        }
+    }
+    // Every row is run, so that a failure shows all the questions that were merged.
+    assert!(failures.is_empty(), "{:#?}", failures);
 }
 
 // ── what a rule is asked, and what a panic of a rule does ────────────────────────────────────

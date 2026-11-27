@@ -894,3 +894,180 @@ fn speed_of_large_items() {
         );
     }
 }
+
+// ── Nodes ──
+
+/// Adds `attr` to each member of `item`: its fields (also those of the variants of an enum), and
+/// the items of a trait or of an impl.
+fn on_nodes(mut item: Item, attr: &Attribute) -> Item {
+    let fields = |fields: &mut Fields| {
+        for field in fields.iter_mut() {
+            field.attrs.push(attr.clone());
+        }
+    };
+    match &mut item {
+        Item::Struct(item) => fields(&mut item.fields),
+        Item::Enum(item) => {
+            for variant in &mut item.variants {
+                fields(&mut variant.fields);
+            }
+        }
+        Item::Union(item) => {
+            for field in item.fields.named.iter_mut() {
+                field.attrs.push(attr.clone());
+            }
+        }
+        Item::Trait(item) => {
+            for member in &mut item.items {
+                match member {
+                    TraitItem::Fn(member) => member.attrs.push(attr.clone()),
+                    TraitItem::Type(member) => member.attrs.push(attr.clone()),
+                    TraitItem::Const(member) => member.attrs.push(attr.clone()),
+                    _ => (),
+                }
+            }
+        }
+        Item::Impl(item) => {
+            for member in &mut item.items {
+                match member {
+                    ImplItem::Fn(member) => member.attrs.push(attr.clone()),
+                    ImplItem::Type(member) => member.attrs.push(attr.clone()),
+                    ImplItem::Const(member) => member.attrs.push(attr.clone()),
+                    _ => (),
+                }
+            }
+        }
+        _ => panic!("not an item for an `intern_*` method"),
+    }
+    item
+}
+
+/// `items` with an attribute on each member that the scan declines (a raw name), and that the
+/// analysis reads to no effect: the analysis analyzes every member.
+fn analyzed(items: &[Item]) -> Vec<Item> {
+    let attr: Attribute = parse_quote!(#[r#tl_analyzed]);
+    items
+        .iter()
+        .map(|item| on_nodes(item.clone(), &attr))
+        .collect()
+}
+
+/// The analysis records a member that the scan accepts by its primitive names, without analyzing
+/// it: everything is the same as when it analyzes the member.
+fn compare_nodes<R: Allow + Clone>(items: &[Item], rule: &R, flags: Flags, what: &str) {
+    for fast in [false, true] {
+        let skipped = observe(items, rule, flags, fast).0;
+        let analyzed = observe(&analyzed(items), rule, flags, fast).0;
+        assert!(
+            skipped == analyzed,
+            "the members skipped differ ({}, {:?}, fast {})\nskipped: {:#?}\nanalyzed: {:#?}",
+            what,
+            flags,
+            fast,
+            skipped,
+            analyzed
+        );
+    }
+}
+
+#[test]
+fn the_analysis_records_the_clean_members_of_the_items_of_the_crate() {
+    let odd = odd_rule as fn(&Cause, Place) -> bool;
+    for (file, items) in corpus() {
+        compare_nodes(&items, &(), FLAGS[0], &file);
+        compare_nodes(&items, &std_rule(), FLAGS[0], &file);
+        compare_nodes(&items, &std_rule(), FLAGS[3], &file);
+        compare_nodes(&items, &odd, FLAGS[1], &file);
+    }
+}
+
+#[test]
+fn the_analysis_records_the_clean_members_of_random_items() {
+    let mut draw = Draw(7);
+    let mut items = Vec::new();
+    while items.len() < 100 {
+        if let Ok(item) = parse_str::<Item>(&draw.item()) {
+            items.push(probed(item));
+        }
+    }
+    let defaults = Rules::new().primitive().prelude().defaults();
+    let odd = odd_rule as fn(&Cause, Place) -> bool;
+    for item in &items {
+        let one = std::slice::from_ref(item);
+        let what = item.to_token_stream().to_string();
+        for flags in [FLAGS[0], FLAGS[3]] {
+            compare_nodes(one, &std_rule(), flags, &what);
+            compare_nodes(one, &defaults, flags, &what);
+            compare_nodes(one, &odd, flags, &what);
+        }
+    }
+    for chunk in items.chunks(10) {
+        let flags = Flags {
+            reduce: true,
+            ..FLAGS[0]
+        };
+        compare_nodes(chunk, &std_rule(), flags, "random sequence");
+    }
+}
+
+/// The members that the scan accepts in an item that it declines: the analysis does not analyze
+/// them, so it does not ask about their attributes.
+#[test]
+fn the_analysis_skips_the_clean_members() {
+    let cases: &[(&str, &[bool])] = &[
+        ("struct S { a: u8, b: Local, c: Option<u32> }", &[false, true, false]),
+        ("enum E { A(u8, Local), B { c: ::std::string::String } }", &[false, true, false]),
+        (
+            "trait Tr { fn f(&self, x: u8) -> u16; fn g(&self) -> Rel; type A: Clone; const N: Local; }",
+            &[false, true, false, true],
+        ),
+        (
+            "impl ::core::clone::Clone for Local { fn clone(&self) -> Self { todo!() } type A = u8; }",
+            &[false, false],
+        ),
+    ];
+    for &(source, analyzed) in cases {
+        let item: Item = parse_str(source).unwrap();
+        for (member, &expected) in analyzed.iter().enumerate() {
+            // The probe on one member at a time.
+            let mut item = item.clone();
+            let probe: Attribute = parse_quote!(#[tl_fast_probe]);
+            let mut index = 0;
+            let mut add = |attrs: &mut Vec<Attribute>| {
+                if index == member {
+                    attrs.push(probe.clone());
+                }
+                index += 1;
+            };
+            match &mut item {
+                Item::Struct(item) => item.fields.iter_mut().for_each(|f| add(&mut f.attrs)),
+                Item::Enum(item) => item
+                    .variants
+                    .iter_mut()
+                    .flat_map(|v| v.fields.iter_mut())
+                    .for_each(|f| add(&mut f.attrs)),
+                Item::Trait(item) => item.items.iter_mut().for_each(|i| match i {
+                    TraitItem::Fn(i) => add(&mut i.attrs),
+                    TraitItem::Type(i) => add(&mut i.attrs),
+                    TraitItem::Const(i) => add(&mut i.attrs),
+                    _ => (),
+                }),
+                Item::Impl(item) => item.items.iter_mut().for_each(|i| match i {
+                    ImplItem::Fn(i) => add(&mut i.attrs),
+                    ImplItem::Type(i) => add(&mut i.attrs),
+                    ImplItem::Const(i) => add(&mut i.attrs),
+                    _ => (),
+                }),
+                _ => unreachable!(),
+            }
+            for fast in [false, true] {
+                let (_, ran) = observe(std::slice::from_ref(&item), &std_rule(), FLAGS[0], fast);
+                assert_eq!(
+                    ran[0], expected,
+                    "{}, member {}, fast {}",
+                    source, member, fast
+                );
+            }
+        }
+    }
+}

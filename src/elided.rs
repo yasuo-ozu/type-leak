@@ -357,6 +357,10 @@ impl Elision {
     /// which gives the output its lifetime. Any other receiver is left out of the count, as rustc
     /// before 1.81 does (`self: &Box<Self>`).
     pub(crate) fn of_signature(sig: &Signature) -> Option<Self> {
+        // Without an output, there is nothing to keep.
+        if let ReturnType::Default = sig.output {
+            return None;
+        }
         let mut inputs: Vec<&Type> = Vec::new();
         for input in &sig.inputs {
             match input {
