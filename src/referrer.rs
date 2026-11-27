@@ -772,18 +772,17 @@ impl Referrer {
     /// after visiting.
     ///
     /// - An error goes if the rule vouches for each of its
-    ///   [`assumptions`](ErrorItem::assumptions) at its [`place`](ErrorItem::place); the others stay
-    ///   without the assumptions that it vouches for. An error without assumptions stays. The copy
-    ///   writes the part of each dropped error as written.
-    /// - An entry goes if it needs no `Self`, and the rule vouches, at every [`Place`](crate::Place), for each
-    ///   path in it that the Leaker would ask about ([`Assumption::Resolves`](crate::Assumption::Resolves) of the path without
-    ///   its generic arguments). The copy writes it as written, and it gets no Repeater impl. Its
-    ///   index and `KEY` stay: the others do not change, also if crate A wrote their impls before.
+    ///   [`assumptions`](ErrorItem::assumptions); the others stay without the assumptions that it
+    ///   vouches for. An error without assumptions stays. The copy writes the part of each dropped
+    ///   error as written.
+    /// - An entry goes if it needs no `Self`, and the rule vouches for each path in it that the
+    ///   Leaker would ask about ([`Assumption::Resolves`](crate::Assumption::Resolves) of the path
+    ///   without its generic arguments). The copy writes it as written, and it gets no Repeater
+    ///   impl. Its index and `KEY` stay: the others do not change, also if crate A wrote their
+    ///   impls before.
     ///   An entry that has a kind of type that the Leaker reads on its own terms (`dyn Tr`,
     ///   `<T as Tr>::A`, a value that is not a literal or a generic, a path with `$crate` or a raw
-    ///   name) stays. [`Rules::values()`](crate::Rules::values) and
-    ///   [`Rules::defaults()`](crate::Rules::defaults) vouch at one place only, so they remove no
-    ///   entry.
+    ///   name) stays.
     /// - The primitive names in a removed entry are added to
     ///   [`assertions()`](Referrer::assertions), which crate A emits after its `assume()`. Crate B
     ///   gets no names from crate A: if crate B removes an entry that has a primitive name, crate A
@@ -792,7 +791,7 @@ impl Referrer {
     ///
     /// See [`Allow`]: in one call, the rule is asked each question at most once. Compare an
     /// assumption with `==`, which compares the variant and the tokens, not the spans. A closure
-    /// needs the type of its first parameter, also when written in the call. You promise that
+    /// needs the type of its parameter, also when written in the call. You promise that
     /// what the rule vouches for holds in the copy.
     ///
     /// - The part of an error may be larger than the syntax of the error: in `[u8; { let c = |a:
@@ -815,7 +814,7 @@ impl Referrer {
     /// assert_eq!(referrer.iter().count(), 2); // `::p::X` and `Rel`
     ///
     /// // The copy writes the part of the error as written, and `finish()` is `Ok`.
-    /// let referrer = referrer.assume(|assumption: &Assumption, _: Place| *assumption == rel_tr);
+    /// let referrer = referrer.assume(|assumption: &Assumption| *assumption == rel_tr);
     /// assert!(referrer.errors().is_empty());
     /// assert_eq!(referrer.iter().count(), 2);
     ///
@@ -2594,7 +2593,7 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
 //                   [Self : 'a + 'b ;]
 //                   [type G < 'b > where Self : 'b ; ..]
 //     errors      = @ [ { error } .. ]          (only if there is an error)
-//     error       = ( SYNTAX ) Reason "message" notes [help] [value] [default] [assumptions [..]]
+//     error       = ( SYNTAX ) Reason "message" notes [help] [assumptions [..]]
 //
 // - The groups hold the entries that are left in the order of their indices: a group is a run of the
 //   entries of one context. A context is declared by its first group. Its other groups (the

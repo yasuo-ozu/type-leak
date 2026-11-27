@@ -594,12 +594,12 @@ fn syntax_texts(errors: &[ErrorItem]) -> Vec<String> {
 }
 
 /// A rule that vouches for each assumption of `errors`.
-fn vouching(errors: &[ErrorItem]) -> impl Fn(&Assumption, Place) -> bool {
+fn vouching(errors: &[ErrorItem]) -> impl Fn(&Assumption) -> bool {
     let assumptions: Vec<Assumption> = errors
         .iter()
         .flat_map(|error| error.assumptions.clone())
         .collect();
-    move |assumption: &Assumption, _: Place| assumptions.contains(assumption)
+    move |assumption: &Assumption| assumptions.contains(assumption)
 }
 
 /// For each producer of errors: the whole copy reports every error; the cut copy reports only what
@@ -728,7 +728,7 @@ fn an_error_without_assumptions_always_counts_as_written() {
         referrer
             .visitor(analyzed.context, common::test_projection())
             .visit_item_mut(&mut unrelated);
-        let referrer = referrer.assume(|_: &Assumption, _: Place| true);
+        let referrer = referrer.assume(|_: &Assumption| true);
         assert_eq!(referrer.finish().unwrap_err().len(), 1);
     }
 }
@@ -922,7 +922,7 @@ fn two_body_errors() -> (Analyzed, ItemTrait) {
 }
 
 /// A rule that vouches for `rel::f` only.
-fn vouches_rel(assumption: &Assumption, _: Place) -> bool {
+fn vouches_rel(assumption: &Assumption) -> bool {
     *assumption == Assumption::Resolves(parse_quote!(rel::f))
 }
 

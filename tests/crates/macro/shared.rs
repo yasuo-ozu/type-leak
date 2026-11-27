@@ -13,9 +13,10 @@
 //! }
 //! ```
 //!
-//! It emits the items, allows the cause of every error (the part that conflicts is copied as
-//! written), and emits the Repeater's implementation of every entry and the exported macros
-//! `__shared_report_<id>!` (what it found) and `__shared_apply_<id>!`.
+//! It emits the items, checks that the assumptions of the errors drop them all, and emits the
+//! Repeater's implementation of every entry and the exported macros `__shared_report_<id>!` (what
+//! it found) and `__shared_apply_<id>!`, which carries the Referrer with its errors: the copy
+//! writes the part of each as written.
 //!
 //! In the Referrer's crate, `__shared_apply_<id>!(path = ::leaker::kinds, copy(1))` copies the
 //! item 1 alone, with the types rewritten by `Referrer::visitor(context, ..)`: a struct, an enum
@@ -31,8 +32,6 @@ use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::{quote, ToTokens};
 use type_leak::*;
-
-use crate::Finished;
 
 fn ident(name: &str) -> Ident {
     Ident::new(name, Span::call_site())
@@ -85,18 +84,16 @@ pub(crate) fn leak(input: TokenStream) -> Result<TokenStream> {
             other => return Err(Error::new_spanned(other, "unsupported item")),
         });
     }
-    let result = leaker.into_referrer();
-    let errors: Vec<ErrorItem> = result.errors().to_vec();
-    let result = crate::allow_every_cause(result);
-    if let Some(error) = result.errors().first() {
+    let referrer = leaker.into_referrer();
+    let errors: Vec<ErrorItem> = referrer.errors().to_vec();
+    if let Some(error) = crate::allow_every_cause(referrer.clone()).errors().first() {
         return Err(Error::new(Span::call_site(), &error.message));
     }
     let projection = Projection::new(parse_quote!(crate::Repeater), id);
     let mut impls = TokenStream::new();
-    for r in result.repeater_impls(&projection) {
+    for r in referrer.repeater_impls(&projection) {
         impls.extend(r.to_token_stream());
     }
-    let referrer = result.finished().unwrap();
     let reasons: Vec<String> = errors.iter().map(|e| format!("{:?}", e.reason)).collect();
     let report = format!(
         "{}|entries={}|errors={}",
@@ -141,8 +138,7 @@ impl Parse for Apply {
     fn parse(input: ParseStream) -> Result<Self> {
         let content;
         braced!(content in input);
-        let result: Referrer = content.parse()?;
-        let referrer = result.finished().map_err(syn::Error::from)?;
+        let referrer: Referrer = content.parse()?;
         let content;
         braced!(content in input);
         let contexts = content
@@ -240,5 +236,7 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
             other => out.extend(quote!(#other)),
         }
     }
+    // The errors were checked on the Leaker's side.
+    let _ = referrer.finish();
     Ok(out)
 }

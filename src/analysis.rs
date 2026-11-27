@@ -6,7 +6,7 @@ use crate::context::{Context, ContextId, Contexts, SelfRequirement};
 use crate::elided::Elision;
 #[cfg(doc)]
 use crate::error::Assumption;
-use crate::error::{report, ErrorItem, Place, Reason, Syntax};
+use crate::error::{report, ErrorItem, Reason, Syntax};
 use crate::graph::{NodeKey, TypeGraph};
 #[cfg(doc)]
 use crate::leaker::Leaker;
@@ -122,8 +122,6 @@ pub(crate) struct Checked {
     pub(crate) advice_obstacle: Option<Reason>,
     /// The part that the conflict leaves as written, if the Referrer has to know it.
     pub(crate) part: Option<Part>,
-    /// Where the conflict was found ([`ErrorItem::place`]). Set where it is recorded as an error.
-    pub(crate) place: Place,
     /// The relative paths that the copy writes as they are, with their kinds and without their
     /// arguments: the heads of the type that conflicts (the [`Assumption::Resolves`] of
     /// [`ErrorItem::assumptions`]).

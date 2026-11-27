@@ -271,11 +271,8 @@ impl Side {
 /// An `allow*()` rule that `TYPE_LEAK_PROP_FEATURES=allow_stages` gives to the config and to the
 /// result of the analysis without it.
 ///
-/// - The path rules (`Prelude`, `Crate`, `Path`, `StdCrates`) judge an analysis made without them,
-///   so the result can leave other errors and entries than the config
-///   (`tests/allow/allow_stages.rs`).
-/// - The cause and place rules (`Values`, `Default`) give the same errors and Referrer at both
-///   stages: the macro tells whether they do ([`rule_stage()`]).
+/// The path rules judge an analysis made without them, so the result can leave other errors and
+/// entries than the config (`tests/allow/allow_stages.rs`).
 #[derive(Clone, Copy, PartialEq)]
 enum Rule {
     /// `Rules::prelude()`: for every item, with the analysis not allowing the prelude.
@@ -287,21 +284,10 @@ enum Rule {
     Path,
     /// `Rules::std_crates()`.
     StdCrates,
-    /// `Rules::values()`: the items that the Leaker reads the values of.
-    Values,
-    /// `Rules::defaults()`.
-    Default,
 }
 
 impl Rule {
-    const ALL: [Rule; 6] = [
-        Rule::Prelude,
-        Rule::Crate,
-        Rule::Path,
-        Rule::StdCrates,
-        Rule::Values,
-        Rule::Default,
-    ];
+    const ALL: [Rule; 4] = [Rule::Prelude, Rule::Crate, Rule::Path, Rule::StdCrates];
 
     fn index(self) -> u8 {
         Rule::ALL.iter().position(|rule| *rule == self).unwrap() as u8
@@ -313,8 +299,6 @@ impl Rule {
             Rule::Crate => "crate",
             Rule::Path => "path",
             Rule::StdCrates => "std",
-            Rule::Values => "values",
-            Rule::Default => "default",
         }
     }
 
@@ -343,8 +327,6 @@ impl Rule {
             Rule::Crate => result.assume(Rules::new().crate_paths()),
             Rule::Path => result.assume(crate::starts_with(vec![base_path()])),
             Rule::StdCrates => result.assume(Rules::new().std_crates()),
-            Rule::Values => result.assume(Rules::new().values()),
-            Rule::Default => result.assume(Rules::new().defaults()),
         }
     }
 }
@@ -423,16 +405,8 @@ fn config_of(args: &Args, rule: Option<Rule>) -> impl Allow {
     if rule == Some(Rule::StdCrates) {
         config = config.std_crates();
     }
-    if rule == Some(Rule::Values) {
-        config = config.values();
-    }
-    if rule == Some(Rule::Default) {
-        config = config.defaults();
-    }
     let path_rule = crate::starts_with(vec![base_path()]);
-    config.or_if(move |assumption: &Assumption, place: Place| {
-        rule == Some(Rule::Path) && path_rule(assumption, place)
-    })
+    config.or_if(move |assumption: &Assumption| rule == Some(Rule::Path) && path_rule(assumption))
 }
 
 /// [`analyze()`] with the whole `config`.
@@ -842,24 +816,24 @@ fn call_digits(ty: &Type) -> Result<Vec<u8>> {
 }
 
 /// The Repeater's implementation of each entry, as a downstream crate writes them.
-fn repeater_impls(result: &Referrer, referrer: &Referrer, id: u64) -> Result<Impls> {
+fn repeater_impls(result: &Referrer, id: u64) -> Result<Impls> {
     let module = ident("Repeater");
     let projection = Projection::new(parse_quote!(crate::Repeater), id);
     // For `Self` bounded by the trait, the implementation is for `__S` (the implementor).
     let self_param = ident("__S");
-    check_entry_helpers(result, referrer)?;
+    check_entry_helpers(result)?;
     let targets = result.repeater_impls(&projection);
     let mut impls = Vec::new();
     for r in targets {
         let ix = r.entry;
         // The host of the call: `()` or what `Self` is.
-        let needs_self = crate::needs_self(referrer, id, ix);
-        check_impl_pieces(referrer, ix, &r, &self_param, needs_self)?;
+        let needs_self = crate::needs_self(result, id, ix);
+        check_impl_pieces(result, ix, &r, &self_param, needs_self)?;
         // `ToTokens` writes the `KEY`: the trait path of the written impl is the one that the
         // copy's side chooses with the digits of the call.
         let tokens = r.to_token_stream();
         // The impl of an entry that has a type for `Self` is for it, and writes `Self`.
-        let context = crate::entry_context(referrer, ix);
+        let context = crate::entry_context(result, ix);
         let self_in_impl: Type = match context.self_ty {
             Some(SelfRequirement::Type(_)) => parse_quote!(Self),
             _ => r.self_ty.clone(),
@@ -930,16 +904,16 @@ fn generics_text(generics: &Generics) -> String {
 }
 
 /// The entries and their helpers agree: `is_empty()` and `iter()`, and the entry of each impl.
-fn check_entry_helpers(result: &Referrer, referrer: &Referrer) -> Result<()> {
-    let n = referrer.iter().count();
-    if referrer.is_empty() != (n == 0) {
+fn check_entry_helpers(result: &Referrer) -> Result<()> {
+    let n = result.iter().count();
+    if result.is_empty() != (n == 0) {
         return Err(helpers_disagree(
             "`is_empty()` and `iter()` differ".to_string(),
         ));
     }
     let projection = Projection::new(parse_quote!(crate::Repeater), 0);
     let impls = result.repeater_impls(&projection);
-    for ((ix, _, _), r) in referrer.iter().zip(impls) {
+    for ((ix, _, _), r) in result.iter().zip(impls) {
         if r.entry != ix {
             return Err(helpers_disagree(format!(
                 "the impl for the entry {} says it is for the entry {}",
@@ -5140,13 +5114,12 @@ impl Seen {
                 .map(|assumption| assumption.to_token_stream().to_string())
                 .collect();
             format!(
-                "{} | {} | {} | {:?} | {:?} | {:?} | {}",
+                "{} | {} | {} | {:?} | {:?} | {}",
                 error.to_token_stream(),
                 error.message,
                 notes.join(" ; "),
                 help,
                 error.reason,
-                error.place,
                 paths.join(" , ")
             )
         };
@@ -5163,7 +5136,7 @@ impl Seen {
             "the spans of the errors",
             spans.unwrap_or_else(|panic| format!("panic: {}", panic)),
         ));
-        let allowed = result.clone().assume(|_: &Assumption, _: Place| true);
+        let allowed = result.clone().assume(|_: &Assumption| true);
         parts.push((
             "the result after assume() of everything (the entries that need no Self removed)",
             allowed.to_token_stream().to_string(),
@@ -5335,7 +5308,7 @@ struct Watched<R> {
 }
 
 impl<R: Allow> Allow for Watched<R> {
-    fn allow(&self, assumption: &Assumption, place: Place) -> bool {
+    fn allow(&self, assumption: &Assumption) -> bool {
         // Only the paths of attributes have these names.
         if let Assumption::Resolves(path) = assumption {
             if let Some(ident) = path.get_ident() {
@@ -5348,7 +5321,7 @@ impl<R: Allow> Allow for Watched<R> {
                 }
             }
         }
-        self.inner.allow(assumption, place)
+        self.inner.allow(assumption)
     }
 }
 
@@ -5611,7 +5584,7 @@ fn count_copy(
 ) -> Result<Counted> {
     let referrer = &crate::recovered(result.clone());
     let (id, kind) = (args.id, kind_name(original));
-    let impls = repeater_impls(result, referrer, args.repeater_id())?;
+    let impls = repeater_impls(result, args.repeater_id())?;
     let positions = collect_positions(original, None, args);
     let dummy: Path = parse_quote!(::__dummy);
     // The result is read back from its tokens, as the Referrer's macro gets it, with its errors:
@@ -5753,7 +5726,7 @@ fn copy_needs(referrer: &Referrer) -> (Vec<String>, Vec<String>) {
 /// (their text, spans left out) and an equal Referrer.
 ///
 /// `MATTERS` is whether the rule changes the analysis, which is whether the copies are made (the rule
-/// `Prelude` is made for every item, and `Values` for the items that read values): it drops or trims
+/// `Prelude` is made for every item): it drops or trims
 /// an error that the analysis without it found, or the config with the rule finds other errors than
 /// the analysis without it, or another Referrer than the result with the rule.
 fn rule_stage(original: &Item, args: &Args, rule: Rule) -> (Vec<StageCopy>, TokenStream) {
@@ -5796,15 +5769,13 @@ fn rule_stage(original: &Item, args: &Args, rule: Rule) -> (Vec<StageCopy>, Toke
             .join(" ; ");
         joined.replace(['\n', '|', '\u{1f}', '\u{1d}', '\u{1e}'], " ")
     };
-    let applies = rule != Rule::Values || args.values;
     let same_errors = text(before.errors()) == text(after.errors());
     let same_referrer = copy_needs(&crate::recovered(before.clone()))
         == copy_needs(&crate::recovered(after.clone()));
-    let matters = applies
-        && (rule == Rule::Prelude
-            || text(plain.errors()) != text(after.errors())
-            || text(plain.errors()) != text(before.errors())
-            || !same_referrer);
+    let matters = rule == Rule::Prelude
+        || text(plain.errors()) != text(after.errors())
+        || text(plain.errors()) != text(before.errors())
+        || !same_referrer;
     let stages_text = format!(
         "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
         u8::from(matters),
@@ -6222,26 +6193,26 @@ fn cut_written(
     Ok(reported)
 }
 
-/// `TYPE_LEAK_PROP_CUT`: `Referrer::assume()` of exactly what `finish()` reported (each assumption at
-/// the place of its error, [`crate::vouching()`]) drops each of the `written` errors and removes no
-/// entry: what the copy writes is what is assumed, as in the accept mode.
+/// `TYPE_LEAK_PROP_CUT`: `Referrer::assume()` of exactly what `finish()` reported
+/// ([`crate::vouching()`]) drops each of the `written` errors, and removes only entries whose paths
+/// it vouches for: what the copy writes is what is assumed, as in the accept mode.
 fn assume_written(referrer: &Referrer, written: &[ErrorItem]) -> Result<()> {
-    let entries = referrer.iter().count();
-    let assumed = referrer.clone().assume(crate::vouching(written));
+    let rule = crate::vouching(written);
+    let assumed = referrer.clone().assume(rule.clone());
     let left: Vec<String> = (assumed.errors().iter())
         .filter(|error| written.contains(error))
         .map(|error| error.syntax.to_string())
         .collect();
-    if !left.is_empty() || assumed.iter().count() != entries {
+    let removed = crate::removed_unvouched(referrer, &assumed, &rule);
+    if !left.is_empty() || removed.is_some() {
         return Err(Error::new(
             Span::call_site(),
             format!(
-                "CUT ASSUME: assume() of the assumptions of the {} errors that finish() reported leaves {} of them and removes {} of the {} entries: {}",
+                "CUT ASSUME: assume() of the assumptions of the {} errors that finish() reported leaves {} of them ({}) and removes {}",
                 written.len(),
                 left.len(),
-                entries - assumed.iter().count().min(entries),
-                entries,
-                left.join(" ; ")
+                left.join(" ; "),
+                removed.as_deref().unwrap_or("no entry it should not")
             ),
         ));
     }
@@ -6292,7 +6263,7 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
             AllowArg::StdCrates => result.assume(Rules::new().std_crates()),
             AllowArg::Resolves(path) => {
                 let resolves = Assumption::Resolves(path);
-                result.assume(move |a: &Assumption, _: Place| *a == resolves)
+                result.assume(move |a: &Assumption| *a == resolves)
             }
             AllowArg::Every => crate::allow_every_cause(result),
         };
@@ -6507,7 +6478,7 @@ pub(crate) fn carry(input: TokenStream) -> Result<TokenStream> {
                         first.syntax, first.message
                     );
                 }
-                result = result.assume(move |a: &Assumption, _: Place| assumptions.contains(a));
+                result = result.assume(move |a: &Assumption| assumptions.contains(a));
                 if texts(&result).contains(&text) {
                     return Err(fail(format!(
                         "`allow()` of the assumptions of the first error did not drop it: {}",

@@ -1,9 +1,8 @@
 //! `Referrer::assume()` on entries: an entry goes when the rule vouches for everything that writing
-//! it as written needs, at every place, and it needs no `Self`.
+//! it as written needs, and it needs no `Self`.
 //!
 //! - What is removed: a type whose every path the rule vouches for, relative or of another crate;
-//!   a type that is only partly vouched stays whole; an entry that needs `Self` stays; a rule for a
-//!   value or a default only (`Rules::values()`, `Rules::defaults()`) removes none.
+//!   a type that is only partly vouched stays whole; an entry that needs `Self` stays.
 //! - In crate A, a removed entry has no Repeater impl, the other impls are unchanged (same `KEY`),
 //!   the tokens are shorter, and read back as an equal Referrer.
 //! - In crate B, `assume()` after the impls were written changes no `KEY`: the Visitor writes the
@@ -31,8 +30,8 @@ enum R {
     PrimitivePreludeExternal,
 }
 
-fn named(names: &'static [&'static str]) -> impl Fn(&Assumption, Place) -> bool + Clone {
-    move |assumption: &Assumption, _: Place| match assumption {
+fn named(names: &'static [&'static str]) -> impl Fn(&Assumption) -> bool + Clone {
+    move |assumption: &Assumption| match assumption {
         Assumption::Resolves(path) => names.iter().any(|name| path.is_ident(name)),
         _ => false,
     }
@@ -45,7 +44,7 @@ fn assume(referrer: Referrer, rule: R) -> Referrer {
         R::External => referrer.assume(Rules::new().external_crates()),
         R::Std => referrer.assume(Rules::new().std_crates()),
         R::Primitive => referrer.assume(Rules::new().primitive()),
-        R::Everything => referrer.assume(|_: &Assumption, _: Place| true),
+        R::Everything => referrer.assume(|_: &Assumption| true),
         R::PrimitivePreludeExternal => {
             referrer.assume(Rules::new().primitive().prelude().external_crates())
         }
@@ -201,7 +200,7 @@ fn the_entries_that_a_rule_vouches_for_whole_are_removed() {
                 "[Rel ; N]",
             ],
         ),
-        // Everything is vouched, at every place: only the entry with a path in a length stays
+        // Everything is vouched: only the entry with a path in a length stays
         // (`N` may be a const: the scan leaves a value that is not a literal or a generic).
         ("everything", R::Everything, &["[Rel ; N]"]),
     ];
@@ -282,44 +281,6 @@ fn an_entry_that_needs_self_stays() {
             );
         }
     }
-}
-
-/// A rule for values or defaults vouches at one place only, so it removes no entry; one that
-/// vouches at three places of the four removes none either, and at all four it removes them.
-#[test]
-fn a_rule_at_some_places_removes_no_entry() {
-    let item: Item = parse_quote!(
-        struct S<T>(Wrap<T>, ::p::X);
-    );
-    let (analyzed, _) = analyze(&item);
-    assert_eq!(analyzed.iter().count(), 2);
-    // Each rule vouches at some places only.
-    let unchanged = |name: &str, rule: &dyn Fn(&Assumption, Place) -> bool| {
-        let referrer = analyzed.clone().assume(rule);
-        assert_eq!(referrer, analyzed, "{}", name);
-    };
-    unchanged("in a value", &|_, place| place.in_value);
-    unchanged("in a default", &|_, place| place.in_default);
-    unchanged("in neither", &|_, place| {
-        !place.in_value && !place.in_default
-    });
-    unchanged("not in both", &|_, place| {
-        !(place.in_value && place.in_default)
-    });
-    for rules in [
-        Rules::new().values(),
-        Rules::new().defaults(),
-        Rules::new().values().defaults(),
-    ] {
-        assert_eq!(analyzed.clone().assume(rules), analyzed);
-    }
-    // The paths that the path rules vouch for, at every place.
-    let after = analyzed
-        .clone()
-        .assume(Rules::new().external_crates().or_if(named(&["Wrap"])));
-    assert!(after.is_empty());
-    let after = analyzed.assume(|_: &Assumption, _: Place| true);
-    assert!(after.is_empty());
 }
 
 /// In crate A, a removed entry has no impl and the other impls are those that the Referrer had,

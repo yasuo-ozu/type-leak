@@ -11,3 +11,7 @@ path = "lib.rs"
 # `repo` re-exports its macros: this crate needs no other dependency.
 [dependencies]
 repo = { path = "../repo" }
+
+[features]
+# Forwards a trait that cannot be copied, to see the errors of `#[forward]`.
+bad = ["repo/bad"]

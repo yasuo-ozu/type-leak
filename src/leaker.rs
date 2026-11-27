@@ -186,11 +186,12 @@ pub struct Leaker<A = ()> {
     ///
     /// In a value, a type in a type position (a cast, a `let`, a closure parameter, the arguments
     /// of a path or a method call) is leaked like any type of the item. Any other relative path is
-    /// an error, unless the rule allows it ([`Rules::values()`](crate::Rules::values) allows all)
-    /// or it starts with a generic, `Self` or a name that the value declares. Also errors: a macro
-    /// whose arguments are not expressions (except `cfg!`, `stringify!`, `matches!`), a macro in
-    /// item position, a glob import, and syntax that `syn` does not parse. Without the flag, the
-    /// Leaker does not report these, and the copy may not compile.
+    /// an error, unless the rule allows it or it starts with a generic, `Self` or a name that the
+    /// value declares. Also errors: a macro whose arguments are not expressions (except `cfg!`,
+    /// `stringify!`, `matches!`), a macro in item position, a glob import, and syntax that `syn`
+    /// does not parse. Without the flag, the Leaker does not report these, and the copy may not
+    /// compile. A copy that cuts the values may leave the flag on:
+    /// [`Referrer::finish()`](crate::Referrer::finish) reports only the errors in what it writes.
     ///
     /// Read whatever the flag: enum discriminants, the defaults of const parameters, the const
     /// arguments of bounds, and all that is inside a type (an array length, a const argument).

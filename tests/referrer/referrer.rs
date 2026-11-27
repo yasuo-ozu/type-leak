@@ -11,8 +11,8 @@ use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::{quote, ToTokens};
 use type_leak::{
-    Assumption, ContextId, EncodeError, EntryId, Leaker, Place, Projection, Reason, Referrer,
-    Rules, SelfRequirement,
+    Assumption, ContextId, EncodeError, EntryId, Leaker, Projection, Reason, Referrer, Rules,
+    SelfRequirement,
 };
 
 /// Rewrites `item` with the Referrer of the leaked types `types` (in its serialized form, without
@@ -1051,7 +1051,7 @@ fn nested_self_entries_are_left_as_written_without_the_hook_but_for_any_type() {
     let result = leaker.into_referrer();
     // `Rel2<Self, T>` is the risk of an entry for any type: the macro takes it.
     let referrer = result
-        .assume(|assumption: &Assumption, _: Place| matches!(assumption, Assumption::Resolves(_)))
+        .assume(|assumption: &Assumption| matches!(assumption, Assumption::Resolves(_)))
         .clean();
     let repeater: Path = parse_quote!(Repeater);
     let projection = common::projection(repeater.clone(), 7);

@@ -26,7 +26,7 @@ use crate::common;
 
 use common::{
     accepting, analyze, analyze_values, assume_every_cause, assumptions_accepting, s, starts_with,
-    AcceptSyntax, Recovered, Rule,
+    AcceptSyntax, Kept, Recovered, Rule,
 };
 use proc_macro2::TokenStream;
 use syn::*;
@@ -99,7 +99,6 @@ fn a_bound_written_as_it_is_has_the_error_inside_it_after_it() {
     assert_eq!(inside.reason, Reason::BoundCycle);
     // No path: the copy assumes the projection.
     assert_eq!(paths_of_error(inside), ["projection(Self :: A0)"]);
-    assert!(!inside.place.in_value && !inside.place.in_default);
     // The same error as the analysis with an absolute `Into` reports in the first place.
     let absolute: ItemTrait = parse_quote!(
         trait Tr<T: ::p::BT1<String>> {
@@ -199,9 +198,9 @@ fn the_rules_add_up_in_any_order() {
 }
 
 #[test]
-fn the_place_rules_are_the_same_before_and_after_the_analysis() {
-    // The place rules drop the errors of their place at both stages, and what is inside a path of a
-    // value is analyzed on its own: `Rel<'_>` in the turbofish has an error of its own.
+fn the_rules_on_a_value_are_the_same_before_and_after_the_analysis() {
+    // What is inside a path of a value is analyzed on its own: `Rel<'_>` in the turbofish has an
+    // error of its own.
     let item: ItemTrait = parse_quote!(
         trait Tr<T: ::p::BT1<String>> {
             type A0;
@@ -225,38 +224,17 @@ fn the_place_rules_are_the_same_before_and_after_the_analysis() {
     assert_eq!(common::path_texts(&plain.errors()[2]), ["Rel"]);
     for rule in [
         Rule::Assumptions(assumptions_accepting(plain.errors(), &into_cause())),
-        Rule::Values,
-        Rule::Default,
         Rule::Path(parse_quote!(Into)),
     ] {
+        // The config makes `Into` context-free in the analysis, and finds the errors in the order
+        // of the analysis, as `assume()` does.
         let before = rule.analyze_with(&item, base.clone(), true);
         let after = rule.on_referrer(analyze_values(&item, base.clone()));
-        let both = |result: &Referrer| {
-            result
-                .errors()
-                .iter()
-                .map(|error| error.to_token_stream().to_string())
-                .collect::<Vec<_>>()
-        };
-        match rule {
-            // The config makes `Into` context-free in the analysis, and finds the errors in the
-            // order of the analysis, as `assume()` does.
-            Rule::Path(_) | Rule::Assumptions(_) => {
-                assert_eq!(
-                    common::syntax_texts(before.errors()),
-                    common::syntax_texts(after.errors()),
-                    "path rule"
-                )
-            }
-            _ => assert_eq!(both(&before), both(&after)),
-        }
+        assert_eq!(
+            common::syntax_texts(before.errors()),
+            common::syntax_texts(after.errors())
+        );
     }
-    // `Rules::values()` drops the error in the body, and the bound stays with the error inside it.
-    let result = analyze_values(&item, base.clone()).assume(Rules::new().values());
-    assert_eq!(
-        shape(result.errors()),
-        "Into < Self :: A0 > [NotAType], Self :: A0 [BoundCycle]"
-    );
     // The path of the value is an error of its own, and `Rel<'_>` in it is another.
     let result = analyze_values(&item, base).accept_syntax(&quote!(inner::f::<Rel<'_>>));
     assert_eq!(
@@ -437,7 +415,7 @@ fn a_self_without_meaning_is_no_error_and_the_type_around_it_is_written_as_writt
         ),
     ];
     for (name, generics, types, (errors, paths), entries, copy) in &rows {
-        let allow_wrap = Rules::new().or_if(|assumption: &Assumption, _: Place| {
+        let allow_wrap = Rules::new().or_if(|assumption: &Assumption| {
             assumption
                 .path()
                 .map_or(false, |path| path.is_ident("Wrap"))
@@ -623,7 +601,6 @@ fn the_arguments_of_a_value_path_are_analyzed_on_their_own() {
         ]
     );
     assert_eq!(common::path_texts(&result.errors()[0]), ["inner :: f"]);
-    assert!(result.errors()[0].place.in_value);
     assert_eq!(common::path_texts(&result.errors()[1]), ["Rel"]);
     assert_eq!(common::path_texts(&result.errors()[2]), ["Wrap"]);
     assert_eq!(common::path_texts(&result.errors()[3]), ["Rel2"]);
@@ -986,8 +963,7 @@ fn an_optional_entry_a_reference_and_a_bare_identifier() {
         let shown = shape(&result.errors()[1..]);
         assert_eq!(shown, errors, "{}", s(&item));
         assert_eq!(found, paths, "{}", s(&item));
-        let referrer = result.recovered();
-        assert_eq!(common::type_texts(&referrer), entries, "{}", s(&item));
+        assert_eq!(common::type_texts(&result.kept()), entries, "{}", s(&item));
     }
 }
 
@@ -1112,10 +1088,6 @@ fn a_path_rule_trims_the_paths_it_allows_from_the_errors_that_stay() {
         .assume(starts_with(parse_quote!(Q)));
     assert_eq!(shape(first.errors()), shape(second.errors()));
     assert_eq!(common::path_texts(&first.errors()[0]), ["R"]);
-    // A rule on the place drops an error of that place, whatever its assumptions.
-    let in_value = r#"{ ( K ) NotAType "o" [] value assumptions [ resolves ( P ) ] }"#;
-    let result = with_errors(&format!("{in_value} {}", outer("O"))).assume(Rules::new().values());
-    assert_eq!(shape(result.errors()), "O [NotAType]");
 }
 
 // ── serialization and reporting ─────────────────────────────────────────────────────────────

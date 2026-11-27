@@ -946,32 +946,36 @@ mod two_macros {
         assert!(stdout.contains("test result: ok. 3 passed"), "{}", stdout);
     }
 
-    /// `#[export_trait]` reports each path that cannot be leaked at its own span, with what to write.
+    /// `#[forward]` reports what its copy writes and cannot be leaked, at the attribute, with what
+    /// to write; not the supertrait, which its impl does not write.
     #[test]
     #[ignore = "builds crates with a nested cargo; run with `cargo test --test diagnostic -- --ignored`"]
     fn the_example_reports_what_cannot_be_exported() {
-        let Some((success, _, stderr)) = cargo(&["check", "-p", "repo", "--features", "bad"])
-        else {
+        let Some((success, _, stderr)) = cargo(&["check", "-p", "app", "--features", "bad"]) else {
             return;
         };
         assert!(!success, "{}", stderr);
-        assert!(
-            stderr.contains("error: use absolute path: 'Clone'"),
-            "{}",
-            stderr
-        );
         assert!(
             stderr.contains("error: use absolute path: 'Record<'_>'"),
             "{}",
             stderr
         );
-        assert!(stderr.contains("repo/lib.rs:63:16"), "{}", stderr);
-        // The help says what to write.
+        assert!(!stderr.contains("use absolute path: 'Clone'"), "{}", stderr);
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/examples/two-macros/app/lib.rs"
+        ))
+        .unwrap();
+        let line = 1 + source
+            .lines()
+            .position(|line| line == "#[forward(repo::Bad)]")
+            .unwrap();
         assert!(
-            stderr.contains("help: use `::core::clone::Clone` instead of `Clone`"),
+            stderr.contains(&format!("app/lib.rs:{}:1", line)),
             "{}",
             stderr
         );
+        // The help says what to write.
         assert!(
             stderr.contains("help: write `Record` with an absolute path"),
             "{}",

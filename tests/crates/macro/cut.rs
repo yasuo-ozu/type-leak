@@ -309,7 +309,7 @@ pub(crate) fn assumption_texts(error: &ErrorItem) -> String {
 }
 
 /// The relative paths of the types in `copy`, as written: those that no error lists
-/// (`Assumption::Resolves` or `IsType` of the same names) and that no place of `rule` vouches for,
+/// (`Assumption::Resolves` or `IsType` of the same names) and that `rule` does not vouch for,
 /// and that are no generic of the copy and no `Self`. The copy writes them as written, and the
 /// Leaker neither leaked them nor reported them: the class of F125 (a default `U = Rel<T>` left as
 /// written although `Rel<T>` is an entry). Not the paths of values, which name locals, nor the types
@@ -461,16 +461,7 @@ pub(crate) fn unlisted_paths(
         if listed.contains(&names(&path)) {
             continue;
         }
-        let assumption = Assumption::Resolves(path.clone());
-        let vouched = [false, true].iter().any(|&in_value| {
-            [false, true].iter().any(|&in_default| {
-                let mut place = Place::default();
-                place.in_value = in_value;
-                place.in_default = in_default;
-                rule.allow(&assumption, place)
-            })
-        });
-        if !vouched {
+        if !rule.allow(&Assumption::Resolves(path.clone())) {
             let text = names(&path).join("::");
             if !found.contains(&text) {
                 found.push(text);
@@ -600,14 +591,14 @@ mod tests {
             where
                 T::Item: Kept;
         );
-        let none = |_: &Assumption, _: Place| false;
+        let none = |_: &Assumption| false;
         // Neither listed nor vouched for: every relative path that is no generic.
         assert_eq!(
             unlisted_paths(&item, &[], &none, false),
             ["Rel", "Kept", "Other", "u8"]
         );
-        // The rule vouches for the primitives, at some place.
-        let primitive = |a: &Assumption, p: Place| Rules::new().primitive().allow(a, p);
+        // The rule vouches for the primitives.
+        let primitive = |a: &Assumption| Rules::new().primitive().allow(a);
         assert_eq!(
             unlisted_paths(&item, &[], &primitive, false),
             ["Rel", "Kept", "Other"]
@@ -658,7 +649,7 @@ mod tests {
         referrer
             .visitor(context, &projection)
             .visit_item_trait_mut(&mut copy);
-        let rule = |a: &Assumption, p: Place| Rules::new().primitive().allow(a, p);
+        let rule = |a: &Assumption| Rules::new().primitive().allow(a);
         let copy = Item::Trait(copy);
         let written = copy.to_token_stream().to_string();
         let left_as_written = unlisted_paths(&copy, &[], &rule, false);

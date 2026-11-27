@@ -2088,9 +2088,10 @@ pub mod kinds {
     /// Into<Wrap<Y>>` is a generic of the method whose bound names it, and the copy would write the
     /// entry as a path through the Repeater there, in a predicate of the method, where rustc cannot
     /// prove the bound `Y: Fn(Rel)` of its generics: the Leaker rejects it (`BoundCycle`, the
-    /// cause is the type). Accepted, the `impl Into<Wrap<Y>>` is copied as written, and `a1` and
-    /// the `Rel` of the where predicate are replaced. The tokens and the context of the `Wrap<Y>`
-    /// in `ai` are those of `a1`'s, so the Visitor tells them by where they are, or it would write
+    /// cause is the type). Accepted, the `impl Into<Wrap<Y>>` is copied as written, and the `Rel`
+    /// of the where predicate is replaced; `Wrap` is vouched, so `a1` is copied as written too. The
+    /// tokens and the context of the `Wrap<Y>` in `ai` are those of `a1`'s, so with the error kept
+    /// the Visitor tells them by where they are (`tests/allow/allow_rules.rs`), or it would write
     /// the path in the bound of `ai` (E0277).
     #[prop_leak_accept(id = 9188, prelude = true)]
     pub trait EntryAndBound {
@@ -2910,7 +2911,8 @@ pub mod kinds {
 
     /// 9291: as 9288, with `Sub9291<T>` also in an argument of the method. That one is an entry, with
     /// the context of the self type, and the Referrer replaced the self type with it too, so `Self`
-    /// was a path through the Repeater again: E0277, as before 9288's fix.
+    /// was a path through the Repeater again: E0277, as before 9288's fix. Accepted, `Sub9291` is
+    /// vouched, so the entry goes (`tests/findings` keeps it with the error, F127).
     #[prop_leak_accept(id = 9291, prelude = true)]
     impl<T: Into<Target9291>> Sub9291<T> {
         pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y, _x: Sub9291<T>) {}

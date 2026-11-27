@@ -12,5 +12,5 @@ path = "lib.rs"
 repo-macros = { path = "../macros" }
 
 [features]
-# Adds a trait that cannot be exported, to see the errors of `#[export_trait]`.
+# Adds a trait whose signature cannot be copied (`app` forwards it with its feature `bad`).
 bad = []

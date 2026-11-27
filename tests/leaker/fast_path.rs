@@ -47,7 +47,7 @@ struct Probed<R> {
 }
 
 impl<R: Allow> Allow for Probed<R> {
-    fn allow(&self, assumption: &Assumption, place: Place) -> bool {
+    fn allow(&self, assumption: &Assumption) -> bool {
         // Only the paths of attributes have these names.
         if let Assumption::Resolves(path) = assumption {
             if let Some(ident) = path.get_ident() {
@@ -60,7 +60,7 @@ impl<R: Allow> Allow for Probed<R> {
                 }
             }
         }
-        self.inner.allow(assumption, place)
+        self.inner.allow(assumption)
     }
 }
 
@@ -399,15 +399,14 @@ fn corpus() -> Vec<(String, Vec<Item>)> {
     corpus
 }
 
-/// A rule that answers by the length of the first name of a path, the other way in a default:
-/// the scan must ask what the analysis asks, at the same place.
-fn odd_rule(assumption: &Assumption, place: Place) -> bool {
-    let even = assumption.path().map_or(false, |path| {
+/// A rule that answers by the length of the first name of a path: the scan must ask what the
+/// analysis asks.
+fn odd_rule(assumption: &Assumption) -> bool {
+    assumption.path().map_or(false, |path| {
         path.segments
             .first()
             .map_or(false, |seg| seg.ident.to_string().len() % 2 == 0)
-    });
-    even != place.in_default
+    })
 }
 
 fn std_rule() -> Rules {
@@ -522,7 +521,7 @@ fn the_items_of_the_crate_under_more_rules() {
         sweep(&corpus, &external, once(FLAGS[0]), "external"),
         8,
     );
-    let odd = odd_rule as fn(&Assumption, Place) -> bool;
+    let odd = odd_rule as fn(&Assumption) -> bool;
     floor(
         "closure",
         sweep(&corpus, &odd, once(FLAGS[0]), "closure"),
@@ -659,7 +658,7 @@ fn the_scan_leaves_the_rest_to_the_analysis() {
     }
 }
 
-/// The rule decides, asked as the analysis asks: about the same path, at the same place.
+/// The rule decides, asked as the analysis asks: about the same path.
 #[test]
 fn the_scan_asks_the_rule() {
     let cases: &[(&str, bool, bool)] = &[
@@ -680,27 +679,15 @@ fn the_scan_asks_the_rule() {
         );
         assert_eq!(taken(source, &std_rule(), FLAGS[0]), std, "{}", source);
     }
-    // A default is read at a place in a default.
-    let defaults = Rules::new().defaults();
-    assert!(taken("struct S<T = Local>(T);", &defaults, FLAGS[0]));
-    assert!(!taken(
-        "struct S<T = Local>(T, Local);",
-        &defaults,
-        FLAGS[0]
-    ));
-    assert!(!taken("struct S<T = Local>(T);", &std_rule(), FLAGS[0]));
     // A default is read with the parameters before it.
-    assert!(taken("struct S<T, U = T>(T, U);", &defaults, FLAGS[0]));
-    assert!(taken("struct S<U = T, T = u8>(T, U);", &defaults, FLAGS[0]));
+    let t_rule = std_rule().or_if(|assumption| assumption.starts_with(&parse_quote!(T)));
+    assert!(taken("struct S<T, U = T>(T, U);", &t_rule, FLAGS[0]));
+    assert!(taken("struct S<U = T, T = u8>(T, U);", &t_rule, FLAGS[0]));
     assert!(!taken(
         "struct S<U = T, T = u8>(T, U);",
         &std_rule(),
         FLAGS[0]
     ));
-    // The same path in another place.
-    let odd = odd_rule as fn(&Assumption, Place) -> bool;
-    assert!(taken("struct S<T = Abc>(T, Ab);", &odd, FLAGS[0]));
-    assert!(!taken("struct S<T = Ab>(T, Ab);", &odd, FLAGS[0]));
 }
 
 /// A value or a body is read only with its flag.
@@ -1027,10 +1014,9 @@ fn the_scan_changes_nothing_on_random_items() {
             items.push((source, probed(item)));
         }
     }
-    let defaults = Rules::new().primitive().prelude().defaults();
-    let odd = odd_rule as fn(&Assumption, Place) -> bool;
+    let odd = odd_rule as fn(&Assumption) -> bool;
     let wide = std_rule().external_crates().crate_paths();
-    let mut taken = [0; 4];
+    let mut taken = [0; 3];
     let mut skipped = 0;
     for (source, item) in &items {
         let one = std::slice::from_ref(item);
@@ -1040,15 +1026,14 @@ fn the_scan_changes_nothing_on_random_items() {
                 usize::from(read[0].is_empty()) * (1 - i)
             };
             taken[0] += count(compare(one, &wide, *flags, source));
-            taken[1] += count(compare(one, &defaults, *flags, source));
-            taken[2] += count(compare(one, &odd, *flags, source));
+            taken[1] += count(compare(one, &odd, *flags, source));
             count(compare(one, &(), *flags, source));
         }
     }
     // A sequence of them.
     let all: Vec<Item> = items.iter().map(|(_, item)| item.clone()).collect();
     for chunk in all.chunks(20) {
-        taken[3] += taken_all(chunk, &wide, FLAGS[0], "random sequence")
+        taken[2] += taken_all(chunk, &wide, FLAGS[0], "random sequence")
             .into_iter()
             .filter(|&taken| taken)
             .count();

@@ -20,7 +20,7 @@ fn args_error(generics: &str, args: &str) -> EncodeError {
     let generics: Generics = parse_str(generics).unwrap();
     let args: AngleBracketedGenericArguments = parse_str(args).unwrap();
     // The scope of the generics, where every path is written as it is: the defaults are what they say.
-    let mut leaker = Leaker::with_rule(|_: &Assumption, _: Place| true);
+    let mut leaker = Leaker::with_rule(|_: &Assumption| true);
     let (context, ()) = leaker.enter_generics(&generics, |_| ());
     let referrer = leaker.into_referrer();
     assert!(referrer.errors().is_empty());

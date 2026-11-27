@@ -39,8 +39,8 @@ thread_local! {
 /// `config`, with the rules of `with_rules()`.
 fn configured<A: Allow>(config: A) -> impl Allow {
     let rules = RULES.with(|rules| rules.borrow().clone());
-    (config, move |assumption: &Assumption, place: Place| {
-        rules.iter().any(|rule| rule.allow(assumption, place))
+    (config, move |assumption: &Assumption| {
+        rules.iter().any(|rule| rule.allow(assumption))
     })
 }
 
@@ -701,7 +701,6 @@ fn reason_const_without_slot() {
                 .to_string()
         ))
     );
-    assert!(!item.place.in_value && !item.place.in_default);
     // `Local` is the one entry.
     let referrer = unsupported_const_type().recovered();
     let types: Vec<String> = referrer.iter().map(|(_, ty, _)| s(ty)).collect();
@@ -1244,20 +1243,19 @@ fn the_help_is_optional_and_so_are_the_notes() {
 }
 
 #[test]
-fn the_place_and_the_assumptions_follow_the_help_and_are_written_only_if_set() {
-    // Neither is written for an error that has no place and no assumption.
+fn the_assumptions_follow_the_help_and_are_written_only_if_set() {
+    // They are not written for an error that has no assumption.
     let plain = parse_item(r#"{ ( A ) NotAType "m" [] ( B ) "h" }"#).unwrap();
-    assert!(!plain.place.in_value && !plain.place.in_default && plain.assumptions.is_empty());
+    assert!(plain.assumptions.is_empty());
     assert_eq!(
         plain.to_token_stream().to_string(),
         r#"{ (A) NotAType "m" [] (B) "h" }"#
     );
-    // After the help, or after the notes if there is none, in this order.
+    // After the help, or after the notes if there is none.
     let placed = parse_item(
-        r#"{ ( A ) NotAType "m" [] ( B ) "h" value default assumptions [ resolves ( a :: b ) , resolves ( :: c ) , is_type ( N ) , projection ( Self :: A ) , tokens ( use x :: * ; ) ] }"#,
+        r#"{ ( A ) NotAType "m" [] ( B ) "h" assumptions [ resolves ( a :: b ) , resolves ( :: c ) , is_type ( N ) , projection ( Self :: A ) , tokens ( use x :: * ; ) ] }"#,
     )
     .unwrap();
-    assert!(placed.place.in_value && placed.place.in_default);
     let kinded: Vec<String> = placed.assumptions.iter().map(common::kinded).collect();
     assert_eq!(
         kinded,
@@ -1271,24 +1269,17 @@ fn the_place_and_the_assumptions_follow_the_help_and_are_written_only_if_set() {
     );
     assert_eq!(
         placed.to_token_stream().to_string(),
-        r#"{ (A) NotAType "m" [] (B) "h" value default assumptions [resolves (a :: b) , resolves (:: c) , is_type (N) , projection (Self :: A) , tokens (use x :: * ;)] }"#
+        r#"{ (A) NotAType "m" [] (B) "h" assumptions [resolves (a :: b) , resolves (:: c) , is_type (N) , projection (Self :: A) , tokens (use x :: * ;)] }"#
     );
-    let only_default = parse_item(r#"{ ( A ) NotAType "m" [] default }"#).unwrap();
-    assert!(
-        !only_default.place.in_value
-            && only_default.place.in_default
-            && only_default.help.is_none()
-    );
-    assert_eq!(
-        only_default.to_token_stream().to_string(),
-        r#"{ (A) NotAType "m" [] default }"#
-    );
-    // No assumptions are the same as none, in any order of the words.
-    let empty = parse_item(r#"{ ( A ) NotAType "m" [] assumptions [] default value }"#).unwrap();
-    assert!(empty.place.in_value && empty.place.in_default && empty.assumptions.is_empty());
+    let no_help =
+        parse_item(r#"{ ( A ) NotAType "m" [] assumptions [ resolves ( a ) ] }"#).unwrap();
+    assert!(no_help.help.is_none() && no_help.assumptions.len() == 1);
+    // No assumptions are the same as none.
+    let empty = parse_item(r#"{ ( A ) NotAType "m" [] assumptions [] }"#).unwrap();
+    assert!(empty.assumptions.is_empty());
     assert_eq!(
         empty.to_token_stream().to_string(),
-        r#"{ (A) NotAType "m" [] value default }"#
+        r#"{ (A) NotAType "m" [] }"#
     );
 }
 
@@ -1381,6 +1372,10 @@ fn a_malformed_item_is_refused() {
         (
             r#"{ ( A ) NotAType "m" [] values }"#,
             Some("unknown field `values`"),
+        ),
+        (
+            r#"{ ( A ) NotAType "m" [] value }"#,
+            Some("unknown field `value`"),
         ),
         // Something after the help, a message that is no string, no group around the item.
         (r#"{ ( A ) NotAType "m" [] ( B ) "h" "x" }"#, None),
@@ -1575,7 +1570,7 @@ fn serialized(result: &Referrer) -> Vec<String> {
 
 /// Asserts that the rules give the same errors and the same entries given to the config of a
 /// trigger and given to `assume()` of its Referrer. The Referrer of the config may have fewer parts: a rule that
-/// allows a path (or a place) makes the analysis write it as it is without a conflict, where the
+/// allows a path makes the analysis write it as it is without a conflict, where the
 /// result found the conflict, dropped its error and kept the part.
 #[track_caller]
 fn assert_stages_agree(name: &str, trigger: Trigger, rules: &[Rule]) -> usize {
@@ -1596,8 +1591,8 @@ fn assert_stages_agree(name: &str, trigger: Trigger, rules: &[Rule]) -> usize {
 }
 
 #[test]
-fn the_assumption_value_and_default_rules_give_the_same_errors_before_and_after_the_analysis() {
-    let (mut by_cause, mut by_value, mut by_default) = (0, 0, 0);
+fn the_assumption_rules_give_the_same_errors_before_and_after_the_analysis() {
+    let mut by_cause = 0;
     for (name, trigger) in every_trigger() {
         // An error that assumes paths resolve is accepted by them, which are path rules in the
         // config too: `assume()` drops the error, and the config may find other errors
@@ -1635,13 +1630,9 @@ fn the_assumption_value_and_default_rules_give_the_same_errors_before_and_after_
             .map(|cause| Rule::Assumptions(assumptions_accepting(&errors, cause)))
             .collect();
         by_cause += assert_stages_agree(name, trigger, &all);
-        by_value += assert_stages_agree(name, trigger, &[Rule::Values]);
-        by_default += assert_stages_agree(name, trigger, &[Rule::Default]);
-        let everything = [all, vec![Rule::Values, Rule::Default]].concat();
-        assert_stages_agree(name, trigger, &everything);
     }
-    // The test drops something with each kind of rule.
-    assert!(by_cause > 0 && by_value > 0 && by_default > 0);
+    // The test drops something.
+    assert!(by_cause > 0);
 }
 
 #[test]

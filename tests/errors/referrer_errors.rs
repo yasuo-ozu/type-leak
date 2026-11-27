@@ -23,7 +23,7 @@ use crate::common;
 use crate::common::Clean;
 use crate::common::Finished;
 
-use common::{assume_every_cause, s, starts_with, AcceptSyntax, Recovered};
+use common::{assume_every_cause, s, starts_with, AcceptSyntax, Kept, Recovered};
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
 use std::cell::{Cell, RefCell};
 use syn::parse::Parser;
@@ -33,12 +33,13 @@ use type_leak::*;
 
 /// A trait and a struct that go wrong in several ways: a trait in a bound, a path of the standard
 /// library in a bound, a type with an elided lifetime, a path of the prelude with one, a trait
-/// object, and a trait in an argument. There are entries, a required one and an optional one.
+/// object, and a trait in an argument. There are entries, a required one and an optional one; no
+/// error names the path of one, so assuming the errors removes none.
 fn with_errors() -> Referrer {
     let tr: ItemTrait = parse_quote!(
         trait Tr<T>: Clone + core::fmt::Debug {
             fn f(&self, a: MyType<'_>, b: Vec<Rel<'_>>, c: Box<dyn RelA + RelB<'_>>) -> Wrap<T>;
-            fn g(&self, x: ::foo::X) -> Rel;
+            fn g(&self, x: ::foo::X) -> Rel2;
         }
     );
     let st: ItemStruct = parse_quote!(
@@ -85,14 +86,12 @@ fn describe(item: &ErrorItem) -> String {
         .map(|(at, help)| format!("({}) {}", at, help));
     let paths: Vec<String> = item.assumptions.iter().map(s).collect();
     format!(
-        "{} | {:?} | {} | {:?} | {:?} | value {} default {} assumptions {:?}",
+        "{} | {:?} | {} | {:?} | {:?} | assumptions {:?}",
         item.syntax.clone(),
         item.reason,
         item.message,
         notes,
         help,
-        item.place.in_value,
-        item.place.in_default,
         paths
     )
 }
@@ -211,11 +210,11 @@ fn assuming_after_the_round_trip_drops_the_same_errors() {
     assert_eq!(all.clean(), referrer);
 }
 
-/// The path, value and default rules (`Rules::or_if()` and the others) give the same
-/// errors on the other side of the trip. A path rule leaves the paths it does not allow in the
+/// The path rules (`Rules::or_if()` and the others) give the same errors on the other side of the
+/// trip. A path rule leaves the paths it does not allow in the
 /// error, which is serialized with them, so rules given in two macros add up as they do in one.
 #[test]
-fn the_path_value_and_default_rules_give_the_same_errors_after_the_round_trip() {
+fn the_path_rules_give_the_same_errors_after_the_round_trip() {
     let item: ItemTrait = parse_quote!(
         trait Tr<U = Rel<'_>>: core::fmt::Debug {
             const N: usize = inner::N;
@@ -230,23 +229,17 @@ fn the_path_value_and_default_rules_give_the_same_errors_after_the_round_trip() 
     leaker.check_bodies = true;
     leaker.intern_trait(&item);
     let result = leaker.into_referrer();
-    assert!(result
-        .errors()
-        .iter()
-        .any(|e| e.place.in_value && e.place.in_default));
     assert!(result.errors().iter().any(|e| e.assumptions.len() > 1));
     let read_back = read(result.to_token_stream()).unwrap();
     assert_eq!(describe_all(&read_back), describe_all(&result));
 
     type Rule = fn(Referrer) -> Referrer;
-    let rules: [(&str, Rule); 7] = [
+    let rules: [(&str, Rule); 5] = [
         ("path", |r| r.assume(starts_with(parse_quote!(my)))),
         ("prelude", |r| r.assume(Rules::new().prelude())),
         ("std crates", |r| r.assume(Rules::new().std_crates())),
         ("crate", |r| r.assume(Rules::new().crate_paths())),
         ("primitive", |r| r.assume(Rules::new().primitive())),
-        ("values", |r| r.assume(Rules::new().values())),
-        ("default", |r| r.assume(Rules::new().defaults())),
     ];
     let mut dropped_something = 0;
     for (name, rule) in rules {
@@ -313,11 +306,11 @@ fn the_rules_chain_and_a_rule_may_count() {
     let seen = RefCell::new(Vec::new());
     let chained = result
         .clone()
-        .assume(|_: &Assumption, _: Place| {
+        .assume(|_: &Assumption| {
             asked.set(asked.get() + 1);
             false
         })
-        .assume(|assumption: &Assumption, _: Place| {
+        .assume(|assumption: &Assumption| {
             if let Some(path) = assumption.path() {
                 seen.borrow_mut().push(s(path));
             }
@@ -1040,27 +1033,26 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// Assuming the errors of a row at their places changes no entry and no part: the copy writes each
-/// part as written, and what is inside a part that is not whole is analyzed (`Rel` in `MyType<'_,
-/// Inner<'_>, Rel>`). A rule that vouches for every assumption at every place also removes the
-/// entries that need no `Self` and have only plain types: the copy writes them as written.
+/// With the errors kept, the copy of a row writes each part as written and replaces the entries,
+/// also inside a part that is not whole (`Rel` in `MyType<'_, Inner<'_>, Rel>`). A rule that
+/// vouches for every assumption also removes the entries that need no `Self` and have only plain
+/// types: the copy writes them as written.
 #[test]
-fn assuming_the_errors_leaves_the_entries_and_the_parts_of_the_table() {
+fn the_copy_of_the_table_writes_the_parts_as_written_and_replaces_the_entries() {
     for row in rows() {
         let (referrer, top) = analyze(&row.item);
         assert_eq!(errors_of(&referrer), row.errors, "{}", row.name);
         assert_eq!(live(&referrer), row.live, "{}", row.name);
-        // The assumptions of the errors at their places, and every assumption at every place.
-        let recovered = referrer.clone().recovered();
-        let all = referrer.assume(|_: &Assumption, _: Place| true);
+        let kept = referrer.clone().kept();
+        let all = referrer.assume(|_: &Assumption| true);
         assert!(all.errors().is_empty(), "{}", row.name);
-        assert_eq!(live(&recovered), row.live, "{}", row.name);
         assert_eq!(
-            copy_of(&recovered, top, &row.item),
+            copy_of(&kept, top, &row.item),
             plain(row.copy.clone()),
             "{}",
             row.name
         );
+        let _ = kept.finish();
         // What stays of the entries is the same, and the copy writes the others as written.
         let left = live(&all);
         assert!(
@@ -1187,8 +1179,7 @@ fn assuming_the_inner_error_keeps_the_outer_one() {
     );
     let (referrer, _) = analyze(&item);
     assert_eq!(referrer.errors().len(), 2);
-    let assumed =
-        referrer.assume(|a: &Assumption, _: Place| *a == Assumption::Resolves(parse_quote!(Inner)));
+    let assumed = referrer.assume(|a: &Assumption| *a == Assumption::Resolves(parse_quote!(Inner)));
     assert_eq!(causes(&assumed), [ty(quote!(Outer<'_, Inner<'_>, Rel>))]);
     let again = trip(&assumed);
     assert_eq!(

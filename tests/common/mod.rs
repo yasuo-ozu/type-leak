@@ -6,8 +6,8 @@ use syn::*;
 use template_quote::{quote, ToTokens};
 use type_leak::{
     substitute_args, Allow, Assumption, CheckResult, Context, ContextId, EncodeError, EntryId,
-    ErrorItem, Leaker, Place, Projection, Referrer, ReferrerError, RepeaterImpl, Rules,
-    SelfRequirement, Substitute, View, Visitor,
+    ErrorItem, Leaker, Projection, Referrer, ReferrerError, RepeaterImpl, Rules, SelfRequirement,
+    Substitute, View, Visitor,
 };
 
 /// The tokens of `x`, as text.
@@ -236,15 +236,12 @@ pub fn std_leaker() -> Leaker<Rules> {
 #[allow(dead_code)]
 pub fn leaker_with(allowed: &[Path]) -> Leaker<impl Allow> {
     let allowed = allowed.to_vec();
-    let config =
-        Rules::new()
-            .primitive()
-            .prelude()
-            .or_if(move |assumption: &Assumption, place: Place| {
-                allowed
-                    .iter()
-                    .any(|a| starts_with(a.clone())(assumption, place))
-            });
+    let config = Rules::new()
+        .primitive()
+        .prelude()
+        .or_if(move |assumption: &Assumption| {
+            allowed.iter().any(|a| starts_with(a.clone())(assumption))
+        });
     Leaker::with_rule(config)
 }
 
@@ -1062,7 +1059,7 @@ pub fn substitute_for(
     generics: &Generics,
     given: &[GenericArgument],
 ) -> std::result::Result<Substitute, EncodeError> {
-    let mut leaker = Leaker::with_rule(|_: &Assumption, _: Place| true);
+    let mut leaker = Leaker::with_rule(|_: &Assumption| true);
     let (context, ()) = leaker.enter_generics(generics, |_| ());
     let referrer = leaker.into_referrer().clean();
     referrer.complete_args(
@@ -1180,7 +1177,7 @@ pub struct SerializedIds {
 /// `declared <params> where .. ;`, then `Self .. ;` and `type G .. ;`, in this order, each ending
 /// with a `;` at the top level of the tokens), then the entries `( Type, .. )`. A group with no
 /// `# id` is for the id after that of the group before. A declared context has a group of entries
-/// only. It panics with the tokens for any other shape.
+/// only. The errors (`@ [..]`) may follow. It panics with the tokens for any other shape.
 #[allow(dead_code)]
 pub fn serialized_ids(referrer: &Referrer) -> SerializedIds {
     let tokens = template_quote::ToTokens::to_token_stream(referrer);
@@ -1281,6 +1278,12 @@ fn parse_serialized_ids(input: ParseStream) -> syn::Result<SerializedIds> {
         parenthesized!(content in input);
         let group = punctuated::Punctuated::<Type, Token![,]>::parse_terminated(&content)?;
         entries.extend(group.iter().map(|_| context));
+    }
+    if input.peek(Token![@]) {
+        input.parse::<Token![@]>()?;
+        let errors: parse::ParseBuffer<'_>;
+        bracketed!(errors in input);
+        errors.parse::<TokenStream>()?;
     }
     Ok(SerializedIds { declared, entries })
 }
@@ -1437,8 +1440,8 @@ pub fn bare_path(assumption: &Assumption) -> Option<&Path> {
 /// The rule that vouches for the paths that start with `prefix`: an `Assumption::Resolves` of a
 /// path without generic arguments, as the analysis asks about one (`Assumption::starts_with()`).
 #[allow(dead_code)]
-pub fn starts_with(prefix: Path) -> impl Fn(&Assumption, Place) -> bool + Clone {
-    move |assumption: &Assumption, _: Place| {
+pub fn starts_with(prefix: Path) -> impl Fn(&Assumption) -> bool + Clone {
+    move |assumption: &Assumption| {
         bare_path(assumption).is_some() && assumption.starts_with(&prefix)
     }
 }
@@ -1491,13 +1494,12 @@ pub fn same_syntax(a: &impl ToTokens, b: &impl ToTokens) -> bool {
 }
 
 /// The rule that vouches for the assumptions of the errors of `errors` whose syntax is `syntax`
-/// (`assumptions_accepting()`), each at the place of its error ([`vouching()`]): it removes no
-/// entry.
+/// (`assumptions_accepting()`, [`vouching()`]).
 #[allow(dead_code)]
 pub fn accepting(
     errors: &[ErrorItem],
     syntax: &impl ToTokens,
-) -> impl Fn(&Assumption, Place) -> bool + Clone {
+) -> impl Fn(&Assumption) -> bool + Clone {
     let matching: Vec<ErrorItem> = errors
         .iter()
         .filter(|error| same_syntax(&error.syntax, syntax))
@@ -1537,16 +1539,14 @@ pub fn assert_assumptions(referrer: &Referrer) {
 }
 
 /// Assumes every error that remains, until none does, and returns how many rounds it took: each by
-/// its assumptions at its place ([`vouching()`], so no entry is removed). The errors are a flat
-/// list, so one round is enough. Panics for an error
-/// without an assumption ([`assert_assumptions()`]).
+/// its assumptions ([`vouching()`]). The errors are a flat list, so one round is enough. Panics for
+/// an error without an assumption ([`assert_assumptions()`]).
 #[allow(dead_code)]
 #[track_caller]
 pub fn assume_every_cause(mut referrer: Referrer) -> (Referrer, usize) {
     let mut rounds = 0;
     assert_assumptions(&referrer);
     while !referrer.errors().is_empty() {
-        // Each assumption at the place of its error only, so that no entry is removed.
         let each: Vec<ErrorItem> = referrer.errors().to_vec();
         for error in each {
             referrer = referrer.assume(vouching(std::slice::from_ref(&error)));
@@ -1556,26 +1556,19 @@ pub fn assume_every_cause(mut referrer: Referrer) -> (Referrer, usize) {
     (referrer, rounds)
 }
 
-/// The rule that vouches for exactly the assumptions of `errors`, each at the place of its error,
-/// and for nothing else.
+/// The rule that vouches for exactly the assumptions of `errors`, and for nothing else.
 #[allow(dead_code)]
-pub fn vouching(errors: &[ErrorItem]) -> impl Fn(&Assumption, Place) -> bool + Clone {
-    let pairs: Vec<(Assumption, Place)> = errors
-        .iter()
-        .flat_map(|error| {
-            (error.assumptions.iter()).map(move |assumption| (assumption.clone(), error.place))
-        })
+pub fn vouching(errors: &[ErrorItem]) -> impl Fn(&Assumption) -> bool + Clone {
+    let known: Vec<Assumption> = (errors.iter())
+        .flat_map(|error| error.assumptions.iter().cloned())
         .collect();
-    move |assumption: &Assumption, place: Place| {
-        (pairs.iter()).any(|(known, at)| known == assumption && *at == place)
-    }
+    move |assumption: &Assumption| known.contains(assumption)
 }
 
 /// `referrer.recovered()`: the Referrer after `assume()` of exactly the assumptions of its errors
-/// ([`vouching()`]): the part of each is copied as written. An error that no rule drops (it has no
-/// assumption) is a panic ([`assert_assumptions()`]), and so is an error left. Each assumption is
-/// vouched at the place of its error only, and `assume()` removes an entry only if the rule vouches
-/// for each path of it at every place, so it is the Referrer that the analysis made.
+/// ([`vouching()`]): the part of each is copied as written, and an entry whose paths are all
+/// vouched goes. An error that no rule drops (it has no assumption) is a panic
+/// ([`assert_assumptions()`]), and so is an error left.
 #[allow(dead_code)]
 pub trait Recovered {
     fn recovered(self) -> Referrer;
@@ -1591,6 +1584,22 @@ impl Recovered for Referrer {
             panic!("errors left: {}", messages(referrer.errors()));
         }
         referrer
+    }
+}
+
+/// `referrer.kept()`: the Referrer with its errors, which [`Recovered`] must drop all. It assumes
+/// nothing, so every entry stays, and the copy writes the part of each error as written. A test
+/// that visits it ends with `let _ = referrer.finish();`.
+#[allow(dead_code)]
+pub trait Kept {
+    fn kept(self) -> Referrer;
+}
+
+impl Kept for Referrer {
+    #[track_caller]
+    fn kept(self) -> Referrer {
+        let _ = self.clone().recovered();
+        self
     }
 }
 
@@ -1636,21 +1645,17 @@ pub enum Rule {
     Prelude,
     StdCrates,
     Crate,
-    Values,
-    Default,
 }
 
 impl Allow for Rule {
-    fn allow(&self, assumption: &Assumption, place: Place) -> bool {
+    fn allow(&self, assumption: &Assumption) -> bool {
         match self {
             Rule::Assumptions(allowed) => allowed.contains(assumption),
-            Rule::Path(prefix) => starts_with(prefix.clone())(assumption, place),
-            Rule::Primitive => Rules::new().primitive().allow(assumption, place),
-            Rule::Prelude => Rules::new().prelude().allow(assumption, place),
-            Rule::StdCrates => Rules::new().std_crates().allow(assumption, place),
-            Rule::Crate => Rules::new().crate_paths().allow(assumption, place),
-            Rule::Values => place.in_value,
-            Rule::Default => place.in_default,
+            Rule::Path(prefix) => starts_with(prefix.clone())(assumption),
+            Rule::Primitive => Rules::new().primitive().allow(assumption),
+            Rule::Prelude => Rules::new().prelude().allow(assumption),
+            Rule::StdCrates => Rules::new().std_crates().allow(assumption),
+            Rule::Crate => Rules::new().crate_paths().allow(assumption),
         }
     }
 }
@@ -2003,7 +2008,7 @@ fn check_paths<A: Allow + Clone>(rule: A, item: &Item, bare: bool) -> Vec<String
     let attributes = std::mem::take(&mut written.attributes);
     let free = |name: &str| -> bool {
         let path: Path = parse_str(name).unwrap();
-        rule.allow(&Assumption::Resolves(path), Place::default())
+        rule.allow(&Assumption::Resolves(path))
     };
     let written: Vec<String> = written
         .found

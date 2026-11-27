@@ -202,13 +202,10 @@
 //!   errors that remain are allowed, and its Referrer copies the item (`__tl_st_<rule>_cfg_<id>!`).
 //!
 //! The rules are `prelude` (`Rules::prelude()`, every item), `crate` (`Rules::crate_paths()`), `path`
-//! (`Rules::or_if(super::base)`: the module `base` as the modules at depth 1 name it), `std`
-//! (`Rules::std_crates()`, with `relative_std`), `values` (`Rules::values()`, with `values`) and
-//! `default` (`Rules::defaults()`). A rule is made for the items where it matters: it drops or trims an
-//! error of the analysis without it, or the config finds other errors or another Referrer than the
-//! result. `values` and `default` are place rules: the config and the result must give the same
-//! errors (`STAGES DIFFER` fails the run), but not the same Referrer: the config writes the paths of a
-//! value or a default as they are, and records no part for them.
+//! (`Rules::or_if(super::base)`: the module `base` as the modules at depth 1 name it) and `std`
+//! (`Rules::std_crates()`, with `relative_std`). A rule is made for the items where it matters: it
+//! drops or trims an error of the analysis without it, or the config finds other errors or another
+//! Referrer than the result.
 //!
 //! The Repeater's impls of the copies are written next to those of the ordinary analysis with an `ID`
 //! of their own (`Args::repeater_id()`), the witnesses are the ordinary ones (written for a rejected
@@ -223,17 +220,12 @@
 //! - **clean** (`tlp_<rule>_<side>_clean_NNN`, `gen::clean_referrer()`), for the items that the rule
 //!   leaves no error in (`ok`), invoked with `clean` first. The copy is laid out as in the ordinary
 //!   Referrer's crate and none of the Leaker's names resolve but the ones that the rule allows, which
-//!   the crate makes resolve as the user promised: `base` for `crate::base`, `alloc` for `alloc::`, the
-//!   modules of the Leaker with `RLEN` and `ILEN` for the paths of values and defaults after the
-//!   result, and for the rules `values` and `default` after the config, which writes every relative
-//!   path of a value or a default as it is, the `use`s of each module and a glob import of it (the
-//!   names of a default are those of the types, so there this crate cannot tell a type kept by
-//!   mistake in another place; the copy after the result is still checked in the crate with the
-//!   constants only, and fails as `STAGES CLEAN` if it needs more). A relative type that the rule
-//!   allowed to drop with an error but that the copy kept as written fails to compile there. (Remove
-//!   `pub mod base` from the crate of the rule `crate` and it does.) The copies after the result
-//!   replace the optional entries too (`allow()` only drops errors, so the rule keeps none as
-//!   written).
+//!   the crate makes resolve as the user promised: `base` for `crate::base`, `alloc` for
+//!   `alloc::`, and the empty modules of the Leaker for `super::base`. A relative type that the
+//!   rule allowed to drop with an error but that the copy kept as written fails to compile there.
+//!   (Remove `pub mod base` from the crate of the rule `crate` and it does.) The copies after the
+//!   result replace the optional entries too (`allow()` only drops errors, so the rule keeps none
+//!   as written).
 //!
 //! A copy after the result that does not compile is one of
 //!
@@ -456,7 +448,7 @@
 //!
 //! Everything that the macro can see is compared between the item as written, the item with probes
 //! and the twin: the `ContextId`, `assertions()` (the tokens and their spans), the `Referrer` as
-//! tokens, each error (its text, notes, help, place, paths and the spans of its diagnostic), the
+//! tokens, each error (its text, notes, help, paths and the spans of its diagnostic), the
 //! result after `allow()`, `finish()` (the Referrer with `==`, or the errors), `complete_args()`
 //! for the item's own generics, and `repeater_impls()`; then a second call on the same Leaker (the
 //! item given again): its context and the assertions and the result at the end. A difference, a part of the twin that the analysis did
@@ -494,7 +486,7 @@
 //!   report says `cut` for an item that had errors, `ok` for the others;
 //! - an item with some is copied in the crate of the accepted items (with `TYPE_LEAK_PROP_ACCEPT`;
 //!   its report says `acc`), where the names resolve, and the macro assumes exactly what `finish()`
-//!   reported, each at the place of its error; without it, the item is left rejected (`rej`).
+//!   reported; without it, the item is left rejected (`rej`).
 //!
 //! Every item is cut, so `inst` and `shadow` check the cut copy; `Referrer::complete_args()` knows
 //! the defaults of the whole item, which `check_refusals()` is given. The summary line counts the
@@ -1367,8 +1359,7 @@ fn attr_lines(case: &Case) -> Vec<(usize, usize)> {
 /// (`__tl_stages_<rule>_<id>!`, see `rule_stage()` of `prop.rs`): the errors of the analysis without
 /// the rule, those that remain when the rule is given to the config (`before`), and when it is given
 /// to the result (`after`). The path rules cannot be exact (see `tests/allow/allow_stages.rs`), and
-/// the difference is only counted. The cause and place rules (`values`, `default`) are: the config
-/// and the result give the same errors, or the run fails (their Referrers differ in the parts).
+/// the difference is only counted.
 #[derive(Debug)]
 struct Stages {
     case: usize,
@@ -1378,17 +1369,6 @@ struct Stages {
     plain: usize,
     before: usize,
     after: usize,
-    before_causes: String,
-    after_causes: String,
-    /// The config and the result give the same errors (their text) and an equal Referrer.
-    same_errors: bool,
-    same_referrer: bool,
-}
-
-/// The rules whose config and result give the same errors (not always the same Referrer: see
-/// `RuleResult::judge()`).
-fn exact_rule(rule: &str) -> bool {
-    matches!(rule, "values" | "default")
 }
 
 /// What the Referrer's crates of the stage copies made of one rule, for `Stages::summarize()`: the
@@ -1550,8 +1530,8 @@ impl StageCopies<'_> {
 }
 
 impl Stages {
-    /// `MATTERS\u{1f}PLAIN\u{1f}BEFORE\u{1f}AFTER\u{1f}BEFORE_CAUSES\u{1f}AFTER_CAUSES\u{1f}SAME_ERRORS\u{1f}SAME_REFERRER`
-    /// after the id of the item.
+    /// `MATTERS\u{1f}PLAIN\u{1f}BEFORE\u{1f}AFTER\u{1f}..` after the id of the item
+    /// (`rule_stage()` of `prop.rs`).
     fn parse(case: usize, row: &str) -> Option<Self> {
         let (item, fields) = row.split_once('|')?;
         let mut fields = fields.split('\u{1f}');
@@ -1566,10 +1546,6 @@ impl Stages {
             plain,
             before,
             after,
-            before_causes: fields.next()?.to_string(),
-            after_causes: fields.next()?.to_string(),
-            same_errors: flag(fields.next())?,
-            same_referrer: flag(fields.next())?,
         })
     }
 
@@ -1594,20 +1570,6 @@ impl Stages {
             stages.iter().map(|s| s.after).sum::<usize>()
         )
         .unwrap();
-        if exact_rule(rule) {
-            let apart = stages
-                .iter()
-                .filter(|s| !s.same_errors || !s.same_referrer)
-                .count();
-            writeln!(
-                s,
-                "  allow_stages [{}] config and result give identical errors and an equal Referrer in {} items, differ in {}",
-                rule,
-                stages.len() - apart,
-                apart
-            )
-            .unwrap();
-        }
         s += &copies.summarize();
         s
     }
@@ -1652,8 +1614,7 @@ impl RuleResult {
     /// compile are explained (`explain_copies()`), those after the config are the controls, and the
     /// failures that are defects are returned: a failure of the copy after the result that the docs
     /// of `allow()` do not list while the copy after the config compiles, a clean copy that does not
-    /// compile while the clean copy after the config does, and a rule that is exact
-    /// (`exact_rule()`) whose config and result differ.
+    /// compile while the clean copy after the config does.
     fn judge(
         rule: &'static str,
         run: &RuleRun,
@@ -1777,26 +1738,6 @@ impl RuleResult {
                 text: format!("{}\n\n{}", config, texts),
                 stage: group[0].stage,
             });
-        }
-
-        if exact_rule(rule) {
-            for stage in &run.stages {
-                // The Referrer may differ: the config is asked about each path of a value or of a
-                // default, so it writes them as they are and records no part for them, where the
-                // result found the conflict and kept the part.
-                if stage.before != stage.after || !stage.same_errors {
-                    problems.push(Failure::new(stage.case, Some(stage.item), "STAGES DIFFER: the config and the result give other errors, for a rule that is a place", format!(
-                            "rule {}: {} errors in the config, {} in the result; the same errors: {}; an equal Referrer: {}\n    config: {}\n    result: {}",
-                            rule,
-                            stage.before,
-                            stage.after,
-                            stage.same_errors,
-                            stage.same_referrer,
-                            stage.before_causes,
-                            stage.after_causes
-                        )));
-                }
-            }
         }
         (result, problems)
     }
@@ -4351,7 +4292,7 @@ const ORACLE_DIFFERS: &str = "ORACLE DIFFERS: the copy writes an assumption of a
 const CUT_ROUTING_TAG: &str = "CUT ROUTING";
 const CUT_ROUTING: &str = "CUT ROUTING: the macro of the Referrer finds other errors in the cut copy than the macro of the Leaker did";
 const CUT_ASSUME_TAG: &str = "CUT ASSUME";
-const CUT_ASSUME: &str = "CUT ASSUME: assume() of what finish() reported leaves an error that it reported, or removes an entry";
+const CUT_ASSUME: &str = "CUT ASSUME: assume() of what finish() reported leaves an error that it reported, or removes an entry with a path that it does not vouch for";
 const NO_ASSUMPTIONS_TAG: &str = "ERROR WITHOUT ASSUMPTIONS";
 const NO_ASSUMPTIONS: &str = "ERROR WITHOUT ASSUMPTIONS: an error of an item has no assumption, so no rule drops it (the macro panicked, so the Leaker's crate does not build)";
 
@@ -7257,24 +7198,13 @@ mod checks {
                         .replace(", allow(all)", "");
                     assert_eq!(accepted, stage.lib);
                 } else {
-                    // None of the Leaker's names but the ones the rule allows: no glob import (but for
-                    // the modules of the config's copy of a rule that is a place, which wrote every
-                    // relative path of a value or a default as it is), `base` where `crate::base`
-                    // or `super::base` is allowed, and the modules where the paths are relative to
-                    // the module.
-                    let globs = matches!(stage.rule, "values" | "default") && stage.side == "cfg";
-                    if !globs {
-                        assert!(stage.lib.matches("::*;").count() <= 1, "{}", stage.lib);
-                    } else {
-                        assert!(
-                            stage.lib.contains("pub use ::tlp_l_000::m0::*;"),
-                            "{}",
-                            stage.lib
-                        );
-                    }
-                    let base = matches!(stage.rule, "crate" | "path" | "values" | "default");
+                    // None of the Leaker's names but the ones the rule allows: no glob import,
+                    // `base` where `crate::base` or `super::base` is allowed, and the modules where
+                    // the paths are relative to the module.
+                    assert!(stage.lib.matches("::*;").count() <= 1, "{}", stage.lib);
+                    let base = matches!(stage.rule, "crate" | "path");
                     assert_eq!(stage.lib.contains("pub mod base {"), base, "{}", stage.lib);
-                    let modules = matches!(stage.rule, "path" | "values" | "default");
+                    let modules = stage.rule == "path";
                     assert_eq!(stage.lib.contains("pub mod m0 {"), modules, "{}", stage.lib);
                 }
             }
@@ -7533,16 +7463,13 @@ mod checks {
     #[test]
     fn the_flags_of_the_generator_are_off_by_default_and_name_their_rules() {
         let default = Flags::default();
-        assert_eq!(default.rules(), ["prelude", "crate", "path", "default"]);
+        assert_eq!(default.rules(), ["prelude", "crate", "path"]);
         let all = Flags {
             allow_stages: true,
             relative_std: true,
             values: true,
         };
-        assert_eq!(
-            all.rules(),
-            ["prelude", "crate", "path", "std", "values", "default"]
-        );
+        assert_eq!(all.rules(), ["prelude", "crate", "path", "std"]);
         // Without them the generated crates have no value, no relative path of `std`, no `alloc`.
         for seed in 0..6 {
             let case = generate_with(seed, 0, 6, Features::parse(""), default);

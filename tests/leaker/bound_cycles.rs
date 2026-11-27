@@ -11,9 +11,7 @@
 use crate::common;
 use crate::common::Finished;
 
-use common::{
-    entries_with_generics as entries, intern_item, leaker_allowing, messages, s, Recovered,
-};
+use common::{entries_with_generics as entries, intern_item, leaker_allowing, messages, s, Kept};
 use syn::*;
 use type_leak::{Allow, Assumption, Leaker, Referrer, ReferrerError};
 
@@ -592,7 +590,7 @@ fn a_scope_that_fails_leaves_no_trace_of_its_cycle() {
     // The first scope has the only error, and the entry is that of the second.
     let result = leaker.into_referrer();
     assert_eq!(result.errors().len(), 1);
-    assert_eq!(common::type_texts(&result.recovered()), ["Wrap < T >"]);
+    assert_eq!(common::type_texts(&result.kept()), ["Wrap < T >"]);
 }
 
 /// The headline and the note of an error, as `rejected()` gives them.

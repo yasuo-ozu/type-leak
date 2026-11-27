@@ -45,6 +45,11 @@ pub struct Logged(InMemory);
 #[forward(repo::Store<'static, u8>)]
 pub struct Stored(InMemory);
 
+/// A trait whose signature cannot be copied: `--features bad` reports it.
+#[cfg(feature = "bad")]
+#[forward(repo::Bad)]
+pub struct Badly(InMemory);
+
 #[cfg(test)]
 mod tests {
     use super::*;

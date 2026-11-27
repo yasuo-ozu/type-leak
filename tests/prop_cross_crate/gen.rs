@@ -392,8 +392,7 @@ pub struct Flags {
     /// the types of the Leaker's crate in type positions (a `let`, a turbofish, a cast), which the
     /// Leaker leaks with `check_values`, and some have a relative path of a value
     /// (`crate::base::bf()`), which it rejects. There are more defaults of const parameters that
-    /// name a relative constant. The rules `values` and `default` of
-    /// `allow_stages` have errors to drop.
+    /// name a relative constant.
     pub values: bool,
 }
 
@@ -409,16 +408,12 @@ impl Flags {
     }
 
     /// The rules `allow_stages` compares, by the names of the macro (`prop.rs`, `Rule::name()`).
-    /// `std` and `values` are in only if the generator makes what they are about.
+    /// `std` is in only if the generator makes what it is about.
     pub fn rules(self) -> Vec<&'static str> {
         let mut rules = vec!["prelude", "crate", "path"];
         if self.relative_std {
             rules.push("std");
         }
-        if self.values {
-            rules.push("values");
-        }
-        rules.push("default");
         rules
     }
 }
@@ -6344,7 +6339,7 @@ fn stage_crates(
                 lib,
                 lines,
             });
-            let (lib, lines) = clean_referrer(krate, mod_uses, items, &prefix, rule, side, flags);
+            let (lib, lines) = clean_referrer(krate, mod_uses, items, &prefix, rule, flags);
             crates.push(StageCrate {
                 rule,
                 side,
@@ -6370,23 +6365,13 @@ fn stage_crates(
 /// - `std`: `extern crate alloc;` (`crate_header()`), the other two are in every crate;
 /// - `crate`: the module `base` at the root, which re-exports the Leaker's;
 /// - `path` (`super::base`): the same, and each item invoked in a module of its own, empty, in the
-///   same place of the module tree as in the Leaker's crate, so that `super::base` is the root's;
-/// - `values`, `default`: every relative path of a value or of a default is written as it is, so
-///   every name the module of the item has must resolve. The crate has the modules of `path`, and
-///   after the config (`side` `cfg`), which writes them all as they are, each module has its `use`s
-///   and a glob import of the Leaker's module, as the crate of the accepted items has. The names of
-///   a default or a value are those of the types too, so this crate cannot tell a type kept by
-///   mistake in another place; after the result (`res`), which leaves a name as it is only where
-///   it kept an error as written, each module has the constants `RLEN` and `ILEN` only. (With only
-///   those in both, half of the copies after the config did not compile, and a copy after the
-///   result that did not was excused as shared with it.)
+///   same place of the module tree as in the Leaker's crate, so that `super::base` is the root's.
 fn clean_referrer(
     krate: &str,
     mod_uses: &[(Vec<String>, String)],
     items: &[Item],
     macro_prefix: &str,
     rule: &str,
-    side: &str,
     flags: Flags,
 ) -> (String, Vec<(usize, usize)>) {
     fn invocation(krate: &str, item: &Item, macro_prefix: &str) -> String {
@@ -6405,29 +6390,8 @@ fn clean_referrer(
         mod_uses: &[(Vec<String>, String)],
         items: &[Item],
         macro_prefix: &str,
-        names: Names,
         out: &mut String,
     ) {
-        let uses = mod_uses
-            .iter()
-            .find(|(p, _)| p == path)
-            .map(|(_, uses)| uses);
-        match names {
-            Names::Constants => {
-                *out += "pub const RLEN: usize = 2;\n";
-                for line in uses.iter().flat_map(|uses| uses.lines()) {
-                    if line.ends_with(" as ILEN;") {
-                        *out += line;
-                        *out += "\n";
-                    }
-                }
-            }
-            Names::All => {
-                *out += uses.map_or("", |uses| uses.as_str());
-                *out += &format!("pub use ::{}::{}::*;\n", krate, path.join("::"));
-            }
-            Names::None => (),
-        }
         for item in items.iter().filter(|i| i.module == path) {
             *out += &invocation(krate, item, macro_prefix);
         }
@@ -6436,37 +6400,18 @@ fn clean_referrer(
             .filter(|(p, _)| p.len() == path.len() + 1 && p.starts_with(path))
         {
             *out += &format!("pub mod {} {{\n", sub.last().unwrap());
-            module(krate, sub, mod_uses, items, macro_prefix, names, out);
+            module(krate, sub, mod_uses, items, macro_prefix, out);
             *out += "}\n";
         }
     }
-    /// The names of the Leaker's modules that a module of the crate has.
-    #[derive(Clone, Copy)]
-    enum Names {
-        None,
-        /// `RLEN` and the import of `ILEN`.
-        Constants,
-        /// The `use`s of the module and a glob import of it.
-        All,
-    }
     let mut text = crate_header(flags);
-    let skeleton = matches!(rule, "path" | "values" | "default");
-    let constants = matches!(rule, "values" | "default");
-    let names = match (constants, side) {
-        (false, _) => Names::None,
-        (true, "cfg") => Names::All,
-        (true, _) => Names::Constants,
-    };
-    match rule {
-        "crate" | "path" | "values" | "default" => {
-            text += &format!("pub mod base {{ pub use ::{}::base::*; }}\n", krate);
-        }
-        _ => (),
+    if matches!(rule, "crate" | "path") {
+        text += &format!("pub mod base {{ pub use ::{}::base::*; }}\n", krate);
     }
-    if skeleton {
+    if rule == "path" {
         for (path, _) in mod_uses.iter().filter(|(p, _)| p.len() == 1) {
             text += &format!("pub mod {} {{\n", path[0]);
-            module(krate, path, mod_uses, items, macro_prefix, names, &mut text);
+            module(krate, path, mod_uses, items, macro_prefix, &mut text);
             text += "}\n";
         }
     } else {

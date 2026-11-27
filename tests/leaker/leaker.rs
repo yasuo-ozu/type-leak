@@ -21,8 +21,7 @@ use std::collections::BTreeSet;
 use syn::*;
 use template_quote::quote;
 use type_leak::{
-    Allow, Assumption, Context, EntryId, Leaker, Place, Projection, Referrer, Rules,
-    SelfRequirement, View,
+    Allow, Assumption, Context, EntryId, Leaker, Projection, Referrer, Rules, SelfRequirement, View,
 };
 
 /// The entries as `type | generics | self`, in the order of the Referrer.
@@ -516,7 +515,7 @@ fn assume_an_error_copies_that_part_as_written() {
     // `f` is copied as written either way, and only `g` leaks `dyn RelTr`: the entries are that
     // type in `g` and the self type.
     let rel_tr = Assumption::Resolves(parse_quote!(RelTr));
-    result = result.assume(move |a: &Assumption, _: Place| *a == rel_tr);
+    result = result.assume(move |a: &Assumption| *a == rel_tr);
     assert_eq!(result.clean().iter().count(), 2);
 }
 
@@ -1252,22 +1251,24 @@ fn a_kept_entry_stays_when_a_later_type_holds_it() {
     );
 }
 
-/// A kept optional entry that a later scope shows to hold a required type is a required entry.
+/// A kept optional entry that a later call shows to hold a required type is a required entry.
 ///
-/// The rule allows `Rel` in a default only, so `::ext::X<(Rel,)>` in a default holds no required
-/// type and is an optional entry, and in a field it holds `Rel`, which is required. The required
-/// entries come before the optional ones in the Referrer.
+/// The rule allows `Rel` in the call of `S1` only (each call asks it again), so `::ext::X<(Rel,)>`
+/// holds no required type there and is an optional entry, and in `S2` it holds `Rel`, which is
+/// required. The required entries come before the optional ones in the Referrer.
 #[test]
 fn a_kept_optional_entry_becomes_required_when_it_holds_a_required_type() {
-    let rule = |assumption: &Assumption, place: Place| {
-        place.in_default && *assumption == Assumption::Resolves(parse_quote!(Rel))
-    };
     let in_default: ItemStruct = parse_quote! { struct S1<T = ::ext::X<(Rel,)>>(T); };
     let in_field: ItemStruct = parse_quote! { struct S2 { a: ::ext::X<(Rel,)> } };
     let other: ItemStruct = parse_quote! { struct S3 { b: Rel2 } };
+    let free = std::cell::Cell::new(false);
+    let rule = |assumption: &Assumption| {
+        free.get() && *assumption == Assumption::Resolves(parse_quote!(Rel))
+    };
     let run = |items: &[&ItemStruct], reduce: bool| -> Vec<String> {
-        let mut leaker = Leaker::with_rule(rule);
+        let mut leaker = Leaker::with_rule(&rule);
         for (ix, item) in items.iter().enumerate() {
+            free.set(item.ident == "S1");
             leaker.intern_struct(item);
             if reduce && ix == 0 {
                 leaker.reduce_roots();
@@ -1869,7 +1870,7 @@ fn a_mod_item_is_one_unreadable_error() {
             "{}",
             case
         );
-        let accepted = result.assume(move |a: &Assumption, _: Place| *a == tokens);
+        let accepted = result.assume(move |a: &Assumption| *a == tokens);
         let referrer = accepted
             .finished()
             .unwrap_or_else(|errors| panic!("{}: allow() left {}", case, messages(&errors)));

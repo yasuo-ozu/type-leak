@@ -371,26 +371,68 @@ pub(crate) fn entries_in(ty: &Type) -> Vec<(u64, EntryId, Path)> {
 
 /// The rule that allows the paths that start with one of `prefixes` (`Assumption::starts_with()`):
 /// an `Assumption::Resolves` of a path without generic arguments, as the analysis asks about one.
-pub(crate) fn starts_with(prefixes: Vec<Path>) -> impl Fn(&Assumption, Place) -> bool {
-    move |assumption: &Assumption, _: Place| {
+pub(crate) fn starts_with(prefixes: Vec<Path>) -> impl Fn(&Assumption) -> bool {
+    move |assumption: &Assumption| {
         matches!(assumption, Assumption::Resolves(path)
             if path.segments.iter().all(|seg| seg.arguments.is_none()))
             && prefixes.iter().any(|prefix| assumption.starts_with(prefix))
     }
 }
 
-/// The rule that vouches for exactly the assumptions of `errors`, each at the place of its error,
-/// and for nothing else.
-pub(crate) fn vouching(errors: &[ErrorItem]) -> impl Fn(&Assumption, Place) -> bool + Clone {
-    let pairs: Vec<(Assumption, Place)> = errors
-        .iter()
-        .flat_map(|error| {
-            (error.assumptions.iter()).map(move |assumption| (assumption.clone(), error.place))
-        })
+/// The rule that vouches for exactly the assumptions of `errors`, and for nothing else.
+pub(crate) fn vouching(errors: &[ErrorItem]) -> impl Fn(&Assumption) -> bool + Clone {
+    let known: Vec<Assumption> = (errors.iter())
+        .flat_map(|error| error.assumptions.iter().cloned())
         .collect();
-    move |assumption: &Assumption, place: Place| {
-        (pairs.iter()).any(|(known, at)| known == assumption && *at == place)
+    move |assumption: &Assumption| known.contains(assumption)
+}
+
+/// An entry that `after`, which is `before` after `assume()` of `rule`, lacks and that has a path
+/// that `rule` does not vouch for, as text: a path that starts with `Self`, a generic of its
+/// context or `::core` needs no promise.
+pub(crate) fn removed_unvouched(
+    before: &Referrer,
+    after: &Referrer,
+    rule: &impl Fn(&Assumption) -> bool,
+) -> Option<String> {
+    struct Paths(Vec<Path>);
+    impl<'ast> syn::visit::Visit<'ast> for Paths {
+        fn visit_path(&mut self, path: &'ast Path) {
+            self.0.push(path.clone());
+            syn::visit::visit_path(self, path);
+        }
     }
+    let left: Vec<EntryId> = after.iter().map(|(id, _, _)| id).collect();
+    for (id, ty, context) in before.iter().filter(|(id, _, _)| !left.contains(id)) {
+        let generics: Vec<String> = (context.generics.params.iter())
+            .filter_map(|param| match param {
+                GenericParam::Type(param) => Some(param.ident.to_string()),
+                GenericParam::Const(param) => Some(param.ident.to_string()),
+                GenericParam::Lifetime(_) => None,
+            })
+            .collect();
+        let mut paths = Paths(Vec::new());
+        syn::visit::Visit::visit_type(&mut paths, ty);
+        for mut path in paths.0 {
+            let head = path.segments[0].ident.to_string();
+            let free = match path.leading_colon {
+                Some(_) => head == "core",
+                None => head == "Self" || generics.contains(&head),
+            };
+            path.segments
+                .iter_mut()
+                .for_each(|seg| seg.arguments = PathArguments::None);
+            if !free && !rule(&Assumption::Resolves(path.clone())) {
+                return Some(format!(
+                    "the entry {} `{}`, whose path `{}` the rule does not vouch for",
+                    id,
+                    ty.to_token_stream(),
+                    path.to_token_stream()
+                ));
+            }
+        }
+    }
+    None
 }
 
 /// Assumes the assumptions of every error that remains, and nothing else ([`vouching()`]). The
@@ -407,26 +449,17 @@ pub(crate) fn allow_every_cause(referrer: Referrer) -> Referrer {
             error.syntax, error.message
         );
     }
-    let entries = referrer.iter().count();
     let rule = vouching(referrer.errors());
-    let referrer = referrer.assume(rule);
-    // An entry goes only if the rule vouches for its paths at every place, which this rule does
-    // not do for the paths of one error (it has one place).
-    if referrer.iter().count() != entries {
-        panic!(
-            "ENTRY REMOVED: assume() of the assumptions of the errors, each at its place, removed {} \
-             of the {} entries",
-            entries - referrer.iter().count(),
-            entries
-        );
+    let after = referrer.clone().assume(rule.clone());
+    if let Some(entry) = removed_unvouched(&referrer, &after, &rule) {
+        panic!("ENTRY REMOVED: assume() removed {}", entry);
     }
-    referrer
+    after
 }
 
-/// `referrer` after [`allow_every_cause()`]: the parts that conflict are copied as written.
-/// It has the entries of the analysis (a rule that vouches at the place of each error removes
-/// none). The errors are a flat list, so none is left; if one is, the macro panics (`ALLOW LEFT
-/// ERRORS`, which `tests/prop_cross_crate` reads).
+/// `referrer` after [`allow_every_cause()`]: the parts that conflict are copied as written, and the
+/// entries whose paths are all vouched go. The errors are a flat list, so none is left; if one is,
+/// the macro panics (`ALLOW LEFT ERRORS`, which `tests/prop_cross_crate` reads).
 pub(crate) fn recovered(referrer: Referrer) -> Referrer {
     let referrer = allow_every_cause(referrer);
     if !referrer.errors().is_empty() {

@@ -16,7 +16,7 @@
 //!   an impl. The analysis scans each node that the scan of the whole item did not reach.
 //!
 //! The scan decides no error: when it is not sure, it declines, and the analysis runs. It asks the
-//! rule what the analysis asks about the paths that it accepts (the same cause at the same place),
+//! rule what the analysis asks about the paths that it accepts (the same assumption),
 //! through the answers of the call. It accepts a part if all of these hold where the analysis
 //! reads it (a new source of an entry, an error, a part or a primitive name in the analysis must
 //! be declined here):
@@ -52,7 +52,7 @@
 
 use crate::analyze::is_relaxed_sized;
 use crate::elided::output_is_elided;
-use crate::error::{Allow, Answers, Place};
+use crate::error::{Allow, Answers};
 #[cfg(doc)]
 use crate::referrer::Referrer;
 use crate::repeater::is_const_param_ty;
@@ -245,7 +245,7 @@ impl<'a> Fast<'a> {
 ///
 /// - it has no `Self`, and holds only the kinds of type and value that [`Scan`] accepts, with the
 ///   names of `generics` as the generics in scope;
-/// - `rule` vouches, at every [`Place`], for each path in it that the Leaker asks about.
+/// - `rule` vouches for each path in it that the Leaker asks about.
 ///
 /// It returns `None` when it is not sure: the entry stays.
 pub(crate) fn vouched_entry<A: Allow>(
@@ -579,19 +579,10 @@ impl<'a, 's, A: Allow> Scan<'a, 's, A> {
         }
     }
 
-    /// Asks the rule about `path` where the scan is: as the analysis does, without the arguments.
-    /// `first` is the name of its first segment.
+    /// Asks the rule about `path` as the analysis does, without the arguments. `first` is the name
+    /// of its first segment.
     fn ask(&mut self, path: &Path, first: &str) -> Option<()> {
-        if self.kind == Kind::Entry {
-            // An entry is written wherever a copy has its type: in a value and in a default too.
-            return ensure(
-                Place::ALL
-                    .iter()
-                    .all(|&place| self.answers.allow_path(self.rule, path, Some(first), place)),
-            );
-        }
-        let place = Place::new(false, self.in_default);
-        ensure(self.answers.allow_path(self.rule, path, Some(first), place))
+        ensure(self.answers.allow_path(self.rule, path, Some(first)))
     }
 
     /// Records the primitive name `ident` (`name`), copied as written.

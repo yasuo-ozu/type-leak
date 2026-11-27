@@ -4,9 +4,8 @@
 //! `Leaker::with_rule((config, rule)).into_referrer()` (before) and
 //! `Leaker::with_rule(config).into_referrer().assume(rule)` (after):
 //!
-//! - the assumption, value and default rules give the same errors and an equal Referrer
-//!   (`tests/errors/error_items.rs` checks every trigger of the errors; the cases of a value and of a default
-//!   are here);
+//! - the assumption rules give the same errors and an equal Referrer (`tests/errors/error_items.rs`
+//!   checks every trigger of the errors);
 //! - the path rules (`Rules::or_if()`, `Rules::primitive()`, `Rules::prelude()`, `Rules::std_crates()`,
 //!   `Rules::crate_paths()`) make a path context-free during the analysis, which `assume()` cannot
 //!   do. So the errors that remain are those of the paths that are not allowed, and an error can be
@@ -24,9 +23,8 @@
 
 use crate::common;
 
-use common::{analyze, analyze_values, s, starts_with, Recovered, Rule};
+use common::{analyze, s, starts_with, Recovered, Rule};
 use syn::*;
-use template_quote::ToTokens;
 use type_leak::*;
 
 /// The entries of the Referrer, as text.
@@ -231,118 +229,6 @@ fn an_absolute_path_is_no_path_of_an_error() {
         .assume(Rules::new().std_crates())
         .assume(Rules::new().crate_paths());
     assert_eq!(kept.errors().len(), 1);
-}
-
-// ── values and defaults ──────────────────────────────────────────────────────────────────────
-
-/// An item for each place that `Rules::values()` and `Rules::defaults()` read.
-fn places() -> Vec<(&'static str, ItemTrait)> {
-    vec![
-        (
-            "a default value and a default body of a trait",
-            parse_quote!(
-                trait Tr {
-                    const N: usize = inner::N;
-                    fn f(&self) {
-                        let _ = inner::f();
-                    }
-                }
-            ),
-        ),
-        (
-            "the default of a parameter",
-            parse_quote!(
-                trait Tr<U = Rel<'_>> {}
-            ),
-        ),
-        (
-            "a type and a default",
-            parse_quote!(
-                trait Tr<U = Rel<'_>> {
-                    fn f(&self, x: Wrap<'_>);
-                }
-            ),
-        ),
-        (
-            "nothing",
-            parse_quote!(
-                trait Tr {
-                    fn f(&self, x: Wrap<'_>);
-                }
-            ),
-        ),
-    ]
-}
-
-#[test]
-fn the_values_and_defaults_rules_give_the_same_errors_and_entries_at_both_stages() {
-    // The config is asked about each path of a value or of a default, so it writes them as they
-    // are: no error is found. `assume()` finds the errors and drops them; the entries are equal.
-    let mut dropped = 0;
-    for (name, item) in places() {
-        for rule in [Rule::Values, Rule::Default] {
-            let before = rule.analyze_with(&item, common::std_config(), true);
-            let after = analyze_values(&item, common::std_config());
-            let all = after.errors().len();
-            let after = rule.on_referrer(after);
-            dropped += all - after.errors().len();
-            let ser = |r: &Referrer| {
-                r.errors()
-                    .iter()
-                    .map(|e| e.to_token_stream().to_string())
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(ser(&before), ser(&after), "{}", name);
-            assert_eq!(entries(&before), entries(&after), "{}", name);
-            // The entries and their contexts are the same. The parts are not: the Referrer after `assume()`
-            // has the part that each error it dropped was about, which the config never found.
-            let seen = |result: Referrer| {
-                let referrer = result.recovered();
-                let found: Vec<_> = referrer
-                    .iter()
-                    .map(|(ix, ty, context)| (ix, ty.clone(), context.clone()))
-                    .collect();
-                found
-            };
-            assert_eq!(seen(before), seen(after), "{}", name);
-        }
-    }
-    assert!(dropped > 0);
-}
-
-#[test]
-fn a_trait_default_body_is_a_value_and_a_default() {
-    let item: ItemTrait = parse_quote!(
-        trait Tr {
-            fn f(&self) {
-                let _ = inner::f();
-            }
-        }
-    );
-    let result = analyze_values(&item, common::std_config());
-    let error = &result.errors()[0];
-    assert!(error.place.in_value && error.place.in_default);
-    // An impl's value is a value, not a default.
-    let item: ItemImpl = parse_quote!(impl ::p::Tr for X { fn f(&self) { let _ = inner::f(); } });
-    let mut leaker = Leaker::with_rule(common::std_config());
-    leaker.check_values = true;
-    leaker.check_bodies = true;
-    leaker.intern_impl(&item);
-    let result = leaker.into_referrer();
-    let error = &result.errors()[0];
-    assert!(error.place.in_value && !error.place.in_default);
-    // The default of a parameter is a default, not a value.
-    let item: ItemTrait = parse_quote!(
-        trait Tr<U = Rel<'_>> {}
-    );
-    let result = analyze_values(&item, common::std_config());
-    let error = &result.errors()[0];
-    assert!(!error.place.in_value && error.place.in_default);
-    // `Rules::values()` drops the first two and leaves the third, `Rules::defaults()` the reverse.
-    let values = result.clone().assume(Rules::new().values());
-    assert_eq!(values.errors().len(), 1);
-    let defaults = result.assume(Rules::new().defaults());
-    assert!(defaults.errors().is_empty());
 }
 
 // ── what assume() cannot do ──────────────────────────────────────────────────────────────────

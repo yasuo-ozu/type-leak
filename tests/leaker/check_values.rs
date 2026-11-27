@@ -757,10 +757,10 @@ fn ordinary_bodies_are_accepted() {
         .iter()
         .map(|name| Ident::new(name, proc_macro2::Span::call_site()).into())
         .collect();
-    let config = common::std_config().or_if(move |assumption: &Assumption, place: Place| {
+    let config = common::std_config().or_if(move |assumption: &Assumption| {
         names
             .iter()
-            .any(|name| starts_with(name.clone())(assumption, place))
+            .any(|name| starts_with(name.clone())(assumption))
     });
     // The types of the signatures are in the prelude: nothing is leaked.
     let result = common::analyze_trait(&item, config, true);
@@ -983,30 +983,5 @@ fn what_a_type_holds_is_read_with_neither_switch() {
         let entries: Vec<String> = common::type_texts(&referrer);
         assert_eq!(entries.len(), 1, "{}", what);
         assert!(entries[0].starts_with("[u8 ;"), "{}: {}", what, entries[0]);
-    }
-}
-
-/// `Rules::values()` allows what is in a body as well as what is in a value: both are `in_value`.
-/// It has an effect only where the matching switch reads them.
-#[test]
-fn the_values_rule_allows_the_bodies_too() {
-    let item: ItemTrait = parse_quote! {
-        trait Tr { const N: usize = inner::N; fn f() -> usize { inner::N } }
-    };
-    let count = |rule: Rules<()>, values: bool, bodies: bool| {
-        let mut leaker = Leaker::with_rule(rule);
-        leaker.check_values = values;
-        leaker.check_bodies = bodies;
-        leaker.intern_trait(&item);
-        leaker.into_referrer().errors().len()
-    };
-    for (values, bodies, read) in [
-        (false, false, 0),
-        (true, false, 1),
-        (false, true, 1),
-        (true, true, 2),
-    ] {
-        assert_eq!(count(Rules::new(), values, bodies), read);
-        assert_eq!(count(Rules::new().values(), values, bodies), 0);
     }
 }

@@ -9,9 +9,7 @@ use crate::analysis::{
 };
 use crate::context::{Context, ContextId, Contexts, Enclosing, Gat, Scope, SelfRequirement};
 use crate::elided::Elision;
-use crate::error::{
-    report, Allow, Answers, ErrorItem, Place, Reason, Syntax, SELF_HELP, SELF_NOTE,
-};
+use crate::error::{report, Allow, Answers, ErrorItem, Reason, Syntax, SELF_HELP, SELF_NOTE};
 use crate::fastpath::{each_field, Members, Node};
 #[cfg(doc)]
 use crate::leaker::Leaker;
@@ -364,9 +362,6 @@ impl ScopeSpec {
 
 /// What a visitor is set to when it is made, and keeps.
 struct Mode {
-    /// The place of the visitor that this one is a throwaway copy of
-    /// ([`AnalyzeVisitor::throwaway()`]): the rule is asked at the place of the original.
-    outer_place: Place,
     /// The values of an item are read too (see
     /// [`Leaker::check_values`](crate::Leaker::check_values)).
     check_values: bool,
@@ -555,13 +550,6 @@ struct Position {
     /// An argument of a function or method is being visited: an `impl Trait` in it is a generic of
     /// the function, and its bounds are predicates of the item (see `env_depth`).
     in_fn_arg: bool,
-    /// A value is being read ([`AnalyzeVisitor::place()`]).
-    in_value: bool,
-    /// The default body or the default value of an associated const of a trait is being read.
-    in_trait_default: bool,
-    /// The default of a generic parameter is being visited, where `in_default` and
-    /// `in_nested_default` do not tell.
-    in_param_default: bool,
     /// What the type or path around the next type tells it.
     hints: ArgHints,
 }
@@ -781,7 +769,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             rule,
             answers,
             mode: Mode {
-                outer_place: Place::default(),
                 check_values,
                 check_bodies,
                 check_env: true,
@@ -821,17 +808,15 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.answers.filter(&*self.rule, errors);
     }
 
-    /// Runs `f` on a throwaway visitor with the generics `generics`, which asks the rule `rule` at
-    /// `place`, with the `answers` known.
+    /// Runs `f` on a throwaway visitor with the generics `generics`, which asks the rule `rule`,
+    /// with the `answers` known.
     fn throwaway<'b, R>(
         rule: &'b mut A,
         answers: &'b mut Answers,
         generics: &Generics,
-        place: Place,
         f: impl FnOnce(&mut AnalyzeVisitor<'b, A>) -> R,
     ) -> R {
         let mut visitor = AnalyzeVisitor::new(rule, answers, generics, false, false);
-        visitor.mode.outer_place = place;
         f(&mut visitor)
     }
 
@@ -976,18 +961,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             help: None,
         });
         self.frame.min_depth = self.frame.min_depth.min(self.position.type_depth);
-    }
-
-    /// Where the visitor is, for the errors it finds ([`ErrorItem::place`]) and for the rule.
-    fn place(&self) -> Place {
-        Place {
-            in_value: self.position.in_value || self.mode.outer_place.in_value,
-            in_default: self.position.in_trait_default
-                || self.position.in_param_default
-                || self.position.in_nested_default
-                || self.position.in_default.is_some()
-                || self.mode.outer_place.in_default,
-        }
     }
 
     /// Returns `true` in a bound or where predicate of the item (`Position::env_depth`).
@@ -1924,7 +1897,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                     // The type is left without an entry, and copied as written: `Self`
                     // or `Self::A` has no types in it to leak.
                     let mut conflict = self.with_part(conflict, ty, context, true, effects);
-                    conflict.place = self.place();
                     conflict.paths = self.own_paths(inner.must_start, depth);
                     // The arguments of `Self::G<Rel>` are written as written with it, and the
                     // errors in them are dropped.
@@ -2127,7 +2099,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// (`effects`): the types in it are leaked as usual, but in a `whole` part only their
     /// conflicts stay.
     fn conflict_inside(&mut self, mut conflict: Checked, whole: bool, effects: Vec<Effect>) {
-        conflict.place = self.place();
         let effects = if whole {
             as_written(effects, &mut conflict.paths)
         } else {
@@ -2352,7 +2323,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             &mut *self.rule,
             &mut *self.answers,
             &context.generics,
-            Place::default(),
             |probe| {
                 probe.mode.check_env = false;
                 probe.self_scope.ty = context.self_ty.clone();
@@ -2622,9 +2592,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Records the error of each const parameter in `names`, whose type has no slot, the first time
-    /// that it keeps a type (`ty`) from being an entry in the scope that declares it. The error is
-    /// asked at the place of the outermost call: the declaration is outside the values and the
-    /// defaults, unless the item is nested in one.
+    /// that it keeps a type (`ty`) from being an entry in the scope that declares it.
     fn without_slot(&mut self, ty: &Type, names: &[Ident]) {
         for name in names {
             let text = ident_name(name);
@@ -2643,19 +2611,17 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 GenericParam::Const(param) if is_named(&param.ident, &text) => Some(param),
                 _ => None,
             });
-            let mut error = match param {
+            let error = match param {
                 Some(param) => without_slot_error(param, ty),
                 None => continue,
             };
-            error.place = self.mode.outer_place;
             self.records.slot_seen.push((at, text.clone()));
             self.records.slot_errors.push(((at, text), error));
         }
     }
 
-    /// Records the conflict as an effect, with where it was found.
-    fn push_error(&mut self, mut conflict: Checked) {
-        conflict.place = self.place();
+    /// Records the conflict as an effect.
+    fn push_error(&mut self, conflict: Checked) {
         self.frame.effects.push(Effect::Error(Box::new(conflict)));
     }
 
@@ -2701,14 +2667,13 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// one is an error, copied as written ([`cut_conflicts()`]); one that the graph may choose is
     /// not an entry, and its parts are the entries instead.
     fn block_unstable_self_types(&mut self, start: usize, end: usize, mention: Syntax) {
-        let place = self.place();
         let self_ty = (self.self_scope.ty.as_ref()).and_then(|ty| ty.item_type().cloned());
         let mut not_optional = Vec::new();
         let mut tail = self.frame.effects.split_off(end);
         let found = self.frame.effects.split_off(start);
         // The bounds of a type are those of a type in a predicate.
         self.position.env_depth += 1;
-        let mut found = cut_conflicts(found, place, &mut not_optional, &mut |pending| {
+        let mut found = cut_conflicts(found, &mut not_optional, &mut |pending| {
             if !pending.is_must() {
                 return None;
             }
@@ -2738,9 +2703,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// itself (E0391). `start` is the first effect of the self type; returns the end of them.
     fn cut_self_cycles(&mut self, start: usize, generics: &Generics) -> usize {
         let mut not_optional = Vec::new();
-        let place = self.place();
         let found = self.frame.effects.split_off(start);
-        let found = cut_conflicts(found, place, &mut not_optional, &mut |pending| {
+        let found = cut_conflicts(found, &mut not_optional, &mut |pending| {
             self_type_conflict(pending, generics)
         });
         self.frame.effects.extend(found);
@@ -2772,9 +2736,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         }
     }
 
-    /// Returns `true` if `path` is absolute, starts with `$crate`, or is allowed, at the place of
-    /// the visitor. A type with an absolute path may still be an optional entry (see
-    /// `is_optional_path()`).
+    /// Returns `true` if `path` is absolute, starts with `$crate`, or is allowed. A type with an
+    /// absolute path may still be an optional entry (see `is_optional_path()`).
     fn is_free_path(&mut self, path: &Path) -> bool {
         path.leading_colon.is_some()
             || matches!(
@@ -2795,10 +2758,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             && !self.call_rule(path)
     }
 
-    /// Asks the rule about `path`, without its generic arguments, at the place of the visitor.
+    /// Asks the rule about `path`, without its generic arguments.
     fn call_rule(&mut self, path: &Path) -> bool {
-        let place = self.place();
-        self.answers.allow_path(&*self.rule, path, None, place)
+        self.answers.allow_path(&*self.rule, path, None)
     }
 
     fn params(&self) -> impl Iterator<Item = &GenericParam> {
@@ -3274,14 +3236,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// undeclared name) it is `false`.
     fn is_not_a_cause(&mut self, object: &TypeTraitObject, in_scope: &Generics) -> bool {
         let ty = Type::TraitObject(object.clone());
-        let place = self.place();
-        let result = Self::throwaway(
-            &mut *self.rule,
-            &mut *self.answers,
-            in_scope,
-            place,
-            |visitor| visitor.found(&ty),
-        );
+        let result = Self::throwaway(&mut *self.rule, &mut *self.answers, in_scope, |visitor| {
+            visitor.found(&ty)
+        });
         // The Referrer may replace an external trait object, with the reference holding it.
         !result.is_own && !result.optional && result.impossible.is_empty()
     }
@@ -4035,9 +3992,7 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
             self.position.in_default = in_default;
             self.position.in_nested_default = outer;
         } else {
-            let outer = std::mem::replace(&mut self.position.in_param_default, true);
             self.visit_type(default);
-            self.position.in_param_default = outer;
         }
     }
 
@@ -4485,9 +4440,7 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
             }
         }
         if let Some(expr) = &i.default {
-            let outer = std::mem::replace(&mut self.position.in_param_default, true);
             self.read_expr(format!("the default of `{}`", i.ident), expr);
-            self.position.in_param_default = outer;
         }
     }
 
@@ -4916,7 +4869,6 @@ fn unconstraining_types(
 /// optional keys go to `not_optional`.
 fn cut_conflicts(
     effects: Vec<Effect>,
-    place: Place,
     not_optional: &mut Vec<(Context, String)>,
     conflict: &mut impl FnMut(&PendingType) -> Option<Checked>,
 ) -> Vec<Effect> {
@@ -4939,12 +4891,11 @@ fn cut_conflicts(
                 part.self_type = true;
                 let whole = part.whole;
                 error.part = Some(part);
-                error.place = place;
                 let inner = pending.into_inner();
                 let inner = if whole {
                     as_written(inner, &mut error.paths)
                 } else {
-                    cut_conflicts(inner, place, not_optional, conflict)
+                    cut_conflicts(inner, not_optional, conflict)
                 };
                 found.push(Effect::Error(Box::new(error)));
                 found.extend(inner);
@@ -4963,7 +4914,7 @@ fn cut_conflicts(
             }
         }
         let components = std::mem::take(&mut pending.components);
-        pending.components = cut_conflicts(components, place, not_optional, conflict);
+        pending.components = cut_conflicts(components, not_optional, conflict);
         found.push(Effect::Type(pending));
     }
     found
@@ -5776,11 +5727,7 @@ impl<'r, A: Allow> AnalyzeVisitor<'r, A> {
             kind,
             name
         );
-        let in_value = std::mem::replace(&mut self.position.in_value, true);
-        let in_default = std::mem::replace(&mut self.position.in_trait_default, default);
         walk(&mut ValueWalk::new(self, what));
-        self.position.in_value = in_value;
-        self.position.in_trait_default = in_default;
     }
 }
 

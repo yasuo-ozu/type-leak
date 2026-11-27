@@ -469,58 +469,11 @@ impl Hash for Assumption {
     }
 }
 
-/// Where in an item a path or an error is: [`Allow::allow()`] is asked at a place, and
-/// [`ErrorItem::place`] is the place of an error. See the example there.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub struct Place {
-    /// In a value or a body that [`Leaker::check_values`](crate::Leaker::check_values) or
-    /// [`Leaker::check_bodies`](crate::Leaker::check_bodies) reads: the value of a const or a
-    /// static, the body of a function, a default value or body of a trait. Not an enum
-    /// discriminant.
-    pub in_value: bool,
-    /// In a default: a default value or body of a trait, or the default of a generic parameter
-    /// (`U = Rel<'_>`).
-    pub in_default: bool,
-}
-
-/// The number of [`Place`]s.
-const PLACES: usize = 4;
-
-impl Place {
-    /// Every place: where a type that a copy writes as written may be, when it is not known where.
-    /// A field that `Place` gains is a place of its own here (and in [`Place::slot()`]).
-    pub(crate) const ALL: [Place; PLACES] = [
-        Place::new(false, false),
-        Place::new(false, true),
-        Place::new(true, false),
-        Place::new(true, true),
-    ];
-
-    /// The place of these fields.
-    pub(crate) const fn new(in_value: bool, in_default: bool) -> Place {
-        Place {
-            in_value,
-            in_default,
-        }
-    }
-
-    /// The slot in [`Answers::paths`] of the questions about a path at this place.
-    fn slot(self) -> usize {
-        // A field that `Place` gains must be part of the slot.
-        let Place {
-            in_value,
-            in_default,
-        } = self;
-        usize::from(in_value) * 2 + usize::from(in_default)
-    }
-}
-
 /// A rule that says what the copy may assume where crate B writes it. Give it to
 /// [`Leaker::with_rule()`](crate::Leaker::with_rule) or to [`Referrer::assume()`].
 ///
-/// `allow(assumption, place)` returns `true` if the rule vouches for `assumption` at `place`: you
-/// promise that it holds in the copy. For [`Assumption::Resolves`] of an absolute path, that the
+/// `allow(assumption)` returns `true` if the rule vouches for `assumption`: you promise that it
+/// holds wherever the copy writes it. For [`Assumption::Resolves`] of an absolute path, that the
 /// crate is the same in crate B.
 ///
 /// The Leaker asks the rule about each relative path, and about each absolute path in a type
@@ -529,68 +482,66 @@ impl Place {
 /// for as written, and does not leak it. It does not ask about a path that starts with `Self`, a
 /// generic in scope, or a name that a block declares, nor about the other assumptions.
 ///
-/// A question is the assumption, as written (`r#` and a leading `::` count; spans do not), and the
-/// place. The answer may depend only on the question: in one call, the Leaker asks each question at
-/// most once, and gives its other occurrences the same answer. So the rule should be pure. A call
-/// may leave out a question whose answer cannot change the result. If the rule panics, the call to
-/// the Leaker is rolled back and panics.
+/// A question is the assumption, as written (`r#` and a leading `::` count; spans do not). The
+/// answer may depend only on the question: in one call, the Leaker asks each question at most
+/// once, and gives its other occurrences the same answer. So the rule should be pure. A call may
+/// leave out a question whose answer cannot change the result. If the rule panics, the call to the
+/// Leaker is rolled back and panics.
 ///
-/// [`Referrer::assume()`] asks the rule at the [`place`](ErrorItem::place) of each error, about
-/// each of its [`assumptions`](ErrorItem::assumptions) (never about a path that starts with
-/// `Self`). It drops an error if the rule vouches for each of them; else the error stays, without
-/// the ones that the rule vouches for. It never drops an error without assumptions, which only a
-/// `Self` in a scope entered with [`Leaker::enter_impl()`](crate::Leaker::enter_impl) gives
-/// ([`Reason::BoundCycle`]). It also asks the rule about each path in an entry that needs no
-/// `Self`, at every [`Place`], and removes the entry if the rule vouches for all of them. The
-/// Leaker drops errors in the same way when its outermost call returns.
+/// [`Referrer::assume()`] asks the rule about each [`assumption`](ErrorItem::assumptions) of each
+/// error (never about a path that starts with `Self`). It drops an error if the rule vouches for
+/// each of them; else the error stays, without the ones that the rule vouches for. It never drops
+/// an error without assumptions, which only a `Self` in a scope entered with
+/// [`Leaker::enter_impl()`](crate::Leaker::enter_impl) gives ([`Reason::BoundCycle`]). It also
+/// asks the rule about each path in an entry that needs no `Self`, and removes the entry if the
+/// rule vouches for all of them. The Leaker drops errors in the same way when its outermost call
+/// returns.
 ///
-/// `()` vouches for nothing, a closure `Fn(&Assumption, Place) -> bool` is a rule, and `(A, B)`
+/// `()` vouches for nothing, a closure `Fn(&Assumption) -> bool` is a rule, and `(A, B)`
 /// vouches for what either does. [`Rules`] builds the common rules. A closure needs the type of
-/// its first parameter (`|assumption: &Assumption, _| ..`) wherever you give it (E0282, E0631);
+/// its parameter (`|assumption: &Assumption| ..`) wherever you give it (E0282, E0631);
 /// [`Rules::or_if()`] needs none.
 ///
 /// ```
 /// # use type_leak::*;
 /// # use syn::*;
 /// // You promise that `::serde` is the same crate in crate B.
-/// let rule = Rules::new().or_if(|assumption, _| assumption.starts_with(&parse_quote!(::serde)));
+/// let rule = Rules::new().or_if(|assumption| assumption.starts_with(&parse_quote!(::serde)));
 /// let mut leaker = Leaker::with_rule(rule);
 /// leaker.intern_struct(&parse_quote!(struct S { a: ::serde::Value, b: MyType }));
 /// // Only `MyType` is leaked.
 /// assert_eq!(leaker.into_referrer().iter().count(), 1);
 /// ```
 pub trait Allow {
-    /// Returns `true` if the rule vouches for `assumption` at `place`.
-    fn allow(&self, assumption: &Assumption, place: Place) -> bool;
+    /// Returns `true` if the rule vouches for `assumption`.
+    fn allow(&self, assumption: &Assumption) -> bool;
 }
 
 /// Vouches for nothing.
 impl Allow for () {
-    fn allow(&self, _: &Assumption, _: Place) -> bool {
+    fn allow(&self, _: &Assumption) -> bool {
         false
     }
 }
 
-impl<F: Fn(&Assumption, Place) -> bool> Allow for F {
-    fn allow(&self, assumption: &Assumption, place: Place) -> bool {
-        self(assumption, place)
+impl<F: Fn(&Assumption) -> bool> Allow for F {
+    fn allow(&self, assumption: &Assumption) -> bool {
+        self(assumption)
     }
 }
 
 /// Vouches for what either does.
 impl<A: Allow, B: Allow> Allow for (A, B) {
-    fn allow(&self, assumption: &Assumption, place: Place) -> bool {
-        self.0.allow(assumption, place) || self.1.allow(assumption, place)
+    fn allow(&self, assumption: &Assumption) -> bool {
+        self.0.allow(assumption) || self.1.allow(assumption)
     }
 }
 
 /// The built-in rules and your own, as one [`Allow`]: it vouches for what any of them does.
 ///
 /// Each method sets a flag and returns the same type, so a choice at run time keeps one type.
-/// [`or()`] and [`or_if()`] add a rule of your own and change `A`. The built-in path rules vouch
-/// only for an [`Assumption::Resolves`] of a path without generic arguments, as the Leaker asks;
-/// [`values()`](Rules::values) and [`defaults()`](Rules::defaults) vouch for every assumption at
-/// their place.
+/// [`or()`] and [`or_if()`] add a rule of your own and change `A`. The built-in rules vouch only
+/// for an [`Assumption::Resolves`] of a path without generic arguments, as the Leaker asks.
 ///
 /// ```
 /// # use type_leak::*;
@@ -601,10 +552,10 @@ impl<A: Allow, B: Allow> Allow for (A, B) {
 ///     rules = rules.prelude(); // the same type
 /// }
 /// let (u8_ty, vec) = (Assumption::Resolves(parse_quote!(u8)), Assumption::Resolves(parse_quote!(Vec)));
-/// assert!(rules.allow(&u8_ty, Place::default()) && rules.allow(&vec, Place::default()));
+/// assert!(rules.allow(&u8_ty) && rules.allow(&vec));
 /// // A path rule does not vouch for a projection.
 /// let projection = Assumption::ProjectionResolves(parse_quote!(<u8>::X));
-/// assert!(!rules.allow(&projection, Place::default()));
+/// assert!(!rules.allow(&projection));
 /// ```
 ///
 /// [`or()`]: Rules::or
@@ -617,8 +568,6 @@ pub struct Rules<A = ()> {
     std_crates: bool,
     external_crates: bool,
     crate_paths: bool,
-    values: bool,
-    defaults: bool,
     custom: A,
 }
 
@@ -687,23 +636,6 @@ impl<A> Rules<A> {
         self
     }
 
-    /// Vouches for every assumption in a value or a body ([`Place::in_value`]): the copy writes
-    /// every relative path there as written, the type of a `let` too, instead of leaking it. It
-    /// changes nothing unless [`Leaker::check_values`](crate::Leaker::check_values) or
-    /// [`Leaker::check_bodies`](crate::Leaker::check_bodies) is on.
-    pub fn values(mut self) -> Self {
-        self.values = true;
-        self
-    }
-
-    /// Vouches for every assumption in a default ([`Place::in_default`]): the copy writes every
-    /// relative path in a default as written (`U = Rel<'_>`, `T = Wrap<Self>`) instead of leaking
-    /// it.
-    pub fn defaults(mut self) -> Self {
-        self.defaults = true;
-        self
-    }
-
     /// Adds `rule`: the rules then vouch for what it does too. For a closure, use
     /// [`or_if()`](Rules::or_if), which needs no type annotations.
     pub fn or<B: Allow>(self, rule: B) -> Rules<(A, B)> {
@@ -713,14 +645,12 @@ impl<A> Rules<A> {
             std_crates: self.std_crates,
             external_crates: self.external_crates,
             crate_paths: self.crate_paths,
-            values: self.values,
-            defaults: self.defaults,
             custom: (self.custom, rule),
         }
     }
 
     /// Adds the closure `rule`, like [`or()`](Rules::or).
-    pub fn or_if<F: Fn(&Assumption, Place) -> bool>(self, rule: F) -> Rules<(A, F)> {
+    pub fn or_if<F: Fn(&Assumption) -> bool>(self, rule: F) -> Rules<(A, F)> {
         self.or(rule)
     }
 
@@ -741,11 +671,9 @@ impl<A> Rules<A> {
 }
 
 impl<A: Allow> Allow for Rules<A> {
-    fn allow(&self, assumption: &Assumption, place: Place) -> bool {
-        (self.values && place.in_value)
-            || (self.defaults && place.in_default)
-            || matches!(assumption, Assumption::Resolves(path) if self.allows_path(path))
-            || self.custom.allow(assumption, place)
+    fn allow(&self, assumption: &Assumption) -> bool {
+        matches!(assumption, Assumption::Resolves(path) if self.allows_path(path))
+            || self.custom.allow(assumption)
     }
 }
 
@@ -763,13 +691,13 @@ fn is_crate_path(path: &Path) -> bool {
 /// (see [`Allow`]) at most once.
 #[derive(Default)]
 pub(crate) struct Answers {
-    /// The answers about [`Assumption::Resolves`] of a path without generic arguments, by the place
-    /// ([`Place::slot()`]), then by the names of the path as written: its leading `::` and the
-    /// `Display` of each name, joined by `::`.
-    paths: [HashMap<String, bool, BuildHasherDefault<Fnv>>; PLACES],
-    /// The answers about the other assumptions ([`Answers::allow_assumption()`]), by the place and
-    /// the word and tokens of the assumption.
-    others: HashMap<(Place, String), bool>,
+    /// The answers about [`Assumption::Resolves`] of a path without generic arguments, by the
+    /// names of the path as written: its leading `::` and the `Display` of each name, joined by
+    /// `::`.
+    paths: HashMap<String, bool, BuildHasherDefault<Fnv>>,
+    /// The answers about the other assumptions ([`Answers::allow_assumption()`]), by the word and
+    /// tokens of the assumption.
+    others: HashMap<String, bool>,
     /// The text of the path being looked up.
     text: String,
 }
@@ -781,47 +709,31 @@ impl Answers {
     /// error, which carries its assumptions). A path that starts with `Self` is not vouched for,
     /// and the rule is not asked about it.
     pub(crate) fn filter<A: Allow + ?Sized>(&mut self, rule: &A, errors: &mut Vec<ErrorItem>) {
-        let mut vouches = |assumption: &Assumption, place: Place| {
+        let mut vouches = |assumption: &Assumption| {
             !matches!(assumption, Assumption::Resolves(path) if self_head(path).is_some())
-                && self.allow_assumption(rule, assumption, place)
+                && self.allow_assumption(rule, assumption)
         };
         errors.retain(|error| {
-            let place = error.place;
-            error.assumptions.is_empty()
-                || !error
-                    .assumptions
-                    .iter()
-                    .all(|assumption| vouches(assumption, place))
+            error.assumptions.is_empty() || !error.assumptions.iter().all(&mut vouches)
         });
         for error in errors.iter_mut() {
-            let place = error.place;
-            error
-                .assumptions
-                .retain(|assumption| !vouches(assumption, place));
+            error.assumptions.retain(|assumption| !vouches(assumption));
         }
     }
 
-    /// Returns `true` if `rule` vouches at `place` for `assumption`, one of an error: a
+    /// Returns `true` if `rule` vouches for `assumption`, one of an error: a
     /// [`Assumption::Resolves`] without generic arguments is the question of the analysis
     /// ([`Answers::allow_path()`]), any other one is a question of its own, by its tokens.
-    fn allow_assumption<A: Allow + ?Sized>(
-        &mut self,
-        rule: &A,
-        assumption: &Assumption,
-        place: Place,
-    ) -> bool {
-        let ask = || rule.allow(assumption, place);
+    fn allow_assumption<A: Allow + ?Sized>(&mut self, rule: &A, assumption: &Assumption) -> bool {
+        let ask = || rule.allow(assumption);
         match assumption {
             Assumption::Resolves(path)
                 if path.segments.iter().all(|seg| seg.arguments.is_none()) =>
             {
-                self.answer(path, None, place, ask)
+                self.answer(path, None, ask)
             }
             _ => {
-                let key = (
-                    place,
-                    format!("{} {}", assumption.word(), assumption.to_token_stream()),
-                );
+                let key = format!("{} {}", assumption.word(), assumption.to_token_stream());
                 if let Some(&allowed) = self.others.get(&key) {
                     return allowed;
                 }
@@ -832,7 +744,7 @@ impl Answers {
         }
     }
 
-    /// Returns `true` if `rule` vouches at `place` for [`Assumption::Resolves`] of `path` without
+    /// Returns `true` if `rule` vouches for [`Assumption::Resolves`] of `path` without
     /// its generic arguments, which is made only if the rule is asked. `first` is the text of the
     /// first name of `path`, if known.
     pub(crate) fn allow_path<A: Allow + ?Sized>(
@@ -840,28 +752,23 @@ impl Answers {
         rule: &A,
         path: &Path,
         first: Option<&str>,
-        place: Place,
     ) -> bool {
-        self.answer(path, first, place, || {
+        self.answer(path, first, || {
             if path.segments.iter().all(|seg| seg.arguments.is_none()) {
-                rule.allow(&Assumption::Resolves(path.clone()), place)
+                rule.allow(&Assumption::Resolves(path.clone()))
             } else {
-                rule.allow(&Assumption::Resolves(without_arguments(path)), place)
+                rule.allow(&Assumption::Resolves(without_arguments(path)))
             }
         })
     }
 
-    /// The answer about the path `path` at `place`: the known one, or what `ask` returns. `first`
+    /// The answer about the path `path`: the known one, or what `ask` returns. `first`
     /// is the text of its first name, if known.
-    fn answer(
-        &mut self,
-        path: &Path,
-        first: Option<&str>,
-        place: Place,
-        ask: impl FnOnce() -> bool,
-    ) -> bool {
+    fn answer(&mut self, path: &Path, first: Option<&str>, ask: impl FnOnce() -> bool) -> bool {
         use std::fmt::Write;
-        let Answers { paths, text, .. } = self;
+        let Answers {
+            paths: known, text, ..
+        } = self;
         let text = match first {
             Some(first) if path.leading_colon.is_none() && path.segments.len() == 1 => first,
             _ => {
@@ -880,7 +787,6 @@ impl Answers {
                 text.as_str()
             }
         };
-        let known = &mut paths[place.slot()];
         if let Some(&allowed) = known.get(text) {
             return allowed;
         }
@@ -1144,21 +1050,7 @@ pub struct ErrorItem {
     /// What to write instead, with the tokens that it is about. Every error of the analysis has
     /// one: it is `None` only if [`Parse`] read an error without it.
     pub help: Option<(TokenStream, String)>,
-    /// Where the error is: in a value or a body that the Leaker reads, in a default, in both or in
-    /// neither. An [`Allow`] rule is asked at this place.
-    ///
-    /// ```ignore
-    /// // In crate a, with the values and the bodies read.
-    /// trait Tr<U = Rel<'_>> {          // `Rel<'_>`: in_default
-    ///     fn f(&self) { rel::f(); }    // `rel::f`: in_value and in_default
-    /// }
-    /// impl ::a::Tr for X {
-    ///     fn f(&self) { rel::f(); }    // `rel::f`: in_value
-    /// }
-    /// struct S(Rel<'_>);               // `Rel<'_>`: neither
-    /// ```
-    pub place: Place,
-    /// What the copy assumes where crate B writes it, one for each place: mostly that the relative
+    /// What the copy assumes where crate B writes it: mostly that the relative
     /// paths that it writes as written resolve there, without generic arguments (`MyType` for
     /// `MyType<'_, Rel>`: what is inside the arguments is analyzed on its own, with its own errors
     /// and entries). A part written whole, or `dyn A + B`, has several. The path of the error of a
@@ -1270,7 +1162,6 @@ impl PartialEq for ErrorItem {
                 (None, None) => true,
                 _ => false,
             }
-            && self.place == other.place
             && self.assumptions == other.assumptions
     }
 }
@@ -1350,7 +1241,7 @@ impl Parse for ErrorItem {
         } else {
             None
         };
-        let (mut place, mut assumptions) = (Place::default(), Vec::new());
+        let mut assumptions = Vec::new();
         // Each word may be written once.
         let mut written: Vec<String> = Vec::new();
         while !item.is_empty() {
@@ -1364,8 +1255,6 @@ impl Parse for ErrorItem {
             }
             written.push(name.clone());
             match name.as_str() {
-                "value" => place.in_value = true,
-                "default" => place.in_default = true,
                 "assumptions" => {
                     let list;
                     bracketed!(list in item);
@@ -1387,7 +1276,6 @@ impl Parse for ErrorItem {
             message,
             notes: notes.into_iter().collect(),
             help,
-            place,
             assumptions,
         })
     }
@@ -1398,12 +1286,10 @@ impl Parse for ErrorItem {
 impl ToTokens for ErrorItem {
     fn to_tokens(&self, tokens: &mut TokenStream) {
         let reason = Ident::new(&format!("{:?}", self.reason), Span::call_site());
-        let (syntax, message, place) = (&self.syntax, &self.message, self.place);
+        let (syntax, message) = (&self.syntax, &self.message);
         tokens.extend(quote!({
             (#syntax) #reason #message [#(for (at, note) in &self.notes), { (#at) #note }]
             #(if let Some((at, help)) = &self.help) { (#at) #help }
-            #(if place.in_value) { value }
-            #(if place.in_default) { default }
             #(if !self.assumptions.is_empty()) {
                 assumptions [#(for assumption in &self.assumptions), {
                     #{ Ident::new(assumption.word(), Span::call_site()) } (#assumption)
@@ -1680,7 +1566,6 @@ pub(crate) fn report(conflict: &Checked) -> Option<ErrorItem> {
             .unwrap_or_else(|| format!("use absolute path: '{}'", tidy(&tokens))),
         notes,
         help: Some(help),
-        place: conflict.place,
     })
 }
 

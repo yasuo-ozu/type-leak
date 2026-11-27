@@ -8,8 +8,8 @@
 //! Accepting a conflict (from the section "accepting a conflict" on). The Leaker corrects every
 //! conflict the same way, reported or not: the part is copied as written, whole, with nothing in it
 //! leaked. A rule that vouches for the assumptions of an error drops it (equal assumptions: the same
-//! variant and tokens, whatever the spans and the spacing) and nothing else: the Referrer never
-//! changes.
+//! variant and tokens, whatever the spans and the spacing), and the entries whose paths it vouches
+//! for all; the tests of a copy keep the errors ([`common::Kept`]).
 //!
 //! - The item below (`f` and `g`): the error, the assumptions that do not match (the tokens count),
 //!   and that the entries are those of the item without `f`.
@@ -38,7 +38,7 @@ use crate::common::Clean;
 use crate::common::Finished;
 
 use common::{
-    analyze_trait, assume_every_cause, bare_path, s, starts_with, AcceptSyntax, Recovered,
+    analyze_trait, assume_every_cause, bare_path, s, starts_with, AcceptSyntax, Kept, Recovered,
 };
 use proc_macro2::TokenStream;
 use std::cell::{Cell, RefCell};
@@ -53,15 +53,7 @@ use type_leak::*;
 
 /// A rule that captures nothing. Each closure is a type of its own, and each `Allow` type of a
 /// Leaker is one more copy of the analyzer to compile: the rules of this type share one.
-type FnRule = fn(&Assumption, Place) -> bool;
-
-/// `Place` is non-exhaustive.
-fn place(in_value: bool, in_default: bool) -> Place {
-    let mut place = Place::default();
-    place.in_value = in_value;
-    place.in_default = in_default;
-    place
-}
+type FnRule = fn(&Assumption) -> bool;
 
 fn texts(items: &[ErrorItem]) -> Vec<String> {
     items
@@ -146,8 +138,8 @@ fn an_error_is_accepted_by_its_assumptions() {
     let seen = Rc::new(Seen::default());
     let syntax = Assumption::SameTokens(error.syntax.clone());
     let seen_rule = seen.rule();
-    let by_syntax = result.clone().assume(move |a: &Assumption, place: Place| {
-        seen_rule(a, place);
+    let by_syntax = result.clone().assume(move |a: &Assumption| {
+        seen_rule(a);
         *a == syntax
     });
     assert_eq!(texts(by_syntax.errors()), texts(result.errors()));
@@ -155,7 +147,7 @@ fn an_error_is_accepted_by_its_assumptions() {
         .asked
         .borrow()
         .iter()
-        .all(|(a, _)| matches!(a, Assumption::Resolves(_))));
+        .all(|a| matches!(a, Assumption::Resolves(_))));
     assert!(seen.contains("Base") && seen.contains("Local"));
     assert!(seen.paths().iter().all(|p| p == "Base" || p == "Local"));
     // A rule that allows some of the paths trims them: the error stays with those that are not
@@ -183,17 +175,14 @@ fn the_rules_may_borrow_what_is_around() {
         .collect();
     let left = result
         .clone()
-        .assume(|assumption: &Assumption, _: Place| first_two.contains(assumption));
+        .assume(|assumption: &Assumption| first_two.contains(assumption));
     assert_eq!(left.errors().len(), 1);
     assert_eq!(s(&left.errors()[0].syntax), syntax[2]);
     // So does a rule of a config, which the Leaker keeps while it analyzes.
     let allowed: Vec<Path> = vec![parse_quote!(MyType)];
     let own = result.errors()[0].assumptions.clone();
-    let config = Rules::new().or_if(|assumption: &Assumption, place: Place| {
-        allowed
-            .iter()
-            .any(|a| starts_with(a.clone())(assumption, place))
-            || own.contains(assumption)
+    let config = Rules::new().or_if(|assumption: &Assumption| {
+        allowed.iter().any(|a| starts_with(a.clone())(assumption)) || own.contains(assumption)
     });
     let by_config = analyze(&three_errors_item(), config);
     assert_eq!(by_config.errors().len(), 1);
@@ -202,16 +191,16 @@ fn the_rules_may_borrow_what_is_around() {
 
 #[test]
 fn rules_are_clone_and_debug_where_their_rule_is() {
-    let rules = Rules::new().primitive().defaults();
+    let rules = Rules::new().primitive();
     assert_eq!(
         format!("{:?}", rules.clone()),
         "Rules { primitive: true, prelude: false, std_crates: false, external_crates: false, \
-         crate_paths: false, values: false, defaults: true, custom: () }"
+         crate_paths: false, custom: () }"
     );
     // A function is `Debug` and `Clone`; a closure that captures is `Clone` if its captures are.
     let _ = format!("{:?}", Rules::new().or(()));
     let owned: Path = parse_quote!(::serde);
-    let rules = Rules::new().or_if(move |a: &Assumption, _: Place| a.starts_with(&owned));
+    let rules = Rules::new().or_if(move |a: &Assumption| a.starts_with(&owned));
     let _clone = rules.clone();
 }
 
@@ -226,7 +215,7 @@ fn a_rule_is_asked_each_question_once_in_a_call() {
     let foo_calls = Rc::new(Cell::new(0usize));
     let rule = {
         let foo_calls = foo_calls.clone();
-        move |assumption: &Assumption, _: Place| {
+        move |assumption: &Assumption| {
             if bare_path(assumption).map_or(false, |path| path.is_ident("Foo")) {
                 foo_calls.set(foo_calls.get() + 1);
             }
@@ -243,26 +232,14 @@ fn a_rule_is_asked_each_question_once_in_a_call() {
     assert!(leaker.into_referrer().errors().is_empty());
 }
 
-/// A question to the rule, as `resolves(path) in value in default`: what the answers are kept by.
-fn question(assumption: &Assumption, place: Place) -> String {
-    let mut text = common::kinded(assumption);
-    if place.in_value {
-        text.push_str(" in value");
-    }
-    if place.in_default {
-        text.push_str(" in default");
-    }
-    text
-}
-
 /// The answers of the rule are kept by the names of the path as written (`r#` and a leading `::`
-/// count) and the place, so two questions that differ in one of them get their own answers; a trait,
+/// count), so two questions that differ in one of them get their own answers; a trait,
 /// a type, a value and a macro of the same path are one question. A row is one call about the name `Foo` and a rule that says yes to the `allowed`
 /// questions only: the rule is asked each of the `asked` ones (the questions about other names are
 /// left out), a type that is denied is an entry, and a path that is denied and cannot be an entry
 /// is an error. The same item is in several rows, with the rule allowing another question.
 #[test]
-fn a_rule_is_asked_apart_the_questions_that_differ_in_spelling_or_place() {
+fn a_rule_is_asked_apart_the_questions_that_differ_in_spelling() {
     struct Row {
         name: &'static str,
         item: &'static str,
@@ -455,8 +432,8 @@ fn a_rule_is_asked_apart_the_questions_that_differ_in_spelling_or_place() {
             name: "a type, a value and a macro in a default body, allowed",
             item: "trait Tr { fn g(&self) { let _: Foo = Foo; Foo!(); } }",
             values: true,
-            allowed: &["resolves(Foo) in value in default"],
-            asked: &["resolves(Foo) in value in default"],
+            allowed: &["resolves(Foo)"],
+            asked: &["resolves(Foo)"],
             entries: &[],
             errors: &[],
         },
@@ -465,76 +442,20 @@ fn a_rule_is_asked_apart_the_questions_that_differ_in_spelling_or_place() {
             item: "trait Tr { fn g(&self) { let _: Foo = Foo; Foo!(); } }",
             values: true,
             allowed: &[],
-            asked: &["resolves(Foo) in value in default"],
+            asked: &["resolves(Foo)"],
             entries: &["Foo"],
             errors: &["resolves(Foo)", "resolves(Foo)"],
-        },
-        // One path in a signature, a default and a default body (a trait), then in a signature and
-        // a value (an impl): the type and the value of a body are one question.
-        Row {
-            name: "a type outside a value and a default, only it allowed",
-            item: "trait Tr<U = Foo> { fn f(&self, a: Foo, u: U); fn g(&self) { let _: Foo = Foo; } }",
-            values: true,
-            allowed: &["resolves(Foo)", "resolves(Foo) in value in default"],
-            asked: &["resolves(Foo)", "resolves(Foo) in default", "resolves(Foo) in value in default"],
-            entries: &["Foo"],
-            errors: &[],
-        },
-        Row {
-            name: "a type in a default, only it allowed",
-            item: "trait Tr<U = Foo> { fn f(&self, a: Foo, u: U); fn g(&self) { let _: Foo = Foo; } }",
-            values: true,
-            allowed: &["resolves(Foo) in default", "resolves(Foo) in value in default"],
-            asked: &["resolves(Foo)", "resolves(Foo) in default", "resolves(Foo) in value in default"],
-            entries: &["Foo"],
-            errors: &[],
-        },
-        Row {
-            name: "a type and a value in a default body, only they allowed",
-            item: "trait Tr<U = Foo> { fn f(&self, a: Foo, u: U); fn g(&self) { let _: Foo = Foo; } }",
-            values: true,
-            allowed: &["resolves(Foo) in value in default"],
-            asked: &["resolves(Foo)", "resolves(Foo) in default", "resolves(Foo) in value in default"],
-            entries: &["Foo"],
-            errors: &[],
-        },
-        Row {
-            name: "a type, all but the default body allowed",
-            item: "trait Tr<U = Foo> { fn f(&self, a: Foo, u: U); fn g(&self) { let _: Foo = Foo; } }",
-            values: true,
-            allowed: &["resolves(Foo)", "resolves(Foo) in default"],
-            asked: &["resolves(Foo)", "resolves(Foo) in default", "resolves(Foo) in value in default"],
-            entries: &["Foo"],
-            errors: &["resolves(Foo)"],
-        },
-        Row {
-            name: "a type in an impl, only the plain place allowed",
-            item: "impl S { fn f(&self, a: Foo) { let _: Foo = Foo; } }",
-            values: true,
-            allowed: &["resolves(Foo)"],
-            asked: &["resolves(Foo)", "resolves(Foo) in value"],
-            entries: &["Foo"],
-            errors: &["resolves(Foo)"],
-        },
-        Row {
-            name: "a type in an impl, only the value allowed",
-            item: "impl S { fn f(&self, a: Foo) { let _: Foo = Foo; } }",
-            values: true,
-            allowed: &["resolves(Foo) in value"],
-            asked: &["resolves(Foo)", "resolves(Foo) in value"],
-            entries: &["Foo"],
-            errors: &[],
         },
     ];
     let mut failures = Vec::new();
     for row in rows {
         let item: Item = parse_str(row.item).unwrap();
         let asked = RefCell::new(Vec::<String>::new());
-        let rule = |assumption: &Assumption, place: Place| {
+        let rule = |assumption: &Assumption| {
             if bare_path(assumption).is_none() {
                 return false;
             }
-            let question = question(assumption, place);
+            let question = common::kinded(assumption);
             let allowed = row.allowed.contains(&question.as_str());
             asked.borrow_mut().push(question);
             allowed
@@ -559,7 +480,7 @@ fn a_rule_is_asked_apart_the_questions_that_differ_in_spelling_or_place() {
             .iter()
             .flat_map(|error| error.assumptions.iter().map(common::kinded))
             .collect();
-        let entries = common::type_texts(&result.recovered());
+        let entries = common::type_texts(&result.kept());
         let found = (
             asked.into_iter().filter(ours).collect::<Vec<_>>(),
             entries.into_iter().filter(ours).collect::<Vec<_>>(),
@@ -580,18 +501,18 @@ fn a_rule_is_asked_apart_the_questions_that_differ_in_spelling_or_place() {
 
 // ── what a rule is asked, and what a panic of a rule does ────────────────────────────────────
 
-/// What a rule was asked: the assumptions, with the place.
+/// What a rule was asked.
 #[derive(Default)]
 struct Seen {
-    asked: RefCell<Vec<(Assumption, Place)>>,
+    asked: RefCell<Vec<Assumption>>,
 }
 
 impl Seen {
     /// A rule that records what it is asked, and accepts nothing.
-    fn rule(self: &Rc<Self>) -> impl Fn(&Assumption, Place) -> bool {
+    fn rule(self: &Rc<Self>) -> impl Fn(&Assumption) -> bool {
         let seen = self.clone();
-        move |assumption: &Assumption, place: Place| {
-            seen.asked.borrow_mut().push((assumption.clone(), place));
+        move |assumption: &Assumption| {
+            seen.asked.borrow_mut().push(assumption.clone());
             false
         }
     }
@@ -601,7 +522,7 @@ impl Seen {
         self.asked
             .borrow()
             .iter()
-            .filter_map(|(assumption, _)| assumption.path())
+            .filter_map(|assumption| assumption.path())
             .map(|path| path.to_token_stream().to_string())
             .collect()
     }
@@ -623,7 +544,7 @@ impl Seen {
         self.asked
             .borrow()
             .iter()
-            .any(|(assumption, _)| assumption.path().is_some() && bare_path(assumption).is_none())
+            .any(|assumption| assumption.path().is_some() && bare_path(assumption).is_none())
     }
 }
 
@@ -657,7 +578,7 @@ fn a_rule_that_panics_in_assume_panics_the_call_and_loses_the_referrer() {
     // A rule that accepts the first assumption and panics on the second.
     let calls = Cell::new(0);
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        result.clone().assume(|_: &Assumption, _: Place| {
+        result.clone().assume(|_: &Assumption| {
             calls.set(calls.get() + 1);
             if calls.get() == 2 {
                 panic!("the rule on assumptions");
@@ -669,11 +590,11 @@ fn a_rule_that_panics_in_assume_panics_the_call_and_loses_the_referrer() {
     assert_eq!(calls.get(), 2);
     // The Referrer that the call took is gone with the panic; the one it was cloned from is as it was.
     assert_eq!(texts(result.errors()), before);
-    let all: FnRule = |_, _| true;
+    let all: FnRule = |_| true;
     assert!(result.clone().assume(all).errors().is_empty());
 
     // A rule on paths, which accepts `Rel` and panics on `MyType`.
-    let rel_or_panic: FnRule = |assumption, _| {
+    let rel_or_panic: FnRule = |assumption| {
         let path = bare_path(assumption);
         if path.map_or(false, |path| path.is_ident("MyType")) {
             panic!("the rule on paths");
@@ -684,7 +605,7 @@ fn a_rule_that_panics_in_assume_panics_the_call_and_loses_the_referrer() {
     assert!(outcome.is_err());
     assert_eq!(texts(result.errors()), before);
     assert!(result.clone().finish().is_err());
-    let not_rel: FnRule = |assumption, _| {
+    let not_rel: FnRule = |assumption| {
         bare_path(assumption).map_or(false, |path| {
             path.is_ident("MyType") || path.is_ident("Other")
         })
@@ -731,8 +652,8 @@ fn the_rule_is_not_asked_about_self_or_a_generic() {
                 .asked
                 .borrow()
                 .iter()
-                .filter(|(assumption, _)| bare_path(assumption).is_some())
-                .any(|(assumption, _)| {
+                .filter(|assumption| bare_path(assumption).is_some())
+                .any(|assumption| {
                     let path = assumption.path().unwrap();
                     path.segments.first().map_or(false, |seg| seg.ident == head)
                 });
@@ -772,8 +693,8 @@ fn a_rule_that_accepts_self_does_not_hide_an_error_about_it() {
         // too, if it is asked: it is not, neither in the analysis nor as a path of the error.
         let seen = Rc::new(Seen::default());
         let seen_rule = seen.rule();
-        let short = move |assumption: &Assumption, place: Place| {
-            seen_rule(assumption, place);
+        let short = move |assumption: &Assumption| {
+            seen_rule(assumption);
             bare_path(assumption).map_or(false, |path| {
                 path.segments.len() == 1 && !path.is_ident(relative)
             })
@@ -783,7 +704,7 @@ fn a_rule_that_accepts_self_does_not_hide_an_error_about_it() {
         assert!(by_rule.recovered().is_empty(), "{}", source);
         assert!(!seen.starts_with("Self"), "{}: {:?}", source, seen.paths());
         // Accepting the paths of `Self` only, in `assume()`.
-        let paths_of_self: FnRule = |assumption, _| {
+        let paths_of_self: FnRule = |assumption| {
             assumption
                 .path()
                 .and_then(|path| path.segments.first())
@@ -814,7 +735,7 @@ fn assume_does_not_ask_the_rule_about_a_path_of_self() {
     // The path of `Self` is not asked about.
     assert!(seen.asked.borrow().is_empty(), "{:?}", seen.paths());
     // A rule that accepts everything does not accept it either.
-    let all: FnRule = |_, _| true;
+    let all: FnRule = |_| true;
     let result = result.assume(all);
     assert_eq!(paths_of(&result), [["Self :: A"]]);
 }
@@ -822,7 +743,7 @@ fn assume_does_not_ask_the_rule_about_a_path_of_self() {
 #[test]
 fn the_rule_sees_a_path_without_arguments_in_both_forms() {
     // The path compared as a whole, or by its segments.
-    let exact: FnRule = |assumption, _| {
+    let exact: FnRule = |assumption| {
         assumption.path().map_or(false, |path| {
             let path = path.to_token_stream().to_string();
             path == "m :: Bound" || path == "helper :: f"
@@ -918,7 +839,7 @@ fn the_rule_is_asked_about_absolute_paths_of_types_except_core() {
 }
 
 /// A rule that panics when it is asked about `Boom`.
-fn boom(assumption: &Assumption, _: Place) -> bool {
+fn boom(assumption: &Assumption) -> bool {
     if bare_path(assumption).map_or(false, |path| path.is_ident("Boom")) {
         panic!("the rule is asked about Boom");
     }
@@ -959,7 +880,7 @@ fn asked_as(item: &ItemTrait, values: bool) -> Vec<String> {
     leaker.intern_trait(item);
     let _ = leaker.into_referrer();
     let mut found: Vec<String> = Vec::new();
-    for (assumption, _) in seen.asked.borrow().iter() {
+    for assumption in seen.asked.borrow().iter() {
         let text = common::kinded(assumption);
         if !found.contains(&text) {
             found.push(text);
@@ -1068,12 +989,12 @@ fn a_path_of_unknown_kind_is_asked_once() {
         .asked
         .borrow()
         .iter()
-        .map(|(assumption, _)| assumption.clone())
         .filter(|assumption| assumption.starts_with(&parse_quote!(inner)))
+        .cloned()
         .collect();
     assert!(!asked.is_empty());
     assert!(asked.iter().all(|assumption| *assumption == inner));
-    let rule: FnRule = |assumption, _| assumption.starts_with(&parse_quote!(inner));
+    let rule: FnRule = |assumption| assumption.starts_with(&parse_quote!(inner));
     // In the analysis.
     assert!(analyze_trait(&item, Rules::new().or_if(rule), true)
         .errors()
@@ -1140,14 +1061,13 @@ fn the_built_in_rules_take_relative_paths_by_their_head() {
         (parse_quote!(::stdx::Vec), [false; 4]),
         (parse_quote!(::crate::T), [false; 4]),
     ];
-    let place = Place::default();
     for (path, expected) in paths {
         let resolves = Assumption::Resolves(path.clone());
         let found = [
-            Rules::new().primitive().allow(&resolves, place),
-            Rules::new().prelude().allow(&resolves, place),
-            Rules::new().std_crates().allow(&resolves, place),
-            Rules::new().crate_paths().allow(&resolves, place),
+            Rules::new().primitive().allow(&resolves),
+            Rules::new().prelude().allow(&resolves),
+            Rules::new().std_crates().allow(&resolves),
+            Rules::new().crate_paths().allow(&resolves),
         ];
         assert_eq!(&found, expected, "{}", path.to_token_stream());
         // With generic arguments it is not a path of one of these: the Leaker asks without them.
@@ -1161,17 +1081,13 @@ fn the_built_in_rules_take_relative_paths_by_their_head() {
             .std_crates()
             .crate_paths();
         let resolves = Assumption::Resolves(with_arguments);
-        assert!(
-            !all.allow(&resolves, place),
-            "{}",
-            resolves.to_token_stream()
-        );
+        assert!(!all.allow(&resolves), "{}", resolves.to_token_stream());
         // The other assumptions are no paths to resolve, and the bare name of `IsType` neither.
         for other in [
             Assumption::IsType(path.clone()),
             Assumption::SameTokens(path.to_token_stream()),
         ] {
-            assert!(!all.allow(&other, place), "{}", other.to_token_stream());
+            assert!(!all.allow(&other), "{}", other.to_token_stream());
         }
     }
     // An assumption that is no path: not vouched for by the paths.
@@ -1186,18 +1102,13 @@ fn the_built_in_rules_take_relative_paths_by_their_head() {
         Assumption::SameTokens(quote!(u8)),
         Assumption::SameTokens(quote!('a)),
     ] {
-        assert!(
-            !all.allow(&assumption, place),
-            "{}",
-            assumption.to_token_stream()
-        );
+        assert!(!all.allow(&assumption), "{}", assumption.to_token_stream());
     }
 }
 
 /// `external_crates()` allows the paths with a leading `::` (any crate), and no relative path.
 #[test]
 fn external_crates_allows_the_absolute_paths_only() {
-    let place = Place::default();
     let rules = Rules::new().external_crates();
     for (path, expected) in [
         (parse_quote!(::foo::X), true),
@@ -1214,7 +1125,7 @@ fn external_crates_allows_the_absolute_paths_only() {
         let path: Path = path;
         let resolves = Assumption::Resolves(path.clone());
         assert_eq!(
-            rules.allow(&resolves, place),
+            rules.allow(&resolves),
             expected,
             "{}",
             path.to_token_stream()
@@ -1224,7 +1135,7 @@ fn external_crates_allows_the_absolute_paths_only() {
         if let Some(last) = with_arguments.segments.last_mut() {
             last.arguments = PathArguments::AngleBracketed(parse_quote!(<u8>));
         }
-        assert!(!rules.allow(&Assumption::Resolves(with_arguments), place));
+        assert!(!rules.allow(&Assumption::Resolves(with_arguments)));
     }
     // An assumption that is no path is not vouched for.
     for assumption in [
@@ -1232,7 +1143,7 @@ fn external_crates_allows_the_absolute_paths_only() {
         Assumption::SameTokens(quote!(::foo::X)),
     ] {
         assert!(
-            !rules.allow(&assumption, place),
+            !rules.allow(&assumption),
             "{}",
             assumption.to_token_stream()
         );
@@ -1240,101 +1151,9 @@ fn external_crates_allows_the_absolute_paths_only() {
     // It chains with the other rules like the flags do.
     let both = Rules::new().external_crates().primitive();
     let resolves = |path: Path| Assumption::Resolves(path);
-    assert!(both.allow(&resolves(parse_quote!(u8)), place));
-    assert!(both.allow(&resolves(parse_quote!(::foo::X)), place));
-    assert!(!both.allow(&resolves(parse_quote!(Rel)), place));
-}
-
-#[test]
-fn values_and_defaults_allow_everything_in_their_place() {
-    let cause = Assumption::SameTokens(quote!(&Rel<'_>));
-    let rules = |values: bool, defaults: bool| {
-        let mut rules = Rules::new();
-        if values {
-            rules = rules.values();
-        }
-        if defaults {
-            rules = rules.defaults();
-        }
-        rules
-    };
-    for (in_value, in_default) in [(false, false), (true, false), (false, true), (true, true)] {
-        let place = place(in_value, in_default);
-        assert_eq!(rules(true, false).allow(&cause, place), in_value);
-        assert_eq!(rules(false, true).allow(&cause, place), in_default);
-        assert_eq!(
-            rules(true, true).allow(&cause, place),
-            in_value || in_default
-        );
-        assert!(!rules(false, false).allow(&cause, place));
-    }
-}
-
-#[test]
-fn values_writes_every_relative_path_in_a_value_as_it_is() {
-    let item: ItemTrait = parse_quote!(
-        trait Tr {
-            const N: usize = inner::N;
-            fn f(&self, a: Sig) {
-                let x: Local<Arg> = inner::make::<Turbo>();
-                helper!(x);
-            }
-        }
-    );
-    // Values are read: a relative type in a `let` is an entry, and the paths of the value are errors.
-    let plain = analyze_trait(&item, Rules::new(), true);
-    assert!(!plain.errors().is_empty());
-    let leaked: Vec<String> = common::type_texts(&plain.clone().recovered())
-        .into_iter()
-        .collect();
-    assert!(
-        leaked.contains(&"Local < Arg >".to_string()),
-        "{:?}",
-        leaked
-    );
-    // With the flag everything in a value is written as it is, the types too: no entry for them,
-    // and no error. A type of the signature is not in a value, and stays an entry (`usize` too:
-    // the primitive types are not allowed).
-    let by_flag = analyze_trait(&item, Rules::new().values(), true);
-    assert!(by_flag.errors().is_empty());
-    let kept: Vec<String> = common::type_texts(&by_flag.clean()).into_iter().collect();
-    assert_eq!(kept, ["Sig", "usize"]);
-    // Only the values of the item are read: without `check_values` the flag changes nothing.
-    let without = analyze_trait(&item, Rules::new().values(), false);
-    let plain_without = analyze_trait(&item, Rules::new(), false);
-    assert_eq!(
-        without.to_token_stream().to_string(),
-        plain_without.to_token_stream().to_string()
-    );
-    // After the analysis it only drops the errors, and leaves the entries.
-    let on_referrer = plain.assume(Rules::new().values());
-    assert!(on_referrer.errors().is_empty());
-    assert!(common::type_texts(&on_referrer.clean())
-        .iter()
-        .any(|ty| ty == "Local < Arg >"));
-}
-
-#[test]
-fn defaults_writes_every_relative_path_in_a_default_as_it_is() {
-    let item: ItemStruct = parse_quote!(
-        struct S<T = Rel<Other>, U = Wrap<'static>> {
-            a: T,
-            b: U,
-            c: Plain,
-        }
-    );
-    let plain = analyze(&item, Rules::new());
-    let leaked: Vec<String> = common::type_texts(&plain.clean()).into_iter().collect();
-    assert!(
-        leaked.contains(&"Rel < Other >".to_string()),
-        "{:?}",
-        leaked
-    );
-    // The types of the defaults are written as they are, and the field `c` is an entry still.
-    let by_flag = analyze(&item, Rules::new().defaults());
-    assert!(by_flag.errors().is_empty());
-    let kept: Vec<String> = common::type_texts(&by_flag.clean()).into_iter().collect();
-    assert_eq!(kept, ["Plain"]);
+    assert!(both.allow(&resolves(parse_quote!(u8))));
+    assert!(both.allow(&resolves(parse_quote!(::foo::X))));
+    assert!(!both.allow(&resolves(parse_quote!(Rel))));
 }
 
 #[test]
@@ -1418,7 +1237,7 @@ fn a_rule_built_by_flags_closures_tuples_or_or_is_one_rule() {
                 changes[n] |= expected != plain;
                 // The same flag, as a rule of a closure, of a tuple, or added by `or()`.
                 let inner = flag.clone();
-                let closure = move |a: &Assumption, place: Place| inner.allow(a, place);
+                let closure = move |a: &Assumption| inner.allow(a);
                 assert_eq!(
                     by_config(item, closure.clone(), values),
                     expected,
@@ -1453,9 +1272,7 @@ fn a_rule_built_by_flags_closures_tuples_or_or_is_one_rule() {
                 let plain = analyze_trait(item, Rules::new(), values);
                 let on_referrer = plain.clone().assume(flag.clone());
                 let inner = flag.clone();
-                let by_closure = plain
-                    .clone()
-                    .assume(move |a: &Assumption, place: Place| inner.allow(a, place));
+                let by_closure = plain.clone().assume(move |a: &Assumption| inner.allow(a));
                 let by_tuple = plain.assume(((), flag.clone()));
                 assert_eq!(
                     on_referrer.to_token_stream().to_string(),
@@ -1528,7 +1345,7 @@ fn or_if_takes_a_closure_without_annotations_and_or_takes_any_rule() {
     // No type annotation on the closure.
     let by_closure = analyze_trait(
         &item,
-        Rules::new().or_if(|cause, _| cause.starts_with(&parse_quote!(Rel))),
+        Rules::new().or_if(|cause| cause.starts_with(&parse_quote!(Rel))),
         false,
     );
     assert_eq!(
@@ -1538,12 +1355,12 @@ fn or_if_takes_a_closure_without_annotations_and_or_takes_any_rule() {
     // Rules add up, in any order, and a struct of the user is a rule.
     struct OnlyOther;
     impl Allow for OnlyOther {
-        fn allow(&self, assumption: &Assumption, _: Place) -> bool {
+        fn allow(&self, assumption: &Assumption) -> bool {
             assumption.starts_with(&parse_quote!(Other))
         }
     }
     let both = Rules::new()
-        .or_if(|cause, _| cause.starts_with(&parse_quote!(Rel)))
+        .or_if(|cause| cause.starts_with(&parse_quote!(Rel)))
         .or(OnlyOther)
         .primitive();
     let result = analyze_trait(&item, both, false);
@@ -1556,13 +1373,13 @@ fn or_if_takes_a_closure_without_annotations_and_or_takes_any_rule() {
     let result = analyze_trait(&errored, Rules::new(), false);
     assert_eq!(result.errors().len(), 1);
     assert_eq!(result.clone().assume(()).errors().len(), 1);
-    fn trait_rel(assumption: &Assumption, _: Place) -> bool {
+    fn trait_rel(assumption: &Assumption) -> bool {
         assumption.starts_with(&parse_quote!(Rel))
     }
     assert!(result.clone().assume(trait_rel).errors().is_empty());
     assert!(result
         .clone()
-        .assume(|a: &Assumption, _: Place| a.starts_with(&parse_quote!(Rel)))
+        .assume(|a: &Assumption| a.starts_with(&parse_quote!(Rel)))
         .errors()
         .is_empty());
     assert!(result.assume((OnlyOther, trait_rel)).errors().is_empty());
@@ -2298,7 +2115,7 @@ fn an_assumption_is_equal_whatever_the_spacing_of_its_punctuation() {
     assert_eq!(made, lexed);
     assert_eq!(hash_of(&made), hash_of(&lexed));
     // The one that was lexed accepts the conflict.
-    result = result.assume(move |a: &Assumption, _: Place| *a == lexed);
+    result = result.assume(move |a: &Assumption| *a == lexed);
     assert!(result.finish().is_ok());
 }
 
@@ -2606,6 +2423,12 @@ fn referrer_of<A: Allow>(config: A, item: &ItemTrait) -> (Referrer, ContextId) {
     (result.recovered(), context)
 }
 
+/// [`referrer_of()`] with the errors kept ([`Kept`]): every entry stays.
+fn kept_of<A: Allow>(config: A, item: &ItemTrait) -> (Referrer, ContextId) {
+    let (result, context) = leak_trait(config, item);
+    (result.kept(), context)
+}
+
 /// The copy of `item` in which each entry is replaced by `Entry<ix>`.
 fn rewritten(referrer: &Referrer, context: ContextId, item: &ItemTrait) -> ItemTrait {
     let mut copy = item.clone();
@@ -2721,7 +2544,7 @@ fn a_part_in_a_bound_is_told_from_the_entry_with_the_same_tokens() {
         errors_of(common::std_config(), &item),
         [(Reason::BoundCycle, "R1 < Y >".to_string())]
     );
-    let (referrer, context) = referrer_of(common::std_config(), &item);
+    let (referrer, context) = kept_of(common::std_config(), &item);
     // `R0` and `R1<Y>` (in the context of the method, which holds `Y`).
     assert_eq!(
         common::type_texts(&referrer),
@@ -2746,6 +2569,7 @@ fn a_part_in_a_bound_is_told_from_the_entry_with_the_same_tokens() {
         }
     );
     assert_eq!(rewritten(&referrer, context, &item), expected);
+    let _ = referrer.finish();
 }
 
 #[test]
@@ -2763,7 +2587,7 @@ fn a_part_in_a_predicate_is_not_the_entry_outside_it() {
         errors_of(common::std_config(), &item),
         [(Reason::BoundCycle, "R1 < Y >".to_string())]
     );
-    let (referrer, context) = referrer_of(common::std_config(), &item);
+    let (referrer, context) = kept_of(common::std_config(), &item);
     // No type around it owns a cause of the conflict: no anchor.
     assert_eq!(
         common::parts_of(&referrer),
@@ -2781,6 +2605,7 @@ fn a_part_in_a_predicate_is_not_the_entry_outside_it() {
         }
     );
     assert_eq!(rewritten(&referrer, context, &item), expected);
+    let _ = referrer.finish();
 }
 
 /// A `Self` without meaning and a method lifetime make parts that the copy writes as written.
@@ -2890,7 +2715,7 @@ fn a_bound_whose_trait_conflicts_is_a_part_with_the_types_in_it() {
             (Reason::NotAType, "Other < R0 >".to_string()),
         ]
     );
-    let (referrer, context) = referrer_of(common::std_config(), &item);
+    let (referrer, context) = kept_of(common::std_config(), &item);
     // Only `R0` of `f` is an entry. The bounds are copied as written, whole, with the `R0` in
     // them: a bound is a predicate of the item, and a leaked type in it may not be normalized. They
     // name no generic, so their context is that of `R0`.
@@ -2912,6 +2737,7 @@ fn a_bound_whose_trait_conflicts_is_a_part_with_the_types_in_it() {
         }
     );
     assert_eq!(rewritten(&referrer, context, &item), expected);
+    let _ = referrer.finish();
 }
 
 #[test]
@@ -2929,7 +2755,7 @@ fn a_bound_with_a_binder_is_a_part_as_written() {
         result.errors()[0].syntax.clone().to_string(),
         "for < 'a > RelTrait < 'a , R0 >"
     );
-    let referrer = result.recovered();
+    let referrer = result.kept();
     let parts = common::parts_of(&referrer);
     assert_eq!(parts.len(), 1);
     assert!(
@@ -2944,6 +2770,7 @@ fn a_bound_with_a_binder_is_a_part_as_written() {
         }
     );
     assert_eq!(rewritten(&referrer, context, &item), expected);
+    let _ = referrer.finish();
 }
 
 #[test]
@@ -3237,7 +3064,7 @@ fn an_anchor_in_a_method_with_other_generics_does_not_activate() {
         }
     );
     assert_eq!(errors_of(common::std_config(), &item).len(), 1);
-    let (referrer, context) = referrer_of(common::std_config(), &item);
+    let (referrer, context) = kept_of(common::std_config(), &item);
     // `R0`, `R1<Y>` with the bound of `m`, and `R1<Y>` of `n`.
     assert_eq!(referrer.iter().count(), 3);
     assert_eq!(common::parts_of(&referrer).len(), 1);
@@ -3250,6 +3077,7 @@ fn an_anchor_in_a_method_with_other_generics_does_not_activate() {
         }
     );
     assert_eq!(rewritten(&referrer, context, &item), expected);
+    let _ = referrer.finish();
 }
 
 // ── the names of the lists ───────────────────────────────────────────────────────────────────

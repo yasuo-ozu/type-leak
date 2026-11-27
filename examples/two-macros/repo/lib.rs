@@ -49,15 +49,20 @@ pub trait Repo<K> {
     /// A generic wrapper of a generic of the method.
     fn many<U>(&self, items: Vec<U>) -> Page<U>;
     /// A default body, which names `helper::len`: an error that `#[export_trait]` reads
-    /// (`check_bodies`) and passes on, since `#[forward]` cuts the bodies. `usize` is no entry:
-    /// the macro vouches for the primitive types.
+    /// (`check_bodies`) and passes on; `#[forward]` cuts the bodies, so it is not reported. `usize`
+    /// is no entry: the macro vouches for the primitive types.
     fn count(&self, key: K) -> usize {
         helper::len(&self.get(key))
     }
 }
 
-/// A trait that cannot be exported: `Clone` is a relative path in a bound, and `Record<'_>` has
-/// an elided lifetime. `cargo check --features bad` reports both.
+/// A type with a lifetime, for `Bad`.
+#[cfg(feature = "bad")]
+pub struct Record<'a>(pub &'a str);
+
+/// A trait whose signature cannot be copied: `Record<'_>` has an elided lifetime, and `Clone` is a
+/// relative path in a bound. `cargo check -p app --features bad` reports `Record<'_>`, which the
+/// impl of `app` writes; it does not write the supertrait.
 #[cfg(feature = "bad")]
 #[export_trait]
 pub trait Bad: Clone {

@@ -333,14 +333,14 @@ fn an_accepted_assumption_is_the_same_whatever_its_spans() {
     assert_eq!(hash(&assumption), hash(&errors[0].assumptions[0]));
     let allowed = result.clone();
     assert!(allowed
-        .assume(|a: &Assumption, _: Place| *a == assumption)
+        .assume(|a: &Assumption| *a == assumption)
         .errors()
         .is_empty());
     // Another assumption drops nothing.
     let other = result.clone();
     assert_eq!(
         other
-            .assume(|a: &Assumption, _: Place| *a == Assumption::Resolves(parse_quote!(Other)))
+            .assume(|a: &Assumption| *a == Assumption::Resolves(parse_quote!(Other)))
             .errors()
             .len(),
         1

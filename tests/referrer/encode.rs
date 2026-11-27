@@ -12,7 +12,7 @@
 use crate::common;
 use crate::common::Clean;
 
-use common::{arguments, panic_message, repeater, s, t, Recovered};
+use common::{arguments, panic_message, repeater, s, t, Kept, Recovered};
 
 use syn::parse::Parser;
 use syn::visit_mut::VisitMut;
@@ -3153,7 +3153,7 @@ fn test_defaults_of_several_calls_are_shared() {
     leaker.intern_trait(&bad);
     let result = leaker.into_referrer();
     assert_eq!(result.errors().len(), 1);
-    let referrer = result.recovered();
+    let referrer = result.kept();
     // The types use no generics, so they are in one context, whichever call found them. The
     // default of `U`, the type of an external crate, is an optional entry (after the required
     // ones), which uses `T`: it is in the context `<T>` that the generics of `S<T>` have too. The

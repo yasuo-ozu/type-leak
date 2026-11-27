@@ -1635,8 +1635,9 @@ fn accepted_conflicts_are_copied_as_written() {
         // the entry by its tokens and its context, and must leave the part alone.
         (9187, __tl_report_9187!(), allowed("trait", 1, 2, 1)),
         // (e) `Wrap<Y>` is an entry in `a1`, and in the bound of `ai` it is in the part that is
-        // copied as written (`impl Into<Wrap<Y>>`): the same tokens and context.
-        (9188, __tl_report_9188!(), allowed("trait", 2, 2, 1)),
+        // copied as written (`impl Into<Wrap<Y>>`): the same tokens and context. Assuming the
+        // error vouches for `Wrap`, so the entry goes too (`tests/allow` keeps it).
+        (9188, __tl_report_9188!(), allowed("trait", 1, 2, 1)),
         // (f) the same as (d), with a relative type beside the trait object in the path of `f`: it
         // is an entry, and replaced, whereas the Referrer's crate does not name it.
         (9189, __tl_report_9189!(), allowed("trait", 2, 2, 1)),
@@ -2662,12 +2663,13 @@ fn the_self_type_is_written_as_it_is_when_its_bound_names_a_leaked_type_and_a_pr
 /// predicate names `Self`; 9292: a bound of the impl names `Self`) and the same type in an argument
 /// of a method, an entry with the same context. The Visitor replaced the self type with the entry
 /// too, so `Self` was a path through the Repeater, whose impl needs what the copy's header cannot
-/// prove (E0277, E0391). Now the part is written as it is at the self type only.
+/// prove (E0277, E0391). Now the part is written as it is at the self type only. In 9291 assuming
+/// the error vouches for `Sub9291`, so the entry goes too (`tests/findings` keeps it, F127).
 #[test]
 fn the_cut_self_type_is_written_as_it_is_and_the_same_type_elsewhere_is_an_entry() {
     use type_leak_test_leaker::*;
 
-    assert_reported!(9291, __tl_report_9291!(), allowed("impl-inherent", 2, 3, 3));
+    assert_reported!(9291, __tl_report_9291!(), allowed("impl-inherent", 1, 3, 3));
     assert_eq!(
         errors(__tl_errors_9291!()),
         [error("BoundCycle", "Type", "Sub9291<T>")]
