@@ -8,3 +8,4 @@ mod flat_errors;
 mod ignore;
 mod leaker_result;
 mod notes;
+mod written_paths;

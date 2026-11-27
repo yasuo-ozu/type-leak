@@ -2252,10 +2252,11 @@ pub mod kinds {
     pub struct Leaf;
 
     /// The self type of the impl has a bound that names `Self` (`BoundCycle`, and the `Self`
-    /// of the bound, `BoundCycle`): `Two<T, Leaf>` is written as it is, and `Leaf` in it is an
-    /// entry, as in the method.
+    /// of the bound, `BoundCycle`): `Two<T, (Leaf,)>` is written as it is, and `Leaf` in it is an
+    /// entry, as in the method. (A bare `Leaf` may be a const, and the type that holds it is
+    /// written whole, F123.)
     #[prop_leak_accept(id = 9220, prelude = true)]
-    impl<T: ::core::convert::AsRef<Option<Self>>> Two<T, Leaf> {
+    impl<T: ::core::convert::AsRef<Option<Self>>> Two<T, (Leaf,)> {
         pub fn g(&self, _y: Leaf) {}
     }
 
@@ -2812,6 +2813,54 @@ pub mod kinds {
         ) -> &'x u8;
         fn j<'x>(&self, a: &'x ::type_leak_test_leaker::kinds::Outer9285<Local9285>) -> &'x u8;
         fn k<'x>(&self, a: Ref9285<'x, Local9285>) -> &'x u8;
+    }
+
+    // F123 (`tests/findings/findings.rs`): the self type of an impl that a bound cuts from the
+    // entries is written whole when it holds a bare identifier. It fails to build on the code before
+    // the fix.
+
+    /// A const and a type with a const parameter (fixture 9286).
+    pub const LEN9286: usize = 2;
+    pub struct ConstTwo9286<T, const N: usize>(pub PhantomData<T>);
+
+    /// 9286: the bound of `T` names `Self`, so the self type is no entry (`BoundCycle`), and it
+    /// holds `LEN9286`, which is a const. It was written as it is with `LEN9286` leaked alone: the
+    /// Repeater's impl was `type Type = LEN9286;`, E0573 in this crate. Now the self type is
+    /// written whole, and `Leaf` of the method is the entry.
+    #[prop_leak_accept(
+        id = 9286,
+        prelude = true,
+        allow = "::type_leak_test_leaker::kinds::ConstTwo9286"
+    )]
+    impl<T: ::core::convert::AsRef<Option<Self>>>
+        ::type_leak_test_leaker::kinds::ConstTwo9286<T, LEN9286>
+    {
+        pub fn g(&self, _y: Leaf) {}
+    }
+
+    // F124 (`tests/findings/findings.rs`): the error of a type copied whole for a bare identifier
+    // lists every relative path in it. A copy that `accept` makes is the same before the fix (every
+    // cause is allowed), so the test reads the paths of the errors that the macro carries.
+
+    /// Types of this crate (fixture 9287).
+    pub struct Rel9287;
+    pub struct Other9287<T>(pub PhantomData<T>);
+    pub struct Wrap9287<A, B, C>(pub PhantomData<(A, B, C)>);
+
+    /// 9287: `Rel9287` may be a const, and the trait object takes `'b`, which the holder alone keeps,
+    /// so the holder is written whole, with `Other9287<u8>` in it, and `Rel9287` and `Other9287` are
+    /// its paths. The error listed `Rel9287` only: allowing it made `finish()` `Ok` and the copy had
+    /// an `Other9287` that nothing promised.
+    #[prop_leak_accept(id = 9287, prelude = true, allow = "::type_leak_test_leaker::kinds")]
+    pub trait BareHolder9287 {
+        fn f<'b>(
+            &self,
+            x: ::type_leak_test_leaker::kinds::Wrap9287<
+                &'b dyn ::type_leak_test_leaker::kinds::BareHolder9287,
+                Rel9287,
+                Other9287<u8>,
+            >,
+        ) -> &'b ();
     }
 
     // F102 (`tests/findings/findings.rs`): the `Self` of an item in the default of a type parameter

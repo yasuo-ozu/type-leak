@@ -4579,21 +4579,27 @@ fn dollar() -> Punct {
 }
 
 /// The errors of a rejection (`__tl_errors_<id>!`, after the report): each is its message, the
-/// tokens it is about, its first note, its `Reason` and the kind of its cause, which `\u{1f}`
-/// separates, and `\u{1d}` separates the errors.
+/// tokens it is about, its first note, its `Reason`, the kind of its cause and its paths (joined
+/// with `, `), which `\u{1f}` separates, and `\u{1d}` separates the errors.
 fn rejection_text(errors: &[ErrorItem]) -> String {
     let clean = |text: &str| -> String { text.replace(['\n', '|', '\u{1f}', '\u{1d}'], " ") };
     errors
         .iter()
         .map(|item| {
             let cause = format!("{:?}", item.cause);
+            let paths: Vec<String> = item
+                .paths
+                .iter()
+                .map(|path| clean(&path.to_token_stream().to_string()))
+                .collect();
             format!(
-                "{}\u{1f}{}\u{1f}{}\u{1f}{:?}\u{1f}{}",
+                "{}\u{1f}{}\u{1f}{}\u{1f}{:?}\u{1f}{}\u{1f}{}",
                 clean(&item.message),
                 clean(&item.cause.to_token_stream().to_string()),
                 clean(item.notes.first().map(|(_, n)| n.as_str()).unwrap_or("")),
                 item.reason,
-                cause.split('(').next().unwrap_or("")
+                cause.split('(').next().unwrap_or(""),
+                paths.join(", ")
             )
         })
         .collect::<Vec<_>>()

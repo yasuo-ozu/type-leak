@@ -2,10 +2,10 @@
 
 use crate::analysis::{
     adopt, ambiguous_types, anchor_parts, as_written, block_optional, correct_effects,
-    each_pending, each_pending_mut, error_effects, has_error, has_optional_candidate, input_type,
-    kept_lifetimes, names_self, optional_keys, part_names_self, primitive_effects, primitive_names,
-    required_paths, scan_anchors, scan_inputs, scope_errors, unconstrained_in_output, Anchoring,
-    CheckResult, Effect, Lifetimes, Obstacle, Origin, OutputUse, Part, PendingType, SignatureFacts,
+    each_pending, each_pending_mut, has_error, has_optional_candidate, input_type, kept_lifetimes,
+    names_self, optional_keys, part_names_self, primitive_effects, primitive_names, scan_anchors,
+    scan_inputs, scope_errors, unconstrained_in_output, written_paths, Anchoring, CheckResult,
+    Effect, Lifetimes, Obstacle, Origin, OutputUse, Part, PendingType, SignatureFacts,
     SignatureMark,
 };
 use crate::context::{Context, ContextId, Contexts, Enclosing, Gat, Scope, SelfRequirement};
@@ -1737,7 +1737,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                     part.mark = mark;
                 }
                 if bare {
-                    let mut inside = error_effects(effects);
+                    // The copy writes what is in it as written: the relative paths of the entries
+                    // that it holds are paths of the error too.
+                    let mut inside = as_written(effects, &mut conflict.paths);
                     adopt(&mut inside, &conflict.origin.token);
                     self.frame.effects.extend(inside);
                     return self.push_error(conflict);
@@ -2012,6 +2014,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                     let mut conflict = self.with_part(conflict, ty, context, true, effects);
                     conflict.place = self.place();
                     conflict.paths = self.own_paths(inner.must_start, depth);
+                    // The arguments of `Self::G<Rel>` are written as written with it, and the
+                    // errors in them are dropped.
+                    written_paths(effects, true, &mut conflict.paths);
                     self.records.env_errors.push(conflict);
                     return true;
                 }
@@ -2110,6 +2115,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             if let Some(conflict) = self.env_cycle(ty, &context) {
                 let mut conflict = self.with_part(conflict, ty, context, true, &effects);
                 conflict.paths = self.own_paths(inner.must_start, depth);
+                // The reference is copied whole: what is in it is written as written, and its
+                // errors are dropped, so its paths are the paths of the entries and the errors.
+                written_paths(&effects, true, &mut conflict.paths);
                 return self.push_error(conflict);
             }
             if !without_slot.is_empty() {
@@ -3129,7 +3137,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         // cause is in `decide()`.
         let bare = holds_bare_ident(ty, inner).then(|| {
             let mut paths = Vec::new();
-            required_paths(&inner.effects, &mut paths);
+            written_paths(&inner.effects, false, &mut paths);
             BareHolder {
                 ty: ty.clone(),
                 idents: ambiguous_types(&inner.effects),
@@ -5136,7 +5144,8 @@ fn link_unconstrained(
 
 /// Cuts the entries in the self type of an impl that conflict with the `Self` that `declared`
 /// bound (`self_type_conflict()`). A required entry, or a reference with a required part, is an
-/// error, copied as written; any other is no entry, and its optional keys go to `not_optional`.
+/// error, copied as written (whole if it holds a bare identifier); any other is no entry, and its
+/// optional keys go to `not_optional`.
 fn cut_conflicts(
     effects: Vec<Effect>,
     declared: &Generics,
@@ -5155,8 +5164,9 @@ fn cut_conflicts(
         if let Some(mut error) = self_type_conflict(&pending, declared) {
             let whole_reference = is_whole_reference(&pending.ty);
             if pending.required_candidate && (pending.required || whole_reference) {
-                // The type is copied as written instead.
-                let part = pending.part(false);
+                // The type is copied as written instead, whole if it holds a bare identifier (it
+                // may be a const: not leaked alone).
+                let part = pending.part(pending.holds_bare_ident());
                 let whole = part.whole;
                 error.part = Some(part);
                 error.place = place;

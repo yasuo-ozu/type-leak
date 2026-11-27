@@ -543,6 +543,15 @@ pub mod accepted {
     #[allow(unused_imports)]
     use type_leak_test_leaker::kinds::{Local9285, Ref9285, LEN9285};
     type_leak_test_leaker::__tl_prop_9285!(path = ::type_leak_test_leaker::kinds, accept);
+    // The self type of an impl that a bound cuts from the entries is written whole for the const
+    // in it (F123).
+    #[allow(unused_imports)]
+    use type_leak_test_leaker::kinds::{ConstTwo9286, LEN9286};
+    type_leak_test_leaker::__tl_prop_9286!(path = ::type_leak_test_leaker::kinds, accept);
+    // The type that holds a bare identifier is written whole, with every type in it (F124).
+    #[allow(unused_imports)]
+    use type_leak_test_leaker::kinds::{Other9287, Rel9287};
+    type_leak_test_leaker::__tl_prop_9287!(path = ::type_leak_test_leaker::kinds, accept);
 
     // `LeakerResult::ignore()`: one call drops the error of `Two<Leaf, Held<'_>>` and the error
     // inside it, and the copy writes the whole type as it is. `IgnoredEntry` writes its field with

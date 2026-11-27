@@ -421,7 +421,8 @@ fn rows() -> Vec<Row> {
                 ),
             }],
         },
-        // The self type of an impl, and the `Self` of the bound: two parts.
+        // The self type of an impl, and the `Self` of the bound: two parts. `Other` may be a const,
+        // so the self type is whole from the start, with it (F123).
         Row {
             name: "the self type of an impl",
             item: parse_quote!(
@@ -438,7 +439,7 @@ fn rows() -> Vec<Row> {
             ],
             live: vec![(0, parse_quote!(Other))],
             copy: parse_quote!(
-                impl<T> S<T, E0>
+                impl<T> S<T, Other>
                 where
                     T: ::core::convert::AsRef<::core::option::Option<Self>>,
                 {
@@ -466,7 +467,7 @@ fn rows() -> Vec<Row> {
                     live: vec![(0, parse_quote!(Other))],
                     impls: 1,
                     copy: parse_quote!(
-                        impl<T> S<T, E0>
+                        impl<T> S<T, Other>
                         where
                             T: ::core::convert::AsRef<::core::option::Option<Self>>,
                         {

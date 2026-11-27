@@ -1595,3 +1595,377 @@ impl Rule {
         result.allow(self.clone())
     }
 }
+
+// ── The relative paths that a copy writes as written ──
+
+/// The name that stands for an entry in the copy of [`path_problems()`].
+const ENTRY_NAME: &str = "__TlEntry";
+
+/// The text of `path` without arguments (`a::B`), the way an error lists a relative path.
+#[allow(dead_code)]
+pub fn path_name(path: &Path) -> String {
+    path.segments
+        .iter()
+        .map(|seg| unraw(&seg.ident))
+        .collect::<Vec<_>>()
+        .join("::")
+}
+
+/// The name of `ident` without `r#`.
+fn unraw(ident: &Ident) -> String {
+    ident.to_string().trim_start_matches("r#").to_string()
+}
+
+fn unraw_segment(seg: &PathSegment) -> String {
+    unraw(&seg.ident)
+}
+
+/// The names of the generics of an item, and `Self`: a path that starts with one is no relative
+/// path.
+#[derive(Default)]
+struct DeclaredNames(BTreeSet<String>);
+
+impl<'ast> syn::visit::Visit<'ast> for DeclaredNames {
+    fn visit_generic_param(&mut self, param: &'ast GenericParam) {
+        match param {
+            GenericParam::Type(param) => self.0.insert(unraw(&param.ident)),
+            GenericParam::Const(param) => self.0.insert(unraw(&param.ident)),
+            GenericParam::Lifetime(_) => false,
+        };
+        syn::visit::visit_generic_param(self, param)
+    }
+
+    // What a value in a type declares: bindings and items of its blocks.
+    fn visit_pat_ident(&mut self, pat: &'ast PatIdent) {
+        self.0.insert(unraw(&pat.ident));
+        syn::visit::visit_pat_ident(self, pat)
+    }
+
+    fn visit_item_fn(&mut self, item: &'ast ItemFn) {
+        self.0.insert(unraw(&item.sig.ident));
+        syn::visit::visit_item_fn(self, item)
+    }
+
+    fn visit_item_const(&mut self, item: &'ast ItemConst) {
+        self.0.insert(unraw(&item.ident));
+        syn::visit::visit_item_const(self, item)
+    }
+}
+
+/// The relative paths that a copy writes (not those of an attribute, a body or a value, and not a
+/// generic of the item), by name, in order, each once.
+struct WrittenPaths<'a> {
+    declared: &'a BTreeSet<String>,
+    found: Vec<String>,
+    /// The paths of the attributes (and of the traits of a derive): the Leaker reads those in a
+    /// block of a type.
+    attributes: Vec<String>,
+}
+
+impl WrittenPaths<'_> {
+    fn note(&mut self, path: &Path) {
+        let first = path.segments.first().map(unraw_segment);
+        let last = path.segments.last().map(unraw_segment);
+        let skipped = last.map_or(false, |last| {
+            last.ends_with("_proj") || last == "macro_rules"
+        });
+        let first = match first {
+            Some(first) if path.leading_colon.is_none() => first,
+            _ => return,
+        };
+        if skipped || first == ENTRY_NAME || first == "Self" || self.declared.contains(&first) {
+            return;
+        }
+        let name = path_name(path);
+        if !self.found.contains(&name) {
+            self.found.push(name);
+        }
+    }
+}
+
+impl<'ast> syn::visit::Visit<'ast> for WrittenPaths<'_> {
+    fn visit_attribute(&mut self, attr: &'ast Attribute) {
+        self.attributes.push(path_name(attr.path()));
+        if attr.path().is_ident("derive") {
+            let _ = attr.parse_nested_meta(|meta| {
+                self.attributes.push(path_name(&meta.path));
+                Ok(())
+            });
+        }
+    }
+
+    fn visit_visibility(&mut self, _: &'ast Visibility) {}
+
+    // The root of a `use` is read like a path.
+    fn visit_item_use(&mut self, item: &'ast ItemUse) {
+        fn roots(tree: &UseTree, out: &mut Vec<String>) {
+            match tree {
+                UseTree::Path(path) => out.push(unraw(&path.ident)),
+                UseTree::Name(name) => out.push(unraw(&name.ident)),
+                UseTree::Rename(rename) => out.push(unraw(&rename.ident)),
+                UseTree::Group(group) => group.items.iter().for_each(|tree| roots(tree, out)),
+                UseTree::Glob(_) => (),
+            }
+        }
+        if item.leading_colon.is_none() {
+            let mut names = Vec::new();
+            roots(&item.tree, &mut names);
+            for name in names {
+                if !self.declared.contains(&name) && !self.found.contains(&name) {
+                    self.found.push(name);
+                }
+            }
+        }
+    }
+
+    fn visit_item_macro(&mut self, _: &'ast ItemMacro) {}
+
+    fn visit_impl_item_macro(&mut self, _: &'ast ImplItemMacro) {}
+
+    fn visit_trait_item_macro(&mut self, _: &'ast TraitItemMacro) {}
+
+    fn visit_expr_path(&mut self, expr: &'ast ExprPath) {
+        match &expr.qself {
+            None => syn::visit::visit_expr_path(self, expr),
+            Some(qself) => self.visit_qualified(qself, &expr.path),
+        }
+    }
+
+    // The bodies and the values of an item are not read (`check_values` and `check_bodies` are off).
+    fn visit_impl_item_fn(&mut self, item: &'ast ImplItemFn) {
+        self.visit_signature(&item.sig)
+    }
+
+    fn visit_trait_item_fn(&mut self, item: &'ast TraitItemFn) {
+        self.visit_signature(&item.sig)
+    }
+
+    fn visit_impl_item_const(&mut self, item: &'ast ImplItemConst) {
+        self.visit_type(&item.ty)
+    }
+
+    fn visit_trait_item_const(&mut self, item: &'ast TraitItemConst) {
+        self.visit_type(&item.ty)
+    }
+
+    fn visit_path(&mut self, path: &'ast Path) {
+        self.note(path);
+        syn::visit::visit_path(self, path)
+    }
+
+    fn visit_type_path(&mut self, ty: &'ast TypePath) {
+        match &ty.qself {
+            None => syn::visit::visit_type_path(self, ty),
+            Some(qself) => self.visit_qualified(qself, &ty.path),
+        }
+    }
+}
+
+impl WrittenPaths<'_> {
+    /// `<T as Tr>::A`: the trait is the first segments of `path`; the rest is an associated name.
+    fn visit_qualified(&mut self, qself: &QSelf, path: &Path) {
+        use syn::visit::Visit;
+        let mut trait_ = path.clone();
+        let rest: Vec<_> = path.segments.iter().skip(qself.position).cloned().collect();
+        trait_.segments = path.segments.iter().take(qself.position).cloned().collect();
+        if qself.position > 0 {
+            self.note(&trait_);
+        }
+        self.visit_type(&qself.ty);
+        for seg in trait_.segments.iter().chain(rest.iter()) {
+            self.visit_path_arguments(&seg.arguments);
+        }
+    }
+}
+
+/// A bare identifier that an entry stands for in the place of a generic argument of the copy of
+/// [`path_problems()`], by the text of the entry.
+struct LeakedAlone<'a> {
+    entries: &'a [(usize, Type)],
+    found: Vec<String>,
+}
+
+impl LeakedAlone<'_> {
+    /// Visits the path of a trait without taking a bare argument of it for a problem: a trait bound
+    /// leaks its bare identifiers alone (`Reason` docs of `Leaker`, "Bare identifiers and consts").
+    fn visit_trait_path(&mut self, path: &Path) {
+        use syn::visit::Visit;
+        for seg in &path.segments {
+            match &seg.arguments {
+                PathArguments::AngleBracketed(args) => {
+                    for arg in &args.args {
+                        match arg {
+                            GenericArgument::Type(Type::Path(TypePath { qself: None, path }))
+                                if path.segments.len() == 1
+                                    && path.segments[0].ident == ENTRY_NAME => {}
+                            arg => self.visit_generic_argument(arg),
+                        }
+                    }
+                }
+                arguments => self.visit_path_arguments(arguments),
+            }
+        }
+    }
+}
+
+impl<'ast> syn::visit::Visit<'ast> for LeakedAlone<'_> {
+    fn visit_impl_item_fn(&mut self, item: &'ast ImplItemFn) {
+        self.visit_signature(&item.sig)
+    }
+
+    fn visit_trait_item_fn(&mut self, item: &'ast TraitItemFn) {
+        self.visit_signature(&item.sig)
+    }
+
+    fn visit_trait_bound(&mut self, bound: &'ast TraitBound) {
+        self.visit_trait_path(&bound.path)
+    }
+
+    fn visit_item_impl(&mut self, item: &'ast ItemImpl) {
+        self.visit_generics(&item.generics);
+        if let Some((_, path, _)) = &item.trait_ {
+            self.visit_trait_path(path);
+        }
+        self.visit_type(&item.self_ty);
+        for member in &item.items {
+            self.visit_impl_item(member);
+        }
+    }
+
+    fn visit_generic_argument(&mut self, arg: &'ast GenericArgument) {
+        if let GenericArgument::Type(Type::Path(TypePath { qself: None, path })) = arg {
+            let last = path.segments.last().expect("a segment");
+            if path.segments.len() == 1 && last.ident == ENTRY_NAME {
+                let index = match &last.arguments {
+                    PathArguments::AngleBracketed(args) => match args.args.first() {
+                        Some(GenericArgument::Const(Expr::Lit(ExprLit {
+                            lit: Lit::Int(index),
+                            ..
+                        }))) => index.base10_parse::<usize>().ok(),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let entry = self.entries.iter().find(|(ix, _)| Some(*ix) == index);
+                if let Some((_, Type::Path(TypePath { qself: None, path }))) = entry {
+                    if path.get_ident().is_some() {
+                        self.found.push(s(path));
+                    }
+                }
+            }
+        }
+        syn::visit::visit_generic_argument(self, arg)
+    }
+}
+
+/// Checks the invariant of [`ErrorItem::paths`] on the copy of `item` that the Leaker with `rule`
+/// gives: the relative paths that the copy writes as written, after every error is allowed by its
+/// paths, and the paths that the errors list. Returns the problems, none if it holds:
+/// - a relative path (one that `rule` does not allow, and no generic of the item) that the copy
+///   writes outside an entry and that no error lists (`allow()` of the errors would not promise it
+///   resolves);
+/// - a path that an error lists and that the copy writes nowhere (it is leaked: the user's promise
+///   covers a path that is no concern);
+/// - errors that remain after the allowing.
+///
+/// The paths are compared by name, without arguments, so one entry and one written path of the
+/// same name hide each other. Bodies and values are not read (`check_values` and `check_bodies`
+/// are off), and a path that the item declares (a binding of a block) is no relative path.
+#[allow(dead_code)]
+pub fn path_problems<A: Allow + Clone>(rule: A, item: &Item) -> Vec<String> {
+    check_paths(rule, item, false)
+}
+
+/// [`path_problems()`] and a third check: a bare identifier that an entry replaces as a generic
+/// argument of a type. It may be a const, so under a hard cause its holder is written whole. A
+/// trait bound and a soft cause (an elided lifetime, `impl Trait`, a const parameter without a slot)
+/// leak it by design (see "Bare identifiers and consts" in `Leaker`): use it on items that have
+/// none.
+#[allow(dead_code)]
+pub fn strict_path_problems<A: Allow + Clone>(rule: A, item: &Item) -> Vec<String> {
+    check_paths(rule, item, true)
+}
+
+fn check_paths<A: Allow + Clone>(rule: A, item: &Item, bare: bool) -> Vec<String> {
+    use syn::visit::Visit;
+    let mut leaker = Leaker::with_rule(rule.clone());
+    let context = intern_item(&mut leaker, item);
+    let result = leaker.result();
+    let mut listed: Vec<String> = Vec::new();
+    for path in result.errors().iter().flat_map(|error| &error.paths) {
+        // An absolute path that an error lists is one that the rule does not allow (the type of a
+        // const parameter without a slot): the copy writes it.
+        let relative = |path: &&Path| path.leading_colon.is_none();
+        if let Some(path) = path.path().filter(relative) {
+            let name = path_name(path);
+            if !listed.contains(&name) {
+                listed.push(name);
+            }
+        }
+    }
+    let (allowed, _) = allow_every_cause(result);
+    let referrer = match allowed.finish() {
+        Ok(referrer) => referrer,
+        Err(errors) => return vec![format!("errors left: {}", messages(&errors))],
+    };
+    let mut copy = item.clone();
+    let place = |_: Type, ix: EntryId, _: &Context| -> Type {
+        let name = Ident::new(ENTRY_NAME, proc_macro2::Span::call_site());
+        parse_quote!(#name<#ix>)
+    };
+    syn::visit_mut::VisitMut::visit_item_mut(&mut visitor(&referrer, context, place), &mut copy);
+    let mut declared = DeclaredNames::default();
+    declared.visit_item(item);
+    let mut written = WrittenPaths {
+        declared: &declared.0,
+        found: Vec::new(),
+        attributes: Vec::new(),
+    };
+    written.visit_item(&copy);
+    let attributes = std::mem::take(&mut written.attributes);
+    let free = |name: &str| -> bool {
+        let path: Path = parse_str(name).unwrap();
+        let ty = Type::Path(TypePath {
+            qself: None,
+            path: path.clone(),
+        });
+        let place = Place::default();
+        rule.allow(&Cause::Type(ty), place)
+            || rule.allow(&Cause::Trait(path.clone()), place)
+            || rule.allow(&Cause::Unknown(path), place)
+    };
+    let written: Vec<String> = written
+        .found
+        .into_iter()
+        .filter(|name| !free(name))
+        .collect();
+    let mut problems = Vec::new();
+    let entries: Vec<(usize, Type)> = referrer
+        .iter()
+        .map(|(ix, ty, _)| (ix.index(), ty.clone()))
+        .collect();
+    let mut alone = LeakedAlone {
+        entries: &entries,
+        found: Vec::new(),
+    };
+    if bare {
+        alone.visit_item(&copy);
+    }
+    for name in alone.found {
+        problems.push(format!("the bare identifier `{}` is leaked alone", name));
+    }
+    for name in &written {
+        if !listed.contains(name) {
+            problems.push(format!(
+                "`{}` is written as written, listed by no error",
+                name
+            ));
+        }
+    }
+    for name in &listed {
+        if !written.contains(name) && !attributes.contains(name) {
+            problems.push(format!("`{}` is listed by an error, written nowhere", name));
+        }
+    }
+    problems
+}

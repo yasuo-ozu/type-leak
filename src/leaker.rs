@@ -164,9 +164,11 @@ use template_quote::{quote, quote_spanned};
 /// A bare identifier argument (`MyType<MY_CONST>`) may be a type or a const. The Leaker leaks the
 /// type that holds it as a whole, which is right for both. In a trait bound, and where the holder
 /// has an elided lifetime or `impl Trait` or uses a const parameter that is not of a primitive
-/// type, it leaks the identifier alone, which fails for a const (E0573, E0747). Where another cause keeps the holder from being leaked, the copy writes the
-/// holder as written, with the error [`Reason::UnknownKind`]. Write an absolute path
-/// (`MyType<{ ::my_crate::MY_CONST }>`) or an [allowed](Allow) name.
+/// type, it leaks the identifier alone, which fails for a const (E0573, E0747). Where another cause
+/// keeps the holder from being leaked, the copy writes the holder whole, as written, and the error
+/// lists every relative path in it: it is [`Reason::UnknownKind`], or the error of the other cause
+/// ([`Reason::BoundCycle`] for the self type of an impl whose bounds name `Self`). Write an absolute
+/// path (`MyType<{ ::my_crate::MY_CONST }>`) or an [allowed](Allow) name.
 pub struct Leaker<A = ()> {
     /// Reads values too, if `true` (default `false`): the values of consts and statics, and the
     /// values and defaults of associated consts. Set it before the calls that it should affect.

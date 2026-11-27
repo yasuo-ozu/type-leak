@@ -763,6 +763,14 @@ impl PendingType {
         self.required_candidate || self.optional_candidate
     }
 
+    /// Returns `true` if a bare identifier argument in it may be a const, so the type is copied
+    /// whole where it is copied as written: not a group or parentheses.
+    pub(crate) fn holds_bare_ident(&self) -> bool {
+        !matches!(self.ty, Type::Group(_) | Type::Paren(_))
+            && !(ambiguous_types(&self.inside).is_empty()
+                && ambiguous_types(&self.components).is_empty())
+    }
+
     /// The effects of the types in it: `inside`, then `components`.
     pub(crate) fn into_inner(self) -> Vec<Effect> {
         let mut inner = self.inside;
@@ -1260,33 +1268,30 @@ pub(crate) fn as_written(effects: Vec<Effect>, paths: &mut Vec<Cause>) -> Vec<Ef
     found
 }
 
-/// Pushes to `paths` the relative paths that [`as_written()`] pushes for `effects`, those of the
-/// required entries in them.
-pub(crate) fn required_paths(effects: &[Effect], paths: &mut Vec<Cause>) {
+/// Pushes to `paths` the relative paths that the copy writes as written in `effects`, the types
+/// that the caller does not leak: those of the required entries in them, as [`as_written()`] pushes
+/// them, and those of the errors in them if `errors` (the caller drops them: their types are in
+/// the type that it copies whole).
+pub(crate) fn written_paths(effects: &[Effect], errors: bool, paths: &mut Vec<Cause>) {
     for effect in effects {
-        if let Effect::Type(pending) = effect {
-            if pending.required {
-                for path in &pending.paths {
+        match effect {
+            Effect::Type(pending) => {
+                if pending.required {
+                    for path in &pending.paths {
+                        push_once(paths, path.clone());
+                    }
+                }
+                written_paths(&pending.inside, errors, paths);
+                written_paths(&pending.components, errors, paths);
+            }
+            Effect::Error(error) if errors => {
+                for path in &error.paths {
                     push_once(paths, path.clone());
                 }
             }
-            required_paths(&pending.inside, paths);
-            required_paths(&pending.components, paths);
+            Effect::Error(_) | Effect::Primitive(_) => (),
         }
     }
-}
-
-/// Returns the errors among `effects`, without their parts: the caller copies the type that holds
-/// them as written.
-pub(crate) fn error_effects(effects: Vec<Effect>) -> Vec<Effect> {
-    let mut found = Vec::new();
-    written(
-        effects,
-        false,
-        &mut |pending| pending.components,
-        &mut found,
-    );
-    found
 }
 
 /// Pushes to `found` the errors among `effects` without their parts (the copy writes the syntax

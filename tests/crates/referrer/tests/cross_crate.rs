@@ -683,6 +683,13 @@ macro_rules! assert_reported {
     };
 }
 
+/// The paths of each error of the report `text` of `__tl_errors_<id>!()`, joined with `, `.
+fn error_paths(text: &str) -> Vec<String> {
+    text.split('\u{1d}')
+        .map(|error| error.split('\u{1f}').nth(5).unwrap().to_string())
+        .collect()
+}
+
 /// The errors of the report `text` of `__tl_errors_<id>!()`: the reason, the kind of the cause and
 /// its tokens without whitespace.
 fn errors(text: &str) -> Vec<(String, String, String)> {
@@ -2577,6 +2584,56 @@ fn a_type_that_holds_a_bare_identifier_and_keeps_a_method_lifetime_is_written_wh
     );
     fn hosts<T: l::BareMethodLifetime9285>() {}
     hosts::<r::Host9285>();
+}
+
+/// F123: the self type of an impl that a bound cuts from the entries is written whole when it holds
+/// a bare identifier, which may be a const: leaked alone, the const `LEN9286` was a type in the
+/// Repeater's impl (E0573 in the Leaker's crate). The error of the self type lists it, and `Leaf` of
+/// the method is the only entry. Fixture 9220 keeps the flat recovery for a type that holds none:
+/// `Two<T, (Leaf,)>` is written as it is, and `Leaf` in it is an entry.
+#[test]
+fn the_self_type_of_an_impl_that_a_bound_cuts_is_written_whole_for_a_const_in_it() {
+    use type_leak_test_leaker::*;
+
+    assert_reported!(9286, __tl_report_9286!(), allowed("impl-inherent", 1, 2, 2));
+    assert_eq!(
+        errors(__tl_errors_9286!()),
+        [
+            error(
+                "BoundCycle",
+                "Type",
+                "::type_leak_test_leaker::kinds::ConstTwo9286<T,LEN9286>"
+            ),
+            error("BoundCycle", "Type", "Self"),
+        ]
+    );
+    assert_eq!(error_paths(__tl_errors_9286!()), ["LEN9286", ""]);
+}
+
+/// F124: the error of a type that is written whole for a bare identifier lists every relative path
+/// in it. The copy of an item that every cause is allowed for is the same before the fix, so the test
+/// reads the paths of the errors that the macro carries: the identifier, and the type beside it
+/// (`Rel9287` and `Other9287<u8>` in `Wrap9287<&'b dyn BareHolder9287, ..>`, which alone keeps `'b`).
+/// The Referrer's crate resolves both names, and the host implements the trait with the copy.
+#[test]
+fn the_error_of_a_type_written_whole_for_a_bare_identifier_lists_every_path_in_it() {
+    use type_leak_test_leaker::kinds as l;
+    use type_leak_test_leaker::*;
+    use type_leak_test_referrer::accepted as r;
+
+    assert_reported!(9287, __tl_report_9287!(), allowed("trait", 0, 2, 2));
+    assert_eq!(
+        error_paths(__tl_errors_9287!()),
+        ["Rel9287, Other9287"],
+        "{}",
+        __tl_errors_9287!()
+    );
+    assert_eq!(
+        errors(__tl_errors_9287!()),
+        [error("UnknownKind", "Type", "Rel9287")]
+    );
+    fn hosts<T: l::BareHolder9287>() {}
+    hosts::<r::Host9287>();
 }
 
 /// F64: `Wrap<Self>` in a predicate of a trait, next to a bound of the trait that names the generic

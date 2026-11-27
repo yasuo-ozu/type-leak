@@ -407,12 +407,13 @@ pub enum Reason {
     UnconstrainedLifetime,
     /// A bare identifier argument (`N` in `Wrap<N>`) may be a type or a const, and something else
     /// keeps the type that holds it from being interned whole. The copy writes the holder as
-    /// written, and its paths are the identifiers
+    /// written, and its paths are the identifiers, then the other relative paths in it
     /// ([Bare identifiers and consts](crate::Leaker#bare-identifiers-and-consts)).
     ///
     /// ```ignore
     /// // `::p` allowed
-    /// struct S { a: ::p::W<Self::A, LEN> }  // paths [LEN]
+    /// struct S { a: ::p::W<Self::A, LEN> }            // paths [LEN]
+    /// struct S { a: ::p::W<Self::A, LEN, Other<u8>> } // paths [LEN, Other]
     /// ```
     ///
     /// Write an absolute path (`{ ::my_crate::N }` for a const), or remove the other fault.
@@ -427,6 +428,9 @@ pub enum Reason {
     /// ```ignore
     /// struct S<T>(T) where Rel<Self>: Copy;  // `Rel<Self>`: paths [Rel]
     /// ```
+    ///
+    /// A self type that holds a bare identifier (`W<T, LEN>`) is written whole, so its paths are
+    /// every relative path in it.
     ///
     /// Write the type with an absolute path, or use it outside the bounds: allowing the error
     /// does not make the copy compile.

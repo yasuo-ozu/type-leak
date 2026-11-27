@@ -8451,13 +8451,13 @@ fn f44_a_part_that_names_self_is_found_when_no_entry_does() {
     assert_eq!(again, referrer);
 }
 
-/// F44: `BoundCycle` (`impl<T> S<T, Other> where T: AsRef<Option<Self>>`): the bound is a
+/// F44: `BoundCycle` (`impl<T> S<T, (Other,)> where T: AsRef<Option<Self>>`): the bound is a
 /// whole part, the self type keeps its head as written, and `Other` is replaced in the self type
-/// and in the method.
+/// and in the method. (A bare `Other` in the self type makes it whole too, F123.)
 #[test]
 fn f44_the_self_type_of_an_impl_is_found_when_no_entry_names_self() {
     let item: ItemImpl = parse_quote!(
-        impl<T> S<T, Other>
+        impl<T> S<T, (Other,)>
         where
             T: AsRef<Option<Self>>,
         {
@@ -8481,7 +8481,7 @@ fn f44_the_self_type_of_an_impl_is_found_when_no_entry_names_self() {
     common::visitor(&referrer, context, common::placeholder).visit_item_impl_mut(&mut copy);
     // The self type is as written but for `Other`, which is an entry in it as in the method.
     let expected: ItemImpl = parse_quote!(
-        impl<T> S<T, P<0usize>>
+        impl<T> S<T, (P<0usize>,)>
         where
             T: AsRef<Option<Self>>,
         {
@@ -14836,6 +14836,13 @@ fn f95_a_conflict_that_holds_a_bare_identifier_is_copied_whole() {
             parts_of(&late)
         );
         assert_eq!(late, early, "{}", case);
+        // Every relative path that the copy writes as written is among the paths of an error.
+        assert_eq!(
+            common::strict_path_problems((), item),
+            Vec::<String>::new(),
+            "{}",
+            case
+        );
     }
 }
 
@@ -19608,10 +19615,24 @@ fn f122_a_type_leaked_whole_for_a_bare_identifier_that_keeps_a_method_lifetime_i
             s(&in_trait(&copy.replace("P < 0usize >", "P<0usize>"))),
         );
         let external = Rules::new().primitive().external_crates();
-        assert_eq!(f122_leak(external, &item), expected, "{}", input);
+        assert_eq!(f122_leak(external.clone(), &item), expected, "{}", input);
         assert_eq!(
             f122_leak(Rules::new().primitive(), &item),
             expected,
+            "{}",
+            input
+        );
+        // The paths of the errors are every relative path that the copy writes as written.
+        let item = Item::Trait(item);
+        assert_eq!(
+            common::strict_path_problems(external, &item),
+            Vec::<String>::new(),
+            "{}",
+            input
+        );
+        assert_eq!(
+            common::strict_path_problems(Rules::new().primitive(), &item),
+            Vec::<String>::new(),
             "{}",
             input
         );
@@ -19669,5 +19690,556 @@ fn f122_a_type_leaked_whole_for_a_bare_identifier_that_keeps_a_method_lifetime_i
         let (errors, entries, _) = f122_leak(Rules::new().primitive().external_crates(), &item);
         assert_eq!(errors, [], "{}", s(&item));
         assert_eq!(entries, [":: p :: Wrap < 'x , Local >"], "{}", s(&item));
+    }
+}
+
+// ── F123 and F124 ────────────────────────────────────────────────────────────
+
+/// The errors (the reason and the paths of each), the entries and the copy of an item with the
+/// entries replaced by `P<ix>` (every error allowed).
+type PathsLeak = (Vec<(Reason, Vec<String>)>, Vec<String>, String);
+
+/// Where the paths `names` are allowed: nowhere, in the rule of the Leaker, or on the result.
+#[derive(Clone, Copy)]
+enum Names<'a> {
+    Nowhere,
+    InLeaker(&'a [String]),
+    OnResult(&'a [String]),
+}
+
+/// The rule that allows the paths among `names`, by their text without arguments.
+fn by_name(names: &[String]) -> impl Fn(&Cause, Place) -> bool + Clone {
+    let names = names.to_vec();
+    move |cause: &Cause, _: Place| {
+        cause
+            .path()
+            .map_or(false, |path| names.contains(&common::path_name(path)))
+    }
+}
+
+/// What the Leaker with `rule` makes of `item` ([`PathsLeak`]), with `names` allowed.
+fn paths_leak<A: Allow + Clone>(rule: A, names: Names, item: &Item) -> PathsLeak {
+    let (context, result) = match names {
+        Names::InLeaker(names) => {
+            let mut leaker = Leaker::with_rule((rule, by_name(names)));
+            (common::intern_item(&mut leaker, item), leaker.result())
+        }
+        _ => {
+            let mut leaker = Leaker::with_rule(rule);
+            (common::intern_item(&mut leaker, item), leaker.result())
+        }
+    };
+    let result = match names {
+        Names::OnResult(names) => result.allow(by_name(names)),
+        _ => result,
+    };
+    let errors = result
+        .errors()
+        .iter()
+        .map(|error| (error.reason, error.paths.iter().map(s).collect()))
+        .collect();
+    let referrer = result.recovered();
+    let mut copy = item.clone();
+    common::visitor(&referrer, context, common::placeholder).visit_item_mut(&mut copy);
+    (errors, common::type_texts(&referrer), s(&copy))
+}
+
+/// The names of the paths that the errors of `item` list under `rule`, each once, in order.
+fn listed_paths<A: Allow + Clone>(rule: A, item: &Item) -> Vec<String> {
+    let mut leaker = Leaker::with_rule(rule);
+    common::intern_item(&mut leaker, item);
+    let mut listed: Vec<String> = Vec::new();
+    for path in leaker
+        .result()
+        .errors()
+        .iter()
+        .flat_map(|error| &error.paths)
+    {
+        let name = path.path().map(common::path_name).expect("a path");
+        if !listed.contains(&name) {
+            listed.push(name);
+        }
+    }
+    listed
+}
+
+/// Checks what the names that the errors of `item` list promise, under `rule` (F123, F124): the
+/// copy writes no relative path that they leave out, and allowing exactly them gives the copy that
+/// the Leaker gives with a rule that allows them; allowing all but one leaves the error of that one
+/// (`bare`: the first listed name, whose absence the Leaker finds too, with the same copy).
+fn assert_paths_promise<A: Allow + Clone>(rule: A, item: &Item, what: &str) {
+    assert_eq!(
+        common::strict_path_problems(rule.clone(), item),
+        Vec::<String>::new(),
+        "{}",
+        what
+    );
+    let listed = listed_paths(rule.clone(), item);
+    let mut every = listed.clone();
+    // The error of a `Self` that has no path is allowed by its cause.
+    every.push("Self".to_string());
+    let on_result = paths_leak(rule.clone(), Names::OnResult(&every), item);
+    assert_eq!(on_result.0, [], "{}: allowing every path", what);
+    assert_eq!(
+        paths_leak(rule.clone(), Names::InLeaker(&listed), item),
+        on_result,
+        "{}: the rule in the Leaker",
+        what
+    );
+    for (at, left) in listed.iter().enumerate() {
+        let mut rest = listed.clone();
+        rest.remove(at);
+        let mut allowed = rest.clone();
+        allowed.push("Self".to_string());
+        let (errors, _, _) = paths_leak(rule.clone(), Names::OnResult(&allowed), item);
+        let remaining: Vec<&Vec<String>> = errors.iter().map(|(_, paths)| paths).collect();
+        assert!(
+            !remaining.is_empty()
+                && remaining
+                    .iter()
+                    .all(|paths| paths.as_slice() == [left.clone()]),
+            "{}: `{}` left alone: {:?}",
+            what,
+            left,
+            errors
+        );
+        if at == 0 {
+            let in_leaker = paths_leak(rule.clone(), Names::InLeaker(&rest), item);
+            let on_result = paths_leak(rule.clone(), Names::OnResult(&rest), item);
+            assert_eq!(in_leaker, on_result, "{}: all but `{}`", what, left);
+        }
+    }
+}
+
+/// F124 (fixed): the error of a type that is leaked whole for its bare identifier, and copied as
+/// written instead, listed the identifier only. The relative paths of the other types in it were
+/// written as written too, and no error covered them.
+///
+/// Trigger: `fn f<'b>(&self, x: ::p::Wrap<&'b dyn ::p::Tr, Rel, Other<u8>>) -> &'b ()` in a trait,
+/// with `Rules::new().primitive().prelude()`. `Rel` may be a const, and a hard cause (the trait
+/// object, which takes `'b`, and the holder alone keeps it) keeps the holder from being leaked
+/// whole: it is copied whole, and the error is `UnknownKind` for `Rel`, with the paths `[Rel]`. The
+/// copy wrote `Other<u8>` as written, so `allow(Rel)` made `finish()` `Ok`, and the copy had an
+/// `Other` that the user's rule had not promised to resolve. The rule given to the Leaker, which was
+/// asked `Other`, made it an entry: another copy.
+///
+/// Cause: `decide()` kept only the errors among the types in such a type (`error_effects()`, which
+/// also dropped the errors in the types leaked whole in it), and the error had the paths of its
+/// bare identifiers (`bare_conflict()`). A conflict that is copied whole for another cause adds the
+/// paths of the entries in it ([`as_written()`]); this one did not.
+///
+/// Fix: `decide()` copies the type as written with `as_written()`, as `conflict_inside()` does. The
+/// paths are the bare identifiers, then the relative paths of the other entries in it, in order.
+///
+/// The same gap was in two other places that copy a type whole in a predicate and drop what is in
+/// it: the arguments of `Self::G<..>`, and a reference that the cycle of the bounds keeps from being
+/// an entry (`T: Fn(&'a Rel<T>)`). Their errors list the paths of the entries and of the errors that
+/// they dropped.
+#[test]
+fn f124_the_error_of_a_type_copied_whole_for_a_bare_identifier_lists_every_relative_path_in_it() {
+    use Reason::UnknownKind;
+    let in_trait = |input: &str| -> Item {
+        parse_str(&format!(
+            "pub trait Tr {{ fn f<'b>(&self, x: {}) -> &'b (); }}",
+            input
+        ))
+        .unwrap()
+    };
+    let wrap = "::p::Wrap<&'b dyn ::p::Tr, Rel, Other<u8>>";
+    // The input of `f`, the paths of the error (none: no error), the entries and the input of the
+    // copy. The same with and without `external_crates()`.
+    let cases: Vec<(String, Vec<&str>, Vec<&str>, String)> = vec![
+        // The finding: `Other` was missing.
+        (wrap.into(), vec!["Rel", "Other"], vec![], wrap.into()),
+        (
+            "::p::Wrap<&'b dyn ::p::Tr, Other<u8>, Rel>".into(),
+            vec!["Rel", "Other"],
+            vec![],
+            "::p::Wrap<&'b dyn ::p::Tr, Other<u8>, Rel>".into(),
+        ),
+        // The holder deeper: in a tuple, in an absolute type, beside an entry.
+        (
+            format!("({},)", wrap),
+            vec!["Rel", "Other"],
+            vec![],
+            format!("({},)", wrap),
+        ),
+        (
+            format!("::p::Outer<{}>", wrap),
+            vec!["Rel", "Other"],
+            vec![],
+            format!("::p::Outer<{}>", wrap),
+        ),
+        (
+            format!("({}, Third)", wrap),
+            vec!["Rel", "Other"],
+            vec!["Third"],
+            format!("({}, P<0usize>)", wrap),
+        ),
+        // What is inside the types in it: a type inside an entry, a trait, an array length, and
+        // more than one entry.
+        (
+            "::p::Wrap<&'b dyn ::p::Tr, Rel, Other<Inner<u8>>>".into(),
+            vec!["Rel", "Other", "Inner"],
+            vec![],
+            "::p::Wrap<&'b dyn ::p::Tr, Rel, Other<Inner<u8>>>".into(),
+        ),
+        (
+            "::p::Wrap<&'b dyn ::p::Tr, Rel, Box<dyn Rel2<u8>>>".into(),
+            vec!["Rel", "Rel2"],
+            vec![],
+            "::p::Wrap<&'b dyn ::p::Tr, Rel, Box<dyn Rel2<u8>>>".into(),
+        ),
+        (
+            "::p::Wrap<&'b dyn ::p::Tr, Rel, [u8; { Len }]>".into(),
+            vec!["Rel", "Len"],
+            vec![],
+            "::p::Wrap<&'b dyn ::p::Tr, Rel, [u8; { Len }]>".into(),
+        ),
+        (
+            "::p::Wrap<&'b dyn ::p::Tr, Rel, Other<u8>, Another<u16>>".into(),
+            vec!["Rel", "Other", "Another"],
+            vec![],
+            "::p::Wrap<&'b dyn ::p::Tr, Rel, Other<u8>, Another<u16>>".into(),
+        ),
+        // Controls: no bare identifier, so each type is an entry and `'b` is kept by the holder.
+        (
+            "::p::Wrap<&'b dyn ::p::Tr, Rel<u8>, Other<u8>>".into(),
+            vec![],
+            vec!["Other < u8 >", "Rel < u8 >"],
+            "::p::Wrap<&'b dyn ::p::Tr, P<1usize>, P<0usize>>".into(),
+        ),
+        (
+            "::p::Wrap<&'b dyn ::p::Tr, (Rel,), Other<u8>>".into(),
+            vec![],
+            vec!["Other < u8 >", "Rel"],
+            "::p::Wrap<&'b dyn ::p::Tr, (P<1usize>,), P<0usize>>".into(),
+        ),
+    ];
+    for (input, paths, entries, copy) in cases {
+        let item = in_trait(&input);
+        let errors: Vec<(Reason, Vec<String>)> = if paths.is_empty() {
+            vec![]
+        } else {
+            vec![(UnknownKind, paths.iter().map(|p| p.to_string()).collect())]
+        };
+        let entries: Vec<String> = entries
+            .iter()
+            .map(|entry| {
+                // The entries of the cases are given as a type, or as text.
+                match parse_str::<Type>(entry) {
+                    Ok(ty) => s(&ty),
+                    Err(_) => entry.to_string(),
+                }
+            })
+            .collect();
+        let expected = (errors, entries, s(&in_trait(&copy)));
+        for rule in [
+            Rules::new().primitive().prelude(),
+            Rules::new().primitive().prelude().external_crates(),
+        ] {
+            assert_eq!(
+                paths_leak(rule.clone(), Names::Nowhere, &item),
+                expected,
+                "{}",
+                input
+            );
+            assert_paths_promise(rule, &item, &input);
+        }
+    }
+
+    // The other places: the type is copied whole in a predicate, and what is in it is dropped (one
+    // error, the paths of the entries and of the errors in it). The item is its own copy but for
+    // the entries that are left.
+    for (source, paths, entries, copy) in [
+        (
+            "pub trait Tr where Self::G<Rel<u8>, Leaf>: Copy { type G<X, Y>; }",
+            vec!["Rel", "Leaf"],
+            vec![],
+            "pub trait Tr where Self::G<Rel<u8>, Leaf>: Copy { type G<X, Y>; }",
+        ),
+        (
+            "pub trait Tr where Self::G<Other<Rel<u8>>>: Copy { type G<X>; }",
+            vec!["Other", "Rel"],
+            vec![],
+            "pub trait Tr where Self::G<Other<Rel<u8>>>: Copy { type G<X>; }",
+        ),
+        // The error of `Rel<Self>` is dropped with it.
+        (
+            "pub trait Tr where Self::G<Rel<Self>>: Copy { type G<X>; }",
+            vec!["Rel"],
+            vec![],
+            "pub trait Tr where Self::G<Rel<Self>>: Copy { type G<X>; }",
+        ),
+        (
+            "pub struct S<'a, T: Fn(&'a Rel<T>)>(T, &'a (), Other<u8>);",
+            vec!["Rel"],
+            vec!["Other < u8 >"],
+            "pub struct S<'a, T: Fn(&'a Rel<T>)>(T, &'a (), P<0usize>);",
+        ),
+    ] {
+        let item: Item = parse_str(source).unwrap();
+        let expected = (
+            vec![(
+                Reason::BoundCycle,
+                paths.iter().map(|p| p.to_string()).collect(),
+            )],
+            entries
+                .iter()
+                .map(|entry: &&str| entry.to_string())
+                .collect(),
+            s(&parse_str::<Item>(copy).unwrap()),
+        );
+        for rule in [
+            Rules::new().primitive().prelude(),
+            Rules::new().primitive().prelude().external_crates(),
+        ] {
+            assert_eq!(
+                paths_leak(rule.clone(), Names::Nowhere, &item),
+                expected,
+                "{}",
+                source
+            );
+            assert_eq!(
+                common::strict_path_problems(rule, &item),
+                Vec::<String>::new(),
+                "{}",
+                source
+            );
+        }
+    }
+
+    // An absolute type of another crate adds no relative path. It is an optional entry for a rule
+    // that does not allow its crate, which the rule in the Leaker would replace: the same copy
+    // only if the rule allows the crate.
+    let item = in_trait("::p::Wrap<&'b dyn ::p::Tr, Rel, ::q::Ext<u8>>");
+    for rule in [
+        Rules::new().primitive().prelude(),
+        Rules::new().primitive().prelude().external_crates(),
+    ] {
+        let expected = (
+            vec![(UnknownKind, vec!["Rel".to_string()])],
+            vec![],
+            s(&item),
+        );
+        assert_eq!(paths_leak(rule.clone(), Names::Nowhere, &item), expected);
+        assert_eq!(
+            common::strict_path_problems(rule, &item),
+            Vec::<String>::new(),
+            "an absolute type of another crate"
+        );
+    }
+
+    // The message and the paths: the bare identifier is the cause, the others are written with it.
+    let item = in_trait(wrap);
+    let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude());
+    leaker.intern_trait(match &item {
+        Item::Trait(item) => item,
+        _ => unreachable!(),
+    });
+    let result = leaker.result();
+    assert_eq!(result.errors().len(), 1);
+    let error = &result.errors()[0];
+    assert_eq!(s(&error.cause), "Rel");
+    assert_eq!(
+        error.message,
+        "`Rel` may be a const, and the type that holds it cannot be leaked as a whole"
+    );
+}
+
+/// F123 (fixed): an impl whose self type holds a bare identifier, and that a bound of its generics
+/// keeps from having entries in it, was copied as written with the identifier leaked alone.
+///
+/// Trigger: `impl<T: AsRef<Option<Self>>> ::p::Two<T, Leaf> { pub fn g(&self, _y: Leaf) {} }`, with
+/// `Rules::new().primitive().prelude()`. The self type is no entry: its context names `Self`
+/// through the bound, and the copy would write it through the Repeater, whose impl is for `Self`
+/// (`BoundCycle`, "in the self type of the impl"). The error listed `[Leaf]`, but `Leaf` was an
+/// entry in the self type: crate A wrote `type Type = Leaf;` for it, which is E0573 if `Leaf` is a
+/// const (fixture 9286, `Two<T, LEN>`), whatever the rule allows. Also a type beside `Leaf`
+/// (`Two<T, Leaf, Other<u8>>`) was an entry that the error listed. With a relative head
+/// (`Two<T, Leaf>`) the paths were `[Two]` only, and `Leaf` was an entry (fixture 9220).
+///
+/// Cause: `cut_conflicts()` copies the type that the bound cuts as written, and its part was not
+/// whole, so what is in it stays leaked. A bare identifier is never leaked alone under a hard cause
+/// (F95, F122): its holder is whole.
+///
+/// Fix: the part is whole if the type holds a bare identifier (`PendingType::holds_bare_ident()`),
+/// and the paths of its error are all the relative paths in it. `Leaf` in the method is an entry as
+/// before.
+#[test]
+fn f123_the_self_type_of_an_impl_that_a_bound_cuts_is_written_whole_for_a_bare_identifier() {
+    use Reason::BoundCycle;
+    let bound = "T: ::core::convert::AsRef<Option<Self>>";
+    let in_impl = |self_ty: &str, method: &str| -> Item {
+        parse_str(&format!(
+            "impl<{}> {} {{ pub fn g(&self{}) {{}} }}",
+            bound, self_ty, method
+        ))
+        .unwrap()
+    };
+    // The self type, the paths of its error (none: no error), the entries, and the self type of the
+    // copy. The error of the `Self` in the bound, without paths, follows an error of a cut.
+    let cases: Vec<(&str, Vec<&str>, Vec<&str>, &str)> = vec![
+        // The finding.
+        (
+            "::p::Two<T, Leaf>",
+            vec!["Leaf"],
+            vec!["Leaf"],
+            "::p::Two<T, Leaf>",
+        ),
+        // A relative head: its own path, and `Leaf` with it.
+        (
+            "Two<T, Leaf>",
+            vec!["Two", "Leaf"],
+            vec!["Leaf"],
+            "Two<T, Leaf>",
+        ),
+        // The holder deeper: in an absolute type, in a relative type, and in a tuple beside an
+        // entry; and an absolute type of the same name in it.
+        (
+            "::p::Outer<::p::Two<T, Leaf>>",
+            vec!["Leaf"],
+            vec!["Leaf"],
+            "::p::Outer<::p::Two<T, Leaf>>",
+        ),
+        (
+            "::p::Outer<Two<T, Leaf>>",
+            vec!["Two", "Leaf"],
+            vec!["Leaf"],
+            "::p::Outer<Two<T, Leaf>>",
+        ),
+        (
+            "::p::Outer<(::p::Two<T, Leaf>, Other)>",
+            vec!["Leaf"],
+            vec!["Leaf", "Other"],
+            "::p::Outer<(::p::Two<T, Leaf>, P<1usize>)>",
+        ),
+        (
+            "::p::Two<T, ::p::Two<T, Leaf>>",
+            vec!["Leaf"],
+            vec!["Leaf"],
+            "::p::Two<T, ::p::Two<T, Leaf>>",
+        ),
+        // The relative paths beside the identifier are written with it (`Other<u8>` was an entry
+        // that the error listed).
+        (
+            "::p::Two<T, Leaf, Other<u8>>",
+            vec!["Leaf", "Other"],
+            vec!["Leaf"],
+            "::p::Two<T, Leaf, Other<u8>>",
+        ),
+        (
+            "::p::Two<Other<T>, Leaf>",
+            vec!["Other", "Leaf"],
+            vec!["Leaf"],
+            "::p::Two<Other<T>, Leaf>",
+        ),
+        // A const: it was an entry too (`LEN`).
+        (
+            "::p::Two<T, LEN>",
+            vec!["LEN"],
+            vec!["Leaf"],
+            "::p::Two<T, LEN>",
+        ),
+        // Controls: no bare identifier, so what is in the type stays as it was: the self type is
+        // no entry, and the types in it are.
+        (
+            "::p::Two<T, Leaf<u8>>",
+            vec![],
+            vec!["Leaf", "Leaf < u8 >"],
+            "::p::Two<T, P<1usize>>",
+        ),
+        (
+            "::p::Two<T, (Leaf,)>",
+            vec![],
+            vec!["Leaf"],
+            "::p::Two<T, (P<0usize>,)>",
+        ),
+        (
+            "Two<T, (Leaf,)>",
+            vec!["Two"],
+            vec!["Leaf"],
+            "Two<T, (P<0usize>,)>",
+        ),
+        // A braced path is a value: it was in the paths before.
+        (
+            "::p::Two<T, { LEN }>",
+            vec!["LEN"],
+            vec!["Leaf"],
+            "::p::Two<T, { LEN }>",
+        ),
+    ];
+    for (self_ty, paths, entries, copy) in cases {
+        let item = in_impl(self_ty, ", _y: Leaf");
+        let errors: Vec<(Reason, Vec<String>)> = if paths.is_empty() {
+            vec![]
+        } else {
+            vec![
+                (BoundCycle, paths.iter().map(|p| p.to_string()).collect()),
+                (BoundCycle, vec![]),
+            ]
+        };
+        let entries: Vec<String> = entries
+            .iter()
+            .map(|entry| match parse_str::<Type>(entry) {
+                Ok(ty) => s(&ty),
+                Err(_) => entry.to_string(),
+            })
+            .collect();
+        // `Leaf` of the method is the first entry.
+        let expected = (errors, entries, s(&in_impl(copy, ", _y: P<0usize>")));
+        for rule in [
+            Rules::new().primitive().prelude(),
+            Rules::new().primitive().prelude().external_crates(),
+        ] {
+            let (found_errors, found_entries, found_copy) =
+                paths_leak(rule.clone(), Names::Nowhere, &item);
+            assert_eq!(
+                (found_errors, found_entries, found_copy),
+                expected.clone(),
+                "{}",
+                self_ty
+            );
+        }
+        // The promise of the paths is checked on the item without `Leaf` in the method, which
+        // the rule in the Leaker would write as written and the result leaves an entry.
+        let item = in_impl(self_ty, "");
+        for rule in [
+            Rules::new().primitive().prelude(),
+            Rules::new().primitive().prelude().external_crates(),
+        ] {
+            assert_paths_promise(rule, &item, self_ty);
+        }
+    }
+
+    // The bound in a where clause, an impl of a trait, and a self type that is a reference (whole
+    // as before): the copy is the item, written whole, and nothing is an entry.
+    for source in [
+        "impl<T> ::p::Two<T, Leaf> where T: ::core::convert::AsRef<Self> { pub fn g(&self) {} }",
+        "impl<T: ::core::convert::AsRef<Self>> ::p::Tr for ::p::Two<T, Leaf> { fn g(&self) {} }",
+        "impl<'a, T: ::core::convert::AsRef<Self>> ::p::Tr for &'a ::p::Two<T, Leaf> { fn g(&self) {} }",
+    ] {
+        let item: Item = parse_str(source).unwrap();
+        // The `Self` of the bound has an error too.
+        let expected = (
+            vec![
+                (BoundCycle, vec!["Leaf".to_string()]),
+                (BoundCycle, vec![]),
+            ],
+            vec![],
+            s(&item),
+        );
+        for rule in [
+            Rules::new().primitive().prelude(),
+            Rules::new().primitive().prelude().external_crates(),
+        ] {
+            assert_eq!(
+                paths_leak(rule.clone(), Names::Nowhere, &item),
+                expected,
+                "{}",
+                source
+            );
+            assert_paths_promise(rule, &item, source);
+        }
     }
 }

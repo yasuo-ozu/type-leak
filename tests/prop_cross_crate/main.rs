@@ -1188,7 +1188,8 @@ fn parse_rejections(errors: &str) -> Vec<Rejection> {
         .split('\u{1d}')
         .filter(|error| !error.is_empty())
         .map(|error| {
-            let mut fields = error.splitn(5, '\u{1f}');
+            // The paths of the error follow the kind, which the property test does not read.
+            let mut fields = error.splitn(6, '\u{1f}');
             let mut next = || fields.next().unwrap_or("").to_string();
             Rejection {
                 message: next(),
