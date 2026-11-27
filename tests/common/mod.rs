@@ -1349,6 +1349,7 @@ pub fn assumption_kind(assumption: &Assumption) -> &'static str {
         Assumption::IsType(_) => "is_type",
         Assumption::ProjectionResolves(_) => "projection",
         Assumption::SameTokens(_) => "tokens",
+        Assumption::NoLifetimes(_) => "no_lifetimes",
         other => panic!("{:?}", other),
     }
 }
@@ -1532,11 +1533,12 @@ impl AcceptSyntax for Referrer {
 }
 
 /// F128: the error of a `Self` whose host adds a lifetime to a signature whose output takes the one
-/// that a path hides (syntax `Self`, no assumption, not `BoundCycle`). No rule drops it, and
-/// `finish()` reports it only where a visitor wrote a host there and could not name the lifetime.
+/// that a path hides (syntax `Self`, no assumption but `NoLifetimes`, not `BoundCycle`). No rule
+/// drops it if it has no assumption, and `finish()` reports it only where a visitor wrote a host
+/// there and could not name the lifetime, or named it assuming a path in the output hides none.
 #[allow(dead_code)]
 pub fn written_by_host(error: &ErrorItem) -> bool {
-    error.assumptions.is_empty()
+    (error.assumptions.iter()).all(|assumption| matches!(assumption, Assumption::NoLifetimes(_)))
         && error.reason != type_leak::Reason::BoundCycle
         && s(&error.syntax) == "Self"
 }

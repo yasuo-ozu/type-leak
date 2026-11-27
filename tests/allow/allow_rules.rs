@@ -1183,6 +1183,52 @@ fn assumption_starts_with_compares_identifiers_segment_by_segment() {
     let tokens = Assumption::SameTokens(quote!(a::b));
     assert_eq!(tokens.path(), None);
     assert!(!tokens.starts_with(&parse_quote!(a)));
+    // A rule on the paths of a crate does not vouch that its types have no lifetime parameter.
+    let lifetimeless = Assumption::NoLifetimes(path);
+    assert_eq!(lifetimeless.path(), None);
+    assert!(!lifetimeless.starts_with(&parse_quote!(a)));
+}
+
+/// `prelude()` vouches `NoLifetimes` for the std types of the prelude, `std_crates()` for the std
+/// types without lifetime parameters that the Leaker knows, relative or absolute; nothing else
+/// does.
+#[test]
+fn the_rules_vouch_no_lifetimes_for_the_std_types_that_they_know() {
+    let no_lifetimes = |path: Path| Assumption::NoLifetimes(path);
+    let prelude = Rules::new().prelude();
+    for name in ["Box", "Option", "Result", "String", "Vec"] {
+        let path: Path = parse_str(name).unwrap();
+        assert!(prelude.allow(&no_lifetimes(path)), "{}", name);
+    }
+    let std = Rules::new().std_crates();
+    for (path, vouched) in [
+        (parse_quote!(std::vec::Vec), true),
+        (parse_quote!(::alloc::string::String), true),
+        (parse_quote!(core::primitive::u8), true),
+        (parse_quote!(std::cell::Ref), false),
+        (parse_quote!(std::fmt::Formatter), false),
+        (parse_quote!(Vec), false),
+    ] {
+        let assumption = no_lifetimes(path);
+        assert_eq!(std.allow(&assumption), vouched, "{}", s(&assumption));
+    }
+    let all = Rules::new()
+        .primitive()
+        .prelude()
+        .std_crates()
+        .external_crates()
+        .crate_paths()
+        .bare_types();
+    for path in [
+        parse_quote!(Iterator),
+        parse_quote!(Wrap),
+        parse_quote!(::p::Wrap),
+        parse_quote!(crate::Wrap),
+        parse_quote!(option::Option),
+    ] {
+        let assumption = no_lifetimes(path);
+        assert!(!all.allow(&assumption), "{}", s(&assumption));
+    }
 }
 
 // ── composition ──────────────────────────────────────────────────────────────────────────────

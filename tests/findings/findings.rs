@@ -21067,3 +21067,301 @@ fn f132_the_host_for_self_counts_the_lifetimes_of_each_input_apart() {
     let (_, _, context) = referrer.iter().next().unwrap();
     assert!(matches!(context.self_ty, Some(SelfRequirement::Public(_))));
 }
+
+/// The struct `item` analyzed with the absolute paths allowed, its copy written with the host `host`,
+/// the texts of its where predicates, the entries' `Self`, and what `finish()` reports.
+fn copied_with_host(item: &ItemStruct, host: Type) -> (String, Vec<String>, usize) {
+    let rule = Rules::new()
+        .primitive()
+        .prelude()
+        .std_crates()
+        .external_crates();
+    let mut leaker = Leaker::with_rule(rule);
+    let context = leaker.intern_struct(item);
+    let referrer = leaker.into_referrer();
+    let selves = (referrer.iter())
+        .map(|(_, _, context)| {
+            format!("{:?}", context.self_ty.as_ref().map(std::mem::discriminant))
+        })
+        .collect();
+    let mut copy = item.clone();
+    referrer
+        .visitor(context, common::test_projection())
+        .with_self(host)
+        .unwrap()
+        .visit_item_struct_mut(&mut copy);
+    let reported = referrer.finish().map_or_else(|errors| errors.len(), |()| 0);
+    let predicates = copy
+        .generics
+        .where_clause
+        .map_or_else(String::new, |w| s(&w.predicates));
+    (predicates, selves, reported)
+}
+
+/// F133 (fixed): an output whose elided lifetime a path hides (`-> Ref<u8>`) was no elided output.
+///
+/// Trigger: `pub struct S<'a, T>(pub T, pub &'a u8, pub Rel<Self>) where T: Fn(Iter<u8>, Self) ->
+/// Ref<u8>;`. The entry of `Rel<Self>` was `SelfRequirement::Public`, so the impl of crate A wrote
+/// `S<'a, T>` for `Self` in the predicate (E0106 in crate A, no error). Without the entry, the copy
+/// with a host was E0106 in crate B, with no error either.
+///
+/// Fix: a path in the output that may hide a lifetime counts as an elided output for the copy of
+/// `Self` (`Elision::output_hidden`): the entry keeps `Self`, and `Self` in such a signature is
+/// F128's error. The copy names the lifetime in the output where the path is a std type with one
+/// lifetime parameter (`ONE_LIFETIME`); else `finish()` reports the error where a host is written.
+#[test]
+fn f133_an_output_whose_elided_lifetime_a_path_hides_is_named_for_the_host() {
+    let host: Type = parse_quote!(::p::S<'a, T>);
+    let item: ItemStruct = parse_quote!(
+        pub struct S<'a, T>(pub T, pub &'a u8, pub Rel<Self>)
+        where
+            T: Fn(::core::slice::Iter<u8>, Self) -> ::core::cell::Ref<u8>;
+    );
+    let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude().std_crates());
+    leaker.intern_struct(&item);
+    let referrer = leaker.into_referrer();
+    let (_, _, context) = referrer.iter().next().unwrap();
+    assert!(matches!(context.self_ty, Some(SelfRequirement::Type(_))));
+    let rows: [(WherePredicate, WherePredicate, usize); 5] = [
+        (
+            parse_quote!(T: Fn(::core::slice::Iter<u8>, Self) -> ::core::cell::Ref<u8>),
+            parse_quote!(T: for<'__tl_h0> Fn(::core::slice::Iter<'__tl_h0, u8>, ::p::S<'a, T>) -> ::core::cell::Ref<'__tl_h0, u8>),
+            0,
+        ),
+        // The lifetime that the inputs name, or their one elided lifetime.
+        (
+            parse_quote!(T: Fn(&'a u8, Self) -> ::core::cell::Ref<u8>),
+            parse_quote!(T: Fn(&'a u8, ::p::S<'a, T>) -> ::core::cell::Ref<'a, u8>),
+            0,
+        ),
+        (
+            parse_quote!(T: Fn(&u8, Self) -> (::core::str::Chars, &u8)),
+            parse_quote!(T: for<'__tl_e0> Fn(&'__tl_e0 u8, ::p::S<'a, T>) -> (::core::str::Chars<'__tl_e0>, &'__tl_e0 u8)),
+            0,
+        ),
+        // A path that may have no lifetime (E0107 if the copy gave it one): `finish()` reports.
+        (
+            parse_quote!(T: Fn(&u8, Self) -> ::p::Wrapper<u8>),
+            parse_quote!(T: Fn(&u8, ::p::S<'a, T>) -> ::p::Wrapper<u8>),
+            1,
+        ),
+        // No lifetime in the inputs: the item is E0106 by itself.
+        (
+            parse_quote!(T: Fn(u8, Self) -> ::core::cell::Ref<u8>),
+            parse_quote!(T: Fn(u8, ::p::S<'a, T>) -> ::core::cell::Ref<u8>),
+            0,
+        ),
+    ];
+    for (predicate, expected, reported) in rows {
+        let item: ItemStruct =
+            parse_quote!(pub struct S<'a, T>(pub T, pub &'a u8) where #predicate;);
+        let (copy, _, n) = copied_with_host(&item, host.clone());
+        assert_eq!((copy, n), (s(&expected), reported), "{}", s(&predicate));
+    }
+    // A field: the function pointer is leaked whole, with the host.
+    let item: ItemStruct = parse_quote!(
+        pub struct S<'a>(
+            pub &'a u8,
+            pub fn(::core::slice::Iter<u8>, Self) -> ::core::cell::Ref<u8>,
+        );
+    );
+    let (_, selves, n) = copied_with_host(&item, parse_quote!(::p::S<'a>));
+    assert_eq!((selves.len(), n), (1, 0));
+}
+
+/// F134 (fixed): the copy named an elided lifetime with `for<'e>` on a bound in a where predicate
+/// that has `for<'x>` (E0316, rustc stable and 1.56).
+///
+/// Trigger: `where for<'x> T: Fn(&Self) -> &u8 + AsRef<&'x u8>` with a host that has a lifetime
+/// (F23's naming), or a path that hides the lifetime (Fix 1 gave up there), or a `Substitute` that
+/// writes an argument with a lifetime (F69).
+///
+/// Fix: the predicate declares what the copy binds on its bounds (`merge_binders()`); the same name
+/// from two bounds is one lifetime there.
+#[test]
+fn f134_a_bound_in_a_for_predicate_has_no_binder_of_its_own() {
+    let host: Type = parse_quote!(::p::S<'a, T>);
+    let rows: [(WherePredicate, WherePredicate); 2] = [
+        (
+            parse_quote!(for<'x> T: Fn(&Self) -> &u8 + ::core::convert::AsRef<&'x u8>),
+            parse_quote!(for<'x, '__tl_e0> T: Fn(&'__tl_e0 ::p::S<'a, T>) -> &'__tl_e0 u8 + ::core::convert::AsRef<&'x u8>),
+        ),
+        (
+            parse_quote!(for<'x> T: Fn(&Self) -> &u8 + Fn(&Self, u16) -> &u8 + ::core::convert::AsRef<&'x u8>),
+            parse_quote!(for<'x, '__tl_e0> T: Fn(&'__tl_e0 ::p::S<'a, T>) -> &'__tl_e0 u8 + Fn(&'__tl_e0 ::p::S<'a, T>, u16) -> &'__tl_e0 u8 + ::core::convert::AsRef<&'x u8>),
+        ),
+    ];
+    for (predicate, expected) in rows {
+        let item: ItemStruct =
+            parse_quote!(pub struct S<'a, T>(pub T, pub &'a u8) where #predicate;);
+        let (copy, _, n) = copied_with_host(&item, host.clone());
+        assert_eq!((copy, n), (s(&expected), 0), "{}", s(&predicate));
+    }
+    // The `Substitute` of `complete_args()` writes an argument with a lifetime.
+    let tr: ItemTrait = parse_quote! {
+        trait Tr<K> {
+            fn f<F>(&self) where for<'x> F: Fn(&u8, K) -> &u8 + ::core::convert::AsRef<&'x u8>;
+        }
+    };
+    let mut leaker = common::std_leaker();
+    let context = leaker.intern_trait(&tr);
+    let referrer = leaker.into_referrer();
+    let given: Vec<GenericArgument> = vec![parse_quote!(&'static u16)];
+    let mut substitute = referrer
+        .complete_args(context, &given, common::test_projection())
+        .unwrap();
+    let mut item: TraitItem = tr.items[0].clone();
+    substitute.visit_trait_item_mut(&mut item);
+    let text = s(&item);
+    assert!(text.contains("for < 'x , '__tl_s0 > F :"), "{}", text);
+    let _ = referrer.finish();
+}
+
+/// The struct `item` analyzed under `rule`, its copy written with the host `::p::S<'a, T>` after
+/// `assume` (if any) applied to the Referrer, the texts of its where predicates, the errors' syntax
+/// and assumptions, what `finish()` reports, and the entries' `Self`.
+fn copied_under<R: Allow>(
+    rule: R,
+    item: &ItemStruct,
+    assume: Option<fn(&Assumption) -> bool>,
+) -> (String, Vec<String>, usize, Vec<String>) {
+    let mut leaker = Leaker::with_rule(rule);
+    let context = leaker.intern_struct(item);
+    let mut referrer = leaker.into_referrer();
+    if let Some(assume) = assume {
+        referrer = referrer.assume(assume);
+    }
+    // The tokens give the same Referrer.
+    let again: Referrer = parse2(quote!(#referrer)).unwrap();
+    assert_eq!(again, referrer);
+    let errors = (referrer.errors().iter())
+        .map(|error| {
+            format!(
+                "{} {:?}",
+                error.syntax,
+                error.assumptions.iter().map(s).collect::<Vec<_>>()
+            )
+        })
+        .collect();
+    let selves = (referrer.iter())
+        .map(|(_, _, context)| {
+            format!("{:?}", context.self_ty.as_ref().map(std::mem::discriminant))
+        })
+        .collect();
+    let mut copy = item.clone();
+    referrer
+        .visitor(context, common::test_projection())
+        .with_self(parse_quote!(::p::S<'a, T>))
+        .unwrap()
+        .visit_item_struct_mut(&mut copy);
+    let reported = referrer.finish().map_or_else(|errors| errors.len(), |()| 0);
+    let predicates = (copy.generics.where_clause).map_or_else(String::new, |w| s(&w.predicates));
+    (predicates, errors, reported, selves)
+}
+
+/// F133, the remedy (owner, 2026-11-24: "extend Assumption"): a path in the output of a signature
+/// whose elision the host for `Self` breaks, and whose type the Leaker does not know to have no
+/// lifetime parameter, is an `Assumption::NoLifetimes` of the error of `Self`. The copy writes it as
+/// written, and `finish()` reports the error where the visitor wrote the host, unless a rule
+/// vouches for it, to the Leaker or in `assume()`. A path that the Leaker's rule vouches for is no
+/// candidate in the inputs either (Fix 1 names the one that is left), and the Referrer keeps it
+/// (`no_lifetimes [..]`). A path that the copy leaks needs no promise. `Option<&u8>` is no longer
+/// taken to hide no lifetime because its arguments show one: the prelude rule vouches for it.
+#[test]
+fn f133_a_path_in_the_output_that_a_rule_vouches_for_hides_no_lifetime() {
+    let std = || {
+        Rules::new()
+            .primitive()
+            .prelude()
+            .std_crates()
+            .external_crates()
+    };
+    let vouch: fn(&Assumption) -> bool = |a| *a == Assumption::NoLifetimes(parse_quote!(::p::Wrap));
+    let output: ItemStruct = parse_quote!(
+        pub struct S<'a, T>(pub T, pub &'a u8)
+        where
+            T: Fn(&u8, Self) -> ::p::Wrap<u8>;
+    );
+    let written = "T : Fn (& u8 , :: p :: S < 'a , T >) -> :: p :: Wrap < u8 >";
+    // The error assumes it; `assume()` or the Leaker's rule vouches for it.
+    let (copy, errors, reported, _) = copied_under(std(), &output, None);
+    assert_eq!(
+        (&copy[..], errors, reported),
+        (written, vec!["Self [\":: p :: Wrap\"]".to_string()], 1)
+    );
+    let (copy, errors, reported, _) = copied_under(std(), &output, Some(vouch));
+    assert_eq!((&copy[..], errors.len(), reported), (written, 0, 0));
+    let (copy, errors, reported, _) = copied_under(std().or_if(vouch), &output, None);
+    assert_eq!((&copy[..], errors.len(), reported), (written, 0, 0));
+    // A `pub` struct whose impls write its type for `Self`, where the rule vouches for the path.
+    let public: ItemStruct = parse_quote!(
+        pub struct S<'a, T>(pub T, pub &'a u8, pub Rel<Self>)
+        where
+            T: Fn(::core::slice::Iter<u8>, Self) -> ::p::Wrap<u8>;
+    );
+    let (_, _, _, selves) = copied_under(std(), &public, None);
+    let (_, _, _, vouched) = copied_under(std().or_if(vouch), &public, None);
+    assert_ne!(selves, vouched);
+    let public = format!(
+        "{:?}",
+        Some(std::mem::discriminant(&SelfRequirement::Public(
+            parse_quote!(u8)
+        )))
+    );
+    assert_eq!(vouched, [public]);
+    // In the inputs, the path that the Leaker's rule vouches for hides none: `Iter<u8>` does.
+    let input: ItemStruct = parse_quote!(
+        pub struct S<'a, T>(pub T, pub &'a u8)
+        where
+            T: Fn(::p::Wrap<u8>, ::core::slice::Iter<u8>, Self) -> &u8;
+    );
+    let (copy, _, reported, _) = copied_under(std().or_if(vouch), &input, None);
+    let named = "T : for < '__tl_h0 > Fn (:: p :: Wrap < u8 > , :: core :: slice :: Iter < '__tl_h0 , u8 > , :: p :: S < 'a , T >) -> & '__tl_h0 u8";
+    assert_eq!((&copy[..], reported), (named, 0));
+    let (copy, _, reported, _) = copied_under(std(), &input, None);
+    assert_eq!(reported, 1, "{}", copy);
+    // A path that the copy leaks: crate A's impl writes its type alone, which has no elided
+    // lifetime.
+    let entry: ItemStruct = parse_quote!(
+        pub struct S<'a, T>(pub T, pub &'a u8)
+        where
+            T: Fn(::core::slice::Iter<u8>, Self) -> (&u8, Rel<u8>);
+    );
+    let (copy, errors, reported, _) = copied_under(std(), &entry, None);
+    assert_eq!(
+        (errors, reported),
+        (vec!["Self [\"Rel\"]".to_string()], 0),
+        "{}",
+        copy
+    );
+    assert!(
+        copy.starts_with("T : for < '__tl_h0 > Fn (:: core :: slice :: Iter < '__tl_h0 , u8 >"),
+        "{}",
+        copy
+    );
+    // `Option<&u8>`: the prelude rule vouches for `Option`, else the error assumes it.
+    let option: ItemStruct = parse_quote!(
+        pub struct S<'a, T>(pub T, pub &'a u8)
+        where
+            T: Fn(&u8, Self) -> Option<&u8>;
+    );
+    let (_, errors, _, _) = copied_under(std(), &option, None);
+    assert!(errors.is_empty(), "{:?}", errors);
+    let (_, errors, _, _) = copied_under(Rules::new().primitive(), &option, None);
+    assert!(
+        errors.contains(&"Self [\"Option\"]".to_string()),
+        "{:?}",
+        errors
+    );
+    // The paths that a rule vouched for are written after the removed entries; the parser refuses
+    // an empty list and a path with arguments.
+    let mut leaker = Leaker::with_rule(std().or_if(vouch));
+    leaker.intern_struct(&input);
+    let referrer = leaker.into_referrer();
+    let text = quote!(#referrer).to_string();
+    assert!(text.contains("no_lifetimes [:: p :: Wrap]"), "{}", text);
+    for list in ["no_lifetimes []", "no_lifetimes [a < b >]"] {
+        let tokens = format!("\"{}\" {} ()", common::format_tag(), list);
+        assert!(parse_str::<Referrer>(&tokens).is_err(), "{}", tokens);
+    }
+}

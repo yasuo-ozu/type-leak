@@ -109,6 +109,9 @@
 //! with a lifetime parameter (`HIDDEN_ELISION_PERCENT`, F128): the copy names the lifetime that
 //! `Iter<u8>` hides where it writes the host for `Self`, and must compile (`hidden_elision`). With
 //! a second path in the inputs it cannot, and the item is rejected (`forced:hidden_elision_two`).
+//! With a path in the output whose type the Leaker does not know (`::core::time::Duration`), the
+//! copy assumes that it hides no lifetime (`Assumption::NoLifetimes`): the item is rejected, and
+//! accept mode vouches for it (`forced:hidden_output_path`).
 //!
 //! Not generated: type macros (the test macro's witness cannot return a type that a macro
 //! expands to), and unsized or `dyn` implementors. Const expressions with types in them, and the
@@ -724,12 +727,25 @@ pub const TAG_WIDE_CONST: &str = "wide_const";
 pub const TAG_OPTIONAL_PREDICATE: &str = "optional_predicate";
 /// `hidden_elision`: a where predicate `T: Fn(::core::slice::Iter<u8>, Self) -> &u8` of a struct, an
 /// enum or a union with a lifetime parameter (F128); the copy names the lifetime that `Iter<u8>`
-/// hides, and the Leaker's error of `Self` is not written. It explains nothing.
+/// hides, and the Leaker's error of `Self` is not written. Also on the other forms of
+/// [`HiddenShape`]. It explains nothing.
 pub const TAG_HIDDEN_ELISION: &str = "hidden_elision";
 /// `forced:hidden_elision_two`: the same with a second path in the inputs (`::core::time::Duration`):
 /// the copy cannot name the lifetime, so it writes the error of `Self`. A forced shape (`main.rs`)
 /// of the declaration analyzed by itself ([`hidden_elision_two()`]).
 pub const TAG_HIDDEN_ELISION_TWO: &str = "forced:hidden_elision_two";
+/// `hidden_output`: the same with the output `::core::cell::Ref<u8>`, whose lifetime the path
+/// hides too (F133); the copy names it there.
+pub const TAG_HIDDEN_OUTPUT: &str = "hidden_output";
+/// `for_predicate`: the predicate is `for<'hx> T: Fn(&Self) -> &u8 + AsRef<&'hx u8>`: the copy
+/// names the lifetime of the bound in the binder of the predicate (F134).
+pub const TAG_FOR_PREDICATE: &str = "for_predicate";
+/// `forced:hidden_output_path`: the output is `(&u8, ::core::time::Duration)`, a path that the
+/// Leaker does not know to have no lifetime parameter: the copy names the lifetime and assumes that
+/// `Duration` hides none (`Assumption::NoLifetimes`), which the error of `Self` lists. A forced
+/// shape of the declaration analyzed by itself ([`hidden_output_path()`]), as
+/// `forced:hidden_elision_two`; accept mode vouches for it, and the copy must compile.
+pub const TAG_HIDDEN_OUTPUT_PATH: &str = "forced:hidden_output_path";
 /// The shapes the Leaker must reject, under the settings of every item (`main.rs`, `FORCED`, which
 /// says which `Reason` rejects each). Of the tags above `nested_self_in_bounds`,
 /// `self_in_default` and `unreadable_value` are such shapes. The others are
@@ -910,7 +926,9 @@ const OPTIONAL_PREDICATE_FIELD_PERCENT: u32 = 60;
 /// inputs, whose one lifetime `Iter<u8>` hides. The visitor names it, and the copy must compile.
 const HIDDEN_ELISION_PERCENT: u32 = 50;
 /// ... and the share of those with a second path that may hide the lifetime: the visitor cannot
-/// name it, and the item is rejected (`forced:hidden_elision_two`).
+/// name it, and the item is rejected (`forced:hidden_elision_two`). Of the others 30% have the
+/// output `Ref<u8>` (F133), 25% the form of F134 and 15% a path in the output that the Leaker does
+/// not know ([`HiddenShape`]).
 const HIDDEN_ELISION_TWO_PERCENT: u32 = 30;
 
 // ---------------------------------------------------------------------------------------------
@@ -4739,8 +4757,20 @@ impl Gen {
             if !free.is_empty() {
                 let param = free[(draw / 100) as usize % free.len()].name.clone();
                 let two = (draw / 10_000) % 100 < u64::from(HIDDEN_ELISION_TWO_PERCENT);
-                sk.preds.push(hidden_elision_predicate(&param, two));
+                let shape = match (two, (draw / 1_000_000) % 100) {
+                    (true, _) => HiddenShape::Two,
+                    (false, 0..=29) => HiddenShape::Output,
+                    (false, 30..=54) => HiddenShape::ForPredicate,
+                    (false, 55..=69) => HiddenShape::OutputPath,
+                    (false, _) => HiddenShape::One,
+                };
+                sk.preds.push(hidden_elision_predicate(&param, shape));
                 self.tags.insert(TAG_HIDDEN_ELISION.to_string());
+                match shape {
+                    HiddenShape::Output => self.tags.insert(TAG_HIDDEN_OUTPUT.to_string()),
+                    HiddenShape::ForPredicate => self.tags.insert(TAG_FOR_PREDICATE.to_string()),
+                    _ => false,
+                };
             }
         }
         // Not for a parameter with a default: rustc checks the predicate for the default (`T =
@@ -6835,6 +6865,9 @@ pub fn forced_in(text: &str) -> Vec<&'static str> {
     if hidden_elision_two(text) {
         out.push(TAG_HIDDEN_ELISION_TWO);
     }
+    if hidden_output_path(text) {
+        out.push(TAG_HIDDEN_OUTPUT_PATH);
+    }
     out
 }
 
@@ -6842,10 +6875,24 @@ pub fn forced_in(text: &str) -> Vec<&'static str> {
 const HIDDEN_ELISION_TWO_INPUTS: &str =
     "::core::slice::Iter<::core::primitive::u8>, ::core::time::Duration, Self)";
 
+/// The output of [`HiddenShape::OutputPath`].
+const HIDDEN_OUTPUT_PATH: &str = "(&::core::primitive::u8, ::core::time::Duration)";
+
 /// Whether `text` is a struct, an enum or a union analyzed by itself (`scope = ""`) whose where
 /// clause has the predicate of F128 with two paths: an impl of it, or the item in a scope, is not
 /// rejected for it.
 fn hidden_elision_two(text: &str) -> bool {
+    analyzed_alone_with(text, HIDDEN_ELISION_TWO_INPUTS)
+}
+
+/// The same for the output of [`HiddenShape::OutputPath`].
+fn hidden_output_path(text: &str) -> bool {
+    analyzed_alone_with(text, &format!("Self) -> {}", HIDDEN_OUTPUT_PATH))
+}
+
+/// Whether `text` is a `pub` struct, enum or union analyzed by itself (`scope = ""`) that writes
+/// `tokens`.
+fn analyzed_alone_with(text: &str, tokens: &str) -> bool {
     let (attribute, body) = match text.split_once('\n') {
         Some((line, body)) if line.starts_with("#[") => (line, body),
         _ => return false,
@@ -6854,7 +6901,7 @@ fn hidden_elision_two(text: &str) -> bool {
         && ["pub struct ", "pub enum ", "pub union "]
             .iter()
             .any(|head| body.trim_start().starts_with(head))
-        && body.contains(HIDDEN_ELISION_TWO_INPUTS)
+        && body.contains(tokens)
 }
 
 /// Whether a body or a constant of `text` writes a path of a value that the Leaker must reject
@@ -7101,12 +7148,45 @@ fn elided_param_signature(param: &str, sized: bool, draw: u64) -> String {
 /// tell from the others). `draw` chooses.
 /// The where predicate of F128 for the type parameter `param` (`HIDDEN_ELISION_PERCENT`): one path in
 /// its inputs hides the lifetime that its output takes, or two may (`two`).
-fn hidden_elision_predicate(param: &str, two: bool) -> String {
-    format!(
-        "{}: ::core::ops::Fn(::core::slice::Iter<::core::primitive::u8>, {}Self) -> &::core::primitive::u8",
-        param,
-        if two { "::core::time::Duration, " } else { "" }
-    )
+fn hidden_elision_predicate(param: &str, shape: HiddenShape) -> String {
+    let (iter, u8) = (
+        "::core::slice::Iter<::core::primitive::u8>",
+        "::core::primitive::u8",
+    );
+    match shape {
+        HiddenShape::One => format!("{}: ::core::ops::Fn({}, Self) -> &{}", param, iter, u8),
+        HiddenShape::Two => format!(
+            "{}: ::core::ops::Fn({}, ::core::time::Duration, Self) -> &{}",
+            param, iter, u8
+        ),
+        HiddenShape::Output => format!(
+            "{}: ::core::ops::Fn({}, Self) -> ::core::cell::Ref<{}>",
+            param, iter, u8
+        ),
+        HiddenShape::ForPredicate => format!(
+            "for<'hx> {}: ::core::ops::Fn(&Self) -> &{} + ::core::convert::AsRef<&'hx {}>",
+            param, u8, u8
+        ),
+        HiddenShape::OutputPath => format!(
+            "{}: ::core::ops::Fn({}, Self) -> {}",
+            param, iter, HIDDEN_OUTPUT_PATH
+        ),
+    }
+}
+
+/// The forms of [`hidden_elision_predicate()`].
+#[derive(Clone, Copy)]
+enum HiddenShape {
+    /// One path hides the lifetime of the output (F128).
+    One,
+    /// Two paths may (the forced shape).
+    Two,
+    /// The output hides it too, in `::core::cell::Ref` (F133).
+    Output,
+    /// A `for<..>` predicate, whose bound takes its lifetime from `&Self` (F134).
+    ForPredicate,
+    /// A path in the output that the Leaker does not know to hide no lifetime (F133).
+    OutputPath,
 }
 
 fn optional_predicate(param: &str, draw: u64) -> String {

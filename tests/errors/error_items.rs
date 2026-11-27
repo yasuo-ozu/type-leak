@@ -1252,7 +1252,7 @@ fn the_assumptions_follow_the_help_and_are_written_only_if_set() {
     );
     // After the help, or after the notes if there is none.
     let placed = parse_item(
-        r#"{ ( A ) NotAType "m" [] ( B ) "h" assumptions [ resolves ( a :: b ) , resolves ( :: c ) , is_type ( N ) , projection ( Self :: A ) , tokens ( use x :: * ; ) ] }"#,
+        r#"{ ( A ) NotAType "m" [] ( B ) "h" assumptions [ resolves ( a :: b ) , resolves ( :: c ) , is_type ( N ) , projection ( Self :: A ) , tokens ( use x :: * ; ) , no_lifetimes ( W ) ] }"#,
     )
     .unwrap();
     let kinded: Vec<String> = placed.assumptions.iter().map(common::kinded).collect();
@@ -1263,12 +1263,13 @@ fn the_assumptions_follow_the_help_and_are_written_only_if_set() {
             "resolves(:: c)",
             "is_type(N)",
             "projection(Self :: A)",
-            "tokens(use x :: * ;)"
+            "tokens(use x :: * ;)",
+            "no_lifetimes(W)"
         ]
     );
     assert_eq!(
         placed.to_token_stream().to_string(),
-        r#"{ (A) NotAType "m" [] (B) "h" assumptions [resolves (a :: b) , resolves (:: c) , is_type (N) , projection (Self :: A) , tokens (use x :: * ;)] }"#
+        r#"{ (A) NotAType "m" [] (B) "h" assumptions [resolves (a :: b) , resolves (:: c) , is_type (N) , projection (Self :: A) , tokens (use x :: * ;) , no_lifetimes (W)] }"#
     );
     let no_help =
         parse_item(r#"{ ( A ) NotAType "m" [] assumptions [ resolves ( a ) ] }"#).unwrap();
@@ -1323,6 +1324,10 @@ fn the_syntax_and_every_assumption_are_read_whole() {
     assert_eq!(
         read("tokens ( any [ tokens ] , here )").unwrap(),
         Assumption::SameTokens(quote!(any[tokens], here))
+    );
+    assert_eq!(
+        read("no_lifetimes ( :: p :: Wrap )").unwrap(),
+        Assumption::NoLifetimes(parse_quote!(::p::Wrap))
     );
 }
 
@@ -1395,6 +1400,10 @@ fn a_malformed_item_is_refused() {
             Some("expected a path without arguments"),
         ),
         (
+            r#"{ ( A ) NotAType "m" [] assumptions [ no_lifetimes ( a < b > ) ] }"#,
+            Some("expected a path without arguments"),
+        ),
+        (
             r#"{ ( A ) NotAType "m" [] assumptions [ resolves ( & a ) ] }"#,
             None,
         ),
@@ -1421,6 +1430,7 @@ fn a_malformed_item_is_refused() {
         r#"{ ( A ) NotAType "m" [] assumptions [ is_type ( a ) ] }"#,
         r#"{ ( A ) NotAType "m" [] assumptions [ projection ( Self :: A ) ] }"#,
         r#"{ ( A ) NotAType "m" [] assumptions [ tokens ( a b ; ) ] }"#,
+        r#"{ ( A ) NotAType "m" [] assumptions [ no_lifetimes ( a ) ] }"#,
     ] {
         assert!(parse_item(source).is_ok(), "{}", source);
     }

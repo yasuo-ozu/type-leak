@@ -1,6 +1,6 @@
 //! The context of a leaked type: its generics and what `Self` means.
 
-use crate::elided::self_breaks_elision;
+use crate::elided::{self_breaks_elision, Lifetimeless};
 use crate::repeater::is_const_param_ty;
 use crate::unstable::{hiding_bounds, trait_bounds};
 use crate::util::{
@@ -164,11 +164,6 @@ impl Scope {
 
     pub(crate) fn self_ty(&self) -> Option<&SelfRequirement> {
         self.self_ty.as_ref()
-    }
-
-    /// Returns `true` for the scope of a `for<..>` binder.
-    pub(crate) fn is_binder(&self) -> bool {
-        self.is_binder
     }
 
     pub(crate) fn declares(&self, name: &str) -> bool {
@@ -361,13 +356,14 @@ impl SelfRequirement {
     /// for `Self`, with the outlives bounds that rustc infers for it, else
     /// [`SelfRequirement::Type`]. They can if `fields` (its field types) let the bounds be known
     /// ([`inferred_outlives()`]), the type adds no lifetime to the inputs of a signature whose
-    /// output has an elided lifetime ([`self_breaks_elision()`]), and no parameter has the name
-    /// of the item.
+    /// output has an elided lifetime ([`self_breaks_elision()`], with the paths `known` to hide
+    /// none), and no parameter has the name of the item.
     pub(crate) fn of_analyzed_item<'a>(
         vis: &Visibility,
         ident: &Ident,
         generics: &Generics,
         fields: impl IntoIterator<Item = &'a Type>,
+        known: &mut impl Lifetimeless,
     ) -> (Self, Vec<WherePredicate>) {
         let ty = path_type(&path_with_params(ident, generics));
         let fields: Vec<&Type> = fields.into_iter().collect();
@@ -375,7 +371,7 @@ impl SelfRequirement {
             (generics.params.iter()).any(|param| generic_param_name(param) == ident_name(ident));
         if matches!(vis, Visibility::Public(_))
             && !named_like_item
-            && !self_breaks_elision(fields.iter().copied(), generics, &ty)
+            && !self_breaks_elision(fields.iter().copied(), generics, &ty, known)
         {
             let public = Self::Public(ty.clone());
             if let Some(implied) = inferred_outlives(generics, &public, fields) {

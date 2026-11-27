@@ -127,9 +127,12 @@ pub(crate) struct Checked {
     /// [`ErrorItem::assumptions`]).
     pub(crate) paths: Vec<Syntax>,
     /// F128: the first of `must` is a `Self` whose host breaks the elision of a signature in the
-    /// type, which cannot be leaked whole: the note and the help of the error of `Self`, which is
-    /// reported apart ([`split_hosted()`](crate::error::split_hosted)).
-    pub(crate) hosted: Option<(String, String)>,
+    /// type, which cannot be leaked whole: the note, the help and the `lifetimeless` paths of the
+    /// error of `Self`, which is reported apart ([`split_hosted()`](crate::error::split_hosted)).
+    pub(crate) hosted: Option<(String, String, Vec<Path>)>,
+    /// F133: the paths in the output of a signature whose elision the host for `Self` breaks, which
+    /// the copy assumes to hide no lifetime ([`Assumption::NoLifetimes`](crate::Assumption)).
+    pub(crate) lifetimeless: Vec<Path>,
     /// The const parameters whose type has no slot that keep the type from being an entry
     /// ([`Reason::ConstWithoutSlot`]): each gets an error of its own too.
     pub(crate) without_slot: Vec<Ident>,

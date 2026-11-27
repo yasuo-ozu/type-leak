@@ -4,6 +4,7 @@
 //! [`ReferrerError`] that [`Referrer::finish()`] returns.
 
 use crate::analysis::Checked;
+use crate::elided::{is_lifetimeless_std, std_without_lifetimes, Lifetimeless};
 #[cfg(doc)]
 use crate::leaker::Leaker;
 #[cfg(doc)]
@@ -362,6 +363,10 @@ pub enum Assumption {
     IsType(Path),
     /// The projection written as written (`Self::A`, `<::p::S>::X`) names the same type in crate B.
     ProjectionResolves(Type),
+    /// The type that the path names declares no lifetime parameter, so the path hides none
+    /// (`Wrapper` in `Fn(&u8, Self) -> Wrapper<u8>`). The path has no generic arguments. The copy
+    /// of a signature assumes it where it writes a host for `Self` (E0106 in crate B if wrong).
+    NoLifetimes(Path),
     /// The syntax written as written means the same in crate B: syntax that the Leaker cannot read
     /// (`use other::*;`, a `mod`), or that has no path of its own to resolve.
     SameTokens(TokenStream),
@@ -395,7 +400,9 @@ impl Assumption {
     /// a path, or the tokens of a projection or of other syntax.
     pub(crate) fn key(&self) -> Key {
         match self {
-            Assumption::Resolves(path) | Assumption::IsType(path) => Key::of_path(path),
+            Assumption::Resolves(path)
+            | Assumption::IsType(path)
+            | Assumption::NoLifetimes(path) => Key::of_path(path),
             Assumption::ProjectionResolves(ty) => Key::of_tokens(ty.to_token_stream()),
             Assumption::SameTokens(tokens) => Key::of_tokens(tokens.clone()),
         }
@@ -408,6 +415,7 @@ impl Assumption {
             Assumption::IsType(_) => "is_type",
             Assumption::ProjectionResolves(_) => "projection",
             Assumption::SameTokens(_) => "tokens",
+            Assumption::NoLifetimes(_) => "no_lifetimes",
         }
     }
 
@@ -427,6 +435,7 @@ impl Assumption {
             "is_type" => Assumption::IsType(bare_path(input)?),
             "projection" => Assumption::ProjectionResolves(input.parse()?),
             "tokens" => Assumption::SameTokens(input.parse()?),
+            "no_lifetimes" => Assumption::NoLifetimes(bare_path(input)?),
             other => {
                 return Err(syn::Error::new(
                     word.span(),
@@ -447,7 +456,9 @@ impl Assumption {
 impl ToTokens for Assumption {
     fn to_tokens(&self, tokens: &mut TokenStream) {
         match self {
-            Assumption::Resolves(path) | Assumption::IsType(path) => path.to_tokens(tokens),
+            Assumption::Resolves(path)
+            | Assumption::IsType(path)
+            | Assumption::NoLifetimes(path) => path.to_tokens(tokens),
             Assumption::ProjectionResolves(ty) => ty.to_tokens(tokens),
             Assumption::SameTokens(syntax) => syntax.to_tokens(tokens),
         }
@@ -484,8 +495,9 @@ impl Hash for Assumption {
 /// generic in scope, or a name that a block declares. It asks [`Assumption::IsType`] of a relative
 /// name alone in generic arguments (`LEN` in `W<'_, LEN>`): where it cannot leak the type that holds
 /// it, it leaks the name alone only if the rule vouches for that or the call proves it ([Bare
-/// identifiers and consts](crate::Leaker#bare-identifiers-and-consts)). It asks about no other
-/// assumption.
+/// identifiers and consts](crate::Leaker#bare-identifiers-and-consts)). It asks
+/// [`Assumption::NoLifetimes`] of a path that may hide a lifetime in a signature whose inputs name
+/// `Self` ([Elided lifetimes](crate::Leaker#elided-lifetimes)). It asks about no other assumption.
 ///
 /// A question is the assumption, as written (`r#` and a leading `::` count; spans do not). The
 /// answer may depend only on the question: in one call, the Leaker asks each question at most
@@ -546,7 +558,8 @@ impl<A: Allow, B: Allow> Allow for (A, B) {
 /// Each method sets a flag and returns the same type, so a choice at run time keeps one type.
 /// [`or()`] and [`or_if()`] add a rule of your own and change `A`. The built-in path rules vouch
 /// only for an [`Assumption::Resolves`] of a path without generic arguments, as the Leaker asks;
-/// [`bare_types()`](Rules::bare_types) only for an [`Assumption::IsType`].
+/// [`bare_types()`](Rules::bare_types) only for an [`Assumption::IsType`]; `prelude()` and
+/// `std_crates()` also for the [`Assumption::NoLifetimes`] of the std types that they know.
 ///
 /// ```
 /// # use type_leak::*;
@@ -600,6 +613,9 @@ impl<A> Rules<A> {
     /// `Extend`, `IntoIterator`, `DoubleEndedIterator`, `ExactSizeIterator`, `ToOwned`, `ToString`.
     /// You promise that the copy does not shadow them.
     ///
+    /// It also vouches that `Box`, `Option`, `Result`, `String` and `Vec` have no lifetime
+    /// parameter ([`Assumption::NoLifetimes`]).
+    ///
     /// The names of later preludes are not allowed, as the copy may use an older edition or Rust:
     /// `TryFrom`, `TryInto`, `FromIterator`, `Future`, `IntoFuture`, `size_of`, `size_of_val`,
     /// `align_of`, `align_of_val`. The help of their errors gives their absolute paths.
@@ -618,7 +634,8 @@ impl<A> Rules<A> {
     /// them as written.
     ///
     /// You promise that the copy does not shadow the relative names. An absolute `::core` path
-    /// needs no rule: it is never an entry. [`external_crates()`](Rules::external_crates) allows
+    /// needs no rule: it is never an entry. It also vouches [`Assumption::NoLifetimes`] for the std
+    /// types without lifetime parameters that the Leaker knows (`std::vec::Vec`). [`external_crates()`](Rules::external_crates) allows
     /// every absolute path.
     pub fn std_crates(mut self) -> Self {
         self.std_crates = true;
@@ -684,13 +701,49 @@ impl<A> Rules<A> {
                 || (self.external_crates && path.leading_colon.is_some())
                 || (self.crate_paths && is_crate_path(path)))
     }
+
+    /// Returns `true` if a built-in rule knows that the type of the bare `path` has no lifetime
+    /// parameter: a std type of the prelude for `prelude()`, any std type for `std_crates()`.
+    fn knows_no_lifetimes(&self, path: &Path) -> bool {
+        let prelude = match (path.leading_colon, path.segments.first()) {
+            (None, Some(seg)) if self.prelude && path.segments.len() == 1 => {
+                let name = ident_name(&seg.ident);
+                (KNOWN_NAMES.iter()).any(|(known, absolute, kind)| {
+                    *known == name
+                        && *kind == Known::Prelude
+                        && (absolute.splitn(3, "::").nth(2)).map_or(false, is_lifetimeless_std)
+                })
+            }
+            _ => false,
+        };
+        prelude || (self.std_crates && std_without_lifetimes(path, true))
+    }
 }
 
 impl<A: Allow> Allow for Rules<A> {
     fn allow(&self, assumption: &Assumption) -> bool {
         matches!(assumption, Assumption::Resolves(path) if self.allows_path(path))
             || (self.bare_types && matches!(assumption, Assumption::IsType(_)))
+            || matches!(assumption, Assumption::NoLifetimes(path) if self.knows_no_lifetimes(path))
             || self.custom.allow(assumption)
+    }
+}
+
+/// The key of an assumption other than a path's [`Assumption::Resolves`] in [`Answers`].
+fn other_key(assumption: &Assumption) -> String {
+    format!("{} {}", assumption.word(), assumption.to_token_stream())
+}
+
+/// The rule, asked through the answers of a call: what it vouches of the paths that may hide a
+/// lifetime ([`Answers::no_lifetimes()`]).
+pub(crate) struct Asked<'a, A: ?Sized> {
+    pub(crate) rule: &'a A,
+    pub(crate) answers: &'a mut Answers,
+}
+
+impl<A: Allow + ?Sized> Lifetimeless for Asked<'_, A> {
+    fn holds(&mut self, path: &Path) -> bool {
+        self.answers.no_lifetimes(self.rule, path)
     }
 }
 
@@ -717,6 +770,9 @@ pub(crate) struct Answers {
     others: HashMap<String, bool>,
     /// The text of the path being looked up.
     text: String,
+    /// The paths that the rule vouched to have no lifetime parameter
+    /// ([`Answers::no_lifetimes()`]), for the Referrer.
+    lifetimeless: Vec<Path>,
 }
 
 impl Answers {
@@ -750,7 +806,7 @@ impl Answers {
                 self.answer(path, None, ask)
             }
             _ => {
-                let key = format!("{} {}", assumption.word(), assumption.to_token_stream());
+                let key = other_key(assumption);
                 if let Some(&allowed) = self.others.get(&key) {
                     return allowed;
                 }
@@ -764,6 +820,23 @@ impl Answers {
     /// Returns `true` if `rule` vouches for [`Assumption::IsType`] of the bare name `path`.
     pub(crate) fn is_type<A: Allow + ?Sized>(&mut self, rule: &A, path: &Path) -> bool {
         self.allow_assumption(rule, &Assumption::IsType(path.clone()))
+    }
+
+    /// Returns `true` if `rule` vouches for [`Assumption::NoLifetimes`] of the bare `path`, and
+    /// keeps it for the Referrer the first time.
+    pub(crate) fn no_lifetimes<A: Allow + ?Sized>(&mut self, rule: &A, path: &Path) -> bool {
+        let assumption = Assumption::NoLifetimes(path.clone());
+        let asked = self.others.contains_key(&other_key(&assumption));
+        let vouched = self.allow_assumption(rule, &assumption);
+        if vouched && !asked {
+            self.lifetimeless.push(path.clone());
+        }
+        vouched
+    }
+
+    /// Takes the paths of [`Answers::no_lifetimes()`] that the rule vouched for so far.
+    pub(crate) fn take_lifetimeless(&mut self) -> Vec<Path> {
+        std::mem::take(&mut self.lifetimeless)
     }
 
     /// Returns `true` if `rule` vouches for [`Assumption::Resolves`] of `path` without
@@ -1082,7 +1155,8 @@ pub struct ErrorItem {
     /// right, and no rule drops the error. Only `Self` alone gives such an error, in a signature
     /// whose output takes the lifetime that a path hides (`T: Fn(Iter<u8>, Self) -> &u8`), where
     /// the host that the copy writes adds one ([`Referrer::finish()`](crate::Referrer::finish)
-    /// tells when it counts).
+    /// tells when it counts). Where the inputs give the lifetime, that error lists instead the
+    /// paths of the output that may hide it ([`Assumption::NoLifetimes`]).
     pub assumptions: Vec<Assumption>,
 }
 
@@ -1539,11 +1613,11 @@ pub(crate) const SELF_ELISION_HEADLINE: &str =
 
 /// The conflicts that `conflict` reports. A type that holds a `Self` whose host breaks an elision,
 /// and that cannot be leaked whole for an obstacle of its own ([`Checked::hosted`]), gives two:
-/// the error of `Self`, without assumptions (`Referrer::finish()` counts it where a host breaks
-/// the signature), and, if the copy writes a relative path in the type, that of the type, with
-/// its paths.
+/// the error of `Self`, which assumes only [`Assumption::NoLifetimes`] (`Referrer::finish()`
+/// counts it where a host breaks the signature), and, if the copy writes a relative path in the
+/// type, that of the type, with its paths.
 pub(crate) fn split_hosted(conflict: &Checked) -> Vec<Checked> {
-    let (note, help) = match &conflict.hosted {
+    let (note, help, lifetimeless) = match &conflict.hosted {
         Some(hosted) => hosted.clone(),
         None => return vec![conflict.clone()],
     };
@@ -1555,6 +1629,7 @@ pub(crate) fn split_hosted(conflict: &Checked) -> Vec<Checked> {
         headline: Some(SELF_ELISION_HEADLINE.to_string()),
         reason: Some(Reason::ElidedLifetime),
         hosted: None,
+        lifetimeless,
         ..conflict.clone()
     }];
     if let (false, Some(part)) = (conflict.paths.is_empty(), &conflict.part) {
@@ -1563,6 +1638,7 @@ pub(crate) fn split_hosted(conflict: &Checked) -> Vec<Checked> {
             note: None,
             help: None,
             hosted: None,
+            lifetimeless: Vec::new(),
             ..conflict.clone()
         });
     }
@@ -1615,9 +1691,13 @@ pub(crate) fn report(conflict: &Checked) -> Option<ErrorItem> {
             format!("`{}` also depends on the type context", tidy(&shown)),
         )
     }));
-    let assumptions = assumptions(&conflict.paths, &cause);
-    // Only F128's error assumes nothing: a `Self` whose host breaks a signature, which
-    // `Referrer::finish()` tells from the others by its syntax and its reason.
+    let mut assumptions = assumptions(&conflict.paths, &cause);
+    let lifetimeless =
+        (conflict.lifetimeless.iter()).map(|path| Assumption::NoLifetimes(path.clone()));
+    assumptions.extend(lifetimeless);
+    // Only F128's error assumes nothing (where the inputs hide the lifetime) or only
+    // `NoLifetimes`: a `Self` whose host breaks a signature, which `Referrer::finish()` tells from
+    // the others by its syntax and its reason.
     debug_assert!(
         !assumptions.is_empty() || reason != Reason::BoundCycle,
         "an error without assumptions that is not F128's: {}",

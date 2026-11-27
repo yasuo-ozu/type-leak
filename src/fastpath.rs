@@ -23,7 +23,8 @@
 //!
 //! - A type is a path, a reference, a raw pointer, a slice, an array, a tuple, `!`, a type in
 //!   parentheses or in a group, or a function pointer without `for<..>`, `...` and attributes. The
-//!   output of a function pointer or of `Fn(..)` has no elided lifetime of its own.
+//!   output of a function pointer or of `Fn(..)` has no elided lifetime of its own, and the inputs
+//!   of a function pointer do not name `Self`.
 //! - A type path has no `<T as Tr>`, and is one of:
 //!   - an absolute path of `::core`, or of a crate whose path the rule allows;
 //!   - a relative path that the rule allows (a primitive name only alone);
@@ -51,7 +52,7 @@
 //! - No name is written raw (`r#u8`).
 
 use crate::analyze::is_relaxed_sized;
-use crate::elided::output_is_elided;
+use crate::elided::{inputs_name_self, output_is_elided};
 use crate::error::{Allow, Answers};
 #[cfg(doc)]
 use crate::referrer::Referrer;
@@ -893,6 +894,8 @@ impl<'a, 's, A: Allow> Scan<'a, 's, A> {
             Type::BareFn(f) => {
                 ensure(f.lifetimes.is_none() && f.variadic.is_none())?;
                 ensure(!output_is_elided(&f.output))?;
+                // A path in the output may hide the lifetime that the host for `Self` breaks (F133).
+                ensure(!inputs_name_self(f.inputs.iter().map(|arg| &arg.ty)))?;
                 for arg in each(&f.inputs) {
                     ensure(arg.attrs.is_empty())?;
                     self.ty(&arg.ty)?;

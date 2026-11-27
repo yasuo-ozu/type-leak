@@ -409,6 +409,15 @@ pub mod kinds {
     // The host for `Self` in an input beside the one that keeps `'a`: the copy names the output
     // with it (F132).
     type_leak_test_leaker::__tl_prop_9296!(path = ::type_leak_test_leaker::kinds);
+    // An output whose elided lifetime a path hides (F133), and a bound in a `for<..>` predicate
+    // (F134).
+    type_leak_test_leaker::__tl_prop_9297!(path = ::type_leak_test_leaker::kinds);
+    type_leak_test_leaker::__tl_prop_9298!(path = ::type_leak_test_leaker::kinds);
+    // Outputs whose paths hide no lifetime: one that the prelude rule vouches for, and an entry
+    // (F133's remedy).
+    type_leak_test_leaker::__tl_prop_9299!(path = ::type_leak_test_leaker::kinds);
+    #[allow(dead_code)]
+    type Copy9297<'a, T> = HiddenOutput9297<'a, T>;
     // The argument of a generic associated type replaces its parameter in its where clause (F89).
     type_leak_test_leaker::__tl_prop_9251!(path = ::type_leak_test_leaker::kinds);
     // The trait arguments in the path of a generic associated type are paired with the parameters

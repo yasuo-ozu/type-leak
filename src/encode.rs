@@ -1,7 +1,7 @@
 //! Encoding generic parameters and arguments into types, and the arguments of a use site.
 
 use crate::context::{Context, SelfRequirement};
-use crate::elided::{fold_bare_fn, fold_bound, FreshLifetimes, Site};
+use crate::elided::{fold_bare_fn, fold_bound, merge_binders, FreshLifetimes, Site};
 use crate::referrer::BoundRecording;
 use crate::repeater::{fold_call, slot_const, Slots};
 use crate::util::{
@@ -1200,6 +1200,7 @@ impl VisitMut for Substitute {
     fn visit_predicate_type_mut(&mut self, predicate: &mut PredicateType) {
         syn::visit_mut::visit_predicate_type_mut(self, predicate);
         parenthesize_bounded(&mut predicate.bounded_ty);
+        merge_binders(predicate);
     }
 
     // What replaced the bounded type of the first predicate (`T::Item`) may need parentheses.

@@ -748,7 +748,7 @@ fn the_visitor_names_the_lifetime_that_one_path_alone_may_hide() {
         let _ = referrer.finish();
         s(&copy.generics.where_clause.unwrap().predicates)
     };
-    let named: [(WherePredicate, WherePredicate); 8] = [
+    let named: [(WherePredicate, WherePredicate); 10] = [
         (
             parse_quote!(T: Fn(::core::slice::Iter<u8>, Self) -> &u8),
             parse_quote!(T: for<'__tl_h0> Fn(::core::slice::Iter<'__tl_h0, u8>, ::p::S<'a, T, U>) -> &'__tl_h0 u8),
@@ -776,6 +776,18 @@ fn the_visitor_names_the_lifetime_that_one_path_alone_may_hide() {
             parse_quote!(T: for<'x> Fn(::core::slice::Iter<u8>, Self, fn(&'x u8)) -> &u8),
             parse_quote!(T: for<'x, '__tl_h0> Fn(::core::slice::Iter<'__tl_h0, u8>, ::p::S<'a, T, U>, fn(&'x u8)) -> &'__tl_h0 u8),
         ),
+        // A path in the output that may hide it too: the copy assumes it hides none
+        // (`Assumption::NoLifetimes`, F133).
+        (
+            parse_quote!(T: Fn(::core::slice::Iter<u8>, Self) -> (&u8, ::p::Bar)),
+            parse_quote!(T: for<'__tl_h0> Fn(::core::slice::Iter<'__tl_h0, u8>, ::p::S<'a, T, U>) -> (&'__tl_h0 u8, ::p::Bar)),
+        ),
+        // A bound in a `for<..>` predicate gets no binder of its own: the predicate's declares it
+        // (E0316, F134).
+        (
+            parse_quote!(for<'x> T: Fn(::core::slice::Iter<u8>, Self, fn(&'x u8)) -> &u8),
+            parse_quote!(for<'x, '__tl_h0> T: Fn(::core::slice::Iter<'__tl_h0, u8>, ::p::S<'a, T, U>, fn(&'x u8)) -> &'__tl_h0 u8),
+        ),
         // A const argument; a path under a pointer and a slice.
         (
             parse_quote!(T: Fn(::p::Arr<3>, Self) -> &u8),
@@ -789,7 +801,7 @@ fn the_visitor_names_the_lifetime_that_one_path_alone_may_hide() {
     for (predicate, expected) in named {
         assert_eq!(copy(predicate), s(&expected));
     }
-    let left: [WherePredicate; 8] = [
+    let left: [WherePredicate; 6] = [
         // Two paths may hide it.
         parse_quote!(T: Fn(::core::slice::Iter<u8>, ::p::Bar, Self) -> &u8),
         // None may: the item is E0106 by itself.
@@ -799,11 +811,8 @@ fn the_visitor_names_the_lifetime_that_one_path_alone_may_hide() {
         // What the copy cannot tell: a binding, arguments before the last name.
         parse_quote!(T: Fn(::p::Foo<Item = u8>, Self) -> &u8),
         parse_quote!(T: Fn(::p::m::Foo::<u8>::Bar, Self) -> &u8),
-        // So may a trait object, and a path in the output.
+        // So may a trait object.
         parse_quote!(T: Fn(::core::slice::Iter<u8>, ::std::boxed::Box<dyn ::p::Tr>, Self) -> &u8),
-        parse_quote!(T: Fn(::core::slice::Iter<u8>, Self) -> (&u8, ::p::Bar)),
-        // A bound in a `for<..>` predicate gets no binder (E0316).
-        parse_quote!(for<'x> T: Fn(::core::slice::Iter<u8>, Self, fn(&'x u8)) -> &u8),
     ];
     for predicate in left {
         let expected = s(&predicate).replace("Self", &s(&host));

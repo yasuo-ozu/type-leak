@@ -2992,6 +2992,36 @@ pub mod kinds {
     where
         T: Fn(Self, &'a u8) -> &u8;
 
+    // F133 and F134 (`tests/findings/findings.rs`): an output whose elided lifetime a path hides,
+    // and a bound in a `for<..>` predicate. They fail to build on the code before the fix.
+
+    /// 9297: the output `Ref<u8>` takes the lifetime that `Iter<u8>` hides. The entry `Wrap<Self>`
+    /// was for `()` with `Self` written as `HiddenOutput9297<'a, T>`, whose `'a` broke that
+    /// elision in the impl of this crate (E0106). Now the entry keeps `Self`, and the copy names
+    /// the lifetime in both paths.
+    #[prop_leak(id = 9297, prelude = true)]
+    pub struct HiddenOutput9297<'a, T>(pub T, pub &'a u8, pub Wrap<Self>)
+    where
+        T: Fn(::core::slice::Iter<u8>, Self) -> ::core::cell::Ref<u8>;
+
+    /// 9298: the copy named the elided lifetime of the bound with `for<'e>` on the bound, in a
+    /// predicate that has `for<'x>`: E0316 in the Referrer's crate. Now the predicate declares it.
+    #[prop_leak(id = 9298, prelude = true)]
+    pub struct ForPredicate9298<'a, T>(pub T, pub &'a u8)
+    where
+        for<'x> T: Fn(&Self) -> &u8 + ::core::convert::AsRef<&'x u8>;
+
+    /// 9299: outputs whose paths hide no lifetime (F133's remedy): `Option<u8>`, which the prelude
+    /// rule vouches for (`Assumption::NoLifetimes`), and the entry `Wrap<u8>`, whose type crate A's
+    /// impl writes alone. The entry `Wrap<Self>` makes the copy write its host for `Self`, and the
+    /// copy names the lifetime that `Iter<u8>` hides in the second one. Both were errors that the
+    /// copy wrote before the remedy.
+    #[prop_leak(id = 9299, prelude = true)]
+    pub struct NoLifetimes9299<'a, T, U>(pub T, pub U, pub &'a u8, pub Wrap<Self>)
+    where
+        T: Fn(::core::slice::Iter<u8>, Self) -> Option<u8>,
+        U: Fn(::core::slice::Iter<u8>, Self) -> (&u8, Wrap<u8>);
+
     // F102 (`tests/findings/findings.rs`): the `Self` of an item in the default of a type parameter
     // is its own. It fails to build on the code before the fix.
 

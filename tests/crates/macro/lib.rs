@@ -436,10 +436,11 @@ pub(crate) fn removed_unvouched(
 }
 
 /// F128: the error of a `Self` whose host adds a lifetime to a signature whose output takes the one
-/// that a path hides (syntax `Self`, no assumption, not `BoundCycle`). No rule drops it, and
-/// `finish()` reports it only where the visitor wrote a host there and could not name the lifetime.
+/// that a path hides (syntax `Self`, no assumption but `NoLifetimes`, not `BoundCycle`). No rule
+/// drops it if it has no assumption, and `finish()` reports it only where the visitor wrote a host
+/// there and could not name the lifetime, or named it assuming a path in the output hides none.
 pub(crate) fn written_by_host(error: &ErrorItem) -> bool {
-    error.assumptions.is_empty()
+    (error.assumptions.iter()).all(|assumption| matches!(assumption, Assumption::NoLifetimes(_)))
         && error.reason != Reason::BoundCycle
         && error.syntax.to_string() == "Self"
 }

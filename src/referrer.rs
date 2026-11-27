@@ -5,11 +5,11 @@ use crate::analyze::{
     attribute_paths, is_binding, read_macro_tokens, use_tree_roots, MacroArguments,
 };
 use crate::context::{Context, ContextId, Enclosing, Gat, Scope, SelfRequirement};
-use crate::elided::{after_fold, before_fold, FnSig};
+use crate::elided::{after_fold, before_fold, merge_binders, FnSig, Lifetimeless};
 use crate::encode::{
     complete_params, defaulted_params, encode_self_outlives, EncodeError, Substitute,
 };
-use crate::error::{Allow, Answers, ErrorItem, Key, ReferrerError, Syntax};
+use crate::error::{Allow, Answers, Assumption, ErrorItem, Key, ReferrerError, Syntax};
 use crate::fastpath::vouched_entry;
 use crate::graph::TypeKey;
 #[cfg(doc)]
@@ -86,6 +86,10 @@ pub struct Referrer {
     parts_by_anchor: Sorted<HashMap<Syntax, Vec<usize>>>,
     /// The errors that remain, in the order found. Serialized after the groups.
     errors: Vec<ErrorItem>,
+    /// The paths that a rule vouched to have no lifetime parameter
+    /// ([`Assumption::NoLifetimes`]): the Leaker's, and those of
+    /// [`Referrer::assume()`]. The visitor names elided lifetimes knowing them. Serialized.
+    lifetimeless: Vec<Path>,
     /// The primitive names that the copy writes as written, for [`Referrer::assertions()`]: those
     /// that the Leaker met, and those in the entries that [`Referrer::assume()`] removed, the first
     /// of each name. Not serialized, not compared, not printed.
@@ -107,6 +111,7 @@ impl Clone for Referrer {
             parts_by_cause: self.parts_by_cause.clone(),
             parts_by_anchor: self.parts_by_anchor.clone(),
             errors: self.errors.clone(),
+            lifetimeless: self.lifetimeless.clone(),
             primitives: self.primitives.clone(),
             record: Rc::new(RefCell::new(self.record.borrow().clone())),
         }
@@ -124,6 +129,7 @@ impl std::fmt::Debug for Referrer {
             .field("parts_by_cause", &self.parts_by_cause)
             .field("parts_by_anchor", &self.parts_by_anchor)
             .field("errors", &self.errors)
+            .field("lifetimeless", &self.lifetimeless)
             .finish()
     }
 }
@@ -157,8 +163,9 @@ struct Record {
     /// The keys of the assumptions of the remaining errors that a visit met where it left the
     /// syntax as written ([`Assumption::key()`](crate::Assumption)).
     seen: HashSet<Key>,
-    /// A visitor wrote the host for `Self` where it breaks an elision that it cannot name
-    /// ([`after_fold()`]): what writes the errors of [`written_by_host()`].
+    /// A visitor wrote the host for `Self` where it breaks an elision that it cannot name, or names
+    /// assuming that a path in the output hides none ([`after_fold()`]): what writes the errors of
+    /// [`written_by_host()`].
     host_broke: bool,
 }
 
@@ -176,13 +183,23 @@ impl Record {
     }
 }
 
+/// Adds to `known` the `paths` that it does not have, by their names.
+pub(crate) fn add_lifetimeless(known: &mut Vec<Path>, paths: Vec<Path>) {
+    for path in paths {
+        if !(&known[..]).holds(&path) {
+            known.push(path);
+        }
+    }
+}
+
 /// Returns `true` for the error of a `Self` in a signature whose output takes the lifetime that a
-/// path hides (syntax `Self`, no assumption, not a [`BoundCycle`](crate::Reason::BoundCycle)): the
-/// copy is right with `Self`, and wrong only where the host adds a lifetime that the visitor cannot
-/// name.
+/// path hides (syntax `Self`, no assumption but [`Assumption::NoLifetimes`](crate::Assumption), not
+/// a [`BoundCycle`](crate::Reason::BoundCycle)): the copy is right with `Self`, and wrong only where
+/// the host adds a lifetime that the visitor cannot name, or names assuming a path hides none.
 fn written_by_host(error: &ErrorItem) -> bool {
     let mut tokens = error.syntax.clone().into_iter();
-    error.assumptions.is_empty()
+    (error.assumptions.iter())
+        .all(|assumption| matches!(assumption, crate::Assumption::NoLifetimes(_)))
         && error.reason != crate::Reason::BoundCycle
         && matches!((tokens.next(), tokens.next()), (Some(TokenTree::Ident(ident)), None) if ident == "Self")
 }
@@ -197,6 +214,7 @@ impl PartialEq for Referrer {
             contexts,
             parts,
             errors,
+            lifetimeless,
             ..
         } = self;
         // `Context::implied` is not part of the identity of a context, but of what it holds.
@@ -211,6 +229,7 @@ impl PartialEq for Referrer {
             && implied(contexts) == implied(&other.contexts)
             && *parts == other.parts
             && *errors == other.errors
+            && *lifetimeless == other.lifetimeless
     }
 }
 
@@ -289,7 +308,8 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    /// The host written for `Self` where it breaks an elision that the visitor cannot name.
+    /// The host written for `Self` where it breaks an elision that the visitor cannot name, or names
+    /// assuming that a path in the output hides none.
     fn host_broke(&self) {
         if self.pending.map_or(false, |pending| pending.by_host) {
             self.record.borrow_mut().host_broke = true;
@@ -712,6 +732,7 @@ impl Referrer {
         parts: Vec<PartItem>,
         errors: Vec<ErrorItem>,
         primitives: Vec<Ident>,
+        lifetimeless: Vec<Path>,
     ) -> Self {
         if contexts.is_empty() {
             contexts.insert(ContextId::new(0), Context::none());
@@ -724,6 +745,7 @@ impl Referrer {
             parts_by_cause: Sorted::default(),
             parts_by_anchor: Sorted::default(),
             errors,
+            lifetimeless,
             primitives,
             record: Rc::default(),
         };
@@ -794,7 +816,7 @@ impl Referrer {
     ///   vouches for. An error without assumptions stays. The copy writes the part of each dropped
     ///   error as written.
     /// - An entry goes if it needs no `Self`, and the rule vouches for each path in it that the
-    ///   Leaker would ask about ([`Assumption::Resolves`](crate::Assumption::Resolves) of the path
+    ///   Leaker would ask about ([`Assumption::Resolves`] of the path
     ///   without its generic arguments). The copy writes it as written, and it gets no Repeater
     ///   impl. Its index and `KEY` stay: the others do not change, also if crate A wrote their
     ///   impls before.
@@ -845,6 +867,15 @@ impl Referrer {
     /// ```
     pub fn assume(mut self, rule: impl Allow) -> Self {
         let mut answers = Answers::default();
+        // The visitor names elided lifetimes knowing the paths without lifetime parameters.
+        for error in &self.errors {
+            for assumption in &error.assumptions {
+                if let Assumption::NoLifetimes(path) = assumption {
+                    answers.no_lifetimes(&rule, path);
+                }
+            }
+        }
+        add_lifetimeless(&mut self.lifetimeless, answers.take_lifetimeless());
         answers.filter(&rule, &mut self.errors);
         self.remove_vouched(&rule, &mut answers);
         self
@@ -953,7 +984,8 @@ impl Referrer {
     /// [`assumptions`](ErrorItem::assumptions) as written, or if it has none. The error of `Self`
     /// alone in a signature whose output takes the lifetime that a path hides
     /// (`T: Fn(Iter<u8>, Self) -> &u8`) counts only if a visitor wrote a host there and could not
-    /// name that lifetime. If no visitor was made, every remaining error counts: in crate A, it
+    /// name that lifetime, or named it assuming that a path in the output hides none
+    /// ([`Assumption::NoLifetimes`]). If no visitor was made, every remaining error counts: in crate A, it
     /// reports them all. Drop the errors that
     /// you accept with [`assume()`](Referrer::assume), and report the others. In a proc macro, `?`
     /// turns them into one [`syn::Error`] that holds them all.
@@ -1650,7 +1682,8 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> EntryFolder<'a, 'b, N> 
     /// where the copy would break it: before the binder is in scope for the host that replaces
     /// `Self` ([`before_fold()`]), after the fold for the entries ([`after_fold()`]).
     fn fold_sig<S: FnSig>(&mut self, mut i: S, fold: impl FnOnce(&mut Self, S) -> S) -> S {
-        let folding = before_fold(&mut i, self.self_ty, &self.scopes[..], true);
+        let known = &mut &self.referrer.lifetimeless[..];
+        let folding = before_fold(&mut i, self.self_ty, &self.scopes[..], known);
         let depth = self.scopes.len();
         self.scopes.extend(i.binder().map(Scope::binder));
         let mut i = fold(self, i);
@@ -2352,6 +2385,7 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
         syn::visit_mut::visit_predicate_type_mut(self, i);
         self.state.place.in_predicate = outer;
         self.state.scopes.truncate(depth);
+        merge_binders(i);
         // What replaced the bounded type (`Self`, an entry) may need parentheses there.
         parenthesize_bounded(&mut i.bounded_ty);
     }
@@ -2364,9 +2398,8 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
         // A bound of the generics is not in a type, which the same rewriting handles. A bound whose
         // trait path the Leaker could not leak is copied as written, with the types in it.
         let part = self.is_part_bound(|| bound_cause(i), &i.path);
-        // A bound in a `for<..>` predicate gets no binder of its own (E0316).
-        let bind = !self.state.scopes.last().map_or(false, Scope::is_binder);
-        let folding = before_fold(i, self.replaced_self(), &self.state.scopes[..], bind);
+        let known = &mut &self.referrer.lifetimeless[..];
+        let folding = before_fold(i, self.replaced_self(), &self.state.scopes[..], known);
         let depth = self.state.scopes.len();
         self.state
             .scopes
@@ -2599,13 +2632,14 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
 
 // The serialized form of a Referrer, as its `ToTokens` writes it and its `Parse` reads it:
 //
-//     referrer    = tag [parts] [removed] [count] group .. [errors]
+//     referrer    = tag [parts] [removed] [lifetimeless] [count] group .. [errors]
 //     tag         = "type-leak-format-N"        (N is `FORMAT_VERSION`)
 //     parts       = [ part , .. ]               (only if there is a part)
 //     part        = KIND ( CAUSE ) id [whole] [sig ( mark )] [predicate] [self_type] [in ( Type ) id]
 //                                               (with `whole`, `sig`, `self_type` or `in`)
 //     mark        = elided | 'x , ..
 //     removed     = removed [ N , .. ]          (only if an entry is removed)
+//     lifetimeless = no_lifetimes [ PATH , .. ] (only if a rule vouched for one)
 //     count       = the number of groups        (only if it is not 1)
 //     group       = [# id] [declaration] ( Type , .. )
 //     declaration = [< generics > where .. ; | declared < params > where .. ;]
@@ -2648,8 +2682,12 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
 //   `[ ( tokens ) "note" , .. ]`, even if empty, `Reason` is one of `NotAType`, `ElidedLifetime`,
 //   `ImplTrait`, `Inferred`, `UnknownTrait`, `UnconstrainedLifetime`, `UnknownKind`, `BoundCycle`,
 //   `DefaultNeedsItself`, `ConstWithoutSlot`, `Unreadable`, and each assumption is
-//   `resolves ( PATH )`, `is_type ( PATH )`, `projection ( Type )` or `tokens ( .. )`. The parser
-//   refuses any other word in an error (`id`, `part` and `inner` too).
+//   `resolves ( PATH )`, `is_type ( PATH )`, `projection ( Type )`, `tokens ( .. )` or
+//   `no_lifetimes ( PATH )`. The parser refuses any other word in an error (`id`, `part` and
+//   `inner` too).
+// - `no_lifetimes [ .. ]` lists the paths that a rule vouched to have no lifetime parameter
+//   (`Assumption::NoLifetimes`), without arguments: the visitor names elided lifetimes knowing
+//   them.
 
 const FORMAT_TAG_PREFIX: &str = "type-leak-format-";
 
@@ -2829,6 +2867,7 @@ impl Parse for Referrer {
         read_tag(input)?;
         let (parts, part_contexts) = read_parts(input)?;
         let removed = read_removed(input)?;
+        let lifetimeless = read_lifetimeless(input)?;
         let n_groups = if input.peek(LitInt) {
             input.parse::<LitInt>()?.base10_parse::<usize>()?
         } else {
@@ -2869,6 +2908,7 @@ impl Parse for Referrer {
             parts,
             errors,
             Vec::new(),
+            lifetimeless,
         ))
     }
 }
@@ -2938,6 +2978,24 @@ fn read_removed(input: parse::ParseStream) -> Result<Vec<(Span, usize)>> {
         return Err(input.error("`removed` is written twice: list every removed entry in one"));
     }
     Ok(removed)
+}
+
+/// Reads `no_lifetimes [ PATH , .. ]` if it follows: paths without arguments, not empty.
+fn read_lifetimeless(input: parse::ParseStream) -> Result<Vec<Path>> {
+    if !peek_word(input, "no_lifetimes") {
+        return Ok(Vec::new());
+    }
+    input.parse::<Ident>()?;
+    let list;
+    bracketed!(list in input);
+    let paths = Punctuated::<Path, Token![,]>::parse_terminated_with(&list, Path::parse_mod_style)?;
+    if paths.is_empty() {
+        return Err(Error::new(
+            list.span(),
+            "expected a path in `no_lifetimes [ .. ]`",
+        ));
+    }
+    Ok(paths.into_iter().collect())
 }
 
 /// Returns `true` if the next token is the identifier `word`.
@@ -3326,6 +3384,9 @@ impl ToTokens for Referrer {
             #tag
             #(if !self.parts.is_empty()) { [#(for item in &self.parts), { #item }] }
             #(if !removed.is_empty()) { removed [#(for ix in &removed), { #ix }] }
+            #(if !self.lifetimeless.is_empty()) {
+                no_lifetimes [#(for path in &self.lifetimeless), { #path }]
+            }
             // The group count lets other tokens follow the Referrer.
             #(if n_groups > 1) { #{Literal::usize_unsuffixed(n_groups)} }
         });

@@ -5,10 +5,10 @@ use crate::analyze::{AnalyzeVisitor, Finished, ScopeSpec};
 use crate::context::{Context, ContextId, Contexts, Gat, SelfRequirement};
 #[cfg(doc)]
 use crate::error::Reason;
-use crate::error::{Allow, Answers, ErrorItem};
+use crate::error::{Allow, Answers, Asked, ErrorItem};
 use crate::fastpath::{Fast, Members, Scanned};
 use crate::graph::TypeGraph;
-use crate::referrer::Referrer;
+use crate::referrer::{add_lifetimeless, Referrer};
 use crate::util::{first, primitive_index, unraw_name, IdentText};
 use crate::view::View;
 use std::collections::{BTreeMap, BTreeSet};
@@ -127,7 +127,13 @@ use syn::*;
 /// lifetime with a `for<..>` binder where it can: where the inputs show one lifetime, and where one
 /// path alone may hide it (`T: Fn(Iter<u8>, Self) -> &u8`). The latter is still an error, which
 /// [`Referrer::finish()`] reports only where the visitor could not name the lifetime. Where no path
-/// may hide one (`Fn(u8, Self) -> &u8`), the item itself is E0106, and `Self` is no error.
+/// may hide one (`Fn(u8, Self) -> &u8`), the item itself is E0106, and `Self` is no error. A path in
+/// the output may take the lifetime too (`-> Ref<u8>`): the visitor names it there in a std type
+/// with one lifetime parameter (`Ref`, `Chars`, `Cow`, ..). For another path (`-> Wrap<u8>`), the
+/// error assumes that it hides none ([`Assumption::NoLifetimes`](crate::Assumption::NoLifetimes)):
+/// a rule may vouch for that, to the Leaker or in [`Referrer::assume()`]. The Leaker knows it for
+/// the std types without lifetime parameters, and a path that the copy leaks needs no promise
+/// (crate A's impl writes its type alone).
 ///
 /// ## Trait objects
 ///
@@ -262,6 +268,8 @@ pub struct Leaker<A = ()> {
     /// The outlives bounds that rustc infers for the type of each [`SelfRequirement::Public`],
     /// which `into_referrer()` gives the contexts of the type (`Context::implied`).
     implied: Vec<(SelfRequirement, Vec<WherePredicate>)>,
+    /// The paths that the rule vouched to have no lifetime parameter, for the Referrer.
+    lifetimeless: Vec<Path>,
 }
 
 impl Leaker {
@@ -294,6 +302,7 @@ impl<A: Allow> Leaker<A> {
             parts: PartList::default(),
             errors: Vec::new(),
             implied: Vec::new(),
+            lifetimeless: Vec::new(),
         }
     }
 
@@ -310,23 +319,30 @@ impl<A: Allow> Leaker<A> {
     /// `S<'a>`; see [`SelfRequirement::Public`]).
     pub fn intern_struct(&mut self, item: &ItemStruct) -> ContextId {
         let fields = item.fields.iter().map(|field| &field.ty);
-        let spec = self.adt_spec(&item.vis, &item.ident, &item.generics, fields);
-        self.intern_spec(spec, Fast::Struct(item), |v| v.walk_item_struct(item))
+        let mut answers = Answers::default();
+        let spec = self.adt_spec(&mut answers, &item.vis, &item.ident, &item.generics, fields);
+        self.intern_spec(spec, answers, Fast::Struct(item), |v| {
+            v.walk_item_struct(item)
+        })
     }
 
     /// Analyzes an enum like [`intern_struct()`](Leaker::intern_struct).
     pub fn intern_enum(&mut self, item: &ItemEnum) -> ContextId {
         let fields =
             (item.variants.iter()).flat_map(|variant| variant.fields.iter().map(|field| &field.ty));
-        let spec = self.adt_spec(&item.vis, &item.ident, &item.generics, fields);
-        self.intern_spec(spec, Fast::Enum(item), |v| v.walk_item_enum(item))
+        let mut answers = Answers::default();
+        let spec = self.adt_spec(&mut answers, &item.vis, &item.ident, &item.generics, fields);
+        self.intern_spec(spec, answers, Fast::Enum(item), |v| v.walk_item_enum(item))
     }
 
     /// Analyzes a union like [`intern_struct()`](Leaker::intern_struct).
     pub fn intern_union(&mut self, item: &ItemUnion) -> ContextId {
         let fields = item.fields.named.iter().map(|field| &field.ty);
-        let spec = self.adt_spec(&item.vis, &item.ident, &item.generics, fields);
-        self.intern_spec(spec, Fast::Union(item), |v| v.walk_item_union(item))
+        let mut answers = Answers::default();
+        let spec = self.adt_spec(&mut answers, &item.vis, &item.ident, &item.generics, fields);
+        self.intern_spec(spec, answers, Fast::Union(item), |v| {
+            v.walk_item_union(item)
+        })
     }
 
     /// The scope of a struct, enum or union with the field types `fields`. A `pub` one gets
@@ -334,13 +350,16 @@ impl<A: Allow> Leaker<A> {
     /// the Leaker keeps for the contexts of the type (`Context::implied`).
     fn adt_spec<'a>(
         &mut self,
+        answers: &mut Answers,
         vis: &Visibility,
         ident: &Ident,
         generics: &Generics,
         fields: impl IntoIterator<Item = &'a Type>,
     ) -> ScopeSpec {
+        let rule = &self.allow;
+        let known = &mut Asked { rule, answers };
         let (requirement, implied) =
-            SelfRequirement::of_analyzed_item(vis, ident, generics, fields);
+            SelfRequirement::of_analyzed_item(vis, ident, generics, fields, known);
         if matches!(requirement, SelfRequirement::Public(_))
             && !self.implied.iter().any(|(known, _)| *known == requirement)
         {
@@ -360,7 +379,9 @@ impl<A: Allow> Leaker<A> {
         // The scope checks the path of the trait, and the walk analyzes its arguments.
         let trait_path = item.trait_.as_ref().map(|(_, path, _)| path);
         let spec = ScopeSpec::of_impl(&item.generics, &item.self_ty, trait_path);
-        self.intern_spec(spec, Fast::Impl(item), |v| v.walk_item_impl(item))
+        self.intern_spec(spec, Answers::default(), Fast::Impl(item), |v| {
+            v.walk_item_impl(item)
+        })
     }
 
     /// Analyzes a trait, and returns its top-level context. `Self` is the implementor
@@ -385,7 +406,9 @@ impl<A: Allow> Leaker<A> {
         // the context of an entry that names them.
         let gats = Gat::of_items(&item.items);
         let spec = ScopeSpec::of_trait(&item.ident, &item.generics, gats);
-        self.intern_spec(spec, Fast::Trait(item), |v| v.walk_item_trait(item))
+        self.intern_spec(spec, Answers::default(), Fast::Trait(item), |v| {
+            v.walk_item_trait(item)
+        })
     }
 
     /// Records the whole item `fast` in the scope `spec` by what the scan finds in it if it is sure
@@ -393,11 +416,11 @@ impl<A: Allow> Leaker<A> {
     fn intern_spec(
         &mut self,
         spec: ScopeSpec,
+        mut answers: Answers,
         fast: Fast<'_>,
         walk: impl Fn(&mut AnalyzeVisitor<'_, A>),
     ) -> ContextId {
         // The scan and the analysis share the answers of the rule.
-        let mut answers = Answers::default();
         let (values, bodies) = (self.check_values, self.check_bodies);
         let members = match fast.scan(&self.allow, &mut answers, values, bodies) {
             Scanned::Clean(primitives) => {
@@ -406,6 +429,7 @@ impl<A: Allow> Leaker<A> {
                     top_levels: Vec::new(),
                     not_optional: Vec::new(),
                 };
+                add_lifetimeless(&mut self.lifetimeless, answers.take_lifetimeless());
                 return self.record(&spec, finished);
             }
             Scanned::Partial(members) => Some(members),
@@ -537,6 +561,7 @@ impl<A: Allow> Leaker<A> {
             self.parts.into_vec(),
             self.errors,
             self.assumed_primitives,
+            self.lifetimeless,
         )
     }
 
@@ -632,6 +657,7 @@ impl<A: Allow> Leaker<A> {
         }
         let top_level = self.record(spec, finished);
         self.errors.extend(errors);
+        add_lifetimeless(&mut self.lifetimeless, answers.take_lifetimeless());
         Some((top_level, result))
     }
 }

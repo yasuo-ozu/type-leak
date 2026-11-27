@@ -1697,6 +1697,41 @@ impl<'ast> Visit<'ast> for Elided {
     fn visit_parenthesized_generic_arguments(&mut self, _: &'ast ParenthesizedGenericArguments) {}
 }
 
+/// Whether `output` has a std type whose lifetime is elided by its path (`::core::cell::Ref<u8>`,
+/// F133): the output takes it from the inputs as if it were written.
+fn hides_lifetime(output: &ReturnType) -> bool {
+    struct Hides(bool);
+    impl<'ast> Visit<'ast> for Hides {
+        fn visit_path(&mut self, i: &'ast Path) {
+            const NAMES: &[&str] = &[
+                "Ref",
+                "RefMut",
+                "Iter",
+                "IterMut",
+                "Chars",
+                "CharIndices",
+                "Bytes",
+                "Cow",
+            ];
+            if let Some(last) = i.segments.last() {
+                let named = matches!(&last.arguments, PathArguments::AngleBracketed(args)
+                    if args.args.iter().any(|arg| matches!(arg, GenericArgument::Lifetime(_))));
+                self.0 |= NAMES.contains(&last.ident.to_string().as_str()) && !named;
+            }
+            syn::visit::visit_path(self, i)
+        }
+        fn visit_type_bare_fn(&mut self, _: &'ast TypeBareFn) {}
+        fn visit_parenthesized_generic_arguments(
+            &mut self,
+            _: &'ast ParenthesizedGenericArguments,
+        ) {
+        }
+    }
+    let mut hides = Hides(false);
+    hides.visit_return_type(output);
+    hides.0
+}
+
 fn has_elided(ty: &Type) -> bool {
     let mut elided = Elided(false);
     elided.visit_type(ty);
@@ -1735,7 +1770,7 @@ impl SelfInElidedInputs {
     ) {
         let mut elided = Elided(false);
         elided.visit_return_type(output);
-        let counts = usize::from(elided.0);
+        let counts = usize::from(elided.0 || hides_lifetime(output));
         self.depth += counts;
         for input in inputs {
             self.visit_type(input);

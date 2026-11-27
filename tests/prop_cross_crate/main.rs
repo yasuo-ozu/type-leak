@@ -1990,9 +1990,10 @@ fn family(error: &Rejection) -> Option<Family> {
         // F128: the host that the copy writes for `Self` adds a lifetime to the inputs of a bound
         // whose output takes the one that a path hides, and a second path may hide it too
         // (`gen::hidden_elision_predicate()`): the visitor cannot name it.
+        // Or a path in the output may hide it too, which the copy assumes it does not.
         "ElidedLifetime" if error.tokens.trim() == "Self" => family_of(
             "`Self` in the inputs of `Fn(..)` whose lifetime one of two paths hides",
-            &[gen::TAG_HIDDEN_ELISION_TWO],
+            &[gen::TAG_HIDDEN_ELISION_TWO, gen::TAG_HIDDEN_OUTPUT_PATH],
         ),
         // A path that the copy writes as written, for what keeps the type around it from being
         // leaked whole (`use absolute path: '..'`).
@@ -2857,6 +2858,18 @@ const SHAPE_TAGS: &[(&str, &str)] = &[
         gen::TAG_HIDDEN_ELISION,
         "`Self` in `Fn(..)` whose lifetime a path hides",
     ),
+    (
+        gen::TAG_HIDDEN_OUTPUT,
+        "the same, the output a path that hides it",
+    ),
+    (
+        gen::TAG_FOR_PREDICATE,
+        "`Fn(&Self) -> &u8` in a `for<..>` predicate",
+    ),
+    (
+        gen::TAG_HIDDEN_OUTPUT_PATH,
+        "the same, a path in the output that may hide it",
+    ),
     (gen::FORCED_VALUE_PATH, "relative path in a value"),
 ];
 
@@ -3058,6 +3071,14 @@ const FORCED: &[Forced] = &[
     Forced {
         tag: gen::TAG_HIDDEN_ELISION_TWO,
         shape: gen::TAG_HIDDEN_ELISION,
+        expect: &[Expect::reason("ElidedLifetime").tokens("Self")],
+        in_body: false,
+        values: false,
+    },
+    // F133: a path in the output that the Leaker does not know to hide no lifetime.
+    Forced {
+        tag: gen::TAG_HIDDEN_OUTPUT_PATH,
+        shape: gen::TAG_HIDDEN_OUTPUT_PATH,
         expect: &[Expect::reason("ElidedLifetime").tokens("Self")],
         in_body: false,
         values: false,

@@ -12,7 +12,8 @@ use crate::elided::Elision;
 #[cfg(doc)]
 use crate::error::Assumption;
 use crate::error::{
-    report, Allow, Answers, ErrorItem, Reason, Syntax, SELF_ELISION_HEADLINE, SELF_HELP, SELF_NOTE,
+    report, Allow, Answers, Asked, ErrorItem, Reason, Syntax, SELF_ELISION_HEADLINE, SELF_HELP,
+    SELF_NOTE,
 };
 use crate::fastpath::{each_field, Members, Node};
 #[cfg(doc)]
@@ -125,7 +126,7 @@ struct Must {
     /// What to write instead, if the error of the cause is to say more than the absolute path.
     help: Option<String>,
     /// See [`Checked::hosted`].
-    hosted: Option<(String, String)>,
+    hosted: Option<(String, String, Vec<Path>)>,
 }
 
 /// The causes that stop a type from being leaked whole, in order of appearance, each with its
@@ -221,6 +222,8 @@ struct Advice {
     /// What keeps the type from being leaked that the advice tells: a binder lifetime or an elided
     /// one ([`Checked::advice_obstacle`]).
     obstacle: Reason,
+    /// See [`Checked::lifetimeless`].
+    lifetimeless: Vec<Path>,
 }
 
 impl Advice {
@@ -229,6 +232,7 @@ impl Advice {
         conflict.note = Some(self.note);
         conflict.help = Some(self.help);
         conflict.advice_obstacle = Some(self.obstacle);
+        conflict.lifetimeless = self.lifetimeless;
     }
 }
 
@@ -1120,14 +1124,18 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// [`Elision`]).
     fn elision_broken(&self, context: &Context) -> Option<(Elision, Vec<Lifetime>)> {
         let elision = self.elisions.last()?.as_ref()?;
+        // Only the copy of `Self` counts a path in the output that may hide a lifetime.
+        if elision.output_hidden {
+            return None;
+        }
         let added = elision.added(context);
         (!added.is_empty()).then(|| (elision.clone(), added))
     }
 
     /// Like `elision_broken()` for `ty` if it is `Self` or `Self::A`, which `Visitor::with_self()`
     /// writes as the Leaker's type (`::p::S<'a>`). Not for the `Self` of an impl or a receiver,
-    /// which the copy keeps, nor where the Visitor can name the lifetime (`Elision::binder`) or the
-    /// original has none to give (`Elision::lifetimeless`).
+    /// which the copy keeps, nor where the Visitor names the lifetime that the inputs and the output
+    /// show (`Elision::binder`), nor where the original has none to give (`Elision::lifetimeless`).
     fn self_elision_broken(&self, ty: &Type) -> Option<(Elision, Vec<Lifetime>)> {
         if self.position.in_receiver || self.self_scope.written || !is_self_path(ty) {
             return None;
@@ -1135,7 +1143,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         let self_ty = self.self_scope.ty.as_ref()?.item_type()?;
         let elision = self.elisions.last()?.as_ref()?;
         // The original is wrong already where no path hides a lifetime (E0106).
-        if elision.binder && (!elision.hidden || elision.lifetimeless) {
+        let shown = !elision.hidden && !elision.output_hidden && elision.unsure.is_empty();
+        if elision.binder && (shown || elision.lifetimeless) {
             return None;
         }
         let added = elision.added_by_self(self_ty);
@@ -1717,8 +1726,10 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         let at = if owned { elision.owner } else { depth };
         let advice = self_elision_advice(&added, &elision, owned);
         // The owner that cannot be leaked whole reports `Self` apart (`split_hosted()`).
-        let hosted =
-            (owned && is_bare_self(ty)).then(|| (advice.note.clone(), advice.help.clone()));
+        let hosted = (owned && is_bare_self(ty)).then(|| {
+            let (note, help) = (advice.note.clone(), advice.help.clone());
+            (note, help, advice.lifetimeless.clone())
+        });
         self.musts.push(Must {
             depth: at,
             cause: Syntax::Type(ty.clone()),
@@ -4401,21 +4412,28 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
 
     fn visit_type_bare_fn(&mut self, i: &TypeBareFn) {
         let inputs: Vec<&Type> = i.inputs.iter().map(|arg| &arg.ty).collect();
-        let elision = Elision::of(
-            self.position.type_depth,
+        let (rule, answers, scopes) = (&*self.rule, &mut *self.answers, &self.scopes);
+        let known = &mut Asked { rule, answers };
+        let depth = self.position.type_depth;
+        let elision = Elision::of_any(
+            depth,
             true,
             inputs.iter().copied(),
             &i.output,
+            scopes,
+            known,
         )
         .map(|elision| {
             let head = quote!(#{&i.unsafety} #{&i.abi} fn);
-            elision.with_example(head, &inputs, &i.output, &self.scopes)
+            elision.with_example(head, &inputs, &i.output, scopes, known)
         });
         let group = || {
             let mut output =
                 output_lifetimes(i.lifetimes.as_ref(), |v| v.visit_return_type(&i.output));
             // An elided output has the only lifetime of the inputs, which the binder may declare.
-            let elided = elision.as_ref().and_then(|elision| elision.kept.clone());
+            let elided = (elision.as_ref())
+                .filter(|elision| !elision.output_hidden)
+                .and_then(|elision| elision.kept.clone());
             output.extend(elided.filter(|kept| {
                 binder_declares(i.lifetimes.as_ref(), kept) && !has_lifetime(&output, kept)
             }));
@@ -4451,12 +4469,14 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
 
     fn visit_parenthesized_generic_arguments(&mut self, i: &ParenthesizedGenericArguments) {
         let head = self.position.fn_trait.take();
-        let elision =
-            Elision::of(self.position.type_depth, true, &i.inputs, &i.output).map(|elision| {
-                let inputs: Vec<&Type> = i.inputs.iter().collect();
-                let head = head.map_or_else(|| quote!(Fn), |head| quote!(#head));
-                elision.with_example(head, &inputs, &i.output, &self.scopes)
-            });
+        let depth = self.position.type_depth;
+        let (rule, answers, scopes) = (&*self.rule, &mut *self.answers, &self.scopes);
+        let known = &mut Asked { rule, answers };
+        let elision = Elision::of_any(depth, true, &i.inputs, &i.output, scopes, known).map(|e| {
+            let inputs: Vec<&Type> = i.inputs.iter().collect();
+            let head = head.map_or_else(|| quote!(Fn), |head| quote!(#head));
+            e.with_example(head, &inputs, &i.output, scopes, known)
+        });
         self.with_bound_elided(|visitor| {
             for input in &i.inputs {
                 let elision = elision.as_ref().map(|e| e.for_input(input));
@@ -5324,6 +5344,7 @@ fn binder_advice(lifetime: &Lifetime, ty: &Type, owned: bool) -> Advice {
         note,
         help,
         obstacle: Reason::UnconstrainedLifetime,
+        lifetimeless: Vec::new(),
     }
 }
 
@@ -5393,6 +5414,7 @@ fn elision_advice(added: &[Lifetime], elision: &Elision, ty: &Type, owned: bool)
         note,
         help: or_list(elision_options(elision, Some(ty))),
         obstacle: Reason::ElidedLifetime,
+        lifetimeless: Vec::new(),
     }
 }
 
@@ -5404,10 +5426,15 @@ fn self_elision_advice(added: &[Lifetime], elision: &Elision, owned: bool) -> Ad
         .map(|lifetime| format!("`{}`", lifetime))
         .collect();
     let note = format!(
-        "the output `{}` has an elided lifetime, which elision takes from {}, but `Self` in the \
+        "the output `{}` {}, which elision takes from {}, but `Self` in the \
          inputs is a type that has {} among its generics, and the copy writes that type for `Self`, \
          so the inputs have more than one lifetime (E0106){}",
         tidy(&elision.output.shown()),
+        if elision.output_hidden {
+            "may have an elided lifetime that a path hides"
+        } else {
+            "has an elided lifetime"
+        },
         elision_source(elision),
         added.join(", "),
         if owned {
@@ -5426,6 +5453,11 @@ fn self_elision_advice(added: &[Lifetime], elision: &Elision, owned: bool) -> Ad
                 example
             )
         }
+        None if elision.output_hidden => {
+            "name the lifetime that the output takes from the inputs, \
+                                          in both (e.g. `for<'r> Fn(&'r u8, Self) -> Ref<'r, u8>`)"
+                .to_string()
+        }
         None => "write the lifetime that a path in the inputs hides, and name it in the output \
                  (e.g. `for<'r> Fn(Iter<'r, u8>, Self) -> &'r u8`)"
             .to_string(),
@@ -5434,6 +5466,7 @@ fn self_elision_advice(added: &[Lifetime], elision: &Elision, owned: bool) -> Ad
         note,
         help,
         obstacle: Reason::ElidedLifetime,
+        lifetimeless: elision.unsure.clone(),
     }
 }
 

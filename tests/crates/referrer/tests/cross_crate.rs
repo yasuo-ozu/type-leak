@@ -2732,6 +2732,40 @@ fn the_host_for_self_beside_an_input_that_keeps_the_lifetime_is_named() {
     assert_eq!(reported(9296, __tl_report_9296!()), ok("struct", 1, 3, 0));
 }
 
+/// F133: the output `Ref<u8>` takes the lifetime that `Iter<u8>` hides. The copy builds, and the
+/// Leaker's crate builds the impl of `Wrap<Self>`.
+#[test]
+fn the_host_for_self_names_a_lifetime_that_a_path_in_the_output_hides() {
+    use type_leak_test_leaker::*;
+    assert_eq!(__tl_errors_9297!(), "");
+    assert!(matches!(
+        reported(9297, __tl_report_9297!()),
+        Reported::Accepted { .. }
+    ));
+}
+
+/// F133's remedy: an output path that the prelude rule vouches to hide no lifetime, and an entry in
+/// an output: no error is written, and the copy builds.
+#[test]
+fn the_host_for_self_names_a_signature_whose_output_paths_hide_no_lifetime() {
+    use type_leak_test_leaker::*;
+    assert!(matches!(
+        reported(9299, __tl_report_9299!()),
+        Reported::Accepted { .. }
+    ));
+}
+
+/// F134: a bound in a `for<..>` predicate: the copy builds.
+#[test]
+fn the_host_for_self_names_a_lifetime_in_the_binder_of_the_predicate() {
+    use type_leak_test_leaker::*;
+    assert_eq!(__tl_errors_9298!(), "");
+    assert!(matches!(
+        reported(9298, __tl_report_9298!()),
+        Reported::Accepted { .. }
+    ));
+}
+
 /// F64: `Wrap<Self>` in a predicate of a trait, next to a bound of the trait that names the generic
 /// through a type alias (`U: Fn(WIt<U>)`, `WIt<U>` is `<U as Iterator>::Item`). The Repeater's
 /// impl of the entry needs the bound, which rustc proves in the environment of the copy only as
