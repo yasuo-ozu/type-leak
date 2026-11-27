@@ -5,13 +5,13 @@
 
 use crate::common;
 
-use common::{id, panic_message, s, AcceptCause, Recovered};
+use common::{id, panic_message, s, AcceptSyntax, Recovered};
 use proc_macro2::{TokenStream, TokenTree};
 use std::collections::BTreeSet;
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::{quote, ToTokens};
-use type_leak::{Cause, ContextId, Leaker, LeakerResult, Projection, Referrer, SelfRequirement};
+use type_leak::{ContextId, Leaker, LeakerResult, Projection, Referrer, SelfRequirement};
 
 fn ids(referrer: &Referrer) -> Vec<usize> {
     common::context_ids(referrer)
@@ -238,12 +238,15 @@ fn failed_calls() -> (Vec<ContextId>, LeakerResult) {
 fn a_failed_call_takes_the_ids_it_would_if_its_causes_were_accepted() {
     let (ids, result) = failed_calls();
     // Both failed calls report their error, in the order of the calls.
-    let cause = Cause::Type(parse_quote!(RelB<'_>));
+    let cause = s(&quote!(RelB<'_>));
     assert_eq!(result.errors().len(), 2);
-    assert!(result.errors().iter().all(|error| error.cause == cause));
+    assert!(result
+        .errors()
+        .iter()
+        .all(|error| s(&error.syntax) == cause));
     let referrer = result.clone().recovered();
     // Accepting the causes drops the errors, and neither the ids nor the Referrer change.
-    let accepted = result.clone().accept_cause(&cause);
+    let accepted = result.clone().accept_syntax(&quote!(RelB<'_>));
     assert!(accepted.errors().is_empty());
     let accepted_referrer = accepted.finish().unwrap();
     assert_eq!(referrer, accepted_referrer);

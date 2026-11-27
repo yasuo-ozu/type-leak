@@ -9,7 +9,7 @@ use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::{quote, ToTokens};
 use type_leak::{
-    Cause, ContextId, EncodeError, EntryId, Leaker, LeakerResult, Place, Projection, Reason,
+    Assumption, ContextId, EncodeError, EntryId, Leaker, LeakerResult, Place, Projection, Reason,
     Referrer, Rules, SelfRequirement,
 };
 
@@ -1049,7 +1049,7 @@ fn nested_self_entries_are_left_as_written_without_the_hook_but_for_any_type() {
     let result = leaker.result();
     // `Rel2<Self, T>` is the risk of an entry for any type: the macro takes it.
     let referrer = result
-        .allow(|cause: &Cause, _: Place| matches!(cause, Cause::Type(_)))
+        .allow(|assumption: &Assumption, _: Place| matches!(assumption, Assumption::Resolves(_)))
         .finish()
         .unwrap();
     let repeater: Path = parse_quote!(Repeater);

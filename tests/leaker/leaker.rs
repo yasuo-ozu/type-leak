@@ -19,8 +19,8 @@ use std::collections::BTreeSet;
 use syn::*;
 use template_quote::quote;
 use type_leak::{
-    Allow, Cause, Context, EntryId, Leaker, Place, Projection, Referrer, Rules, SelfRequirement,
-    View,
+    Allow, Assumption, Context, EntryId, Leaker, Place, Projection, Referrer, Rules,
+    SelfRequirement, View,
 };
 
 /// The entries as `type | generics | self`, in the order of the Referrer.
@@ -509,11 +509,12 @@ fn allow_a_cause_copies_that_part_as_written() {
     leaker.intern_impl(&item);
     let mut result = leaker.result();
     // The error is about the trait, which is smaller than the type `W<'_, dyn RelTr>` it is in.
-    assert_eq!(result.errors()[0].cause, Cause::Trait(parse_quote!(RelTr)));
+    assert_eq!(s(&result.errors()[0].syntax), "RelTr");
 
     // `f` is copied as written either way, and only `g` leaks `dyn RelTr`: the entries are that
     // type in `g` and the self type.
-    result = result.allow(|c: &Cause, _: Place| *c == Cause::Trait(parse_quote!(RelTr)));
+    let rel_tr = Assumption::Resolves(parse_quote!(RelTr));
+    result = result.allow(move |a: &Assumption, _: Place| *a == rel_tr);
     assert_eq!(result.finish().unwrap().iter().count(), 2);
 }
 
@@ -1256,8 +1257,9 @@ fn a_kept_entry_stays_when_a_later_type_holds_it() {
 /// entries come before the optional ones in the Referrer.
 #[test]
 fn a_kept_optional_entry_becomes_required_when_it_holds_a_required_type() {
-    let rule =
-        |cause: &Cause, place: Place| place.in_default && *cause == Cause::Type(parse_quote!(Rel));
+    let rule = |assumption: &Assumption, place: Place| {
+        place.in_default && *assumption == Assumption::Resolves(parse_quote!(Rel))
+    };
     let in_default: ItemStruct = parse_quote! { struct S1<T = ::ext::X<(Rel,)>>(T); };
     let in_field: ItemStruct = parse_quote! { struct S2 { a: ::ext::X<(Rel,)> } };
     let other: ItemStruct = parse_quote! { struct S3 { b: Rel2 } };
@@ -1844,16 +1846,16 @@ fn a_mod_item_is_one_unreadable_error() {
         assert_eq!(errors.len(), 1, "{}: {}", case, messages(errors));
         let error = &errors[0];
         assert_eq!(error.reason, type_leak::Reason::Unreadable, "{}", case);
-        assert_eq!(error.cause, Cause::Unreadable(quote!(mod m)), "{}", case);
-        assert!(error.paths.is_empty(), "{}", case);
+        assert_eq!(s(&error.syntax), "mod m", "{}", case);
+        let tokens = Assumption::SameTokens(quote!(mod m));
+        assert_eq!(error.assumptions, std::slice::from_ref(&tokens), "{}", case);
         assert_eq!(
             messages(errors),
             "cannot analyze the module `m`",
             "{}",
             case
         );
-        let cause = error.cause.clone();
-        let accepted = result.allow(move |c: &Cause, _: Place| *c == cause);
+        let accepted = result.allow(move |a: &Assumption, _: Place| *a == tokens);
         let referrer = accepted
             .finish()
             .unwrap_or_else(|errors| panic!("{}: allow() left {}", case, messages(&errors)));

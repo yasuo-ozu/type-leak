@@ -17,18 +17,18 @@
 //! - the arguments of a path of a value are analyzed on their own;
 //! - the serialization of an error has no nested errors, and a list of errors is filtered in order,
 //!   identical errors included;
-//! - `ErrorItem::paths`: each relative path that the copy writes as it is, as the cause of its kind
-//!   (a path in a type is a `Cause::Type`, the trait of a bound or of a qualified path a
-//!   `Cause::Trait`, a path in a value a `Cause::Expr`, the path of a macro a `Cause::Macro`; all
-//!   without generic arguments; one whose kind is not known is in `tests/allow/allow_rules.rs`).
+//! - `ErrorItem::assumptions`: each relative path that the copy writes as it is, as an
+//!   `Assumption::Resolves` of the path without generic arguments, whatever its kind (a path in a
+//!   type, the trait of a bound or of a qualified path, a path in a value, the path of a macro).
 //!   Only the head of what conflicts is written as it is.
 
 use crate::common;
 
 use common::{
-    accepting, allow_every_cause, analyze, analyze_values, causes_accepting, s, starts_with,
-    AcceptCause, Recovered, Rule,
+    accepting, allow_every_cause, analyze, analyze_values, assumptions_accepting, s, starts_with,
+    AcceptSyntax, Recovered, Rule,
 };
+use proc_macro2::TokenStream;
 use syn::*;
 use template_quote::{quote, ToTokens};
 use type_leak::*;
@@ -46,13 +46,18 @@ fn reduced() -> ItemTrait {
     )
 }
 
-/// The paths of the errors as `kind(path)`, the paths of an error in a list.
+/// The assumptions of the errors as `kind(path)`, those of an error in a list.
 fn paths_of(result: &LeakerResult) -> Vec<Vec<String>> {
     result
         .errors()
         .iter()
-        .map(|error| error.paths.iter().map(common::kinded).collect())
+        .map(|error| error.assumptions.iter().map(common::kinded).collect())
         .collect()
+}
+
+/// The assumptions of an error as `kind(path)`.
+fn paths_of_error(error: &ErrorItem) -> Vec<String> {
+    error.assumptions.iter().map(common::kinded).collect()
 }
 
 fn values() -> Leaker<Rules> {
@@ -62,21 +67,21 @@ fn values() -> Leaker<Rules> {
     leaker
 }
 
-/// The shape of the errors: `cause [reason]`, in order.
+/// The shape of the errors: `syntax [reason]`, in order.
 fn shape(errors: &[ErrorItem]) -> String {
     errors
         .iter()
-        .map(|error| format!("{} [{:?}]", s(&error.cause), error.reason))
+        .map(|error| format!("{} [{:?}]", s(&error.syntax), error.reason))
         .collect::<Vec<_>>()
         .join(", ")
 }
 
-fn into_cause() -> Cause {
-    Cause::Trait(parse_quote!(Into<Self::A0>))
+fn into_cause() -> TokenStream {
+    quote!(Into<Self::A0>)
 }
 
-fn a0_cause() -> Cause {
-    Cause::Type(parse_quote!(Self::A0))
+fn a0_cause() -> TokenStream {
+    quote!(Self::A0)
 }
 
 #[test]
@@ -86,13 +91,14 @@ fn a_bound_written_as_it_is_has_the_error_inside_it_after_it() {
     // `Self::A0` after it.
     assert_eq!(result.errors().len(), 2);
     let (bound, inside) = (&result.errors()[0], &result.errors()[1]);
-    assert_eq!(bound.cause, into_cause());
+    assert_eq!(s(&bound.syntax), s(&into_cause()));
     assert_eq!(bound.reason, Reason::NotAType);
     assert_eq!(common::path_texts(bound), ["Into"]);
     // With `Into` allowed the analysis finds `Self::A0` unprovable.
-    assert_eq!(inside.cause, a0_cause());
+    assert_eq!(s(&inside.syntax), s(&a0_cause()));
     assert_eq!(inside.reason, Reason::BoundCycle);
-    assert!(inside.paths.is_empty());
+    // No path: the copy assumes the projection.
+    assert_eq!(paths_of_error(inside), ["projection(Self :: A0)"]);
     assert!(!inside.place.in_value && !inside.place.in_default);
     // The same error as the analysis with an absolute `Into` reports in the first place.
     let absolute: ItemTrait = parse_quote!(
@@ -107,7 +113,7 @@ fn a_bound_written_as_it_is_has_the_error_inside_it_after_it() {
     assert_eq!(direct.errors().len(), 1);
     // (The part that it is about is another one of another Referrer.)
     let same = &direct.errors()[0];
-    assert_eq!(s(&same.cause), s(&inside.cause));
+    assert_eq!(s(&same.syntax), s(&inside.syntax));
     assert_eq!(same.reason, inside.reason);
     assert_eq!(same.message, inside.message);
     assert_eq!(
@@ -128,14 +134,17 @@ fn a_bound_written_as_it_is_has_the_error_inside_it_after_it() {
 
 #[test]
 fn every_rule_that_drops_the_first_error_leaves_the_second() {
-    // The cause, the path, and the prelude (which has `Into`) drop the bound; the entry `String` is
+    // The syntax, the path, and the prelude (which has `Into`) drop the bound; the entry `String` is
     // there all the same, and the error left is the one inside the bound.
-    let by_cause = analyze(&reduced(), Rules::new()).accept_cause(&into_cause());
+    let by_cause = analyze(&reduced(), Rules::new()).accept_syntax(&into_cause());
     let by_path = analyze(&reduced(), Rules::new()).allow(starts_with(parse_quote!(Into)));
     let by_prelude = analyze(&reduced(), Rules::new()).allow(Rules::new().prelude());
     for left in [&by_cause, &by_path, &by_prelude] {
         assert_eq!(shape(left.errors()), "Self :: A0 [BoundCycle]");
-        assert!(left.errors()[0].paths.is_empty());
+        assert_eq!(
+            paths_of_error(&left.errors()[0]),
+            ["projection(Self :: A0)"]
+        );
     }
     // A rule that drops nothing leaves both.
     let other = analyze(&reduced(), Rules::new())
@@ -158,7 +167,7 @@ fn every_rule_that_drops_the_first_error_leaves_the_second() {
         shape(analyze(&reduced(), config).errors()),
         "Self :: A0 [BoundCycle]"
     );
-    // Allowing the cause of the error that is left drops it, and nothing else is left.
+    // Allowing the assumption of the error that is left drops it, and nothing else is left.
     let (all, rounds) = allow_every_cause(by_cause.clone());
     assert_eq!(rounds, 1);
     assert!(all.errors().is_empty());
@@ -173,13 +182,13 @@ fn every_rule_that_drops_the_first_error_leaves_the_second() {
 #[test]
 fn the_rules_add_up_in_any_order() {
     // What a rule accepts is accepted whatever the other rules did before.
-    let result = analyze(&reduced(), Rules::new()).accept_cause(&a0_cause());
+    let result = analyze(&reduced(), Rules::new()).accept_syntax(&a0_cause());
     assert_eq!(shape(result.errors()), "Into < Self :: A0 > [NotAType]");
     let result = result.allow(Rules::new().prelude());
     assert!(result.errors().is_empty());
     let other = analyze(&reduced(), Rules::new())
         .allow(Rules::new().prelude())
-        .accept_cause(&a0_cause());
+        .accept_syntax(&a0_cause());
     assert!(other.errors().is_empty());
     // And in one set, as a config has them.
     let config = Rules::new().prelude().or_if(accepting(
@@ -215,7 +224,7 @@ fn the_place_rules_are_the_same_before_and_after_the_analysis() {
     assert_eq!(common::path_texts(&plain.errors()[1]), ["inner :: f"]);
     assert_eq!(common::path_texts(&plain.errors()[2]), ["Rel"]);
     for rule in [
-        Rule::Cause(causes_accepting(plain.errors(), &into_cause())),
+        Rule::Assumptions(assumptions_accepting(plain.errors(), &into_cause())),
         Rule::Values,
         Rule::Default,
         Rule::Path(parse_quote!(Into)),
@@ -232,10 +241,10 @@ fn the_place_rules_are_the_same_before_and_after_the_analysis() {
         match rule {
             // The config makes `Into` context-free in the analysis, and finds the errors in the
             // order of the analysis, as the result does.
-            Rule::Path(_) | Rule::Cause(_) => {
+            Rule::Path(_) | Rule::Assumptions(_) => {
                 assert_eq!(
-                    common::cause_texts(before.errors()),
-                    common::cause_texts(after.errors()),
+                    common::syntax_texts(before.errors()),
+                    common::syntax_texts(after.errors()),
                     "path rule"
                 )
             }
@@ -249,8 +258,7 @@ fn the_place_rules_are_the_same_before_and_after_the_analysis() {
         "Into < Self :: A0 > [NotAType], Self :: A0 [BoundCycle]"
     );
     // The path of the value is an error of its own, and `Rel<'_>` in it is another.
-    let result =
-        analyze_values(&item, base).accept_cause(&Cause::Expr(parse_quote!(inner::f::<Rel<'_>>)));
+    let result = analyze_values(&item, base).accept_syntax(&quote!(inner::f::<Rel<'_>>));
     assert_eq!(
         shape(result.errors()),
         "Into < Self :: A0 > [NotAType], Rel < '_ > [ElidedLifetime], \
@@ -273,7 +281,7 @@ fn a_type_in_the_arguments_of_a_bound_with_nothing_wrong_has_no_error() {
     // The supertrait, the bound, the other bound, `Vec` and the `Rel<'_>` inside it, and `MyType`:
     // one path each. The path of a bound is a trait, that of a type is a type.
     assert_eq!(
-        common::cause_texts(result.errors()),
+        common::syntax_texts(result.errors()),
         [
             "Clone",
             "Rel < u8 >",
@@ -286,12 +294,12 @@ fn a_type_in_the_arguments_of_a_bound_with_nothing_wrong_has_no_error() {
     assert_eq!(
         paths_of(&result),
         [
-            ["trait(Clone)"],
-            ["trait(Rel)"],
-            ["trait(Other)"],
-            ["type(Vec)"],
-            ["type(Rel)"],
-            ["type(MyType)"],
+            ["resolves(Clone)"],
+            ["resolves(Rel)"],
+            ["resolves(Other)"],
+            ["resolves(Vec)"],
+            ["resolves(Rel)"],
+            ["resolves(MyType)"],
         ]
     );
     // Dropping them leaves nothing.
@@ -429,8 +437,10 @@ fn a_self_without_meaning_is_no_error_and_the_type_around_it_is_written_as_writt
         ),
     ];
     for (name, generics, types, (errors, paths), entries, copy) in &rows {
-        let allow_wrap = Rules::new().or_if(|cause: &Cause, _: Place| {
-            cause.path().map_or(false, |path| path.is_ident("Wrap"))
+        let allow_wrap = Rules::new().or_if(|assumption: &Assumption, _: Place| {
+            assumption
+                .path()
+                .map_or(false, |path| path.is_ident("Wrap"))
         });
         // The same entries and the same copy with and without the rule, which drops the error.
         let expected: Found = (
@@ -604,7 +614,7 @@ fn the_arguments_of_a_value_path_are_analyzed_on_their_own() {
     let config = Rules::new();
     let result = analyze_values(&item, config);
     assert_eq!(
-        common::cause_texts(result.errors()),
+        common::syntax_texts(result.errors()),
         [
             "inner :: f :: < Rel < '_ > , Wrap < Rel2 < '_ > > >",
             "Rel < '_ >",
@@ -622,11 +632,11 @@ fn the_arguments_of_a_value_path_are_analyzed_on_their_own() {
     assert_eq!(result.errors().len(), 3);
     let result = result.allow(starts_with(parse_quote!(Rel)));
     assert_eq!(
-        common::cause_texts(result.errors()),
+        common::syntax_texts(result.errors()),
         ["Wrap < Rel2 < '_ > >", "Rel2 < '_ >"]
     );
     let result = result.allow(starts_with(parse_quote!(Wrap)));
-    assert_eq!(common::cause_texts(result.errors()), ["Rel2 < '_ >"]);
+    assert_eq!(common::syntax_texts(result.errors()), ["Rel2 < '_ >"]);
     let result = result.allow(starts_with(parse_quote!(Rel2)));
     assert!(result.errors().is_empty());
     // The config that allows the path leaves the types in the arguments: the same errors.
@@ -942,7 +952,7 @@ fn an_optional_entry_a_reference_and_a_bare_identifier() {
                 pub struct S<const N: Size>(::ext::W<N>, ::ext::X);
             ),
             "Size [ConstWithoutSlot]",
-            vec![vec!["type(Size)"]],
+            vec![vec!["resolves(Size)"]],
             vec![":: ext :: X"],
         ),
         (
@@ -950,7 +960,7 @@ fn an_optional_entry_a_reference_and_a_bare_identifier() {
                 pub struct S<'a, const N: Size>(&'a [Local; N], Local);
             ),
             "& 'a [Local ; N] [ConstWithoutSlot], Size [ConstWithoutSlot]",
-            vec![vec!["type(Local)"], vec!["type(Size)"]],
+            vec![vec!["resolves(Local)"], vec!["resolves(Size)"]],
             vec!["Local"],
         ),
         (
@@ -958,7 +968,7 @@ fn an_optional_entry_a_reference_and_a_bare_identifier() {
                 pub struct S<const N: Size>(Rel<N, X>);
             ),
             "Rel < N , X > [ConstWithoutSlot], Size [ConstWithoutSlot]",
-            vec![vec!["type(Rel)"], vec!["type(Size)"]],
+            vec![vec!["resolves(Rel)"], vec!["resolves(Size)"]],
             vec!["X"],
         ),
     ];
@@ -968,7 +978,7 @@ fn an_optional_entry_a_reference_and_a_bare_identifier() {
         let result = leaker.result();
         // The declaration of `N` is an error too: `Size` is relative.
         let mut found = paths_of(&result);
-        assert_eq!(found.remove(0), ["type(Size)"], "{}", s(&item));
+        assert_eq!(found.remove(0), ["resolves(Size)"], "{}", s(&item));
         let shown = shape(&result.errors()[1..]);
         assert_eq!(shown, errors, "{}", s(&item));
         assert_eq!(found, paths, "{}", s(&item));
@@ -986,12 +996,19 @@ fn the_error_of_a_const_without_a_slot_is_allowed_ignored_and_read_back() {
     let result = leaker.result();
     let error = result.errors()[2].clone();
     assert_eq!(error.reason, Reason::ConstWithoutSlot);
-    assert_eq!(common::kinded(&error.cause), "type(Size)");
-    assert_eq!(error.paths, [Cause::Type(parse_quote!(Size))]);
+    assert_eq!(s(&error.syntax), "Size");
+    assert_eq!(
+        error.assumptions,
+        [Assumption::Resolves(parse_quote!(Size))]
+    );
     let others = shape(&result.errors()[..2]);
     // The tokens have no link: no part, no entry.
     let tokens = error.to_token_stream().to_string();
-    assert!(tokens.ends_with("paths [type (Size)] }"), "{}", tokens);
+    assert!(
+        tokens.ends_with("assumptions [resolves (Size)] }"),
+        "{}",
+        tokens
+    );
     let entries = common::type_texts(&result.clone().recovered());
     for (name, after) in [
         (
@@ -1033,14 +1050,15 @@ fn with_errors(errors: &str) -> LeakerResult {
     parse2(all).unwrap()
 }
 
-/// The error `cause` (a type), `BoundCycle`, with the message `m`, the note `(a) "n"` and the help.
+/// The error of the syntax `cause`, `BoundCycle`, with the message `m`, the note `(a) "n"` and the
+/// help, and no assumption.
 fn plain(cause: &str) -> String {
-    format!(r#"{{ type ( {cause} ) BoundCycle "m" [ ( a ) "n" ] ( h ) "help" }}"#)
+    format!(r#"{{ ( {cause} ) BoundCycle "m" [ ( a ) "n" ] ( h ) "help" }}"#)
 }
 
-/// A relative path `P` as the error `cause`.
+/// The error of the syntax `cause`, which assumes that a relative path `P` resolves.
 fn outer(cause: &str) -> String {
-    format!(r#"{{ type ( {cause} ) NotAType "o" [] paths [ type ( P ) ] }}"#)
+    format!(r#"{{ ( {cause} ) NotAType "o" [] assumptions [ resolves ( P ) ] }}"#)
 }
 
 #[test]
@@ -1080,7 +1098,7 @@ fn a_rule_drops_the_errors_it_accepts_and_leaves_the_others_in_order() {
     let other = result
         .clone()
         .allow(Rules::new().prelude())
-        .accept_cause(&Cause::Type(parse_quote!(Other)));
+        .accept_syntax(&quote!(Other));
     assert_eq!(other.errors().len(), 2);
 }
 
@@ -1088,8 +1106,7 @@ fn a_rule_drops_the_errors_it_accepts_and_leaves_the_others_in_order() {
 fn a_path_rule_trims_the_paths_it_allows_from_the_errors_that_stay() {
     // An error with several paths stays until every path is allowed, by whatever rules, and keeps
     // those that are not.
-    let several =
-        r#"{ type ( K ) NotAType "o" [] paths [ type ( P ) , type ( Q ) , type ( R ) ] }"#;
+    let several = r#"{ ( K ) NotAType "o" [] assumptions [ resolves ( P ) , resolves ( Q ) , resolves ( R ) ] }"#;
     let result = with_errors(several).allow(starts_with(parse_quote!(P)));
     assert_eq!(common::path_texts(&result.errors()[0]), ["Q", "R"]);
     let result = result.allow(starts_with(parse_quote!(R)));
@@ -1105,8 +1122,8 @@ fn a_path_rule_trims_the_paths_it_allows_from_the_errors_that_stay() {
         .allow(starts_with(parse_quote!(Q)));
     assert_eq!(shape(first.errors()), shape(second.errors()));
     assert_eq!(common::path_texts(&first.errors()[0]), ["R"]);
-    // A rule on the place drops an error of that place, whatever its paths.
-    let in_value = r#"{ type ( K ) NotAType "o" [] value paths [ type ( P ) ] }"#;
+    // A rule on the place drops an error of that place, whatever its assumptions.
+    let in_value = r#"{ ( K ) NotAType "o" [] value assumptions [ resolves ( P ) ] }"#;
     let result = with_errors(&format!("{in_value} {}", outer("O"))).allow(Rules::new().values());
     assert_eq!(shape(result.errors()), "O [NotAType]");
 }
@@ -1114,18 +1131,22 @@ fn a_path_rule_trims_the_paths_it_allows_from_the_errors_that_stay() {
 // ── serialization and reporting ─────────────────────────────────────────────────────────────
 
 #[test]
-fn an_error_is_written_with_its_paths_and_has_no_nested_errors() {
+fn an_error_is_written_with_its_assumptions_and_has_no_nested_errors() {
     let result = analyze(&reduced(), Rules::new());
     let error = &result.errors()[0];
     let tokens = error.to_token_stream().to_string();
-    assert!(tokens.contains("paths [trait (Into)]"), "{}", tokens);
+    assert!(
+        tokens.contains("assumptions [resolves (Into)]"),
+        "{}",
+        tokens
+    );
     assert!(!tokens.contains("nested"), "{}", tokens);
 }
 
-// ── the kind of each path ───────────────────────────────────────────────────────────────────
+// ── the paths of each kind ──────────────────────────────────────────────────────────────────
 
 #[test]
-fn the_trait_of_a_bound_and_a_trait_object_is_a_trait_and_its_arguments_are_types() {
+fn the_trait_of_a_bound_and_of_a_trait_object_and_its_arguments_are_paths_to_resolve() {
     let item: ItemStruct = parse_quote!(
         struct S<T: RelTr<Arg>> {
             a: ::p::W<'_, dyn OtherTr<Item = Assoc>>,
@@ -1139,7 +1160,10 @@ fn the_trait_of_a_bound_and_a_trait_object_is_a_trait_and_its_arguments_are_type
     // trait object is written as it is, and its argument is an entry.
     assert_eq!(
         paths_of(&result),
-        [vec!["trait(RelTr)", "type(Arg)"], vec!["trait(OtherTr)"]]
+        [
+            vec!["resolves(RelTr)", "resolves(Arg)"],
+            vec!["resolves(OtherTr)"]
+        ]
     );
     let referrer = result.recovered();
     let entries: Vec<String> = common::type_texts(&referrer);
@@ -1156,7 +1180,7 @@ fn the_qualified_path_in_the_arguments_of_what_conflicts_is_leaked() {
     let mut leaker = Leaker::new();
     leaker.intern_struct(&item);
     let result = leaker.result();
-    assert_eq!(paths_of(&result), [vec!["type(Wrap)"]]);
+    assert_eq!(paths_of(&result), [vec!["resolves(Wrap)"]]);
     let entries: Vec<String> = result
         .recovered()
         .iter()
@@ -1177,7 +1201,7 @@ fn the_macro_of_a_type_is_no_path_of_the_error() {
     let result = leaker.result();
     // The type macro is a type of its own, leaked whole: no `macro` path (that of a value is one,
     // see `tests/errors/error_items.rs`).
-    assert_eq!(paths_of(&result), [vec!["type(Wrap)"]]);
+    assert_eq!(paths_of(&result), [vec!["resolves(Wrap)"]]);
 }
 
 #[test]
@@ -1190,7 +1214,7 @@ fn a_path_in_a_value_is_an_expression_and_its_arguments_are_leaked() {
         view.visit_item(&Item::Const(item));
     });
     let result = leaker.result();
-    assert_eq!(paths_of(&result), [vec!["expr(rel :: f)"]]);
+    assert_eq!(paths_of(&result), [vec!["resolves(rel :: f)"]]);
     let entries: Vec<String> = result
         .recovered()
         .iter()

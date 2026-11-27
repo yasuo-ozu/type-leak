@@ -27,8 +27,10 @@ fn leaker_allowing(allowed: &[&str]) -> Leaker<impl Allow> {
         .collect();
     let config = Rules::new()
         .primitive()
-        .or_if(move |cause: &Cause, place: Place| {
-            allowed.iter().any(|a| starts_with(a.clone())(cause, place))
+        .or_if(move |assumption: &Assumption, place: Place| {
+            allowed
+                .iter()
+                .any(|a| starts_with(a.clone())(assumption, place))
         });
     Leaker::with_rule(config)
 }

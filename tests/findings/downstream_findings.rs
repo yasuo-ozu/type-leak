@@ -991,12 +991,15 @@ fn issue_one_a_macro_cause_is_written_with_its_bang() {
     let errors = result.errors();
     assert_eq!(errors.len(), 1, "{}", messages(errors));
     assert_eq!(errors[0].message, "use absolute path: 'two'");
-    assert!(matches!(&errors[0].cause, Cause::Macro(path) if s(path) == "two"));
-    assert_eq!(s(&errors[0].cause), "two !");
+    assert_eq!(s(&errors[0].syntax), "two !");
+    assert_eq!(
+        errors[0].assumptions,
+        [Assumption::Resolves(parse_quote!(two))]
+    );
     // Written for another macro and read back.
     let read: ErrorItem = parse2(errors[0].to_token_stream()).unwrap();
-    assert_eq!(read.cause, errors[0].cause);
-    assert_eq!(s(&read.cause), "two !");
+    assert_eq!(read, errors[0]);
+    assert_eq!(s(&read.syntax), "two !");
 }
 
 /// Issue 2: `struct S<T = ty!(Self)>(T);` had the help "write the default without `Self`: name the
@@ -1221,7 +1224,7 @@ fn issue_three_the_help_knows_the_traits_of_the_prelude_it_allows() {
 /// the error).
 #[test]
 fn issue_four_a_path_that_would_be_leaked_is_in_the_paths_and_not_in_the_notes() {
-    let paths = |item: &ErrorItem| -> Vec<String> { item.paths.iter().map(s).collect() };
+    let paths = |item: &ErrorItem| -> Vec<String> { item.assumptions.iter().map(s).collect() };
     let item: ItemStruct = parse_quote!(
         struct S<T: Base<Local>>(T);
     );
@@ -1231,7 +1234,7 @@ fn issue_four_a_path_that_would_be_leaked_is_in_the_paths_and_not_in_the_notes()
     let result = leaker.result();
     let errors = result.errors();
     assert_eq!(errors.len(), 1, "{}", messages(errors));
-    assert_eq!(s(&errors[0].cause), "Base < Local >");
+    assert_eq!(s(&errors[0].syntax), "Base < Local >");
     assert_eq!(errors[0].reason, Reason::NotAType);
     assert!(errors[0].notes.is_empty());
     assert_eq!(paths(&errors[0]), ["Base", "Local"]);

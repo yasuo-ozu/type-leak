@@ -1,8 +1,9 @@
-//! The errors of the Leaker as data (`ErrorItem`): what each is about (`Cause`) and why (`Reason`),
-//! how it is written as tokens and read back, and how it is reported.
+//! The errors of the Leaker as data (`ErrorItem`): what each is about (its syntax), why (`Reason`)
+//! and what the copy assumes (`Assumption`), how it is written as tokens and read back, and how it
+//! is reported.
 //!
-//! - One test for each `Reason`: an item that triggers it, the reason of the error, and the kind
-//!   and the text of its cause. The other kinds of cause have a test of their own.
+//! - One test for each `Reason`: an item that triggers it, the reason of the error, and the text
+//!   of its syntax. The other kinds of syntax have a test of their own.
 //! - `every_error_is_written_and_read_back` is a round trip of every error above: the tokens
 //!   that are written again are the same, and so are the fields. `the_serialized_form_is_*` pin
 //!   the grammar, and what the parser refuses.
@@ -17,11 +18,15 @@
 
 use crate::common;
 
-use common::{causes_accepting, errors_in, run, s, to_syn_error, AcceptCause, Recovered, Rule};
+use common::{
+    assumptions_accepting, errors_in, run, s, same_syntax, to_syn_error, AcceptSyntax, Recovered,
+    Rule,
+};
+use proc_macro2::TokenStream;
 use std::cell::RefCell;
 use syn::visit_mut::VisitMut;
 use syn::*;
-use template_quote::ToTokens;
+use template_quote::{quote, ToTokens};
 use type_leak::*;
 
 thread_local! {
@@ -33,8 +38,8 @@ thread_local! {
 /// `config`, with the rules of `with_rules()`.
 fn configured<A: Allow>(config: A) -> impl Allow {
     let rules = RULES.with(|rules| rules.borrow().clone());
-    (config, move |cause: &Cause, place: Place| {
-        rules.iter().any(|rule| rule.allow(cause, place))
+    (config, move |assumption: &Assumption, place: Place| {
+        rules.iter().any(|rule| rule.allow(assumption, place))
     })
 }
 
@@ -63,17 +68,16 @@ fn errors(trigger: Trigger) -> Vec<ErrorItem> {
     trigger().errors().to_vec()
 }
 
-/// Asserts the reason, the kind of the cause and its text.
+/// The assumption that `path` resolves.
+fn resolves(path: Path) -> Assumption {
+    Assumption::Resolves(path)
+}
+
+/// Asserts the reason and the text of the syntax.
 #[track_caller]
-fn assert_item(item: &ErrorItem, reason: Reason, cause_kind: &str, cause_text: &str) {
+fn assert_item(item: &ErrorItem, reason: Reason, syntax: &str) {
     assert_eq!(item.reason, reason, "{}", item.message);
-    assert_eq!(
-        common::cause_kind(&item.cause),
-        cause_kind,
-        "{}",
-        item.message
-    );
-    assert_eq!(s(&item.cause), cause_text, "{}", item.message);
+    assert_eq!(s(&item.syntax), syntax, "{}", item.message);
 }
 
 /// The notes of an item, as the text of the tokens they are about and the note.
@@ -134,8 +138,8 @@ fn not_a_type_and_elided() -> LeakerResult {
 fn reason_not_a_type_and_elided_lifetime() {
     let items = errors(not_a_type_and_elided);
     assert_eq!(items.len(), 2);
-    assert_item(&items[0], Reason::NotAType, "trait", "Clone");
-    assert_item(&items[1], Reason::ElidedLifetime, "type", "MyType < '_ >");
+    assert_item(&items[0], Reason::NotAType, "Clone");
+    assert_item(&items[1], Reason::ElidedLifetime, "MyType < '_ >");
     assert_eq!(items[0].message, "use absolute path: 'Clone'");
 }
 
@@ -160,12 +164,7 @@ fn self_without_meaning() -> LeakerResult {
 fn a_self_without_meaning_is_no_error_but_another_fault_beside_it_is() {
     let items = errors(self_without_meaning);
     assert_eq!(items.len(), 1);
-    assert_item(
-        &items[0],
-        Reason::ElidedLifetime,
-        "type",
-        "Other < '_ , Self >",
-    );
+    assert_item(&items[0], Reason::ElidedLifetime, "Other < '_ , Self >");
     assert_eq!(common::path_texts(&items[0]), ["Other"]);
     // The notes name both faults; the message and the help are about the path.
     assert_eq!(
@@ -205,15 +204,9 @@ fn reason_unreadable() {
     assert_item(
         &items[0],
         Reason::Unreadable,
-        "unreadable",
         "macro_rules ! m { () => { } }",
     );
-    assert_item(
-        &items[1],
-        Reason::Unreadable,
-        "unreadable",
-        ":: p :: mac ! (a b c)",
-    );
+    assert_item(&items[1], Reason::Unreadable, ":: p :: mac ! (a b c)");
     assert_eq!(
         items[0].message,
         "cannot analyze `macro_rules ! m { () => { } }` in the default body of `f`"
@@ -237,7 +230,7 @@ fn reason_maybe_const() {
     let items = errors(maybe_const);
     assert_eq!(items.len(), 1);
     // The bare identifier is the cause.
-    assert_item(&items[0], Reason::UnknownKind, "type", "LEN");
+    assert_item(&items[0], Reason::UnknownKind, "LEN");
 }
 
 /// A lifetime of a method that the copy would leave unconstrained.
@@ -252,12 +245,7 @@ fn unconstrained_lifetime() -> LeakerResult {
 fn reason_unconstrained_lifetime() {
     let items = errors(unconstrained_lifetime);
     assert_eq!(items.len(), 1);
-    assert_item(
-        &items[0],
-        Reason::UnconstrainedLifetime,
-        "type",
-        "Wrap < 'b >",
-    );
+    assert_item(&items[0], Reason::UnconstrainedLifetime, "Wrap < 'b >");
     assert!(
         items[0].message.ends_with("(E0195)"),
         "{}",
@@ -288,12 +276,7 @@ fn self_projection() -> LeakerResult {
 fn reason_self_projection() {
     let items = errors(self_projection);
     assert_eq!(items.len(), 1);
-    assert_item(
-        &items[0],
-        Reason::UnknownTrait,
-        "type",
-        "Wrap < Self :: A >",
-    );
+    assert_item(&items[0], Reason::UnknownTrait, "Wrap < Self :: A >");
 }
 
 /// `Self` in the default of a parameter of a trait.
@@ -306,12 +289,7 @@ fn reason_default_needs_itself() {
     let items = errors(self_in_default);
     assert_eq!(items.len(), 1);
     // The cause is the whole default, the note is at the `Self` in it.
-    assert_item(
-        &items[0],
-        Reason::DefaultNeedsItself,
-        "type",
-        "Wrap < Self >",
-    );
+    assert_item(&items[0], Reason::DefaultNeedsItself, "Wrap < Self >");
     assert_eq!(items[0].notes[0].0.to_string(), "Self");
 }
 
@@ -560,7 +538,7 @@ fn unprovable_bound() -> LeakerResult {
 fn reason_unprovable_bound() {
     let items = errors(unprovable_bound);
     assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::BoundCycle, "type", "Wrap < T >");
+    assert_item(&items[0], Reason::BoundCycle, "Wrap < T >");
 }
 
 /// A type that names `Self` in a predicate of its trait.
@@ -581,7 +559,7 @@ fn self_in_trait_predicate() -> LeakerResult {
 fn reason_self_in_trait_predicate() {
     let items = errors(self_in_trait_predicate);
     assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::BoundCycle, "type", "Rel < Self >");
+    assert_item(&items[0], Reason::BoundCycle, "Rel < Self >");
 }
 
 /// The self type of an impl whose bound names `Self`.
@@ -598,9 +576,39 @@ fn self_in_impl_self_type() -> LeakerResult {
 fn reason_self_in_impl_self_type() {
     let items = errors(self_in_impl_self_type);
     assert_eq!(items.len(), 2);
-    assert_item(&items[0], Reason::BoundCycle, "type", "S < T >");
-    // The bound is an error of its own: rustc cannot prove it while it checks the bounds.
-    assert_item(&items[1], Reason::BoundCycle, "type", "Self");
+    assert_item(&items[0], Reason::BoundCycle, "S < T >");
+    assert_eq!(items[0].assumptions, [resolves(parse_quote!(S))]);
+    // The bound is an error of its own: rustc cannot prove it while it checks the bounds. No
+    // promise makes that copy compile: it assumes nothing, and no rule drops it.
+    assert_item(&items[1], Reason::BoundCycle, "Self");
+    assert!(items[1].assumptions.is_empty());
+}
+
+/// A projection of `Self` in a predicate, where a bound of the generics names a leaked type.
+fn self_projection_in_a_predicate() -> LeakerResult {
+    let item: ItemTrait = parse_quote!(
+        trait Tr<T: ::p::BT1<Rel>> {
+            type A0;
+            fn m<X>(&self)
+            where
+                X: ::core::convert::Into<Self::A0>;
+        }
+    );
+    run(leaker_from(common::p_config()), |leaker| {
+        leaker.intern_trait(&item)
+    })
+}
+
+#[test]
+fn reason_self_projection_in_a_predicate() {
+    let items = errors(self_projection_in_a_predicate);
+    assert_eq!(items.len(), 1);
+    assert_item(&items[0], Reason::BoundCycle, "Self :: A0");
+    // It has no path: the copy assumes the projection.
+    assert_eq!(
+        items[0].assumptions,
+        [Assumption::ProjectionResolves(parse_quote!(Self::A0))]
+    );
 }
 
 /// A const parameter whose type is an alias, which a type that would be an entry uses.
@@ -620,26 +628,16 @@ fn reason_const_without_slot() {
     let items = errors(unsupported_const_type);
     assert_eq!(items.len(), 2);
     // `Rel` is written as written, the only path of its error; `Local` is an entry.
-    assert_item(
-        &items[0],
-        Reason::ConstWithoutSlot,
-        "type",
-        "Rel < N , Local >",
-    );
-    assert_eq!(items[0].paths, [Cause::Type(parse_quote!(Rel))]);
+    assert_item(&items[0], Reason::ConstWithoutSlot, "Rel < N , Local >");
+    assert_eq!(items[0].assumptions, [resolves(parse_quote!(Rel))]);
     assert_eq!(
         note_texts(&items[0]),
         ["it cannot be leaked as a whole because of `const N : ::my_crate::Size`"]
     );
     // The error of the parameter is at its type, which is its only path.
     let item = &items[1];
-    assert_item(
-        item,
-        Reason::ConstWithoutSlot,
-        "type",
-        ":: my_crate :: Size",
-    );
-    assert_eq!(item.paths, [Cause::Type(parse_quote!(::my_crate::Size))]);
+    assert_item(item, Reason::ConstWithoutSlot, ":: my_crate :: Size");
+    assert_eq!(item.assumptions, [resolves(parse_quote!(::my_crate::Size))]);
     assert_eq!(
         item.message,
         "the type `::my_crate::Size` of the const parameter `N` is not a primitive type"
@@ -678,12 +676,7 @@ fn impl_trait() -> LeakerResult {
 fn reason_impl_trait() {
     let items = errors(impl_trait);
     assert_eq!(items.len(), 1);
-    assert_item(
-        &items[0],
-        Reason::ImplTrait,
-        "type",
-        "MyType < impl :: p :: Tr >",
-    );
+    assert_item(&items[0], Reason::ImplTrait, "MyType < impl :: p :: Tr >");
     assert_eq!(common::path_texts(&items[0]), ["MyType"]);
 }
 
@@ -699,7 +692,7 @@ fn inferred() -> LeakerResult {
 fn reason_inferred() {
     let items = errors(inferred);
     assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::Inferred, "type", "MyType < _ >");
+    assert_item(&items[0], Reason::Inferred, "MyType < _ >");
     assert_eq!(common::path_texts(&items[0]), ["MyType"]);
 }
 
@@ -717,9 +710,9 @@ fn values() -> LeakerResult {
 fn the_cause_of_a_path_in_a_value_is_a_value() {
     let items = errors(values);
     assert_eq!(items.len(), 3);
-    assert_item(&items[0], Reason::NotAType, "expr", "SIZE");
-    assert_item(&items[1], Reason::NotAType, "expr", "inner :: N");
-    assert_item(&items[2], Reason::NotAType, "expr", "Rel :: < u8 > :: f");
+    assert_item(&items[0], Reason::NotAType, "SIZE");
+    assert_item(&items[1], Reason::NotAType, "inner :: N");
+    assert_item(&items[2], Reason::NotAType, "Rel :: < u8 > :: f");
 }
 
 /// The path of a macro in a value, and the trait of a qualified path.
@@ -734,9 +727,9 @@ fn macros_and_qualified_traits() -> LeakerResult {
 fn the_cause_of_a_macro_is_its_path_and_that_of_a_qualified_trait_is_a_trait() {
     let items = errors(macros_and_qualified_traits);
     assert_eq!(items.len(), 2);
-    assert_item(&items[0], Reason::NotAType, "macro", "mac !");
-    assert!(matches!(&items[0].cause, Cause::Macro(path) if path.is_ident("mac")));
-    assert_item(&items[1], Reason::NotAType, "trait", "Rel");
+    assert_item(&items[0], Reason::NotAType, "mac !");
+    assert_eq!(items[0].assumptions, [resolves(parse_quote!(mac))]);
+    assert_item(&items[1], Reason::NotAType, "Rel");
     assert_eq!(items[0].message, "use absolute path: 'mac!'");
 }
 
@@ -757,9 +750,9 @@ fn lifetime() -> LeakerResult {
 fn the_cause_of_a_bound_is_the_trait() {
     let items = trait_errors("trait Tr: MyBound { fn f<T: Other<u8>>(&self); }", false);
     assert_eq!(items.len(), 2);
-    assert_item(&items[0], Reason::NotAType, "trait", "MyBound");
-    assert_item(&items[1], Reason::NotAType, "trait", "Other < u8 >");
-    assert!(matches!(&items[1].cause, Cause::Trait(path) if path.segments.len() == 1));
+    assert_item(&items[0], Reason::NotAType, "MyBound");
+    assert_item(&items[1], Reason::NotAType, "Other < u8 >");
+    assert_eq!(items[1].assumptions, [resolves(parse_quote!(Other))]);
 }
 
 // ── the kind of the cause is that of the syntax node which holds the part reported ──────────
@@ -784,8 +777,8 @@ fn the_trait_of_a_dyn_type_is_a_trait() {
     // is a trait, not a type. The note is at the `dyn` type as a whole.
     let items = type_errors(allowing(), parse_quote!(::p::W<'_, dyn RelTr>));
     assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::ElidedLifetime, "trait", "RelTr");
-    assert!(matches!(&items[0].cause, Cause::Trait(path) if path.is_ident("RelTr")));
+    assert_item(&items[0], Reason::ElidedLifetime, "RelTr");
+    assert_eq!(items[0].assumptions, [resolves(parse_quote!(RelTr))]);
     assert_eq!(
         note_at(&items[0], "dyn RelTr"),
         Some("it cannot be leaked as a whole because of `dyn RelTr`")
@@ -801,7 +794,7 @@ fn the_trait_of_a_dyn_type_is_a_trait() {
     let result = leaker.result();
     let items = result.errors();
     assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::UnconstrainedLifetime, "trait", "RelTr");
+    assert_item(&items[0], Reason::UnconstrainedLifetime, "RelTr");
     assert!(
         items[0].notes[0]
             .1
@@ -815,7 +808,7 @@ fn the_trait_of_a_dyn_type_is_a_trait() {
 fn the_trait_of_an_impl_type_is_a_trait() {
     let items = type_errors(allowing(), parse_quote!(impl MyTrait));
     assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::ImplTrait, "trait", "MyTrait");
+    assert_item(&items[0], Reason::ImplTrait, "MyTrait");
     assert_eq!(
         note_at(&items[0], "impl MyTrait"),
         Some("it cannot be leaked as a whole because of `impl MyTrait`")
@@ -826,9 +819,9 @@ fn the_trait_of_an_impl_type_is_a_trait() {
 fn a_macro_call_in_an_array_length_is_a_macro() {
     let items = type_errors(allowing(), parse_quote!([u8; two!()]));
     assert_eq!(items.len(), 1);
-    // The error is reported at the path, and the cause writes the call with its `!`.
-    assert_item(&items[0], Reason::Unreadable, "macro", "two !");
-    assert!(matches!(&items[0].cause, Cause::Macro(path) if path.is_ident("two")));
+    // The error is reported at the path, and the syntax writes the call with its `!`.
+    assert_item(&items[0], Reason::Unreadable, "two !");
+    assert_eq!(items[0].assumptions, [resolves(parse_quote!(two))]);
     assert_eq!(items[0].help.as_ref().unwrap().0.to_string(), "two");
     // A macro that is a type is a type, as a whole.
     let item: ItemTrait = parse_quote!(
@@ -839,7 +832,7 @@ fn a_macro_call_in_an_array_length_is_a_macro() {
     let result = leaker.result();
     let items = result.errors();
     assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::BoundCycle, "type", ":: p :: m ! (Self)");
+    assert_item(&items[0], Reason::BoundCycle, ":: p :: m ! (Self)");
 }
 
 #[test]
@@ -860,7 +853,7 @@ fn a_type_in_a_turbofish_in_an_array_length_is_a_type() {
     let result = leaker.result();
     let items = result.errors();
     assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::Unreadable, "type", "Big");
+    assert_item(&items[0], Reason::Unreadable, "Big");
 }
 
 #[test]
@@ -877,7 +870,7 @@ fn a_relative_type_in_an_absolute_holder_that_cannot_be_leaked_is_a_type() {
     let result = leaker.result();
     let items = result.errors();
     assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::UnknownKind, "type", "Rel");
+    assert_item(&items[0], Reason::UnknownKind, "Rel");
     // A bare identifier among the arguments of a holder that `Self::A` stops from being leaked.
     let mut leaker = allowing();
     leaker.enter_type(&common::ident("S"), &Generics::default(), |view| {
@@ -886,7 +879,7 @@ fn a_relative_type_in_an_absolute_holder_that_cannot_be_leaked_is_a_type() {
     let result = leaker.result();
     let items = result.errors();
     assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::UnknownKind, "type", "ILEN");
+    assert_item(&items[0], Reason::UnknownKind, "ILEN");
     assert_eq!(
         note_at(&items[0], "Self :: A"),
         Some("it cannot be leaked as a whole because of `Self::A`")
@@ -914,7 +907,7 @@ fn the_part_reported_may_be_smaller_than_the_type_that_cannot_be_leaked() {
     let result = leaker.result();
     let items = result.errors();
     assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::Unreadable, "type", "u8");
+    assert_item(&items[0], Reason::Unreadable, "u8");
     assert_eq!(
         note_at(&items[0], "g"),
         Some("`g` also depends on the type context")
@@ -926,7 +919,7 @@ fn the_part_reported_may_be_smaller_than_the_type_that_cannot_be_leaked() {
     let result = leaker.result();
     let items = result.errors();
     assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::Unreadable, "expr", "g");
+    assert_item(&items[0], Reason::Unreadable, "g");
     assert_eq!(note_at(&items[0], "g"), None);
     assert_eq!(items[0].message, "use absolute path: 'g'");
     assert_eq!(
@@ -965,12 +958,7 @@ fn a_bound_with_a_binder_is_unreadable() {
     let result = leaker.result();
     let items = result.errors();
     assert_eq!(items.len(), 1);
-    assert_item(
-        &items[0],
-        Reason::NotAType,
-        "unreadable",
-        "for < 'a > Fn (& 'a u8)",
-    );
+    assert_item(&items[0], Reason::NotAType, "for < 'a > Fn (& 'a u8)");
 }
 
 #[test]
@@ -983,7 +971,7 @@ fn a_bound_in_parentheses_is_unreadable() {
     let result = leaker.result();
     let items = result.errors();
     assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::NotAType, "unreadable", "(Clone)");
+    assert_item(&items[0], Reason::NotAType, "(Clone)");
 }
 
 #[test]
@@ -991,8 +979,8 @@ fn a_lifetime_is_a_lifetime() {
     // `'a` is not declared by any scope: the error is reported at it, as it always was.
     let items = errors(lifetime);
     assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::Inferred, "lifetime", "'a");
-    assert!(matches!(&items[0].cause, Cause::Lifetime(lifetime) if lifetime.ident == "a"));
+    assert_item(&items[0], Reason::Inferred, "'a");
+    assert_eq!(items[0].assumptions, [Assumption::SameTokens(quote!('a))]);
 }
 
 #[test]
@@ -1008,12 +996,7 @@ fn the_path_of_a_qualified_type_is_unreadable() {
     };
     let items = leak(parse_quote!(<Self::A as super::Tr<u8>>::X));
     assert_eq!(items.len(), 1);
-    assert_item(
-        &items[0],
-        Reason::UnknownTrait,
-        "unreadable",
-        "super :: Tr < u8 > :: X",
-    );
+    assert_item(&items[0], Reason::UnknownTrait, "super :: Tr < u8 > :: X");
     // `Self::A` cannot be leaked, so the type cannot be leaked as a whole, and its trait is
     // relative. `u8` in the arguments of the trait is leaked alone: the notes do not name it.
     assert_eq!(
@@ -1048,12 +1031,7 @@ fn the_path_of_a_qualified_type_is_unreadable() {
     }
     let items = type_errors(allowing(), parse_quote!(<T as RelTrait<'_>>::Ty));
     assert_eq!(items.len(), 1);
-    assert_item(
-        &items[0],
-        Reason::ElidedLifetime,
-        "unreadable",
-        "RelTrait < '_ > :: Ty",
-    );
+    assert_item(&items[0], Reason::ElidedLifetime, "RelTrait < '_ > :: Ty");
 }
 
 // ── the serialized form ──────────────────────────────────────────────────────────────────────
@@ -1071,6 +1049,10 @@ fn every_trigger() -> Vec<(&'static str, Trigger)> {
         ("unprovable_bound", unprovable_bound),
         ("self_in_trait_predicate", self_in_trait_predicate),
         ("self_in_impl_self_type", self_in_impl_self_type),
+        (
+            "self_projection_in_a_predicate",
+            self_projection_in_a_predicate,
+        ),
         ("unsupported_const_type", unsupported_const_type),
         ("impl_trait", impl_trait),
         ("inferred", inferred),
@@ -1102,7 +1084,7 @@ fn read_all(tokens: proc_macro2::TokenStream) -> Result<Vec<ErrorItem>> {
 }
 
 #[test]
-fn the_triggers_have_every_reason_and_every_kind_of_cause() {
+fn the_triggers_have_every_reason_and_every_assumption() {
     let items: Vec<ErrorItem> = every_error()
         .into_iter()
         .flat_map(|(_, items)| items)
@@ -1126,15 +1108,18 @@ fn the_triggers_have_every_reason_and_every_kind_of_cause() {
             reason
         );
     }
-    for expected in ["type", "trait", "expr", "macro", "lifetime", "unreadable"] {
+    // Each assumption that the Leaker gives, and an error without one.
+    for expected in ["resolves", "projection", "tokens"] {
         assert!(
-            items
+            items.iter().any(|item| item
+                .assumptions
                 .iter()
-                .any(|item| common::cause_kind(&item.cause) == expected),
+                .any(|a| common::assumption_kind(a) == expected)),
             "{}",
             expected
         );
     }
+    assert!(items.iter().any(|item| item.assumptions.is_empty()));
 }
 
 #[test]
@@ -1167,13 +1152,13 @@ fn every_error_is_written_and_read_back() {
 #[test]
 fn the_serialized_form_is_one_brace_group_for_each_item() {
     let items = errors(not_a_type_and_elided);
-    // The tokens of the cause, of the notes and of the help are written as they are, the message,
+    // The tokens of the syntax, of the notes and of the help are written as they are, the message,
     // the notes and the help as string literals. The part that the error is about comes last.
     assert_eq!(
         items[1].to_token_stream().to_string(),
-        "{ type (MyType < '_ >) ElidedLifetime \"use absolute path: 'MyType<'_>'\" \
+        "{ (MyType < '_ >) ElidedLifetime \"use absolute path: 'MyType<'_>'\" \
          [('_) \"it cannot be leaked as a whole because of `'_`\"] \
-         (MyType) \"write `MyType` with an absolute path (e.g. `::my_crate::MyType`)\" paths [type (MyType)] part 1 }"
+         (MyType) \"write `MyType` with an absolute path (e.g. `::my_crate::MyType`)\" assumptions [resolves (MyType)] part 1 }"
     );
     // A serialization is not a report: it is no `compile_error!`.
     let all: proc_macro2::TokenStream = items.iter().map(ToTokens::to_token_stream).collect();
@@ -1188,11 +1173,11 @@ fn parse_item(source: &str) -> Result<ErrorItem> {
 
 #[test]
 fn the_help_is_optional_and_so_are_the_notes() {
-    let item = parse_item(r#"{ type ( A ) NotAType "m" [] }"#).unwrap();
-    assert_item(&item, Reason::NotAType, "type", "A");
+    let item = parse_item(r#"{ ( A ) NotAType "m" [] }"#).unwrap();
+    assert_item(&item, Reason::NotAType, "A");
     assert!(item.notes.is_empty() && item.help.is_none());
     let item =
-        parse_item(r#"{ type ( A ) NotAType "m" [ ( B ) "why" , ( C D ) "also" , ] ( E ) "do" }"#)
+        parse_item(r#"{ ( A ) NotAType "m" [ ( B ) "why" , ( C D ) "also" , ] ( E ) "do" }"#)
             .unwrap();
     assert_eq!(
         notes_of(&item),
@@ -1204,47 +1189,46 @@ fn the_help_is_optional_and_so_are_the_notes() {
     assert_eq!(help_of(&item), Some(("E".to_string(), "do".to_string())));
     // And the items follow one another.
     let two = read_all(
-        r#"{ type ( A ) NotAType "m" [] } { trait ( B ) Unreadable "n" [] ( B ) "h" }"#
+        r#"{ ( A ) NotAType "m" [] } { ( B ) Unreadable "n" [] ( B ) "h" }"#
             .parse()
             .unwrap(),
     )
     .unwrap();
     assert_eq!(two.len(), 2);
-    assert_item(&two[1], Reason::Unreadable, "trait", "B");
+    assert_item(&two[1], Reason::Unreadable, "B");
 }
 
 #[test]
-fn the_place_and_the_paths_follow_the_help_and_are_written_only_if_set() {
-    // Neither is written for an error that has no place and no path.
-    let plain = parse_item(r#"{ type ( A ) NotAType "m" [] ( B ) "h" }"#).unwrap();
-    assert!(!plain.place.in_value && !plain.place.in_default && plain.paths.is_empty());
+fn the_place_and_the_assumptions_follow_the_help_and_are_written_only_if_set() {
+    // Neither is written for an error that has no place and no assumption.
+    let plain = parse_item(r#"{ ( A ) NotAType "m" [] ( B ) "h" }"#).unwrap();
+    assert!(!plain.place.in_value && !plain.place.in_default && plain.assumptions.is_empty());
     assert_eq!(
         plain.to_token_stream().to_string(),
-        r#"{ type (A) NotAType "m" [] (B) "h" }"#
+        r#"{ (A) NotAType "m" [] (B) "h" }"#
     );
     // After the help, or after the notes if there is none, in this order.
     let placed = parse_item(
-        r#"{ type ( A ) NotAType "m" [] ( B ) "h" value default paths [ type ( a :: b ) , trait ( :: c ) , expr ( Self ) , macro ( crate :: d ! ) , unknown ( e ) ] }"#,
+        r#"{ ( A ) NotAType "m" [] ( B ) "h" value default assumptions [ resolves ( a :: b ) , resolves ( :: c ) , is_type ( N ) , projection ( Self :: A ) , tokens ( use x :: * ; ) ] }"#,
     )
     .unwrap();
     assert!(placed.place.in_value && placed.place.in_default);
-    let paths: Vec<String> = placed.paths.iter().map(s).collect();
-    assert_eq!(paths, ["a :: b", ":: c", "Self", "crate :: d !", "e"]);
-    assert!(matches!(
-        &placed.paths[..],
+    let kinded: Vec<String> = placed.assumptions.iter().map(common::kinded).collect();
+    assert_eq!(
+        kinded,
         [
-            Cause::Type(_),
-            Cause::Trait(_),
-            Cause::Expr(_),
-            Cause::Macro(_),
-            Cause::Unknown(_)
+            "resolves(a :: b)",
+            "resolves(:: c)",
+            "is_type(N)",
+            "projection(Self :: A)",
+            "tokens(use x :: * ;)"
         ]
-    ));
+    );
     assert_eq!(
         placed.to_token_stream().to_string(),
-        r#"{ type (A) NotAType "m" [] (B) "h" value default paths [type (a :: b) , trait (:: c) , expr (Self) , macro (crate :: d !) , unknown (e)] }"#
+        r#"{ (A) NotAType "m" [] (B) "h" value default assumptions [resolves (a :: b) , resolves (:: c) , is_type (N) , projection (Self :: A) , tokens (use x :: * ;)] }"#
     );
-    let only_default = parse_item(r#"{ type ( A ) NotAType "m" [] default }"#).unwrap();
+    let only_default = parse_item(r#"{ ( A ) NotAType "m" [] default }"#).unwrap();
     assert!(
         !only_default.place.in_value
             && only_default.place.in_default
@@ -1252,91 +1236,64 @@ fn the_place_and_the_paths_follow_the_help_and_are_written_only_if_set() {
     );
     assert_eq!(
         only_default.to_token_stream().to_string(),
-        r#"{ type (A) NotAType "m" [] default }"#
+        r#"{ (A) NotAType "m" [] default }"#
     );
-    // Empty paths are the same as none, in any order of the words.
-    let empty = parse_item(r#"{ type ( A ) NotAType "m" [] paths [] default value }"#).unwrap();
-    assert!(empty.place.in_value && empty.place.in_default && empty.paths.is_empty());
+    // No assumptions are the same as none, in any order of the words.
+    let empty = parse_item(r#"{ ( A ) NotAType "m" [] assumptions [] default value }"#).unwrap();
+    assert!(empty.place.in_value && empty.place.in_default && empty.assumptions.is_empty());
     assert_eq!(
         empty.to_token_stream().to_string(),
-        r#"{ type (A) NotAType "m" [] value default }"#
+        r#"{ (A) NotAType "m" [] value default }"#
     );
 }
 
 #[test]
-fn every_kind_of_cause_is_read_whole() {
-    let read = |kind: &str, cause: &str| {
-        parse_item(&format!(r#"{{ {} ( {} ) NotAType "m" [] }}"#, kind, cause))
-    };
-    // A type, a trait path (with the sugar of `Fn`), a value, a path as a type has it, a macro.
-    assert_item(
-        &read("type", "dyn A + B").unwrap(),
-        Reason::NotAType,
-        "type",
-        "dyn A + B",
-    );
-    assert_item(
-        &read("trait", "Fn(u8) -> u8").unwrap(),
-        Reason::NotAType,
-        "trait",
-        "Fn (u8) -> u8",
-    );
-    assert_item(
-        &read("trait", ":: a :: B < C >").unwrap(),
-        Reason::NotAType,
-        "trait",
-        ":: a :: B < C >",
-    );
-    assert_item(
-        &read("expr", "a :: b").unwrap(),
-        Reason::NotAType,
-        "expr",
-        "a :: b",
-    );
-    let value = read("expr", "Rel < u8 >").unwrap();
-    assert_item(&value, Reason::NotAType, "expr", "Rel < u8 >");
-    assert!(matches!(&value.cause, Cause::Expr(Expr::Path(path)) if path.qself.is_none()));
-    assert_item(
-        &read("expr", "< u8 as Tr > :: f").unwrap(),
-        Reason::NotAType,
-        "expr",
-        "< u8 as Tr > :: f",
-    );
-    // Any expression, a closure for example, and a lifetime.
-    let closure = read("expr", "| a : u8 | a").unwrap();
-    assert_item(&closure, Reason::NotAType, "expr", "| a : u8 | a");
-    assert!(matches!(&closure.cause, Cause::Expr(Expr::Closure(_))));
-    let lifetime = read("lifetime", "'a").unwrap();
-    assert_item(&lifetime, Reason::NotAType, "lifetime", "'a");
-    assert!(matches!(&lifetime.cause, Cause::Lifetime(lifetime) if lifetime.ident == "a"));
-    // Written again, they are read the same.
-    for item in [&closure, &lifetime] {
-        let again: ErrorItem = parse2(item.to_token_stream()).unwrap();
-        assert_eq!(again, *item);
-    }
-    assert_item(
-        &read("macro", "a :: mac !").unwrap(),
-        Reason::NotAType,
-        "macro",
-        "a :: mac !",
-    );
-    assert_item(
-        &read("unknown", "a :: b").unwrap(),
-        Reason::NotAType,
-        "unknown",
-        "a :: b",
-    );
+fn the_syntax_and_every_assumption_are_read_whole() {
+    let read = |syntax: &str| parse_item(&format!(r#"{{ ( {} ) NotAType "m" [] }}"#, syntax));
     // Any tokens, groups included.
-    assert_item(
-        &read("unreadable", "any [ tokens ] { ( here ) } ;").unwrap(),
-        Reason::NotAType,
-        "unreadable",
-        "any [tokens] { (here) } ;",
+    for (syntax, written) in [
+        ("dyn A + B", "dyn A + B"),
+        ("Fn(u8) -> u8", "Fn (u8) -> u8"),
+        ("a :: mac !", "a :: mac !"),
+        ("'a", "'a"),
+        ("| a : u8 | a", "| a : u8 | a"),
+        ("any [ tokens ] { ( here ) } ;", "any [tokens] { (here) } ;"),
+    ] {
+        let item = read(syntax).unwrap();
+        assert_item(&item, Reason::NotAType, written);
+        // Written again, it is read the same.
+        let again: ErrorItem = parse2(item.to_token_stream()).unwrap();
+        assert_eq!(again, item);
+    }
+    let read = |assumption: &str| -> Result<Assumption> {
+        let item = parse_item(&format!(
+            r#"{{ ( A ) NotAType "m" [] assumptions [ {} ] }}"#,
+            assumption
+        ))?;
+        assert_eq!(item.assumptions.len(), 1);
+        Ok(item.assumptions[0].clone())
+    };
+    assert_eq!(
+        read("resolves ( :: a :: B )").unwrap(),
+        Assumption::Resolves(parse_quote!(::a::B))
+    );
+    assert_eq!(
+        read("is_type ( LEN )").unwrap(),
+        Assumption::IsType(parse_quote!(LEN))
+    );
+    assert_eq!(
+        read("projection ( < u8 as Tr < A > > :: X )").unwrap(),
+        Assumption::ProjectionResolves(parse_quote!(<u8 as Tr<A>>::X))
+    );
+    assert_eq!(
+        read("tokens ( any [ tokens ] , here )").unwrap(),
+        Assumption::SameTokens(quote!(any[tokens], here))
     );
 }
 
 /// The names of the reasons of format 16, which format 17 replaced by what keeps a part from being
-/// interned, are no reasons: an error of an older macro is refused.
+/// interned, are no reasons: an error of an older macro is refused. So are the kind of the syntax
+/// and the paths of an older error.
 #[test]
 fn the_names_of_the_old_reasons_are_refused() {
     for name in [
@@ -1352,65 +1309,66 @@ fn the_names_of_the_old_reasons_are_refused() {
         "UnsupportedConstType",
         "SelfWithoutMeaning",
     ] {
-        let source = format!(r#"{{ type ( A ) {} "m" [] }}"#, name);
+        let source = format!(r#"{{ ( A ) {} "m" [] }}"#, name);
         let error = parse_item(&source).unwrap_err().to_string();
         assert_eq!(error, format!("unknown reason `{}`", name));
     }
     // An error about an entry (`entry N`) is no more.
-    let error = parse_item(r#"{ type ( A ) NotAType "m" [] entry 0 }"#).unwrap_err();
+    let error = parse_item(r#"{ ( A ) NotAType "m" [] entry 0 }"#).unwrap_err();
     assert_eq!(error.to_string(), "unknown field `entry`");
+    // The kind of the syntax, and the paths with their kinds.
+    assert!(parse_item(r#"{ type ( A ) NotAType "m" [] }"#).is_err());
+    let error = parse_item(r#"{ ( A ) NotAType "m" [] paths [ type ( a ) ] }"#).unwrap_err();
+    assert_eq!(error.to_string(), "unknown field `paths`");
+    let error = parse_item(r#"{ ( A ) NotAType "m" [] assumptions [ type ( a ) ] }"#).unwrap_err();
+    assert_eq!(error.to_string(), "unknown assumption `type`");
 }
 
 #[test]
 fn a_malformed_item_is_refused() {
     // The source, and a part of the message where the error says what is wrong.
     let refused: &[(&str, Option<&str>)] = &[
-        // A cause that is not the whole content of its group.
-        (r#"{ type ( A B ) NotAType "m" [] }"#, None),
-        (r#"{ trait ( A < B > C ) NotAType "m" [] }"#, None),
-        (r#"{ macro ( mac ) NotAType "m" [] }"#, None),
-        (r#"{ macro ( mac ! x ) NotAType "m" [] }"#, None),
-        (r#"{ unknown ( a b ) NotAType "m" [] }"#, None),
-        // An unknown kind, reason or field.
+        // An unknown reason or field.
         (
-            r#"{ statement ( A ) NotAType "m" [] }"#,
-            Some("unknown kind `statement`"),
-        ),
-        (
-            r#"{ type ( A ) Nonsense "m" [] }"#,
+            r#"{ ( A ) Nonsense "m" [] }"#,
             Some("unknown reason `Nonsense`"),
         ),
         (
-            r#"{ type ( A ) NotAType "m" [] values }"#,
+            r#"{ ( A ) NotAType "m" [] values }"#,
             Some("unknown field `values`"),
         ),
         // Something after the help, a message that is no string, no group around the item.
-        (r#"{ type ( A ) NotAType "m" [] ( B ) "h" "x" }"#, None),
-        (r#"{ type ( A ) NotAType m [] }"#, None),
-        (r#"type ( A ) NotAType "m" []"#, None),
-        // A path of the list that has arguments, or is no path, or is of a kind with no path.
+        (r#"{ ( A ) NotAType "m" [] ( B ) "h" "x" }"#, None),
+        (r#"{ ( A ) NotAType m [] }"#, None),
+        (r#"( A ) NotAType "m" []"#, None),
+        // An assumption that is not the whole content of its group, a path with arguments, no path,
+        // an unknown word, no word.
         (
-            r#"{ type ( A ) NotAType "m" [] paths [ type ( a < b > ) ] }"#,
+            r#"{ ( A ) NotAType "m" [] assumptions [ resolves ( a b ) ] }"#,
+            Some("unexpected token in the assumption"),
+        ),
+        (
+            r#"{ ( A ) NotAType "m" [] assumptions [ resolves ( a < b > ) ] }"#,
+            Some("expected a path without arguments"),
+        ),
+        (
+            r#"{ ( A ) NotAType "m" [] assumptions [ is_type ( a < b > ) ] }"#,
+            Some("expected a path without arguments"),
+        ),
+        (
+            r#"{ ( A ) NotAType "m" [] assumptions [ resolves ( & a ) ] }"#,
             None,
         ),
         (
-            r#"{ type ( A ) NotAType "m" [] paths [ unknown ( a < b > ) ] }"#,
+            r#"{ ( A ) NotAType "m" [] assumptions [ projection ( A B ) ] }"#,
             None,
         ),
         (
-            r#"{ type ( A ) NotAType "m" [] paths [ unknown ( & a ) ] }"#,
-            None,
+            r#"{ ( A ) NotAType "m" [] assumptions [ path ( a ) ] }"#,
+            Some("unknown assumption `path`"),
         ),
-        (r#"{ type ( A ) NotAType "m" [] paths [ a ] }"#, None),
-        (
-            r#"{ type ( A ) NotAType "m" [] paths [ unreadable ( a ) ] }"#,
-            None,
-        ),
-        (
-            r#"{ type ( A ) NotAType "m" [] paths [ lifetime ( 'a ) ] }"#,
-            None,
-        ),
-        (r#"{ type ( A ) NotAType "m" [] paths a }"#, None),
+        (r#"{ ( A ) NotAType "m" [] assumptions [ a ] }"#, None),
+        (r#"{ ( A ) NotAType "m" [] assumptions a }"#, None),
     ];
     for (source, message) in refused {
         let error = parse_item(source).expect_err(source);
@@ -1418,10 +1376,12 @@ fn a_malformed_item_is_refused() {
             assert!(error.to_string().contains(message), "{}: {}", source, error);
         }
     }
-    // A path of the list that is a path is read.
+    // Each assumption is read.
     for source in [
-        r#"{ type ( A ) NotAType "m" [] paths [ type ( a ) ] }"#,
-        r#"{ type ( A ) NotAType "m" [] paths [ unknown ( a ) ] }"#,
+        r#"{ ( A ) NotAType "m" [] assumptions [ resolves ( a ) ] }"#,
+        r#"{ ( A ) NotAType "m" [] assumptions [ is_type ( a ) ] }"#,
+        r#"{ ( A ) NotAType "m" [] assumptions [ projection ( Self :: A ) ] }"#,
+        r#"{ ( A ) NotAType "m" [] assumptions [ tokens ( a b ; ) ] }"#,
     ] {
         assert!(parse_item(source).is_ok(), "{}", source);
     }
@@ -1469,7 +1429,7 @@ fn to_compile_error_is_the_error_of_syn_and_emit_is_the_same_outside_a_macro() {
 }
 
 #[test]
-fn the_span_of_an_item_is_that_of_its_cause() {
+fn the_span_of_an_item_is_that_of_its_syntax() {
     let items = errors(not_a_type_and_elided);
     for item in &items {
         // Outside a proc macro the spans are all the call site: they are equal.
@@ -1477,36 +1437,37 @@ fn the_span_of_an_item_is_that_of_its_cause() {
             format!("{:?}", item.span()),
             format!(
                 "{:?}",
-                item.cause
-                    .to_token_stream()
-                    .into_iter()
-                    .next()
-                    .unwrap()
-                    .span()
+                item.syntax.clone().into_iter().next().unwrap().span()
             )
         );
     }
 }
 
-// ── accepting the causes ─────────────────────────────────────────────────────────────────────
+// ── accepting the assumptions ────────────────────────────────────────────────────────────────
 
 /// The messages of the errors, for a failure to say what is left.
 fn messages(items: &[ErrorItem]) -> Vec<&str> {
     items.iter().map(|item| item.message.as_str()).collect()
 }
 
-/// The result of a trigger with these causes allowed.
-fn allowing_causes(trigger: Trigger, causes: &[Cause]) -> LeakerResult {
+/// The result of a trigger with the assumptions of the errors of this syntax allowed.
+fn allowing_causes(trigger: Trigger, syntax: &[TokenStream]) -> LeakerResult {
     let mut result = trigger();
-    for cause in causes {
-        result = result.accept_cause(cause);
+    for syntax in syntax {
+        result = result.accept_syntax(syntax);
     }
     result
 }
 
-/// The causes of the errors, to give to `LeakerResult::allow()`.
-fn causes_of(errors: &[ErrorItem]) -> Vec<Cause> {
-    errors.iter().map(|error| error.cause.clone()).collect()
+/// The syntax of the errors, each once.
+fn syntax_of(errors: &[ErrorItem]) -> Vec<TokenStream> {
+    let mut found: Vec<TokenStream> = Vec::new();
+    for error in errors {
+        if !found.iter().any(|known| same_syntax(known, &error.syntax)) {
+            found.push(error.syntax.clone());
+        }
+    }
+    found
 }
 
 /// Asserts that two Referrers are the same, as values and as tokens.
@@ -1522,23 +1483,28 @@ fn assert_same_referrer(recovered: &Referrer, allowed: &Referrer, what: &str) {
 }
 
 #[test]
-fn allowing_the_causes_of_every_trigger_accepts_the_item_and_leaves_the_recovered_referrer() {
+fn allowing_the_assumptions_of_every_trigger_accepts_the_item_and_leaves_the_recovered_referrer() {
     for (name, trigger) in every_trigger() {
         let result = trigger();
         let items = result.errors().to_vec();
-        let causes = causes_of(&items);
+        let causes = syntax_of(&items);
         assert!(!causes.is_empty(), "{}", name);
         // The recovered Referrer is one like any other: it round-trips.
         let referrer = result.recovered();
         let parsed: Referrer = parse2(referrer.to_token_stream()).unwrap();
         assert_eq!(parsed, referrer, "{}", name);
-        // Each cause is needed: without it, its errors, and only they, are reported.
+        // Each syntax is needed: without it, its errors, and only they, are reported, beside those
+        // that have no assumption (no rule drops them).
         for cause in &causes {
-            let others: Vec<Cause> = causes.iter().filter(|c| *c != cause).cloned().collect();
+            let others: Vec<TokenStream> = causes
+                .iter()
+                .filter(|c| !same_syntax(*c, cause))
+                .cloned()
+                .collect();
             let result = allowing_causes(trigger, &others);
             let expected: Vec<&str> = items
                 .iter()
-                .filter(|item| item.cause == *cause)
+                .filter(|item| same_syntax(&item.syntax, cause) || item.assumptions.is_empty())
                 .map(|item| item.message.as_str())
                 .collect();
             assert_eq!(
@@ -1565,8 +1531,8 @@ fn serialized(result: &LeakerResult) -> Vec<String> {
 
 /// Asserts that the rules give the same errors and the same entries given to the config of a
 /// trigger and given to its result. The Referrer of the config may have fewer parts: a rule that
-/// allows a path (a cause that is one, a place) makes the analysis write it as it is without a
-/// conflict, where the result found the conflict, dropped its error and kept the part.
+/// allows a path (or a place) makes the analysis write it as it is without a conflict, where the
+/// result found the conflict, dropped its error and kept the part.
 #[track_caller]
 fn assert_stages_agree(name: &str, trigger: Trigger, rules: &[Rule]) -> usize {
     let before = with_rules(rules, trigger);
@@ -1586,35 +1552,44 @@ fn assert_stages_agree(name: &str, trigger: Trigger, rules: &[Rule]) -> usize {
 }
 
 #[test]
-fn the_cause_value_and_default_rules_give_the_same_errors_before_and_after_the_analysis() {
+fn the_assumption_value_and_default_rules_give_the_same_errors_before_and_after_the_analysis() {
     let (mut by_cause, mut by_value, mut by_default) = (0, 0, 0);
     for (name, trigger) in every_trigger() {
-        // An error that has paths is accepted by them, which are path rules in the config too: the
-        // result drops the error, and the config may find other errors
-        // (`tests/allow/allow_stages.rs`). The cause of an error without paths is the same rule at
-        // both stages.
+        // An error that assumes paths resolve is accepted by them, which are path rules in the
+        // config too: the result drops the error, and the config may find other errors
+        // (`tests/allow/allow_stages.rs`). The other assumptions (a projection, tokens) are the
+        // same rule at both stages: the analysis asks none of them. An error without one stays.
         let errors = trigger().errors().to_vec();
-        for error in errors.iter().filter(|error| !error.paths.is_empty()) {
-            let left = trigger().accept_cause(&error.cause);
+        let paths_only = |error: &ErrorItem| {
+            !error.assumptions.is_empty()
+                && error
+                    .assumptions
+                    .iter()
+                    .all(|a| matches!(a, Assumption::Resolves(_)))
+        };
+        for error in errors.iter().filter(|error| paths_only(error)) {
+            let left = trigger().accept_syntax(&error.syntax);
             assert!(
-                left.errors().iter().all(|other| other.cause != error.cause),
+                left.errors()
+                    .iter()
+                    .all(|other| !same_syntax(&other.syntax, &error.syntax)),
                 "{}: {}",
                 name,
-                s(&error.cause)
+                s(&error.syntax)
             );
         }
-        let causes: Vec<Cause> = errors
+        let causes: Vec<TokenStream> = errors
             .iter()
-            .filter(|error| error.paths.is_empty())
-            .map(|error| error.cause.clone())
+            .filter(|error| !error.assumptions.is_empty() && !paths_only(error))
+            .map(|error| error.syntax.clone())
             .collect();
         for cause in &causes {
-            let rule = Rule::Cause(causes_accepting(&errors, cause));
+            let rule = Rule::Assumptions(assumptions_accepting(&errors, cause));
             by_cause += assert_stages_agree(name, trigger, &[rule]);
         }
         let all: Vec<Rule> = causes
             .iter()
-            .map(|cause| Rule::Cause(causes_accepting(&errors, cause)))
+            .map(|cause| Rule::Assumptions(assumptions_accepting(&errors, cause)))
             .collect();
         by_cause += assert_stages_agree(name, trigger, &all);
         by_value += assert_stages_agree(name, trigger, &[Rule::Values]);
@@ -1631,11 +1606,11 @@ fn a_path_rule_leaves_the_errors_that_have_a_path_it_does_not_allow() {
     // The paths of the errors of the triggers: a rule drops an error only if each is allowed.
     for (name, trigger) in every_trigger() {
         for error in trigger().errors() {
-            let paths: Vec<String> = error.paths.iter().map(s).collect();
+            let paths: Vec<String> = error.assumptions.iter().map(s).collect();
             // A path is relative: no leading `::`, no `Self`, no `$crate`. The path of a const
             // parameter's type is that type, which may be absolute.
-            for entry in &error.paths {
-                let path = entry.path().expect("a path");
+            for path in error.assumptions.iter().filter_map(Assumption::path) {
+                let entry = path;
                 let absolute = error.reason == Reason::ConstWithoutSlot;
                 assert!(
                     absolute || path.leading_colon.is_none(),
@@ -1664,7 +1639,7 @@ fn recovery_keeps_the_entries_that_do_not_conflict() {
     let id = leaker.intern_struct(&item);
     let mut result = leaker.result();
     assert_eq!(result.errors().len(), 1);
-    assert_eq!(result.errors()[0].cause, Cause::Trait(parse_quote!(RelTr)));
+    assert_eq!(s(&result.errors()[0].syntax), "RelTr");
     let referrer = result.clone().recovered();
     // `Rel` is an entry, and `dyn RelTr` is copied as written: a part, not an entry.
     let entries: Vec<String> = common::type_texts(&referrer);
@@ -1688,7 +1663,7 @@ fn recovery_keeps_the_entries_that_do_not_conflict() {
     );
     assert_eq!(copy, expected);
     // Allowing the cause drops the error and leaves the Referrer.
-    result = result.accept_cause(&Cause::Trait(parse_quote!(RelTr)));
+    result = result.accept_syntax(&quote!(RelTr));
     assert_same_referrer(&referrer, &result.finish().unwrap(), "S");
 }
 

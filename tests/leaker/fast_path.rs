@@ -45,8 +45,9 @@ struct Probed<R> {
 }
 
 impl<R: Allow> Allow for Probed<R> {
-    fn allow(&self, cause: &Cause, place: Place) -> bool {
-        if let Cause::Unknown(path) = cause {
+    fn allow(&self, assumption: &Assumption, place: Place) -> bool {
+        // Only the paths of attributes have these names.
+        if let Assumption::Resolves(path) = assumption {
             if let Some(ident) = path.get_ident() {
                 let name = ident.to_string();
                 if name.starts_with(PROBE) || name.starts_with(TAG) {
@@ -57,7 +58,7 @@ impl<R: Allow> Allow for Probed<R> {
                 }
             }
         }
-        self.inner.allow(cause, place)
+        self.inner.allow(assumption, place)
     }
 }
 
@@ -398,8 +399,8 @@ fn corpus() -> Vec<(String, Vec<Item>)> {
 
 /// A rule that answers by the length of the first name of a path, the other way in a default:
 /// the scan must ask what the analysis asks, at the same place.
-fn odd_rule(cause: &Cause, place: Place) -> bool {
-    let even = cause.path().map_or(false, |path| {
+fn odd_rule(assumption: &Assumption, place: Place) -> bool {
+    let even = assumption.path().map_or(false, |path| {
         path.segments
             .first()
             .map_or(false, |seg| seg.ident.to_string().len() % 2 == 0)
@@ -519,7 +520,7 @@ fn the_items_of_the_crate_under_more_rules() {
         sweep(&corpus, &external, once(FLAGS[0]), "external"),
         8,
     );
-    let odd = odd_rule as fn(&Cause, Place) -> bool;
+    let odd = odd_rule as fn(&Assumption, Place) -> bool;
     floor(
         "closure",
         sweep(&corpus, &odd, once(FLAGS[0]), "closure"),
@@ -694,17 +695,10 @@ fn the_scan_asks_the_rule() {
         &std_rule(),
         FLAGS[0]
     ));
-    // The same path in another place, or as a trait.
-    let odd = odd_rule as fn(&Cause, Place) -> bool;
+    // The same path in another place.
+    let odd = odd_rule as fn(&Assumption, Place) -> bool;
     assert!(taken("struct S<T = Abc>(T, Ab);", &odd, FLAGS[0]));
     assert!(!taken("struct S<T = Ab>(T, Ab);", &odd, FLAGS[0]));
-    let types = |cause: &Cause, _: Place| matches!(cause, Cause::Type(_));
-    assert!(taken("trait Tr { fn f(&self) -> Ab; }", &types, FLAGS[0]));
-    assert!(!taken(
-        "trait Tr { fn f(&self) -> Ab; type A: Ab; }",
-        &types,
-        FLAGS[0]
-    ));
 }
 
 /// A value or a body is read only with its flag.
@@ -1032,7 +1026,7 @@ fn the_scan_changes_nothing_on_random_items() {
         }
     }
     let defaults = Rules::new().primitive().prelude().defaults();
-    let odd = odd_rule as fn(&Cause, Place) -> bool;
+    let odd = odd_rule as fn(&Assumption, Place) -> bool;
     let wide = std_rule().external_crates().crate_paths();
     let mut taken = [0; 4];
     let mut skipped = 0;

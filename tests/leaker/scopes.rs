@@ -6,12 +6,12 @@
 use crate::common;
 
 use common::{
-    e, entries_with_generics as entries, id, messages, s, visit_function, AcceptCause, Recovered,
+    e, entries_with_generics as entries, id, messages, s, visit_function, AcceptSyntax, Recovered,
 };
 use syn::visit::Visit;
 use syn::*;
-use template_quote::ToTokens;
-use type_leak::{Allow, Cause, ContextId, ErrorItem, Leaker, LeakerResult, Referrer, View};
+use template_quote::{quote, ToTokens};
+use type_leak::{Allow, ContextId, ErrorItem, Leaker, LeakerResult, Referrer, View};
 
 /// The result of the calls `f` makes on a new Leaker.
 fn recorded(f: impl FnOnce(&mut Leaker)) -> LeakerResult {
@@ -419,7 +419,7 @@ fn the_error_of_an_inner_scope_is_part_of_the_outer_one() {
     let heads: Vec<String> = result
         .errors()
         .iter()
-        .map(|item| s(&item.cause).replace(" < '_ >", ""))
+        .map(|item| s(&item.syntax).replace(" < '_ >", ""))
         .collect();
     assert_eq!(heads, ["Bad0", "Bad1", "Bad2", "Bad3", "Bad4"]);
 
@@ -537,10 +537,7 @@ fn a_failed_inner_scope_keeps_the_optional_entries_it_decided() {
     // The only error is that of the inner scope.
     let result = leaker.result();
     assert_eq!(result.errors().len(), 1);
-    assert_eq!(
-        result.errors()[0].cause,
-        Cause::Type(parse_quote!(Rel2<'_>))
-    );
+    assert_eq!(s(&result.errors()[0].syntax), "Rel2 < '_ >");
     let referrer = result.recovered();
     assert_eq!(common::type_texts(&referrer), Vec::<String>::new());
 }
@@ -1392,11 +1389,11 @@ fn bad_generics() -> Generics {
     parse_quote!(<A, B = Bad<'_, A>>)
 }
 
-/// Accepts the causes of the errors of the scope which fails in `failing()`.
+/// Accepts the errors of the scope which fails in `failing()`.
 fn accept_failing(result: LeakerResult) -> LeakerResult {
     result
-        .accept_cause(&Cause::Type(parse_quote!(Bad1<'_>)))
-        .accept_cause(&Cause::Type(parse_quote!(Bad<'_, A>)))
+        .accept_syntax(&quote!(Bad1<'_>))
+        .accept_syntax(&quote!(Bad<'_, A>))
 }
 
 /// Enters a scope with a scope around which succeeds, one which does not if `fail` (`kind` is the

@@ -17,7 +17,7 @@
 
 use crate::common;
 
-use common::{allow_every_cause, s, starts_with, AcceptCause, Recovered};
+use common::{allow_every_cause, s, starts_with, AcceptSyntax, Recovered};
 use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
 use std::cell::{Cell, RefCell};
 use syn::parse::Parser;
@@ -77,11 +77,10 @@ fn describe(item: &ErrorItem) -> String {
         .help
         .as_ref()
         .map(|(at, help)| format!("({}) {}", at, help));
-    let paths: Vec<String> = item.paths.iter().map(s).collect();
+    let paths: Vec<String> = item.assumptions.iter().map(s).collect();
     format!(
-        "{:?} {} | {:?} | {} | {:?} | {:?} | value {} default {} paths {:?}",
-        std::mem::discriminant(&item.cause),
-        item.cause.to_token_stream(),
+        "{} | {:?} | {} | {:?} | {:?} | value {} default {} assumptions {:?}",
+        item.syntax.clone(),
         item.reason,
         item.message,
         notes,
@@ -157,7 +156,8 @@ fn a_result_with_errors_is_written_and_read_back() {
     let read = read(tokens.clone()).unwrap();
     assert_eq!(describe_all(&read), describe_all(&result));
     for (read, error) in read.errors().iter().zip(result.errors()) {
-        assert_eq!(read.cause, error.cause);
+        assert_eq!(read, error);
+        assert_eq!(read.assumptions, error.assumptions);
     }
     assert_eq!(read.clone().recovered(), referrer);
     assert_eq!(s(&read), s(&tokens));
@@ -169,28 +169,28 @@ fn a_result_with_errors_is_written_and_read_back() {
     );
 }
 
-/// `allow(cause)` and `Rules::std_crates()` drop the same errors after the trip as before it, each
-/// step and all of them, and so does writing the rest again. Accepting every cause leaves a Referrer
-/// that `finish()` returns, equal to the original.
+/// Allowing the assumptions of an error and `Rules::std_crates()` drop the same errors after the trip
+/// as before it, each step and all of them, and so does writing the rest again. Accepting every
+/// error leaves a Referrer that `finish()` returns, equal to the original.
 #[test]
 fn allowing_after_the_round_trip_drops_the_same_errors() {
     let result = with_errors();
     let referrer = result.clone().recovered();
     let read_back = read(result.to_token_stream()).unwrap();
-    let causes: Vec<Cause> = result.errors().iter().map(|e| e.cause.clone()).collect();
+    let syntax: Vec<TokenStream> = result.errors().iter().map(|e| e.syntax.clone()).collect();
 
-    for cause in &causes {
+    for syntax in &syntax {
         let (mut before, mut after) = (result.clone(), read_back.clone());
-        before = before.accept_cause(cause);
-        after = after.accept_cause(cause);
+        before = before.accept_syntax(syntax);
+        after = after.accept_syntax(syntax);
         assert!(before.errors().len() < result.errors().len());
         assert_eq!(describe_all(&after), describe_all(&before));
     }
     let (mut before, mut after) = (result.clone(), read_back.clone());
     before = before.allow(Rules::new().std_crates());
     after = after.allow(Rules::new().std_crates());
-    // `core::fmt::Debug` is the only cause that starts with the name of a crate of the library.
-    let remaining: Vec<String> = before.errors().iter().map(|e| s(&e.cause)).collect();
+    // `core::fmt::Debug` is the only path that starts with the name of a crate of the library.
+    let remaining: Vec<String> = before.errors().iter().map(|e| s(&e.syntax)).collect();
     assert_eq!(remaining.len(), result.errors().len() - 1);
     assert!(!remaining.contains(&"core :: fmt :: Debug".to_string()));
     assert_eq!(describe_all(&after), describe_all(&before));
@@ -228,7 +228,7 @@ fn the_path_value_and_default_rules_give_the_same_errors_after_the_round_trip() 
         .errors()
         .iter()
         .any(|e| e.place.in_value && e.place.in_default));
-    assert!(result.errors().iter().any(|e| e.paths.len() > 1));
+    assert!(result.errors().iter().any(|e| e.assumptions.len() > 1));
     let read_back = read(result.to_token_stream()).unwrap();
     assert_eq!(describe_all(&read_back), describe_all(&result));
 
@@ -292,7 +292,7 @@ fn allowing_every_error_gives_the_referrer_of_the_analysis() {
     for error in result.errors() {
         let rest = result
             .clone()
-            .allow(common::accepting(result.errors(), &error.cause));
+            .allow(common::accepting(result.errors(), &error.syntax));
         let (rest, _) = allow_every_cause(rest);
         assert_eq!(rest.finish().unwrap(), referrer);
     }
@@ -307,19 +307,19 @@ fn the_rules_chain_and_a_rule_may_count() {
     let seen = RefCell::new(Vec::new());
     let chained = result
         .clone()
-        .allow(|_: &Cause, _: Place| {
+        .allow(|_: &Assumption, _: Place| {
             asked.set(asked.get() + 1);
             false
         })
-        .allow(|cause: &Cause, _: Place| {
-            if let Some(path) = cause.path() {
+        .allow(|assumption: &Assumption, _: Place| {
+            if let Some(path) = assumption.path() {
                 seen.borrow_mut().push(s(path));
             }
             false
         })
         .allow(Rules::new().std_crates());
-    // The rule is asked about the cause of each error, and then about the paths of those it did not
-    // accept: the counting rule saw at least one question for each error.
+    // The rule is asked about the assumptions of each error: the counting rule saw at least one
+    // question for each error.
     assert!(asked.get() >= result.errors().len());
     assert!(seen.borrow().iter().any(|path| path == "Rel"), "{:?}", seen);
     // Chained: the same errors as one call after the other (no rule changes an entry:

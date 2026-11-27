@@ -5,7 +5,7 @@ use syn::punctuated::Punctuated;
 use syn::*;
 use template_quote::{quote, ToTokens};
 use type_leak::{
-    substitute_args, Allow, Cause, CheckResult, Context, ContextId, EncodeError, EntryId,
+    substitute_args, Allow, Assumption, CheckResult, Context, ContextId, EncodeError, EntryId,
     ErrorItem, Leaker, LeakerResult, Place, Projection, Referrer, RepeaterImpl, Rules,
     SelfRequirement, Substitute, View, Visitor,
 };
@@ -186,10 +186,10 @@ pub fn arguments(texts: &[&str]) -> Vec<GenericArgument> {
     texts.iter().map(|text| parse_str(text).unwrap()).collect()
 }
 
-/// The paths of an error, as text.
+/// The assumptions of an error, as text (the path of an `Assumption::Resolves`).
 #[allow(dead_code)]
 pub fn path_texts(error: &ErrorItem) -> Vec<String> {
-    error.paths.iter().map(s).collect()
+    error.assumptions.iter().map(s).collect()
 }
 
 /// The parts that the Referrer carries, as it serializes them after the format tag: `KIND (CAUSE)
@@ -236,12 +236,15 @@ pub fn std_leaker() -> Leaker<Rules> {
 #[allow(dead_code)]
 pub fn leaker_with(allowed: &[Path]) -> Leaker<impl Allow> {
     let allowed = allowed.to_vec();
-    let config = Rules::new()
-        .primitive()
-        .prelude()
-        .or_if(move |cause: &Cause, place: Place| {
-            allowed.iter().any(|a| starts_with(a.clone())(cause, place))
-        });
+    let config =
+        Rules::new()
+            .primitive()
+            .prelude()
+            .or_if(move |assumption: &Assumption, place: Place| {
+                allowed
+                    .iter()
+                    .any(|a| starts_with(a.clone())(assumption, place))
+            });
     Leaker::with_rule(config)
 }
 
@@ -295,10 +298,10 @@ pub fn placeholder(_: Type, ix: EntryId, _: &Context) -> Type {
     parse_quote!(P<#ix>)
 }
 
-/// The causes of the errors, as text.
+/// The syntax of the errors, as text.
 #[allow(dead_code)]
-pub fn cause_texts(errors: &[ErrorItem]) -> Vec<String> {
-    errors.iter().map(|error| s(&error.cause)).collect()
+pub fn syntax_texts(errors: &[ErrorItem]) -> Vec<String> {
+    errors.iter().map(|error| s(&error.syntax)).collect()
 }
 
 /// The generics with their where clause, as text.
@@ -1059,7 +1062,7 @@ pub fn substitute_for(
     generics: &Generics,
     given: &[GenericArgument],
 ) -> std::result::Result<Substitute, EncodeError> {
-    let mut leaker = Leaker::with_rule(|_: &Cause, _: Place| true);
+    let mut leaker = Leaker::with_rule(|_: &Assumption, _: Place| true);
     let (context, ()) = leaker.enter_generics(generics, |_| ());
     let referrer = leaker.result().finish().unwrap();
     referrer.complete_args(
@@ -1325,25 +1328,22 @@ pub fn intern_item<A: Allow>(leaker: &mut Leaker<A>, item: &Item) -> ContextId {
     }
 }
 
-/// The word that names the kind of a cause.
+/// The word that names the variant of an assumption.
 #[allow(dead_code)]
-pub fn cause_kind(cause: &Cause) -> &'static str {
-    match cause {
-        Cause::Type(_) => "type",
-        Cause::Trait(_) => "trait",
-        Cause::Expr(_) => "expr",
-        Cause::Macro(_) => "macro",
-        Cause::Lifetime(_) => "lifetime",
-        Cause::Unknown(_) => "unknown",
-        Cause::Unreadable(_) => "unreadable",
+pub fn assumption_kind(assumption: &Assumption) -> &'static str {
+    match assumption {
+        Assumption::Resolves(_) => "resolves",
+        Assumption::IsType(_) => "is_type",
+        Assumption::ProjectionResolves(_) => "projection",
+        Assumption::SameTokens(_) => "tokens",
         other => panic!("{:?}", other),
     }
 }
 
-/// A cause as `kind(tokens)`.
+/// An assumption as `kind(tokens)`.
 #[allow(dead_code)]
-pub fn kinded(cause: &Cause) -> String {
-    format!("{}({})", cause_kind(cause), s(cause))
+pub fn kinded(assumption: &Assumption) -> String {
+    format!("{}({})", assumption_kind(assumption), s(assumption))
 }
 
 /// What an error says: the headline, the tokens, the notes and the help.
@@ -1374,7 +1374,7 @@ pub fn shown(err: &[ErrorItem]) -> Vec<Shown> {
     err.iter()
         .map(|item| Shown {
             message: item.message.clone(),
-            tokens: s(&item.cause),
+            tokens: s(&item.syntax),
             notes: item.notes.iter().map(|(_, note)| note.clone()).collect(),
             help: item
                 .help_text()
@@ -1422,20 +1422,25 @@ pub fn check_in<A: Allow>(leaker: &mut Leaker<A>, ty: &Type, generics: &Generics
     leaker.enter_generics(generics, |view| view.check(ty)).1
 }
 
-/// The path of `cause`, if it is a path without generic arguments, as the analysis asks about one.
+/// The path of an `Assumption::Resolves` without generic arguments, as the analysis asks about
+/// one.
 #[allow(dead_code)]
-pub fn bare_path(cause: &Cause) -> Option<&Path> {
-    cause
-        .path()
-        .filter(|path| path.segments.iter().all(|seg| seg.arguments.is_none()))
+pub fn bare_path(assumption: &Assumption) -> Option<&Path> {
+    match assumption {
+        Assumption::Resolves(path) if path.segments.iter().all(|seg| seg.arguments.is_none()) => {
+            Some(path)
+        }
+        _ => None,
+    }
 }
 
-/// The rule that allows the paths that start with `prefix`: a cause that is a path without generic
-/// arguments, as the analysis asks about one (`Cause::starts_with()`). A cause with arguments
-/// (`Wrap<Rel>`) is not allowed whole: its paths are.
+/// The rule that vouches for the paths that start with `prefix`: an `Assumption::Resolves` of a
+/// path without generic arguments, as the analysis asks about one (`Assumption::starts_with()`).
 #[allow(dead_code)]
-pub fn starts_with(prefix: Path) -> impl Fn(&Cause, Place) -> bool + Clone {
-    move |cause: &Cause, _: Place| bare_path(cause).is_some() && cause.starts_with(&prefix)
+pub fn starts_with(prefix: Path) -> impl Fn(&Assumption, Place) -> bool + Clone {
+    move |assumption: &Assumption, _: Place| {
+        bare_path(assumption).is_some() && assumption.starts_with(&prefix)
+    }
 }
 
 /// Analyzes the trait `item` with `config`; `check_values` reads the values too.
@@ -1460,78 +1465,79 @@ pub fn analyze_values<A: Allow>(item: &ItemTrait, config: A) -> LeakerResult {
     analyze_trait(item, config, true)
 }
 
-/// The causes of the errors of the result, as text.
+/// The syntax of the errors of the result, as text.
 #[allow(dead_code)]
-pub fn causes_of(result: &LeakerResult) -> Vec<String> {
-    cause_texts(result.errors())
+pub fn syntax_of(result: &LeakerResult) -> Vec<String> {
+    syntax_texts(result.errors())
 }
 
-/// The causes that a rule must allow to accept `error`: each of its paths, or its cause if it has
-/// no path.
-#[allow(dead_code)]
-fn causes_to_allow(error: &ErrorItem) -> Vec<Cause> {
-    if error.paths.is_empty() {
-        vec![error.cause.clone()]
-    } else {
-        error.paths.clone()
-    }
-}
-
-/// The causes that accept the errors of `errors` whose cause is `cause`, by their paths or by the
-/// cause (`causes_to_allow()`). If there is no such error, `cause` alone: a rule that changes
+/// The assumptions of the errors of `errors` whose syntax has the tokens of `syntax`: a rule that
+/// vouches for them drops those errors. None if there is no such error: a rule that changes
 /// nothing.
 #[allow(dead_code)]
-pub fn causes_accepting(errors: &[ErrorItem], cause: &Cause) -> Vec<Cause> {
-    let mut found = Vec::new();
-    for error in errors.iter().filter(|error| error.cause == *cause) {
-        found.extend(causes_to_allow(error));
-    }
-    if found.is_empty() {
-        found.push(cause.clone());
-    }
-    found
+pub fn assumptions_accepting(errors: &[ErrorItem], syntax: &impl ToTokens) -> Vec<Assumption> {
+    errors
+        .iter()
+        .filter(|error| same_syntax(&error.syntax, syntax))
+        .flat_map(|error| error.assumptions.iter().cloned())
+        .collect()
 }
 
-/// The rule that accepts the errors of `errors` whose cause is `cause` (`causes_accepting()`): what
-/// `|c, _| *c == cause` was when a cause accepted an error whatever its paths were.
+/// Returns `true` if `a` and `b` have the same tokens, apart from spans and spacing (as two
+/// `Assumption::SameTokens` are compared).
 #[allow(dead_code)]
-pub fn accepting(errors: &[ErrorItem], cause: &Cause) -> impl Fn(&Cause, Place) -> bool + Clone {
-    let allowed = causes_accepting(errors, cause);
-    move |c: &Cause, _: Place| allowed.contains(c)
+pub fn same_syntax(a: &impl ToTokens, b: &impl ToTokens) -> bool {
+    Assumption::SameTokens(a.to_token_stream()) == Assumption::SameTokens(b.to_token_stream())
 }
 
-/// `result.accept_cause(&cause)`: `result.allow(accepting(result.errors(), &cause))`.
+/// The rule that vouches for the assumptions of the errors of `errors` whose syntax is `syntax`
+/// (`assumptions_accepting()`).
 #[allow(dead_code)]
-pub trait AcceptCause {
-    fn accept_cause(self, cause: &Cause) -> Self;
+pub fn accepting(
+    errors: &[ErrorItem],
+    syntax: &impl ToTokens,
+) -> impl Fn(&Assumption, Place) -> bool + Clone {
+    let allowed = assumptions_accepting(errors, syntax);
+    move |a: &Assumption, _: Place| allowed.contains(a)
 }
 
-impl AcceptCause for LeakerResult {
-    fn accept_cause(self, cause: &Cause) -> Self {
-        let rule = accepting(self.errors(), cause);
+/// `result.accept_syntax(&syntax)`: `result.allow(accepting(result.errors(), &syntax))`.
+#[allow(dead_code)]
+pub trait AcceptSyntax {
+    fn accept_syntax(self, syntax: &impl ToTokens) -> Self;
+}
+
+impl AcceptSyntax for LeakerResult {
+    fn accept_syntax(self, syntax: &impl ToTokens) -> Self {
+        let rule = accepting(self.errors(), syntax);
         self.allow(rule)
     }
 }
 
 /// Allows every error that remains, until none does, and returns how many rounds it took: each by
-/// its paths, or by its cause if it has none (`causes_to_allow()`). The errors are a flat list, so
-/// one round is enough.
+/// its assumptions; an error without any (no rule drops it) is ignored instead. The errors are a
+/// flat list, so one round is enough.
 #[allow(dead_code)]
 pub fn allow_every_cause(mut result: LeakerResult) -> (LeakerResult, usize) {
     let mut rounds = 0;
     while !result.errors().is_empty() {
-        let each: Vec<Vec<Cause>> = result.errors().iter().map(causes_to_allow).collect();
+        let each: Vec<Vec<Assumption>> = result
+            .errors()
+            .iter()
+            .map(|error| error.assumptions.clone())
+            .collect();
         for allowed in each {
-            result = result.allow(move |c: &Cause, _: Place| allowed.contains(c));
+            result = result.allow(move |a: &Assumption, _: Place| allowed.contains(a));
         }
+        result = result.ignore_if(|error| error.assumptions.is_empty());
         rounds += 1;
     }
     (result, rounds)
 }
 
 /// `result.recovered()`: the Referrer of a result after every error is allowed: the part of each
-/// is copied as written. `allow()` drops errors and changes no entry, so it is the Referrer that the
-/// analysis made.
+/// is copied as written. An error that no rule drops (it has no assumption) is ignored. `allow()`
+/// drops errors and changes no entry, so it is the Referrer that the analysis made.
 #[allow(dead_code)]
 pub trait Recovered {
     fn recovered(self) -> Referrer;
@@ -1540,7 +1546,8 @@ pub trait Recovered {
 impl Recovered for LeakerResult {
     #[track_caller]
     fn recovered(self) -> Referrer {
-        self.allow(|_: &Cause, _: Place| true)
+        self.allow(|_: &Assumption, _: Place| true)
+            .ignore_if(|error| error.assumptions.is_empty())
             .finish()
             .unwrap_or_else(|errors| panic!("errors left: {}", messages(&errors)))
     }
@@ -1551,8 +1558,8 @@ impl Recovered for LeakerResult {
 #[allow(dead_code)]
 #[derive(Clone)]
 pub enum Rule {
-    /// The causes that accept the errors of a cause (`causes_accepting()`).
-    Cause(Vec<Cause>),
+    /// The assumptions that accept the errors of a syntax (`assumptions_accepting()`).
+    Assumptions(Vec<Assumption>),
     Path(Path),
     Primitive,
     Prelude,
@@ -1563,14 +1570,14 @@ pub enum Rule {
 }
 
 impl Allow for Rule {
-    fn allow(&self, cause: &Cause, place: Place) -> bool {
+    fn allow(&self, assumption: &Assumption, place: Place) -> bool {
         match self {
-            Rule::Cause(allowed) => allowed.contains(cause),
-            Rule::Path(prefix) => starts_with(prefix.clone())(cause, place),
-            Rule::Primitive => Rules::new().primitive().allow(cause, place),
-            Rule::Prelude => Rules::new().prelude().allow(cause, place),
-            Rule::StdCrates => Rules::new().std_crates().allow(cause, place),
-            Rule::Crate => Rules::new().crate_paths().allow(cause, place),
+            Rule::Assumptions(allowed) => allowed.contains(assumption),
+            Rule::Path(prefix) => starts_with(prefix.clone())(assumption, place),
+            Rule::Primitive => Rules::new().primitive().allow(assumption, place),
+            Rule::Prelude => Rules::new().prelude().allow(assumption, place),
+            Rule::StdCrates => Rules::new().std_crates().allow(assumption, place),
+            Rule::Crate => Rules::new().crate_paths().allow(assumption, place),
             Rule::Values => place.in_value,
             Rule::Default => place.in_default,
         }
@@ -1858,9 +1865,9 @@ impl<'ast> syn::visit::Visit<'ast> for LeakedAlone<'_> {
     }
 }
 
-/// Checks the invariant of [`ErrorItem::paths`] on the copy of `item` that the Leaker with `rule`
-/// gives: the relative paths that the copy writes as written, after every error is allowed by its
-/// paths, and the paths that the errors list. Returns the problems, none if it holds:
+/// Checks the invariant of [`ErrorItem::assumptions`] on the copy of `item` that the Leaker with
+/// `rule` gives: the relative paths that the copy writes as written, after every error is allowed
+/// by its assumptions, and the paths that the errors assume resolve. Returns the problems, none if it holds:
 /// - a relative path (one that `rule` does not allow, and no generic of the item) that the copy
 ///   writes outside an entry and that no error lists (`allow()` of the errors would not promise it
 ///   resolves);
@@ -1892,7 +1899,7 @@ fn check_paths<A: Allow + Clone>(rule: A, item: &Item, bare: bool) -> Vec<String
     let context = intern_item(&mut leaker, item);
     let result = leaker.result();
     let mut listed: Vec<String> = Vec::new();
-    for path in result.errors().iter().flat_map(|error| &error.paths) {
+    for path in result.errors().iter().flat_map(|error| &error.assumptions) {
         // An absolute path that an error lists is one that the rule does not allow (the type of a
         // const parameter without a slot): the copy writes it.
         let relative = |path: &&Path| path.leading_colon.is_none();
@@ -1925,14 +1932,7 @@ fn check_paths<A: Allow + Clone>(rule: A, item: &Item, bare: bool) -> Vec<String
     let attributes = std::mem::take(&mut written.attributes);
     let free = |name: &str| -> bool {
         let path: Path = parse_str(name).unwrap();
-        let ty = Type::Path(TypePath {
-            qself: None,
-            path: path.clone(),
-        });
-        let place = Place::default();
-        rule.allow(&Cause::Type(ty), place)
-            || rule.allow(&Cause::Trait(path.clone()), place)
-            || rule.allow(&Cause::Unknown(path), place)
+        rule.allow(&Assumption::Resolves(path), Place::default())
     };
     let written: Vec<String> = written
         .found

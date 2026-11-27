@@ -754,10 +754,10 @@ fn ordinary_bodies_are_accepted() {
         .iter()
         .map(|name| Ident::new(name, proc_macro2::Span::call_site()).into())
         .collect();
-    let config = common::std_config().or_if(move |cause: &Cause, place: Place| {
+    let config = common::std_config().or_if(move |assumption: &Assumption, place: Place| {
         names
             .iter()
-            .any(|name| starts_with(name.clone())(cause, place))
+            .any(|name| starts_with(name.clone())(assumption, place))
     });
     // The types of the signatures are in the prelude: nothing is leaked.
     let result = common::analyze_trait(&item, config, true);

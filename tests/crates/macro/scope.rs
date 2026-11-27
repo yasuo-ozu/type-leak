@@ -307,7 +307,7 @@ pub(crate) fn errors(input: TokenStream) -> Result<TokenStream> {
     for item in &err {
         let message = &item.message;
         let source = item.span().source_text().unwrap_or_default();
-        let tokens = item.cause.to_token_stream().to_string();
+        let tokens = item.syntax.to_string();
         let mut notes = TokenStream::new();
         for (tokens, note) in &item.notes {
             let at = tokens.span().source_text().unwrap_or_default();

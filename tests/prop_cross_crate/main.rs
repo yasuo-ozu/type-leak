@@ -128,8 +128,8 @@
 //! The Leaker copies what conflicts as written and goes on: of a type that cannot be leaked, the
 //! path of its head (what is in its arguments is analyzed on its own, see
 //! `tests/errors/flat_errors.rs`), and whole the trait bounds, the types in predicates, the
-//! references and the holders of a bare name that may be a const. `LeakerResult::allow(cause)`
-//! accepts the conflict by dropping its error, and `finish()` then gives the Referrer, which has
+//! references and the holders of a bare name that may be a const. `LeakerResult::allow()` of its
+//! assumptions accepts the conflict by dropping its error, and `finish()` then gives the Referrer, which has
 //! the correction. This test did not compile those corrections. With `TYPE_LEAK_PROP_ACCEPT=1` it
 //! compiles them, by accepting the causes of the errors:
 //!
@@ -196,8 +196,8 @@
 //!
 //! - after the result: the item is analyzed without the rule (the primitive types and the names of
 //!   the prelude allowed, but for the rule `prelude`), the result is given the rule, then
-//!   `allow(cause)` for the cause of each error that remains until none does (the errors are a flat
-//!   list, so once), and its Referrer copies the item (`__tl_st_<rule>_res_<id>!`);
+//!   `allow()` of the assumptions of each error that remains until none does (the errors are a flat
+//!   list, so once; an error without assumptions is ignored), and its Referrer copies the item (`__tl_st_<rule>_res_<id>!`);
 //! - after the config: the item is analyzed with a config that has the rule, the causes of the
 //!   errors that remain are allowed, and its Referrer copies the item (`__tl_st_<rule>_cfg_<id>!`).
 //!
@@ -367,7 +367,8 @@
 //! - `TYPE_LEAK_PROP_REJECTIONS`: if set (and not `0`), the rejections are printed with the tags of
 //!   their items, and with the `Reason` and the kind of the cause of each error.
 //! - `TYPE_LEAK_PROP_ACCEPT`: if set (and not `0`), the Leaker accepts the items it rejects by
-//!   `LeakerResult::allow(cause)` of the cause of every error, and the test compiles the result: see
+//!   `LeakerResult::allow()` of the assumptions of every error (and `ignore()` of an error without
+//!   one), and the test compiles the result: see
 //!   "Accepting the rejections".
 //! - `TYPE_LEAK_PROP_IGNORE`: if set (and not `0`), the same as `TYPE_LEAK_PROP_ACCEPT` with
 //!   `LeakerResult::ignore()` of every error, in turn, in place of `allow()`: the parts are whole.
@@ -1156,8 +1157,8 @@ struct Report {
     kind: String,
     /// The Leaker accepted the item at the first analysis.
     accepted: bool,
-    /// `TYPE_LEAK_PROP_ACCEPT`: the Leaker rejected the item, and allowing the cause of every error
-    /// dropped every error (`acc`). It is not `accepted`: the floors count it as rejected.
+    /// `TYPE_LEAK_PROP_ACCEPT`: the Leaker rejected the item, and allowing the assumptions of every
+    /// error dropped every error (`acc`). It is not `accepted`: the floors count it as rejected.
     allowed: bool,
     /// The reason of the rejection (the messages of its errors, on one line), or the error of the
     /// rewrite.
@@ -2663,7 +2664,7 @@ struct Stats {
     /// The traits of `trait_self_defaults` (F39), by shape (`SELF_DEFAULT_SHAPES`).
     self_defaults: BTreeMap<&'static str, SelfDefaultCount>,
     /// `TYPE_LEAK_PROP_ACCEPT`: the items rejected at the first analysis that the second one
-    /// accepted (`allow()` of the cause of every error), by kind, with what the macro wrote for
+    /// accepted (`allow()` of the assumptions of every error), by kind, with what the macro wrote for
     /// them, and the ones it rejected again. They are in `rejected` too: the floors are those of the
     /// first analysis.
     allowed: BTreeMap<&'static str, usize>,
@@ -4050,10 +4051,10 @@ const LEAKER_STAGES: &str = "STAGES: the Leaker's crate does not compile with th
 const LEAKER_ACCEPT: &str =
     "ACCEPT: the Leaker's crate does not compile with the output of an item accepted by allow()";
 const LEAKER_MACRO: &str = "the Leaker's crate does not compile with the output of the macro";
-/// The message of the panic of the macro when an error remains after `allow()` of the cause of every
-/// error (`allow_all()` in `tests/crates/macro/prop.rs`).
+/// The message of the panic of the macro when an error remains after `allow()` of the assumptions of
+/// every error (`allow_all()` in `tests/crates/macro/prop.rs`).
 const ALLOW_LEFT: &str = "ALLOW LEFT ERRORS";
-const ACCEPT_FAILED: &str = "ACCEPT FAILED: an error remains when the cause of every error is allowed (the macro panicked, so the Leaker's crate does not build)";
+const ACCEPT_FAILED: &str = "ACCEPT FAILED: an error remains when the assumptions of every error are allowed (the macro panicked, so the Leaker's crate does not build)";
 
 /// The message of the panic of the macro when the item that the Leaker scans gives anything else than
 /// its tagged twin, which it analyzes whole (`fast_check()` in `tests/crates/macro/prop.rs`,
@@ -4062,7 +4063,7 @@ const FAST_DIFFERS_TAG: &str = "FAST PATH DIFFERS";
 const FAST_DIFFERS: &str = "FAST PATH DIFFERS: the item that the scan reads gives another result than its twin that the analysis reads whole";
 
 /// The class of a diagnostic of a Leaker's crate that does not compile with the macros: `class`,
-/// unless the macro panicked because `allow()` of the cause of every error left an error, or
+/// unless the macro panicked because `allow()` of the assumptions of every error left an error, or
 /// because the fast path differs.
 fn leaker_diag_class(class: &'static str, text: &str) -> &'static str {
     if text.contains(ALLOW_LEFT) {
@@ -7346,7 +7347,7 @@ mod checks {
         assert_eq!(leaker_failure_class(true, true, true, false), LEAKER_ACCEPT);
     }
 
-    /// A macro that panics because `allow()` of the cause of every error left one is told from the
+    /// A macro that panics because `allow()` of the assumptions of every error left one is told from the
     /// rest, whatever the mode.
     #[test]
     fn a_macro_that_panics_for_an_error_that_remains_after_allowing_every_cause_is_named() {
@@ -7600,7 +7601,7 @@ mod checks {
     }
 
     /// What a macro reports of an item: the status (`ok` accepted, `rej` rejected, `acc` rejected
-    /// and accepted by `allow()` of the cause of every error), what it wrote for an item it copied,
+    /// and accepted by `allow()` of the assumptions of every error), what it wrote for an item it copied,
     /// and the errors of the analysis.
     #[test]
     fn reports_are_read_back() {

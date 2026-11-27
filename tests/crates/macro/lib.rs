@@ -368,45 +368,39 @@ pub(crate) fn entries_in(ty: &Type) -> Vec<(u64, EntryId, Path)> {
     find.0
 }
 
-/// The rule that allows the paths that start with one of `prefixes` (`Cause::starts_with()`): a
-/// cause that is a path without generic arguments, as the analysis asks about one.
-pub(crate) fn starts_with(prefixes: Vec<Path>) -> impl Fn(&Cause, Place) -> bool {
-    move |cause: &Cause, _: Place| {
-        cause
-            .path()
-            .is_some_and(|path| path.segments.iter().all(|seg| seg.arguments.is_none()))
-            && prefixes.iter().any(|prefix| cause.starts_with(prefix))
+/// The rule that allows the paths that start with one of `prefixes` (`Assumption::starts_with()`):
+/// an `Assumption::Resolves` of a path without generic arguments, as the analysis asks about one.
+pub(crate) fn starts_with(prefixes: Vec<Path>) -> impl Fn(&Assumption, Place) -> bool {
+    move |assumption: &Assumption, _: Place| {
+        matches!(assumption, Assumption::Resolves(path)
+            if path.segments.iter().all(|seg| seg.arguments.is_none()))
+            && prefixes.iter().any(|prefix| assumption.starts_with(prefix))
     }
 }
 
-/// The causes that a rule must allow to accept `error`: each of its paths, or its cause if it has
-/// no path.
-fn causes_to_allow(error: &ErrorItem) -> Vec<Cause> {
-    if error.paths.is_empty() {
-        vec![error.cause.clone()]
-    } else {
-        error.paths.clone()
-    }
-}
-
-/// Allows every error that remains: each by its paths, or by its cause if it has none. The errors
-/// are a flat list, so the result has none left.
+/// Allows every error that remains, each by its assumptions, and ignores (`LeakerResult::ignore()`)
+/// those that have none, which no rule drops (`Self` alone in a bound). The errors are a flat list,
+/// so the result has none left.
 pub(crate) fn allow_every_cause(mut result: LeakerResult) -> LeakerResult {
-    let each: Vec<Vec<Cause>> = result.errors().iter().map(causes_to_allow).collect();
+    let each: Vec<Vec<Assumption>> = result
+        .errors()
+        .iter()
+        .map(|error| error.assumptions.clone())
+        .collect();
     for allowed in each {
-        result = result.allow(move |c: &Cause, _: Place| allowed.contains(c));
+        result = result.allow(move |a: &Assumption, _: Place| allowed.contains(a));
     }
-    result
+    result.ignore_if(|error| error.assumptions.is_empty())
 }
 
-/// The Referrer of `result` after `allow()` of the cause of every error: the parts that conflict are
-/// copied as written. `allow()` changes no entry, so it is the Referrer of the analysis. The errors
-/// are a flat list, so none is left; if one is, the macro panics (`ALLOW LEFT ERRORS`, which
-/// `tests/prop_cross_crate` reads).
+/// The Referrer of `result` after `allow()` of the assumptions of every error (and `ignore()` of an
+/// error without one): the parts that conflict are copied as written. `allow()` changes no entry,
+/// so it is the Referrer of the analysis. The errors are a flat list, so none is left; if one is,
+/// the macro panics (`ALLOW LEFT ERRORS`, which `tests/prop_cross_crate` reads).
 pub(crate) fn recovered(result: LeakerResult) -> Referrer {
     allow_every_cause(result).finish().unwrap_or_else(|errors| {
         panic!(
-            "ALLOW LEFT ERRORS: allow() of the cause of every error left {}: {}",
+            "ALLOW LEFT ERRORS: allow() of the assumptions of every error left {}: {}",
             errors.len(),
             messages(&errors).replace('\n', " ; ")
         )

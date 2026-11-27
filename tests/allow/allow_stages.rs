@@ -57,11 +57,11 @@ fn allow_prelude_reports_the_same_error_before_and_after() {
     let (before, after) = stages(&item, |c| c.primitive(), Rule::Prelude);
     // `Clone` is dropped by both. The config does not leak `Vec`, so `Rel<'_>` is the error; the
     // result has the errors of `Vec` and of `Rel<'_>`, and the rule drops the first.
-    assert_eq!(common::causes_of(&before), ["Rel < '_ >"]);
-    assert_eq!(common::causes_of(&after), ["Rel < '_ >"]);
+    assert_eq!(common::syntax_of(&before), ["Rel < '_ >"]);
+    assert_eq!(common::syntax_of(&after), ["Rel < '_ >"]);
     let analyzed = analyze(&item, Rules::new().primitive());
     assert_eq!(
-        common::causes_of(&analyzed),
+        common::syntax_of(&analyzed),
         ["Clone", "Vec < Rel < '_ > >", "Rel < '_ >"]
     );
     assert_eq!(before.errors().len(), after.errors().len());
@@ -71,7 +71,7 @@ fn allow_prelude_reports_the_same_error_before_and_after() {
     assert_eq!(entries(&after), ["Vec < u8 >"]);
     // The result with the same rule once more, and with the config's, is the same result.
     let twice = after.clone().allow(Rules::new().prelude());
-    assert_eq!(common::causes_of(&twice), common::causes_of(&after));
+    assert_eq!(common::syntax_of(&twice), common::syntax_of(&after));
 }
 
 #[test]
@@ -93,8 +93,8 @@ fn allow_primitive_drops_a_primitive_path_in_a_const_expression_at_both_stages()
     // with `u8` allowed. After the analysis the cause is `u8`, the first path of the array, and `g`
     // is the second path: the rule removes `u8` from the paths of the error and leaves `g`. The
     // error has paths, so it is accepted by them and not by its cause (which the rule allows).
-    assert_eq!(common::causes_of(&before), ["g"]);
-    assert_eq!(common::causes_of(&after), ["u8"]);
+    assert_eq!(common::syntax_of(&before), ["g"]);
+    assert_eq!(common::syntax_of(&after), ["u8"]);
     assert_eq!(before.errors().len(), after.errors().len());
     assert_eq!(common::path_texts(&after.errors()[0]), ["g"]);
     assert_eq!(
@@ -116,13 +116,13 @@ fn allow_std_crates_reports_the_same_error_before_and_after() {
         }
     );
     let (before, after) = stages(&item, |c| c.primitive(), Rule::StdCrates);
-    assert_eq!(common::causes_of(&before), ["Rel < '_ >"]);
-    assert_eq!(common::causes_of(&after), ["Rel < '_ >"]);
+    assert_eq!(common::syntax_of(&before), ["Rel < '_ >"]);
+    assert_eq!(common::syntax_of(&after), ["Rel < '_ >"]);
     assert_eq!(before.errors().len(), after.errors().len());
     // Without the rule: an error for the head of each path, and the one inside `Vec`.
     let plain = analyze(&item, Rules::new());
     assert_eq!(
-        common::causes_of(&plain),
+        common::syntax_of(&plain),
         [
             "core :: fmt :: Debug",
             "std :: vec :: Vec < Rel < '_ > >",
@@ -142,11 +142,11 @@ fn allow_std_crates_reports_the_same_error_before_and_after() {
     );
     // The rule alone, after the analysis and as the config, leaves the same.
     assert_eq!(
-        common::causes_of(&plain.allow(Rules::new().std_crates())),
+        common::syntax_of(&plain.allow(Rules::new().std_crates())),
         ["Rel < '_ >"]
     );
     assert_eq!(
-        common::causes_of(&analyze(&item, Rules::new().std_crates())),
+        common::syntax_of(&analyze(&item, Rules::new().std_crates())),
         ["Rel < '_ >"]
     );
 }
@@ -162,8 +162,8 @@ fn allow_crate_agrees_where_every_path_of_an_error_is_allowed_or_not() {
     let (before, after) = stages(&item, |c| c.primitive(), Rule::Crate);
     // `Vec` is not allowed: it is written as it is in `c`, at both stages, and `crate::Foo<'_>` in
     // it has no error.
-    assert_eq!(common::causes_of(&before), ["Vec < crate :: Foo < '_ > >"]);
-    assert_eq!(common::causes_of(&after), common::causes_of(&before));
+    assert_eq!(common::syntax_of(&before), ["Vec < crate :: Foo < '_ > >"]);
+    assert_eq!(common::syntax_of(&after), common::syntax_of(&before));
 }
 
 #[test]
@@ -175,8 +175,8 @@ fn allow_path_agrees_where_every_path_of_an_error_is_allowed_or_not() {
         }
     );
     let (before, after) = stages(&item, |c| c.primitive(), Rule::Path(parse_quote!(my)));
-    assert_eq!(common::causes_of(&before), ["Wrap < my :: Foo < '_ > >"]);
-    assert_eq!(common::causes_of(&after), common::causes_of(&before));
+    assert_eq!(common::syntax_of(&before), ["Wrap < my :: Foo < '_ > >"]);
+    assert_eq!(common::syntax_of(&after), common::syntax_of(&before));
     // `my::Foo<'_>` in it is an error of its own, so allowing `Wrap` only is not enough, and the
     // rules add up in any order: the second one drops the error, as one config with both does.
     let plain = analyze(&item, Rules::new().primitive());
@@ -185,7 +185,7 @@ fn allow_path_agrees_where_every_path_of_an_error_is_allowed_or_not() {
         let error = result
             .errors()
             .iter()
-            .find(|e| s(&e.cause).starts_with("Wrap"))?;
+            .find(|e| s(&e.syntax).starts_with("Wrap"))?;
         Some(common::path_texts(error))
     };
     assert_eq!(plain.errors().len(), 3);
@@ -193,7 +193,7 @@ fn allow_path_agrees_where_every_path_of_an_error_is_allowed_or_not() {
     assert_eq!(wrapped(&after).unwrap(), ["Wrap"]);
     let wrap_only = plain.clone().allow(starts_with(parse_quote!(Wrap)));
     assert_eq!(
-        common::cause_texts(wrap_only.errors()),
+        common::syntax_texts(wrap_only.errors()),
         ["my :: Sup", "my :: Foo < '_ >"]
     );
     let wrap_only = wrap_only.allow(starts_with(parse_quote!(my)));
@@ -362,7 +362,7 @@ fn an_error_for_the_head_of_a_type_is_dropped_by_the_rule_and_leaves_what_is_in_
     assert!(after.errors().is_empty());
     assert_eq!(entries(&after), ["Rel"]);
     let plain = analyze(&item, Rules::new().primitive());
-    assert_eq!(common::causes_of(&plain), ["crate :: Foo < '_ , Rel >"]);
+    assert_eq!(common::syntax_of(&plain), ["crate :: Foo < '_ , Rel >"]);
 }
 
 /// The result is the analysis without the option, whose errors it filters. The property test
@@ -388,7 +388,7 @@ fn a_bound_with_a_relative_path_is_copied_whole_and_stays_an_error() {
     let (before, after) = stages(&item, |c| c.primitive(), Rule::Prelude);
     assert!(before.errors().is_empty());
     assert_eq!(entries(&before), ["R0"]);
-    assert_eq!(common::causes_of(&after), ["Fn (R0) -> u8"]);
+    assert_eq!(common::syntax_of(&after), ["Fn (R0) -> u8"]);
     assert_eq!(common::path_texts(&after.errors()[0]), ["R0"]);
     assert!(entries(&after).is_empty());
 }
@@ -407,9 +407,13 @@ fn a_prelude_type_that_stays_leaked_makes_a_projection_unprovable_after_the_anal
     );
     let (before, after) = stages(&item, |c| c.primitive(), Rule::Prelude);
     assert!(before.errors().is_empty());
-    assert_eq!(common::causes_of(&after), ["Self :: A"]);
+    assert_eq!(common::syntax_of(&after), ["Self :: A"]);
     assert_eq!(after.errors()[0].reason, Reason::BoundCycle);
-    assert!(after.errors()[0].paths.is_empty());
+    // No path: the copy assumes the projection.
+    assert_eq!(
+        after.errors()[0].assumptions,
+        [Assumption::ProjectionResolves(parse_quote!(Self::A))]
+    );
 }
 
 #[test]
@@ -428,11 +432,11 @@ fn an_error_inside_a_bound_that_is_written_as_it_is_stays_when_it_is_dropped() {
     );
     let (before, after) = stages(&item, |c| c.primitive(), Rule::Prelude);
     // The same two errors, in the same order.
-    assert_eq!(common::causes_of(&before), ["I1 < T >", "Self :: A0"]);
-    assert_eq!(common::causes_of(&after), common::causes_of(&before));
+    assert_eq!(common::syntax_of(&before), ["I1 < T >", "Self :: A0"]);
+    assert_eq!(common::syntax_of(&after), common::syntax_of(&before));
     let plain = analyze(&item, Rules::new().primitive());
     assert_eq!(
-        common::causes_of(&plain),
+        common::syntax_of(&plain),
         ["Fn (& Self :: A0) -> u8", "I1 < T >", "Self :: A0"]
     );
     assert_eq!(plain.errors()[2].reason, Reason::BoundCycle);
@@ -462,9 +466,12 @@ fn an_entry_that_the_config_does_not_make_and_a_bound_written_as_it_is_leave_an_
         Rule::Prelude,
     );
     assert!(before.errors().is_empty());
-    assert_eq!(common::causes_of(&after), ["Self :: A0"]);
+    assert_eq!(common::syntax_of(&after), ["Self :: A0"]);
     assert_eq!(after.errors()[0].reason, Reason::BoundCycle);
-    assert!(after.errors()[0].paths.is_empty());
+    assert_eq!(
+        after.errors()[0].assumptions,
+        [Assumption::ProjectionResolves(parse_quote!(Self::A0))]
+    );
     assert!(entries(&before).is_empty());
     assert_eq!(entries(&after), ["String"]);
     // (With an absolute `Into` the result reports the same error in the first place: (B), and

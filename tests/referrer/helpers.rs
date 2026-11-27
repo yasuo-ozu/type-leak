@@ -308,7 +308,7 @@ fn repeater_impls_has_no_impl_for_a_type_that_uses_a_const_without_a_slot() {
         common::intern_item(&mut leaker, &item);
         let result = leaker.result();
         let errors: Vec<(Reason, String)> = (result.errors().iter())
-            .map(|error| (error.reason, s(&error.cause)))
+            .map(|error| (error.reason, s(&error.syntax)))
             .collect();
         let impls = result.repeater_impls(&common::projection(repeater(), 7));
         let types: Vec<String> = impls.iter().map(|r| s(&r.ty)).collect();

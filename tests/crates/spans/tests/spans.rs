@@ -238,10 +238,7 @@ fn a_serialized_error_keeps_its_spans() {
     for (parsed, item) in parsed.iter().zip(items) {
         assert_eq!(parsed.message, item.message);
         assert_eq!(parsed.reason, item.reason);
-        assert_eq!(
-            places(&parsed.cause.to_token_stream()),
-            places(&item.cause.to_token_stream())
-        );
+        assert_eq!(places(&parsed.syntax.clone()), places(&item.syntax.clone()));
         assert_eq!(parsed.notes.len(), item.notes.len());
         for ((at, note), (expected_at, expected_note)) in parsed.notes.iter().zip(&item.notes) {
             assert_eq!(note, expected_note);
@@ -272,8 +269,8 @@ fn a_serialized_error_keeps_its_spans() {
     }
 }
 
-/// The same through a `LeakerResult`: the cause of each error is where the source has the offending
-/// tokens after the trip, and the errors are read back in order.
+/// The same through a `LeakerResult`: the syntax of each error is where the source has the
+/// offending tokens after the trip, and the errors are read back in order.
 #[test]
 fn a_serialized_leaker_result_keeps_its_spans() {
     let source =
@@ -287,10 +284,7 @@ fn a_serialized_leaker_result_keeps_its_spans() {
     assert_eq!(read.errors().len(), 4);
     for (read, item) in read.errors().iter().zip(result.errors()) {
         assert_eq!(read.message, item.message);
-        assert_eq!(
-            places(&read.cause.to_token_stream()),
-            places(&item.cause.to_token_stream())
-        );
+        assert_eq!(places(&read.syntax.clone()), places(&item.syntax.clone()));
     }
     assert_span_at(read.errors()[0].span(), source, "Clone", 0);
     assert_span_at(read.errors()[1].span(), source, "MyType<'_>", 0);
@@ -309,11 +303,11 @@ fn a_serialized_leaker_result_keeps_its_spans() {
     assert_span_at(read.errors()[3].span(), source, "RelA", 0);
 }
 
-/// A cause is the same whatever its spans: the one that is written elsewhere (other lines and
-/// columns) drops the error (`LeakerResult::allow()`), is equal to the cause of the error, and
-/// hashes the same.
+/// An assumption is the same whatever its spans: the one that is written elsewhere (other lines and
+/// columns) drops the error (`LeakerResult::allow()`), is equal to the assumption of the error, and
+/// hashes the same. The assumption of the error has the span where it was read.
 #[test]
-fn an_accepted_cause_is_the_same_whatever_its_spans() {
+fn an_accepted_assumption_is_the_same_whatever_its_spans() {
     use std::hash::{Hash, Hasher};
     let source = "impl ::p::S {\n    fn f(_: ::p::W<'_, dyn RelTr>) {}\n}";
     let item: ItemImpl = parse_str(source).unwrap();
@@ -326,26 +320,27 @@ fn an_accepted_cause_is_the_same_whatever_its_spans() {
     let elsewhere: Path = parse_str("\n\n      RelTr").unwrap();
     assert_ne!(
         places(&elsewhere.to_token_stream()),
-        places(&errors[0].cause.to_token_stream())
+        places(&errors[0].syntax.clone())
     );
-    let cause = Cause::Trait(elsewhere);
-    assert_eq!(cause, errors[0].cause);
-    let hash = |cause: &Cause| {
+    assert_span_at(errors[0].assumptions[0].span(), source, "RelTr", 0);
+    let assumption = Assumption::Resolves(elsewhere);
+    assert_eq!(assumption, errors[0].assumptions[0]);
+    let hash = |assumption: &Assumption| {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        cause.hash(&mut hasher);
+        assumption.hash(&mut hasher);
         hasher.finish()
     };
-    assert_eq!(hash(&cause), hash(&errors[0].cause));
+    assert_eq!(hash(&assumption), hash(&errors[0].assumptions[0]));
     let allowed = result.clone();
     assert!(allowed
-        .allow(|c: &Cause, _: Place| *c == cause)
+        .allow(|a: &Assumption, _: Place| *a == assumption)
         .errors()
         .is_empty());
-    // Another cause drops nothing.
+    // Another assumption drops nothing.
     let other = result.clone();
     assert_eq!(
         other
-            .allow(|c: &Cause, _: Place| *c == Cause::Trait(parse_quote!(Other)))
+            .allow(|a: &Assumption, _: Place| *a == Assumption::Resolves(parse_quote!(Other)))
             .errors()
             .len(),
         1
@@ -386,7 +381,7 @@ fn assert_in_source(tokens: proc_macro2::TokenStream, source: &str) {
     }
 }
 
-/// The error of the first macro cause of the item `source`, with the macro `two!()` in an array
+/// The error of the first macro path of the item `source`, with the macro `two!()` in an array
 /// length. `u8` is allowed, so `two` is the first error.
 fn macro_error(source: &str) -> ErrorItem {
     let item: ItemStruct = parse_str(source).unwrap();
@@ -398,14 +393,14 @@ fn macro_error(source: &str) -> ErrorItem {
     result.errors()[0].clone()
 }
 
-/// The `!` of a macro cause has the span of the last name of its path (the call site before), so
-/// every token of the cause is in the item and the error is reported there, not at the attribute.
+/// The `!` of the syntax of a macro path has the span of the last name of its path (the call site
+/// before), so every token of the syntax is in the item and the error is reported there, not at the
+/// attribute.
 #[test]
-fn the_bang_of_a_macro_cause_is_at_the_name_of_the_macro() {
+fn the_bang_of_a_macro_path_is_at_the_name_of_the_macro() {
     let source = "struct S([u8; two!()]);";
     let error = macro_error(source);
-    assert!(matches!(error.cause, Cause::Macro(_)));
-    let tokens = error.cause.to_token_stream();
+    let tokens = error.syntax.clone();
     assert_in_source(tokens.clone(), source);
     // `two` and the `!` have the span of `two`.
     let places = token_places(tokens);
@@ -418,8 +413,8 @@ fn the_bang_of_a_macro_cause_is_at_the_name_of_the_macro() {
     // A path of several segments: the last name.
     let source = "struct S([u8; p::m::two!()]);";
     let error = macro_error(source);
-    assert_in_source(error.cause.to_token_stream(), source);
-    let places = token_places(error.cause.to_token_stream());
+    assert_in_source(error.syntax.clone(), source);
+    let places = token_places(error.syntax.clone());
     assert_eq!(places.last().unwrap().0, "!");
     let (start, end) = location_of(source, "two", 0);
     assert_eq!(
@@ -433,15 +428,17 @@ fn the_bang_of_a_macro_cause_is_at_the_name_of_the_macro() {
     assert_eq!(error.span().start(), location_of(source, "p::m::two", 0).0);
 }
 
-/// Every way to report the error of a macro cause is at the name of the macro: `span()`,
-/// `syn::Error` (`From`, also combined), `to_compile_error()`, the notes and the help.
+/// Every way to report the error of a macro path is at the name of the macro: `span()`,
+/// `syn::Error` (`From`, also combined), `to_compile_error()`, the notes and the help. The
+/// assumption is at the path.
 #[test]
-fn an_error_of_a_macro_cause_is_reported_at_the_name_of_the_macro() {
+fn an_error_of_a_macro_path_is_reported_at_the_name_of_the_macro() {
     let source = "struct S([u8; two!()]);";
     let error = macro_error(source);
     let (start, end) = location_of(source, "two", 0);
     // `ErrorItem::span()`.
     assert_eq!((error.span().start(), error.span().end()), (start, end));
+    assert_span_at(error.assumptions[0].span(), source, "two", 0);
     // `From<ErrorItem> for syn::Error`, and the one combined.
     let converted: syn::Error = error.clone().into();
     assert_eq!(
@@ -466,14 +463,14 @@ fn an_error_of_a_macro_cause_is_reported_at_the_name_of_the_macro() {
     let read = parse_items(error.to_token_stream());
     assert_eq!(read.len(), 1);
     assert_span_at(read[0].span(), source, "two", 0);
-    assert_in_source(read[0].cause.to_token_stream(), source);
-    assert_eq!(read[0].cause, error.cause);
+    assert_in_source(read[0].syntax.clone(), source);
+    assert_eq!(read[0], error);
 }
 
-/// The macro cause of a body (`check_bodies`), and of a type that holds a mention of `Self` that has
+/// The macro path of a body (`check_bodies`), and of a type that holds a mention of `Self` that has
 /// no meaning (`Self::m!()`), has no token at the call site either.
 #[test]
-fn a_macro_cause_of_a_value_and_of_self_is_in_the_item() {
+fn a_macro_path_of_a_value_and_of_self_is_in_the_item() {
     let source = "trait Tr {\n    fn f(&self) -> u8 {\n        two!() + 1\n    }\n}";
     let item: ItemTrait = parse_str(source).unwrap();
     let config = Rules::new().primitive();
@@ -483,9 +480,9 @@ fn a_macro_cause_of_a_value_and_of_self_is_in_the_item() {
     let result = leaker.result();
     let items = result.errors();
     assert_eq!(items.len(), 1, "{}", messages(items));
-    assert!(matches!(items[0].cause, Cause::Macro(_)));
+    assert_eq!(items[0].syntax.to_string(), "two !");
     assert_span_at(items[0].span(), source, "two", 0);
-    for (token, start, end) in token_places(items[0].cause.to_token_stream()) {
+    for (token, start, end) in token_places(items[0].syntax.clone()) {
         assert_eq!((start.0, end.0), (3, 3), "{}", token);
     }
     // `Self` where a scope gives it no meaning, in the path of a macro.
@@ -497,7 +494,7 @@ fn a_macro_cause_of_a_value_and_of_self_is_in_the_item() {
     let selfs = result.errors();
     assert!(!selfs.is_empty(), "{}", messages(result.errors()));
     for item in selfs {
-        assert_in_source(item.cause.to_token_stream(), source);
+        assert_in_source(item.syntax.clone(), source);
         assert_in_source(item.to_compile_error(), source);
         for (at, _) in item.notes.iter().chain(item.help.iter()) {
             assert_in_source(at.clone(), source);

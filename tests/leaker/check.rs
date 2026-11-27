@@ -3,9 +3,10 @@
 use crate::common;
 
 use common::{check_in, starts_with};
+use proc_macro2::TokenStream;
 use syn::*;
 use template_quote::ToTokens;
-use type_leak::{Cause, CheckResult, ContextId, Leaker, Reason, Referrer, Rules, View};
+use type_leak::{CheckResult, ContextId, Leaker, Reason, Referrer, Rules, View};
 
 /// Classifies a `CheckResult` (as the variants of the former `CheckResult` enum).
 fn kind(result: &CheckResult) -> &'static str {
@@ -195,71 +196,47 @@ fn test_check_allowed_paths_with_generic_args() {
     assert_eq!(leaked, vec!["RelType".to_string()].into_iter().collect());
 }
 
-/// The kind of each cause and its tokens, as text.
-fn kinds(causes: &[Cause]) -> Vec<(&'static str, String)> {
-    causes
-        .iter()
-        .map(|cause| {
-            (
-                common::cause_kind(cause),
-                cause.to_token_stream().to_string(),
-            )
-        })
-        .collect()
-}
-
-/// The causes of `must` and `impossible` are the syntax that they are: a path in a type is a type,
-/// the path of a bound a trait, a path in an expression an expression, the path of a macro call a
-/// macro, and a lifetime a lifetime. The first of `must` is the cause of the error. A type whose own
-/// path depends on the type context cannot be decomposed (`is_own`), and one whose components do
-/// can; all the causes are collected, the outermost ones first.
+/// `must` and `impossible` hold the syntax as written (the path of a macro call with its `!`). The
+/// first of `must` is the syntax of the error. A type whose own path depends on the type context
+/// cannot be decomposed (`is_own`), and one whose components do can; all of it is collected, the
+/// outermost first.
 #[test]
-fn the_causes_of_a_check_have_the_kind_of_their_syntax() {
+fn the_syntax_of_a_check_is_as_written() {
     let generics: Generics = parse_quote!(<T>);
     let check = |ty: &Type| check_in(&mut Leaker::new(), ty, &generics);
-    // The type, `must` and `impossible` as (kind, text), and `is_own`.
-    type Row = (
-        Type,
-        Vec<(&'static str, &'static str)>,
-        Vec<(&'static str, &'static str)>,
-        bool,
-    );
+    // The type, `must` and `impossible` as text, and `is_own`.
+    type Row = (Type, Vec<&'static str>, Vec<&'static str>, bool);
     let rows: Vec<Row> = vec![
         (
             parse_quote!(MyType<'_>),
-            vec![("type", "MyType < '_ >")],
-            vec![("lifetime", "'_")],
+            vec!["MyType < '_ >"],
+            vec!["'_"],
             true,
         ),
         // A path in a qualified type is no node of the syntax.
         (
             parse_quote!(<T as RelTrait<'_>>::Ty),
-            vec![("unreadable", "RelTrait < '_ > :: Ty")],
-            vec![("lifetime", "'_")],
+            vec!["RelTrait < '_ > :: Ty"],
+            vec!["'_"],
             true,
         ),
         // Only components depend on the context: the type can be decomposed.
         (
             parse_quote!(::path::Wrap<MyType, '_>),
-            vec![("type", "MyType")],
-            vec![("lifetime", "'_")],
+            vec!["MyType"],
+            vec!["'_"],
             false,
         ),
         (
             parse_quote!(<T as ::path::Trait<MyType, '_>>::Ty),
-            vec![("type", "MyType")],
-            vec![("lifetime", "'_")],
+            vec!["MyType"],
+            vec!["'_"],
             false,
         ),
         (
             parse_quote!(::path::Wrap<'_, ::path::Wrap<(C,)>, A, B<D>, impl ::path::Tr>),
-            vec![
-                ("type", "A"),
-                ("type", "B < D >"),
-                ("type", "D"),
-                ("type", "C"),
-            ],
-            vec![("lifetime", "'_"), ("type", "impl :: path :: Tr")],
+            vec!["A", "B < D >", "D", "C"],
+            vec!["'_", "impl :: path :: Tr"],
             false,
         ),
         // A bare identifier as an argument may be a const, so the type containing it is interned as
@@ -267,27 +244,27 @@ fn the_causes_of_a_check_have_the_kind_of_their_syntax() {
         // the outer one, which has impossible causes (`A` is a type of its own).
         (
             parse_quote!(::path::Wrap<'_, ::path::Wrap<C>, A>),
-            vec![("type", "C"), ("type", "A")],
-            vec![("lifetime", "'_")],
+            vec!["C", "A"],
+            vec!["'_"],
             false,
         ),
-        // The trait of a bound is a trait.
+        // The traits of the bounds.
         (
             parse_quote!(dyn A + B<'_>),
-            vec![("trait", "A"), ("trait", "B < '_ >")],
-            vec![("lifetime", "'_")],
+            vec!["A", "B < '_ >"],
+            vec!["'_"],
             true,
         ),
-        // The trait of a `dyn` type is a trait, and the type that cannot be leaked is a type (under
-        // the elided lifetime, that is a lifetime).
+        // The trait of a `dyn` type, and the elided lifetime and the trait object under it, which
+        // cannot be leaked.
         (
             parse_quote!(::p::W<'_, dyn RelTr>),
-            vec![("trait", "RelTr")],
-            vec![("lifetime", "'_"), ("type", "dyn RelTr")],
+            vec!["RelTr"],
+            vec!["'_", "dyn RelTr"],
             false,
         ),
-        // The closure stops the array from being leaked, and the paths in it are causes of their
-        // own: `u8` a type, `g` an expression (`a` is the closure's own name).
+        // The closure stops the array from being leaked, and the paths in it are of their own: `u8`
+        // and `g` (`a` is the closure's own name).
         (
             parse_quote!(
                 [u8; {
@@ -295,33 +272,25 @@ fn the_causes_of_a_check_have_the_kind_of_their_syntax() {
                     3
                 }]
             ),
-            vec![("type", "u8"), ("expr", "g")],
-            vec![("expr", "| a : u8 | g (a)")],
+            vec!["u8", "g"],
+            vec!["| a : u8 | g (a)"],
             true,
         ),
-        // A macro call is a macro in `must` (its path, written with the `!`) and an expression, with
-        // its arguments, in `impossible`.
+        // A macro call is its path, written with the `!`, in `must`, and the call, with its
+        // arguments, in `impossible`.
         (
             parse_quote!([u8; two!()]),
-            vec![("macro", "two !")],
-            vec![("expr", "two ! ()")],
+            vec!["two !"],
+            vec!["two ! ()"],
             true,
         ),
     ];
     for (ty, must, impossible, is_own) in rows {
         let result = check(&ty);
-        let own = |causes: Vec<(&str, &str)>| -> Vec<(String, String)> {
-            causes
-                .into_iter()
-                .map(|(kind, text)| (kind.to_string(), text.to_string()))
-                .collect()
+        let own = |causes: Vec<&str>| -> Vec<String> {
+            causes.into_iter().map(|text| text.to_string()).collect()
         };
-        let got = |causes: &[Cause]| -> Vec<(String, String)> {
-            kinds(causes)
-                .into_iter()
-                .map(|(kind, text)| (kind.to_string(), text))
-                .collect()
-        };
+        let got = |causes: &[TokenStream]| -> Vec<String> { strings(causes) };
         let what = ty.to_token_stream().to_string();
         assert_eq!(got(&result.must), own(must), "must of {}", what);
         assert_eq!(
@@ -332,24 +301,10 @@ fn the_causes_of_a_check_have_the_kind_of_their_syntax() {
         );
         assert_eq!(result.is_own, is_own, "is_own of {}", what);
     }
-    let result = check(&parse_quote!(
-        [u8; {
-            let c = |a: u8| g(a);
-            3
-        }]
-    ));
-    assert!(matches!(&result.must[1], Cause::Expr(Expr::Path(_))));
-    assert!(matches!(
-        &result.impossible[0],
-        Cause::Expr(Expr::Closure(_))
-    ));
 }
 
-fn strings(causes: &[Cause]) -> Vec<String> {
-    causes
-        .iter()
-        .map(|cause| cause.to_token_stream().to_string())
-        .collect()
+fn strings(causes: &[TokenStream]) -> Vec<String> {
+    causes.iter().map(|cause| cause.to_string()).collect()
 }
 
 fn check_ty(view: &mut View<'_, '_>, ty: Type) -> CheckResult {
@@ -565,7 +520,7 @@ fn check_reports_the_conflict_a_scope_reports() {
     // The error is reported at the first of `must`, with the causes of `impossible` as notes, after
     // the note of the conflict, and the help of the conflict.
     assert_eq!(
-        item.cause.to_token_stream().to_string(),
+        item.syntax.clone().to_string(),
         conflict.must[0].to_token_stream().to_string()
     );
     assert_eq!(

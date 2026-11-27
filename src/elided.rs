@@ -11,7 +11,7 @@
 #[cfg(doc)]
 use crate::analyze::AnalyzeVisitor;
 use crate::context::{Context, Scope};
-use crate::error::Cause;
+use crate::error::Syntax;
 use crate::repeater::{visit_call, visit_call_mut};
 use crate::util::{
     binder_declares, binder_lifetimes, has_lifetime, ident_name, is_bare_self, lifetime_name,
@@ -303,7 +303,7 @@ pub(crate) struct Elision {
     /// The input being visited names `kept` ([`Elision::for_input()`]).
     in_kept: bool,
     /// The output, which has the elided lifetime.
-    pub(crate) output: Cause,
+    pub(crate) output: Syntax,
 }
 
 impl Elision {
@@ -338,7 +338,7 @@ impl Elision {
             hidden,
             binder,
             in_kept: false,
-            output: Cause::Type((**output).clone()),
+            output: Syntax::Type((**output).clone()),
         })
     }
 

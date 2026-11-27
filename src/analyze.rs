@@ -4,13 +4,12 @@ use crate::analysis::{
     adopt, ambiguous_types, anchor_parts, as_written, block_optional, correct_effects,
     each_pending, each_pending_mut, has_error, has_optional_candidate, input_type, kept_lifetimes,
     names_self, optional_keys, part_names_self, primitive_effects, primitive_names, scan_anchors,
-    scan_inputs, scope_errors, unconstrained_in_output, written_paths, Anchoring, CheckResult,
-    Effect, Lifetimes, Obstacle, Origin, OutputUse, Part, PendingType, SignatureFacts,
-    SignatureMark,
+    scan_inputs, scope_errors, unconstrained_in_output, written_paths, Anchoring, Checked, Effect,
+    Lifetimes, Obstacle, Origin, OutputUse, Part, PendingType, SignatureFacts, SignatureMark,
 };
 use crate::context::{Context, ContextId, Contexts, Enclosing, Gat, Scope, SelfRequirement};
 use crate::elided::Elision;
-use crate::error::{report, Cause, ErrorItem, Reason, SELF_HELP, SELF_NOTE};
+use crate::error::{report, ErrorItem, Reason, Syntax, SELF_HELP, SELF_NOTE};
 use crate::fastpath::{each_field, Members, Node};
 #[cfg(doc)]
 use crate::leaker::Leaker;
@@ -75,7 +74,7 @@ struct Frame {
     unconstrained: Option<Lifetime>,
     /// The first `Self::A` in the type, where `Self` is a type: the Repeater's impl cannot write
     /// it, so a type that names it is not leaked whole.
-    assoc_self: Option<Cause>,
+    assoc_self: Option<Syntax>,
     /// The depths of the types, enclosing the type, that are the owner of a type in it that is not
     /// leaked alone (see [`AnalyzeVisitor::decide_as_owner()`]): its meaning depends on its owner,
     /// so the owner copied as written keeps it whole.
@@ -113,13 +112,13 @@ struct Must {
     /// The depth of the type that has it.
     depth: usize,
     /// The path or type that depends on the context.
-    cause: Cause,
+    cause: Syntax,
     /// An entry that is leaked alone has it, so it is no conflict of the type around: see
     /// [`AnalyzeVisitor::conflict_causes()`].
     covered: bool,
     /// The relative path it is, as the cause of its kind without its arguments, if it is one (not
-    /// a lifetime, not `Self`): an entry of [`ErrorItem::paths`].
-    path: Option<Cause>,
+    /// a lifetime, not `Self`): an entry of [`Checked::paths`].
+    path: Option<Syntax>,
     /// What to write instead, if the error of the cause is to say more than the absolute path.
     help: Option<String>,
 }
@@ -140,7 +139,7 @@ struct Impossibles {
 
 /// A cause in [`Impossibles`].
 struct Impossible {
-    cause: Cause,
+    cause: Syntax,
     /// What it is. Its reason is `None` only for the `Self` of a place where it has no meaning
     /// (see [`AnalyzeVisitor::check_self_has_meaning()`]).
     obstacle: Obstacle,
@@ -154,22 +153,22 @@ impl Impossibles {
     }
 
     /// Pushes a hard cause (a bare identifier is an error under it) with the error `reason`.
-    fn push(&mut self, cause: Cause, reason: Reason) {
+    fn push(&mut self, cause: Syntax, reason: Reason) {
         self.push_with(cause, Obstacle::hard(reason));
     }
 
     /// Pushes a soft cause with the error `reason`.
-    fn push_soft(&mut self, cause: Cause, reason: Reason) {
+    fn push_soft(&mut self, cause: Syntax, reason: Reason) {
         self.push_with(cause, Obstacle::soft(reason));
     }
 
     /// Pushes a mention of `Self` that has no meaning: a soft cause, so a bare identifier beside
     /// it is leaked as a type, as it is beside any other fault that rustc tells. It gives no error.
-    fn push_unmeant(&mut self, cause: Cause) {
+    fn push_unmeant(&mut self, cause: Syntax) {
         self.push_with(cause, Obstacle::rustc());
     }
 
-    fn push_with(&mut self, cause: Cause, obstacle: Obstacle) {
+    fn push_with(&mut self, cause: Syntax, obstacle: Obstacle) {
         let depth = self.at;
         self.causes.push(Impossible {
             cause,
@@ -195,7 +194,7 @@ impl Impossibles {
     }
 
     /// The causes from `start` on, with their obstacles.
-    fn since(&self, start: usize) -> impl Iterator<Item = (Cause, Obstacle)> + '_ {
+    fn since(&self, start: usize) -> impl Iterator<Item = (Syntax, Obstacle)> + '_ {
         self.causes[start..]
             .iter()
             .map(|impossible| (impossible.cause.clone(), impossible.obstacle))
@@ -224,13 +223,13 @@ struct Advice {
     /// What to write instead.
     help: String,
     /// What keeps the type from being leaked that the advice tells: a binder lifetime or an elided
-    /// one ([`CheckResult::advice_obstacle`]).
+    /// one ([`Checked::advice_obstacle`]).
     obstacle: Reason,
 }
 
 impl Advice {
     /// Puts them in `conflict`.
-    fn give(self, conflict: &mut CheckResult) {
+    fn give(self, conflict: &mut Checked) {
         conflict.note = Some(self.note);
         conflict.help = Some(self.help);
         conflict.advice_obstacle = Some(self.obstacle);
@@ -446,11 +445,11 @@ struct Records {
     not_optional: Vec<(Context, String)>,
     /// The cycles that `Self` makes (see [`AnalyzeVisitor::env_cycle()`]). Kept apart from the
     /// effects.
-    env_errors: Vec<CheckResult>,
+    env_errors: Vec<Checked>,
     /// The errors of the const parameters whose type has no slot, which kept a type from being an
     /// entry ([`AnalyzeVisitor::without_slot()`]), each with its parameter as in `slot_seen`. Kept
     /// apart from the effects.
-    slot_errors: Vec<(SlotParam, CheckResult)>,
+    slot_errors: Vec<(SlotParam, Checked)>,
     /// The const parameters that have their error in `slot_errors`. Forgotten when their scope is
     /// left ([`AnalyzeVisitor::forget_left_slots()`]): a parameter of the same name in another
     /// method is another parameter.
@@ -489,7 +488,7 @@ impl Records {
     }
 
     /// The cycles recorded since `mark`.
-    fn env_errors_since(&self, mark: &RecordsMark) -> &[CheckResult] {
+    fn env_errors_since(&self, mark: &RecordsMark) -> &[Checked] {
         &self.env_errors[mark.env_errors..]
     }
 
@@ -771,7 +770,7 @@ struct LeakedType {
     /// The lifetimes of the signature that it names.
     named: Vec<Lifetime>,
     /// The conflict to report if the copy has nothing but such types to constrain a lifetime.
-    conflict: CheckResult,
+    conflict: Checked,
     /// Its bare identifiers, if it has some: they may be consts, so it is copied whole then.
     bare: Option<BareHolder>,
 }
@@ -793,7 +792,7 @@ struct BareHolder {
     /// The type has no cause of its own: its error is theirs ([`bare_conflict()`]).
     owner: bool,
     /// The relative paths of the entries in it, which the copy writes as written with it.
-    paths: Vec<Cause>,
+    paths: Vec<Syntax>,
 }
 
 /// What a trait object without a lifetime bound takes its lifetime from. See
@@ -881,7 +880,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     pub(crate) fn filter(&mut self, errors: &mut Vec<ErrorItem>) {
         let (rule, answers) = (&*self.rule, &mut *self.answers);
         filter(
-            &mut |cause, place| answers.allow_as_written(rule, cause, place),
+            &mut |assumption, place| answers.allow_assumption(rule, assumption, place),
             errors,
         );
     }
@@ -911,7 +910,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         declared: DefaultSelf,
         check_values: bool,
         check_bodies: bool,
-    ) -> (Vec<Effect>, Vec<(SlotParam, CheckResult)>) {
+    ) -> (Vec<Effect>, Vec<(SlotParam, Checked)>) {
         Self::throwaway(rule, answers, generics, Place::default(), |visitor| {
             visitor.mode.check_values = check_values;
             visitor.mode.check_bodies = check_bodies;
@@ -927,13 +926,13 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         })
     }
 
-    fn causes(&self, must_start: usize, impossible_start: usize, depth: usize) -> CheckResult {
+    fn causes(&self, must_start: usize, impossible_start: usize, depth: usize) -> Checked {
         let mut must: Vec<&Must> = self.musts[must_start..].iter().collect();
         must.sort_by_key(|must| must.depth);
-        CheckResult {
+        Checked {
             is_own: must.first().map_or(false, |must| must.depth == depth),
             help: must.first().and_then(|must| must.help.clone()),
-            ..CheckResult::blocked(
+            ..Checked::blocked(
                 must.into_iter().map(|must| must.cause.clone()).collect(),
                 self.impossibles.since(impossible_start).collect(),
             )
@@ -943,12 +942,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// Like [`AnalyzeVisitor::causes()`] for a type at `depth` that cannot be leaked whole: only
     /// the causes that the type owns. A type inside has an error of its own, and a path leaked
     /// alone is no cause (`u8` in `<Self as Tr<u8>>::X`).
-    fn conflict_causes(
-        &self,
-        must_start: usize,
-        impossible_start: usize,
-        depth: usize,
-    ) -> CheckResult {
+    fn conflict_causes(&self, must_start: usize, impossible_start: usize, depth: usize) -> Checked {
         let mut result = self.causes(must_start, impossible_start, depth);
         let mut must: Vec<&Must> = self.musts[must_start..]
             .iter()
@@ -969,8 +963,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// The relative paths of the causes from `must_start` on that the type at `depth` owns: the
-    /// heads that the copy writes as they are ([`CheckResult::paths`]).
-    fn own_paths(&self, must_start: usize, depth: usize) -> Vec<Cause> {
+    /// heads that the copy writes as they are ([`Checked::paths`]).
+    fn own_paths(&self, must_start: usize, depth: usize) -> Vec<Syntax> {
         paths_of(
             self.musts[must_start..]
                 .iter()
@@ -981,7 +975,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// Visits `ty` and returns what it found at its own depth: the causes, whether it is an
     /// optional entry, and its own conflict if any. What the visit records stays (the caller rolls
     /// it back or throws the visitor away).
-    fn found(&mut self, ty: &Type) -> CheckResult {
+    fn found(&mut self, ty: &Type) -> Checked {
         let (must_start, impossible_start) = (self.musts.len(), self.impossibles.len());
         let effects_start = self.frame.effects.len();
         let depth = self.position.type_depth + 1;
@@ -1017,7 +1011,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// Records an elided lifetime (`cause`, the type or lifetime written) as a soft cause: the
     /// Repeater's impl cannot name it. The function pointer or `Fn(..)` that binds it drops it
     /// ([`AnalyzeVisitor::with_bound_elided()`]).
-    fn push_elided(&mut self, cause: Cause) {
+    fn push_elided(&mut self, cause: Syntax) {
         if let Some(positions) = self.bound_elided.last_mut() {
             positions.push(self.impossibles.len());
         }
@@ -1042,8 +1036,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Records a cause that depends on the context, at the depth of the type being visited. `path`
-    /// is the relative path it is, if it is one (an entry of [`ErrorItem::paths`]).
-    fn push_must(&mut self, must: Cause, path: Option<Cause>) {
+    /// is the relative path it is, if it is one (an entry of [`Checked::paths`]).
+    fn push_must(&mut self, must: Syntax, path: Option<Syntax>) {
         self.musts.push(Must {
             depth: self.position.type_depth,
             cause: must,
@@ -1078,7 +1072,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Returns `true` if `path` is a relative path in the sense of the Leaker: it means something
     /// else wherever it is written, so it is leaked, or rejected where it cannot be.
-    fn is_relative_path(&mut self, cause: &Cause) -> bool {
+    fn is_relative_path(&mut self, cause: &Syntax) -> bool {
         cause.path().map_or(false, |path| {
             path.leading_colon.is_none()
                 && self_head(path).is_none()
@@ -1155,7 +1149,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// Returns the first mention of a nested item's `Self` (`SelfScope::nested`) in the bounds of
     /// `context` that the environment proves ([`self_in_environment_bounds()`]), unless `context`
     /// is already for any type. The entry is then for any type (`own_context()`).
-    fn self_in_bounds(&self, context: &Context) -> Option<Cause> {
+    fn self_in_bounds(&self, context: &Context) -> Option<Syntax> {
         if !self.self_scope.nested {
             return None;
         }
@@ -1312,7 +1306,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         // header that it accepted asked the same.
         let header_clean = root && self.members.as_ref().map_or(false, Members::has_header);
         if let Some(path) = trait_path.as_deref().filter(|_| !header_clean) {
-            self.check_bound_path(path, Cause::Trait(path.clone()));
+            self.check_bound_path(path, Syntax::Trait(path.clone()));
         }
         self.item_depth = self.item_depth.max(1);
         let alone = AloneDefaults {
@@ -1452,7 +1446,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// enum, a union or an impl (E0735). A type that holds it is no entry, and the copy writes it
     /// as written with no error unless something else keeps it from being leaked whole: rustc
     /// reports the `Self`.
-    fn check_self_has_meaning(&mut self, cause: Cause) {
+    fn check_self_has_meaning(&mut self, cause: Syntax) {
         let unwritable = self.position.in_default == Some(DefaultSelf::Type);
         if self.position.type_depth > 0 && (unwritable || !self.self_has_meaning()) {
             self.impossibles.push_unmeant(cause);
@@ -1473,7 +1467,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// context is not leaked. In the default of a parameter of a nested struct, enum or union (not
     /// in an item in it), the context has no `Self` (see [`AnalyzeVisitor::context_of()`]): one
     /// there is another item's.
-    fn unmeant_self_in(&self, context: &Context) -> Option<Cause> {
+    fn unmeant_self_in(&self, context: &Context) -> Option<Syntax> {
         let nested_default = self.position.in_nested_default && self.position.in_default.is_some();
         if self.self_has_meaning() && !nested_default {
             return None;
@@ -1551,7 +1545,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         ty: &Type,
         depth: usize,
         inner: &Frame,
-    ) -> std::result::Result<Context, CheckResult> {
+    ) -> std::result::Result<Context, Checked> {
         let context = self.leakable_context(ty, depth, inner)?;
         let without_slot: Vec<&ConstParam> = context.consts_without_slot().collect();
         if without_slot.is_empty() {
@@ -1569,7 +1563,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         ty: &Type,
         depth: usize,
         inner: &Frame,
-    ) -> std::result::Result<Context, CheckResult> {
+    ) -> std::result::Result<Context, Checked> {
         if self.impossibles.len() > inner.impossible_start {
             return Err(self.impossible_conflict(ty, depth, inner));
         }
@@ -1583,7 +1577,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         // of another item (E0401), or one without meaning, which it would read as its implementor.
         let context = match self.context_of(ty, inner, false) {
             Some(context) => context,
-            None => return Err(self.rustc_conflict(inner, depth, Cause::self_type())),
+            None => return Err(self.rustc_conflict(inner, depth, Syntax::self_type())),
         };
         if let Some(unmeant) = self.unmeant_self_in(&context) {
             return Err(self.rustc_conflict(inner, depth, unmeant));
@@ -1604,7 +1598,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// The conflict of the type at `depth` whose context names `cause`, a `Self` that rustc reports
     /// in crate A: no error.
-    fn rustc_conflict(&self, inner: &Frame, depth: usize, cause: Cause) -> CheckResult {
+    fn rustc_conflict(&self, inner: &Frame, depth: usize, cause: Syntax) -> Checked {
         let mut conflict = self.conflict_causes(inner.must_start, inner.impossible_start, depth);
         conflict.push_impossible(cause, Obstacle::rustc());
         conflict
@@ -1612,7 +1606,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// The conflict of `ty` at `depth`, which an impossible cause in it keeps from being leaked
     /// whole, with the advice of the binder or the elision that `ty` holds.
-    fn impossible_conflict(&self, ty: &Type, depth: usize, inner: &Frame) -> CheckResult {
+    fn impossible_conflict(&self, ty: &Type, depth: usize, inner: &Frame) -> Checked {
         let mut conflict = self.conflict_causes(inner.must_start, inner.impossible_start, depth);
         let advice = inner
             .binder
@@ -1786,7 +1780,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         ty: &Type,
         depth: usize,
         inner: &mut Frame,
-    ) -> std::result::Result<Option<CheckResult>, Handoff> {
+    ) -> std::result::Result<Option<Checked>, Handoff> {
         let (elision, added) = match self.self_elision_broken(ty) {
             Some(broken) => broken,
             None => return Ok(None),
@@ -1798,7 +1792,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         };
         self.musts.push(Must {
             depth: at,
-            cause: Cause::Type(ty.clone()),
+            cause: Syntax::Type(ty.clone()),
             covered: false,
             path: None,
             help: None,
@@ -1821,10 +1815,10 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         &self,
         inner: &Frame,
         depth: usize,
-        first: Cause,
+        first: Syntax,
         reason: Reason,
         advice: Advice,
-    ) -> CheckResult {
+    ) -> Checked {
         let mut conflict = self.conflict_causes(inner.must_start, inner.impossible_start, depth);
         conflict.insert_impossible(first, Obstacle::soft(reason));
         advice.give(&mut conflict);
@@ -1865,7 +1859,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         ty: &Type,
         depth: usize,
         inner: &mut Frame,
-        own: &mut Option<std::result::Result<Context, CheckResult>>,
+        own: &mut Option<std::result::Result<Context, Checked>>,
     ) -> std::result::Result<Option<SignatureMark>, Handoff> {
         if let (Some(_), Some(probe)) = (&*own, &mut self.position.binder_probe) {
             probe.insert(ty as *const Type as usize);
@@ -1880,7 +1874,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 return Err(Handoff::Owner(owner));
             }
             let advice = binder_advice(&lifetime, ty, false);
-            let cause = Cause::Lifetime(lifetime);
+            let cause = Syntax::Lifetime(lifetime);
             let reason = Reason::UnconstrainedLifetime;
             let conflict = self.owned_conflict(inner, depth, cause, reason, advice);
             *own = Some(Err(conflict));
@@ -2122,7 +2116,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             }
             if !without_slot.is_empty() {
                 // Copied whole, as its parts cannot stand for it.
-                let mut conflict = CheckResult::blocked(vec![Cause::Type(ty.clone())], Vec::new());
+                let mut conflict = Checked::blocked(vec![Syntax::Type(ty.clone())], Vec::new());
                 without_slot_causes(&mut conflict, &without_slot);
                 let without_slot = std::mem::take(&mut conflict.without_slot);
                 self.without_slot(ty, &without_slot);
@@ -2189,18 +2183,18 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// `effects`, those of its components.
     fn with_part(
         &self,
-        mut conflict: CheckResult,
+        mut conflict: Checked,
         ty: &Type,
         context: Context,
         whole: bool,
         effects: &[Effect],
-    ) -> CheckResult {
+    ) -> Checked {
         let primitives = if whole {
             primitive_names(effects)
         } else {
             Vec::new()
         };
-        let cause = Cause::Type(ty.clone());
+        let cause = Syntax::Type(ty.clone());
         conflict.part = Some(Part::new(
             cause,
             whole,
@@ -2214,7 +2208,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// Records `conflict`, about a type copied as written, then what was found inside it
     /// (`effects`): the types in it are leaked as usual, but in a `whole` part only their
     /// conflicts stay.
-    fn conflict_inside(&mut self, mut conflict: CheckResult, whole: bool, effects: Vec<Effect>) {
+    fn conflict_inside(&mut self, mut conflict: Checked, whole: bool, effects: Vec<Effect>) {
         conflict.place = self.place();
         let mut effects = if whole {
             as_written(effects, &mut conflict.paths)
@@ -2229,7 +2223,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// Returns the part for a bound whose trait path conflicts (`Rel<R0>` in `T: Rel<R0>`), which
     /// the copy writes as it is with the types in it. `path` stands for it as a type to compute the
     /// context (none if it cannot be written, E0401). `primitives`: the primitive names in it.
-    fn bound_part(&self, cause: Cause, path: &Path, primitives: Vec<Ident>) -> Option<Part> {
+    fn bound_part(&self, cause: Syntax, path: &Path, primitives: Vec<Ident>) -> Option<Part> {
         let ty = path_type(path);
         let context = Context::of(
             &ty,
@@ -2252,7 +2246,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// [`crate::unstable`]), it names `Self` in a predicate of the trait that declares it, or it
     /// is in a where predicate that names the `Self` of an item with generics
     /// ([`AnalyzeVisitor::self_predicate()`]).
-    fn env_cycle(&mut self, ty: &Type, context: &Context) -> Option<CheckResult> {
+    fn env_cycle(&mut self, ty: &Type, context: &Context) -> Option<Checked> {
         match self.env_unstable_bound(context, false) {
             Some(unstable) => {
                 let why = match &unstable.why {
@@ -2315,7 +2309,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         ty: &Type,
         context: &Context,
         inner: &Frame,
-    ) -> Option<CheckResult> {
+    ) -> Option<Checked> {
         if !self.nested_self_risk(ty, context) {
             return None;
         }
@@ -2326,7 +2320,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// Like `env_cycle()` for `Self::A` and for `Self` of an impl. `Self::A` needs the bounds of
     /// its context, and of the impl if it is in one. For `Self`, `context` is that of a type in
     /// the self type that the copy writes through the Repeater (`self_type_entries()`).
-    fn self_env_cycle(&mut self, ty: &Type, context: &Context) -> Option<CheckResult> {
+    fn self_env_cycle(&mut self, ty: &Type, context: &Context) -> Option<Checked> {
         let projection = is_self_projection(ty);
         let (unstable, owner) = match self.env_unstable_bound(context, false) {
             Some(unstable) => (unstable, "its generics"),
@@ -2708,17 +2702,17 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Records the conflict of a relative path `cause`, which cannot be leaked as a whole because
     /// of `impossible`, the obstacle `reason`. `paths`: the relative paths that the copy writes as
-    /// they are ([`CheckResult::paths`]).
+    /// they are ([`Checked::paths`]).
     fn push_relative_path(
         &mut self,
-        cause: Cause,
-        impossible: Cause,
+        cause: Syntax,
+        impossible: Syntax,
         reason: Reason,
-        paths: Vec<Cause>,
+        paths: Vec<Syntax>,
     ) {
-        self.push_error(CheckResult {
+        self.push_error(Checked {
             paths,
-            ..CheckResult::conflict(vec![cause], vec![impossible], reason)
+            ..Checked::conflict(vec![cause], vec![impossible], reason)
         });
     }
 
@@ -2755,7 +2749,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Records the conflict as an effect, with where it was found.
-    fn push_error(&mut self, mut conflict: CheckResult) {
+    fn push_error(&mut self, mut conflict: Checked) {
         conflict.place = self.place();
         self.frame.effects.push(Effect::Error(Box::new(conflict)));
     }
@@ -2781,7 +2775,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         } else {
             self.visit_generics(&i.generics);
             if let Some((_, path, _)) = &i.trait_ {
-                let cause = Cause::Trait(path.clone());
+                let cause = Syntax::Trait(path.clone());
                 self.visit_path_of(path, &cause, &cause);
             }
             let start = self.frame.effects.len();
@@ -2836,13 +2830,13 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// Records an error at `cause` ([`bound_cause()`]) if a trait path is relative: the path is
     /// written as it is, and the caller visits its arguments. Returns `true` for a relative path.
     /// A path that starts with a `Self` without meaning is no error: rustc reports it.
-    fn check_bound_path(&mut self, path: &Path, cause: Cause) -> bool {
-        let asked = Cause::Trait(path.clone());
+    fn check_bound_path(&mut self, path: &Path, cause: Syntax) -> bool {
+        let asked = Syntax::Trait(path.clone());
         if self_head(path).is_some() && self.self_scope.ty.is_none() {
             return false;
         }
         if !self.is_local(path, &asked) && !self.is_free_path(&asked) {
-            let paths = vec![Cause::Trait(without_arguments(path))];
+            let paths = vec![Syntax::Trait(without_arguments(path))];
             self.push_relative_path(cause.clone(), cause, Reason::NotAType, paths);
             return true;
         }
@@ -2853,7 +2847,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     fn impl_trait(&mut self, path: &Path) -> ImplTrait {
         ImplTrait {
             path: path.clone(),
-            absolute: self.is_free_path(&Cause::Trait(path.clone())),
+            absolute: self.is_free_path(&Syntax::Trait(path.clone())),
         }
     }
 
@@ -2868,7 +2862,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// Returns `true` if the path of `cause` is absolute, starts with `$crate`, or is allowed, at
     /// the place of the visitor. A type with an absolute path may still be an optional entry (see
     /// `is_optional_path()`).
-    fn is_free_path(&mut self, cause: &Cause) -> bool {
+    fn is_free_path(&mut self, cause: &Syntax) -> bool {
         cause.path().map_or(false, |path| {
             path.leading_colon.is_some()
                 || matches!(
@@ -2884,7 +2878,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Returns `true` for an absolute path to an external crate (not `::core`, not allowed). The
     /// Referrer may replace such a type, so nothing in it is anchored (see `scan_anchors()`).
-    fn is_optional_path(&mut self, cause: &Cause) -> bool {
+    fn is_optional_path(&mut self, cause: &Syntax) -> bool {
         cause.path().map_or(false, |path| {
             path.leading_colon.is_some()
                 && !matches!(path.segments.first(), Some(seg) if is_named(&seg.ident, "core"))
@@ -2894,7 +2888,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Asks the rule about the path of `cause`, without its generic arguments, at the place of the
     /// visitor.
-    fn call_rule(&mut self, cause: &Cause) -> bool {
+    fn call_rule(&mut self, cause: &Syntax) -> bool {
         let place = self.place();
         self.answers.allow(&*self.rule, cause, place)
     }
@@ -3202,7 +3196,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         leaked: &HashMap<usize, LeakedType>,
         risky: &[Lifetime],
         kept_optional: &mut HashSet<usize>,
-    ) -> Vec<(usize, CheckResult)> {
+    ) -> Vec<(usize, Checked)> {
         let mut conflicts = Vec::new();
         for lifetime in facts.unconstrained() {
             // The occurrences that constrain the lifetime as written. An external type that the
@@ -3227,7 +3221,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                     let mut conflict = conflict.clone();
                     // Each conflict is one of its own, though the type is the same.
                     conflict.origin = Origin::default();
-                    let cause = Cause::Lifetime(lifetime.clone());
+                    let cause = Syntax::Lifetime(lifetime.clone());
                     conflict
                         .insert_impossible(cause, Obstacle::hard(Reason::UnconstrainedLifetime));
                     // A type leaked whole only for its bare identifiers has the error of the
@@ -3235,7 +3229,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                     let owner = bare.as_ref().filter(|bare| bare.owner);
                     let keeper = match owner {
                         Some(bare) => {
-                            conflict.must = bare.idents.iter().cloned().map(Cause::Type).collect();
+                            conflict.must = bare.idents.iter().cloned().map(Syntax::Type).collect();
                             Keeper::Holder
                         }
                         None => Keeper::Type,
@@ -3263,7 +3257,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         start: usize,
         facts: &SignatureFacts,
         leaked: &HashMap<usize, LeakedType>,
-        conflicts: &[(usize, CheckResult)],
+        conflicts: &[(usize, Checked)],
     ) -> HashMap<usize, (Part, Vec<usize>)> {
         // The types that the conflicts are about, by address.
         let corrected: HashSet<usize> = conflicts
@@ -3526,7 +3520,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     fn names_external_crate_in_expr(&mut self, expr: &Expr) -> bool {
         let mut finder = AnyPath {
-            pred: |path: &Path| self.is_optional_path(&Cause::Unknown(path.clone())),
+            pred: |path: &Path| self.is_optional_path(&Syntax::Unknown(path.clone())),
             found: false,
         };
         finder.visit_expr(expr);
@@ -3535,7 +3529,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     fn names_external_crate(&mut self, object: &TypeTraitObject) -> bool {
         object.bounds.iter().any(|bound| {
-            matches!(bound, TypeParamBound::Trait(bound) if self.is_optional_path(&Cause::Trait(bound.path.clone())))
+            matches!(bound, TypeParamBound::Trait(bound) if self.is_optional_path(&Syntax::Trait(bound.path.clone())))
         })
     }
 }
@@ -3583,7 +3577,7 @@ fn has_bounds(generics: &Generics) -> bool {
 
 /// Returns the first mention of `Self` in a bound of a generic of `context`, or in a where
 /// predicate that the environment must prove (see [`needs_environment()`]).
-fn self_in_environment_bounds(context: &Context) -> Option<Cause> {
+fn self_in_environment_bounds(context: &Context) -> Option<Syntax> {
     let generics = &context.generics;
     let in_params = generics.params.iter().find_map(|param| match param {
         // The default is no bound.
@@ -3627,7 +3621,7 @@ impl<A: Allow> Anchoring for AnalyzeVisitor<'_, A> {
             Type::Array(array) => self.names_external_crate_in_expr(&array.len),
             Type::Path(TypePath { qself: None, path }) => {
                 !self.is_projection(path)
-                    && (self.is_optional_path(&Cause::type_path(path))
+                    && (self.is_optional_path(&Syntax::type_path(path))
                         || self.holds_external_object(path))
             }
             Type::TraitObject(object) => self.names_external_crate(object),
@@ -3641,7 +3635,7 @@ impl<A: Allow> Anchoring for AnalyzeVisitor<'_, A> {
 impl<A: Allow> AnalyzeVisitor<'_, A> {
     /// Checks `ty` where the visitor is, as [`View::check()`] does. Nothing stays recorded, also
     /// if the visit panics, which goes on ([`Checkpoint`]).
-    pub(crate) fn check(&mut self, ty: &Type) -> CheckResult {
+    pub(crate) fn check(&mut self, ty: &Type) -> Checked {
         let checkpoint = self.checkpoint();
         let start = self.impossibles.len();
         let outcome = catch_unwind(AssertUnwindSafe(|| {
@@ -3691,7 +3685,7 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
     /// Visits the path `i`. `asked` is the cause that the rule is asked about; `written` is the
     /// syntax that a mention of `Self` that has no meaning, or a relative path that is leaked, is
     /// reported at.
-    fn visit_path_of(&mut self, i: &Path, asked: &Cause, written: &Cause) {
+    fn visit_path_of(&mut self, i: &Path, asked: &Syntax, written: &Syntax) {
         if self.is_local(i, asked) {
             return syn::visit::visit_path(self, i);
         }
@@ -3729,20 +3723,20 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
     /// type, or an error if it is relative in a const argument of a bound, where nothing is leaked
     /// whole.
     fn read_attribute_path(&mut self, read: AttributePath) {
-        let asked = Cause::Unknown(read.path.clone());
+        let asked = Syntax::Unknown(read.path.clone());
         if self.position.type_depth == 0 {
-            let written = Cause::expr_path(&read.path);
+            let written = Syntax::expr_path(&read.path);
             if !self.is_local(&read.path, &asked) && self.is_relative_path(&asked) {
-                self.push_error(CheckResult {
+                self.push_error(Checked {
                     help: read.help,
                     paths: vec![asked.bare()],
-                    ..CheckResult::conflict(vec![written.clone()], vec![written], Reason::NotAType)
+                    ..Checked::conflict(vec![written.clone()], vec![written], Reason::NotAType)
                 });
             }
             return;
         }
         let start = self.musts.len();
-        self.visit_path_of(&read.path, &asked, &Cause::type_path(&read.path));
+        self.visit_path_of(&read.path, &asked, &Syntax::type_path(&read.path));
         if let Some(must) = self.musts.get_mut(start) {
             must.help = read.help;
         }
@@ -3750,10 +3744,10 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
 
     /// Returns `true` if `path`, asked about as `asked`, starts with a name that a block around
     /// declares (`Position::locals`): an item, or a binding for a value. Macros are named apart.
-    fn is_local(&self, path: &Path, asked: &Cause) -> bool {
+    fn is_local(&self, path: &Path, asked: &Syntax) -> bool {
         match asked {
-            Cause::Macro(_) => false,
-            Cause::Expr(_) => self.position.locals.is_local(path, false),
+            Syntax::Macro(_) => false,
+            Syntax::Expr(_) => self.position.locals.is_local(path, false),
             _ => self.position.locals.is_local(path, true),
         }
     }
@@ -3892,7 +3886,7 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
         match item {
             Item::Use(i) => self.read_use(i),
             Item::Verbatim(tokens) => {
-                let cause = Cause::Unreadable(tokens.clone());
+                let cause = Syntax::Unreadable(tokens.clone());
                 if self.position.type_depth > 0 {
                     self.push_must(cause, None)
                 } else {
@@ -3913,8 +3907,8 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
                 leading_colon: i.leading_colon,
                 segments: Some(PathSegment::from(root.clone())).into_iter().collect(),
             };
-            let asked = Cause::Unknown(path.clone());
-            let written = Cause::expr_path(&path);
+            let asked = Syntax::Unknown(path.clone());
+            let written = Syntax::expr_path(&path);
             // Outside a type (a const argument of a bound) nothing is leaked whole.
             if self.position.type_depth == 0
                 && !self.is_local(&path, &asked)
@@ -3930,11 +3924,11 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
 
     /// Visits the type macro `i` (`m`), which cannot be analyzed: it is leaked whole.
     fn type_macro(&mut self, i: &Type, m: &TypeMacro) {
-        let cause = Cause::Macro(m.mac.path.clone());
+        let cause = Syntax::Macro(m.mac.path.clone());
         let path = Some(&cause)
             .filter(|cause| self.is_relative_path(cause))
-            .map(Cause::bare);
-        self.push_must(Cause::Type(i.clone()), path);
+            .map(Syntax::bare);
+        self.push_must(Syntax::Type(i.clone()), path);
         // The generics (and `Self`) are matched by name.
         let names = names_in(i);
         for name in &names {
@@ -3945,7 +3939,7 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
         let mentions_self = names.contains("Self");
         self.frame.mentions_self |= mentions_self;
         if mentions_self {
-            self.check_self_has_meaning(Cause::Type(i.clone()));
+            self.check_self_has_meaning(Syntax::Type(i.clone()));
         }
     }
 
@@ -3972,7 +3966,7 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
                 }
             }
             None => {
-                self.push_elided(Cause::Type(i.clone()));
+                self.push_elided(Syntax::Type(i.clone()));
                 self.position.hints.elided_ref = true;
             }
         }
@@ -4389,8 +4383,8 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
         }
         // As an item, it is not analyzed: its names would be the copy's own in it.
         let ident = &i.ident;
-        let cause = Cause::Unreadable(quote!(mod #ident));
-        self.push_error(CheckResult {
+        let cause = Syntax::Unreadable(quote!(mod #ident));
+        self.push_error(Checked {
             headline: Some(format!("cannot analyze the module `{}`", ident)),
             note: Some(
                 "a module is not analyzed: nothing in it is leaked, and the copy writes it as \
@@ -4401,7 +4395,7 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
                 "analyze each item of the module with its own call, or move it out of the item"
                     .to_string(),
             ),
-            ..CheckResult::conflict(vec![cause.clone()], vec![cause], Reason::Unreadable)
+            ..Checked::conflict(vec![cause.clone()], vec![cause], Reason::Unreadable)
         });
     }
 
@@ -4410,7 +4404,7 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
         self.with_item(&i.generics, Some(self_ty), true, Vec::new(), |visitor| {
             // The trait is checked like a trait bound, but its arguments are analyzed in any case.
             if let Some((_, path, _)) = &i.trait_ {
-                visitor.check_bound_path(path, Cause::Trait(path.clone()));
+                visitor.check_bound_path(path, Syntax::Trait(path.clone()));
             }
             visitor.walk_item_impl(i)
         });
@@ -4451,12 +4445,12 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
                 syn::visit::visit_type(self, i)
             }
             Type::TraitObject(object) if elided_ref && !has_lifetime_bound(object) => {
-                (self.impossibles).push_soft(Cause::Type(i.clone()), Reason::ElidedLifetime);
+                (self.impossibles).push_soft(Syntax::Type(i.clone()), Reason::ElidedLifetime);
                 syn::visit::visit_type(self, i)
             }
             Type::TraitObject(object) if unconstrained.is_some() && !has_lifetime_bound(object) => {
                 if let Some(lifetime) = &unconstrained {
-                    let cause = Cause::Lifetime(lifetime.clone());
+                    let cause = Syntax::Lifetime(lifetime.clone());
                     self.impossibles.push(cause, Reason::UnconstrainedLifetime);
                 }
                 self.frame.unconstrained = unconstrained;
@@ -4467,7 +4461,7 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
             // conflict.
             Type::Infer(_) => {
                 self.impossibles
-                    .push(Cause::Type(i.clone()), Reason::Inferred);
+                    .push(Syntax::Type(i.clone()), Reason::Inferred);
                 syn::visit::visit_type(self, i)
             }
             Type::ImplTrait(_) | Type::Verbatim(_) => {
@@ -4475,7 +4469,7 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
                     Type::ImplTrait(_) => Reason::ImplTrait,
                     _ => Reason::Unreadable,
                 };
-                self.impossibles.push_soft(Cause::Type(i.clone()), reason);
+                self.impossibles.push_soft(Syntax::Type(i.clone()), reason);
                 // `x: impl Tr<Wrap<T>>` is `x: X` with `X: Tr<Wrap<T>>`: the bounds of the
                 // `impl Trait` of an argument are predicates of the item, as those of a generic
                 // are. Not those of a return type, which rustc proves where the body is.
@@ -4557,7 +4551,7 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
             match bound {
                 TypeParamBound::Trait(bound) => self.visit_trait_bound(bound),
                 TypeParamBound::Verbatim(tokens) => {
-                    let cause = Cause::Unreadable(tokens.clone());
+                    let cause = Syntax::Unreadable(tokens.clone());
                     self.impossibles.push(cause, Reason::Unreadable)
                 }
                 TypeParamBound::Lifetime(lifetime) => self.visit_lifetime(lifetime),
@@ -4615,7 +4609,7 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
             if let Some(lifetimes) = &i.lifetimes {
                 v.visit_bound_lifetimes(lifetimes);
             }
-            let cause = Cause::Trait(i.path.clone());
+            let cause = Syntax::Trait(i.path.clone());
             v.visit_path_of(&i.path, &cause, &cause);
         });
         if relative {
@@ -4645,19 +4639,19 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
                 }
             }
             Type::Path(TypePath { qself: None, path })
-                if self.is_free_path(&Cause::type_path(path)) => {}
+                if self.is_free_path(&Syntax::type_path(path)) => {}
             ty => {
                 // The Visitor does not rewrite the type of a const parameter: no part. Its path
                 // is written as it is.
                 let paths = match ty {
                     Type::Path(TypePath { qself: None, path }) => {
-                        vec![Cause::type_path(&without_arguments(path))]
+                        vec![Syntax::type_path(&without_arguments(path))]
                     }
                     _ => Vec::new(),
                 };
                 self.push_relative_path(
-                    Cause::Type(i.ty.clone()),
-                    Cause::Unreadable(quote!(#i)),
+                    Syntax::Type(i.ty.clone()),
+                    Syntax::Unreadable(quote!(#i)),
                     Reason::ConstWithoutSlot,
                     paths,
                 );
@@ -4693,11 +4687,11 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
             return;
         }
         // A mention of `Self` in it is read as one in a type.
-        self.visit_path_of(i, &Cause::Unknown(i.clone()), &Cause::type_path(i))
+        self.visit_path_of(i, &Syntax::Unknown(i.clone()), &Syntax::type_path(i))
     }
 
     fn visit_macro(&mut self, i: &Macro) {
-        let cause = Cause::Macro(i.path.clone());
+        let cause = Syntax::Macro(i.path.clone());
         // A const argument of a bound is not leaked whole: a relative macro is written as it is.
         // `macro_rules!` declares one.
         let declares = i
@@ -4709,11 +4703,11 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
             && !declares
             && self.is_relative_path(&cause)
         {
-            self.push_error(CheckResult {
+            self.push_error(Checked {
                 headline: Some(macro_headline(&i.path)),
                 help: Some(macro_help(&i.path)),
                 paths: vec![cause.bare()],
-                ..CheckResult::conflict(vec![cause.clone()], vec![cause.clone()], Reason::NotAType)
+                ..Checked::conflict(vec![cause.clone()], vec![cause.clone()], Reason::NotAType)
             });
         }
         self.visit_path_of(&i.path, &cause, &cause)
@@ -4729,7 +4723,7 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
                 Some(SelfRequirement::Type(_) | SelfRequirement::Public(_))
             )
         {
-            let cause = Cause::type_path(&i.path);
+            let cause = Syntax::type_path(&i.path);
             self.impossibles.push(cause.clone(), Reason::UnknownTrait);
             self.frame.assoc_self.get_or_insert(cause);
         }
@@ -4750,7 +4744,7 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
                 self.visit_path_of(&i.path, &asked, &written);
             }
             None => {
-                let cause = Cause::type_path(&i.path);
+                let cause = Syntax::type_path(&i.path);
                 self.visit_path_of(&i.path, &cause, &cause)
             }
         }
@@ -4760,7 +4754,7 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
         // `<T>::Ty` cannot be leaked, unless `T` is a generic parameter (or `Self`).
         if self.position.type_depth > 0 && i.as_token.is_none() && !self.resolves_through_bounds(i)
         {
-            (self.impossibles).push(Cause::Type((*i.ty).clone()), Reason::UnknownTrait);
+            (self.impossibles).push(Syntax::Type((*i.ty).clone()), Reason::UnknownTrait);
         }
         syn::visit::visit_qself(self, i)
     }
@@ -4770,12 +4764,12 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
             return;
         }
         if i.ident == "_" {
-            self.push_elided(Cause::Lifetime(i.clone()));
+            self.push_elided(Syntax::Lifetime(i.clone()));
         } else if let Some(scope) = self.scope_of(&lifetime_name(i)) {
             self.mention_scope(scope);
         } else if !is_named(&i.ident, "static") && !self.position.locals.declares(&lifetime_name(i))
         {
-            self.push_must(Cause::Lifetime(i.clone()), None);
+            self.push_must(Syntax::Lifetime(i.clone()), None);
         }
     }
 
@@ -4783,7 +4777,7 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
         if self.position.type_depth > 0 {
             if let Expr::Closure(_) | Expr::Assign(_) | Expr::Verbatim(_) | Expr::Macro(_) = i {
                 self.impossibles
-                    .push(Cause::Expr(i.clone()), Reason::Unreadable);
+                    .push(Syntax::Expr(i.clone()), Reason::Unreadable);
             }
         }
         let outer = self.position.expr_owner;
@@ -4867,7 +4861,7 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
             // Values starting with a generic in scope or `Self` do not depend on the context.
             let is_self = i.qself.is_none() && plain_self_head(&i.path).is_some();
             if is_self {
-                self.check_self_has_meaning(Cause::of_expr_path(i));
+                self.check_self_has_meaning(Syntax::of_expr_path(i));
             }
             if !((i.qself.is_none() && self.starts_with_generic(&i.path))
                 || is_self
@@ -4875,7 +4869,7 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
             {
                 // The path is written as it is, and its arguments are analyzed as usual.
                 let paths = vec![asked.bare()];
-                let cause = Cause::of_expr_path(i);
+                let cause = Syntax::of_expr_path(i);
                 self.push_relative_path(cause.clone(), cause, Reason::NotAType, paths);
             }
         }
@@ -4893,20 +4887,20 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
 /// The causes of the path of a qualified type or expression (`Tr<u8>::X` in `<T as Tr<u8>>::X`):
 /// the one the rule is asked about (the trait, or the path of unknown kind for `<T>::X`), and the
 /// one, held by no node, at which a mention of `Self` is reported.
-fn qualified_causes(path: &Path, qself: &QSelf) -> (Cause, Cause) {
+fn qualified_causes(path: &Path, qself: &QSelf) -> (Syntax, Syntax) {
     let asked = if qself.as_token.is_some() && qself.position > 0 {
-        Cause::Trait(trait_head(path, qself.position))
+        Syntax::Trait(trait_head(path, qself.position))
     } else {
-        Cause::Unknown(path.clone())
+        Syntax::Unknown(path.clone())
     };
-    (asked, Cause::Unreadable(quote!(#path)))
+    (asked, Syntax::Unreadable(quote!(#path)))
 }
 
 /// The causes of the path of the expression `i` as [`qualified_causes()`] has them: a value, or the
 /// trait of a qualified path (`<u8 as Tr>::f`).
-fn expr_causes(i: &ExprPath) -> (Cause, Cause) {
+fn expr_causes(i: &ExprPath) -> (Syntax, Syntax) {
     match &i.qself {
-        None => (Cause::expr_path(&i.path), Cause::expr_path(&i.path)),
+        None => (Syntax::expr_path(&i.path), Syntax::expr_path(&i.path)),
         Some(qself) => qualified_causes(&i.path, qself),
     }
 }
@@ -4921,19 +4915,19 @@ fn primitive_head(path: &Path) -> Option<&Ident> {
 
 /// The distinct paths of the types among `types` that are paths (bare identifiers), without
 /// arguments.
-fn paths_of_types(types: &[Type]) -> Vec<Cause> {
-    let mut paths: Vec<Cause> = Vec::new();
+fn paths_of_types(types: &[Type]) -> Vec<Syntax> {
+    let mut paths: Vec<Syntax> = Vec::new();
     for ty in types {
         if let Type::Path(TypePath { qself: None, path }) = unwrap_type_group(ty) {
-            push_once(&mut paths, Cause::type_path(&without_arguments(path)));
+            push_once(&mut paths, Syntax::type_path(&without_arguments(path)));
         }
     }
     paths
 }
 
 /// The distinct relative paths of `musts`, in order.
-fn paths_of<'a>(musts: impl Iterator<Item = &'a Must>) -> Vec<Cause> {
-    let mut paths: Vec<Cause> = Vec::new();
+fn paths_of<'a>(musts: impl Iterator<Item = &'a Must>) -> Vec<Syntax> {
+    let mut paths: Vec<Syntax> = Vec::new();
     for path in musts.filter_map(|must| must.path.as_ref()) {
         if !paths.contains(path) {
             paths.push(path.clone());
@@ -4977,24 +4971,24 @@ struct ImplTrait {
 /// [`AnalyzeVisitor::associated_self_in_bounds()`]).
 struct AssocSelf {
     /// The path, `Self::A` or longer.
-    cause: Cause,
+    cause: Syntax,
     /// The trait of the impl that `Self` is the self type of, if it is an impl of a trait (not a
     /// struct, an enum, a union or an inherent impl).
     trait_: Option<ImplTrait>,
 }
 
 impl AssocSelf {
-    fn new(cause: Cause, trait_: Option<ImplTrait>) -> Self {
+    fn new(cause: Syntax, trait_: Option<ImplTrait>) -> Self {
         Self { cause, trait_ }
     }
 
     /// The conflict of the type `ty` leaked whole, with the generics that name it. `paths`: the
     /// relative paths of `ty`.
-    fn of(self, ty: &Type, paths: Vec<Cause>) -> CheckResult {
-        let mut conflict = CheckResult {
+    fn of(self, ty: &Type, paths: Vec<Syntax>) -> Checked {
+        let mut conflict = Checked {
             paths,
-            ..CheckResult::conflict(
-                vec![Cause::Type(ty.clone())],
+            ..Checked::conflict(
+                vec![Syntax::Type(ty.clone())],
                 vec![self.cause.clone()],
                 Reason::UnknownTrait,
             )
@@ -5005,7 +4999,7 @@ impl AssocSelf {
 
     /// Puts the headline, the note and the help in `conflict`, the conflict of `ty`. `in_bounds`:
     /// the path is in a bound of the generics of `ty`, not in `ty`.
-    fn give(self, conflict: &mut CheckResult, ty: &Type, in_bounds: bool) {
+    fn give(self, conflict: &mut Checked, ty: &Type, in_bounds: bool) {
         // The paths as a user writes them: without the spaces of a token stream.
         let cause = tidy(&self.cause.shown());
         let path = self.cause.path().cloned();
@@ -5113,7 +5107,7 @@ fn unconstraining_types(
 /// type (without the primitive names), and as its outer conflict that of the innermost type in
 /// `made` that holds its type.
 fn link_unconstrained(
-    conflicts: &mut [(usize, CheckResult)],
+    conflicts: &mut [(usize, Checked)],
     made: &HashMap<usize, (Part, Vec<usize>)>,
 ) {
     for (ty, conflict) in conflicts.iter_mut() {
@@ -5238,7 +5232,7 @@ fn entry_contexts(
 
 /// Returns the first mention of `Self` in the bounds that the generics `declared` of an impl give
 /// to `context`: the bounds of its parameters and its where predicates.
-fn declared_self_mention(declared: &Generics, context: &Context) -> Option<Cause> {
+fn declared_self_mention(declared: &Generics, context: &Context) -> Option<Syntax> {
     let names: HashSet<String> = declared.params.iter().map(generic_param_name).collect();
     let written: HashSet<String> = declared
         .where_clause
@@ -5290,7 +5284,7 @@ fn declared_self_mention(declared: &Generics, context: &Context) -> Option<Cause
 
 /// The conflict of `pending`, an entry in the self type of an impl with the generics `declared`, if
 /// its context depends on the `Self` that they bound (see [`AnalyzeVisitor::cut_self_cycles()`]).
-fn self_type_conflict(pending: &PendingType, declared: &Generics) -> Option<CheckResult> {
+fn self_type_conflict(pending: &PendingType, declared: &Generics) -> Option<Checked> {
     let ty = &pending.ty;
     let context = &pending.context;
     let self_ty = context.self_ty.as_ref()?.item_type()?;
@@ -5310,7 +5304,7 @@ fn self_type_conflict(pending: &PendingType, declared: &Generics) -> Option<Chec
         shown,
         tidy(&cause.shown())
     );
-    Some(CheckResult {
+    Some(Checked {
         note: Some(format!(
             "{}. The copy writes `{}` as a path through the Repeater, whose impl is for `Self`, \
              so no type can be written for `Self`: it is the one being replaced",
@@ -5322,8 +5316,8 @@ fn self_type_conflict(pending: &PendingType, declared: &Generics) -> Option<Chec
             shown
         )),
         paths: pending.paths.clone(),
-        ..CheckResult::conflict(
-            vec![Cause::Type(ty.clone())],
+        ..Checked::conflict(
+            vec![Syntax::Type(ty.clone())],
             vec![cause],
             Reason::BoundCycle,
         )
@@ -5344,7 +5338,7 @@ enum Keeper {
 
 /// Makes `conflict` the error of a type that would leave `lifetime`, a lifetime of the method,
 /// unconstrained in the copy (E0195), which `keeper` takes.
-fn unconstrained_advice(conflict: &mut CheckResult, lifetime: &Lifetime, keeper: Keeper) {
+fn unconstrained_advice(conflict: &mut Checked, lifetime: &Lifetime, keeper: Keeper) {
     let object = keeper == Keeper::Object;
     conflict.note = Some(format!(
         "{} `{1}`, a lifetime of the method which its return type mentions and no other argument \
@@ -5515,16 +5509,16 @@ fn self_elision_advice(added: &[Lifetime], elision: &Elision, owned: bool) -> Ad
 /// Returns the conflict of `ty`, which cannot be leaked whole (`conflict`) and holds the bare
 /// identifiers `idents`, which may be consts. The advice says what a const needs. See [Bare
 /// identifiers and consts](crate::Leaker#bare-identifiers-and-consts).
-fn bare_conflict(mut conflict: CheckResult, ty: &Type, idents: &[Type]) -> CheckResult {
-    let names: Vec<Cause> = idents.iter().cloned().map(Cause::Type).collect();
+fn bare_conflict(mut conflict: Checked, ty: &Type, idents: &[Type]) -> Checked {
+    let names: Vec<Syntax> = idents.iter().cloned().map(Syntax::Type).collect();
     let name = names
         .first()
         .map(|name| tidy(&name.shown()))
         .unwrap_or_default();
     // The type itself is no cause (a default that names `Self` says so in its note), and a
     // cause that is found twice is told once.
-    let holder = Cause::Type(ty.clone());
-    let mut seen: Vec<Cause> = Vec::new();
+    let holder = Syntax::Type(ty.clone());
+    let mut seen: Vec<Syntax> = Vec::new();
     conflict.retain_impossible(|cause| {
         if *cause == holder || seen.contains(cause) {
             return false;
@@ -5567,10 +5561,10 @@ fn bare_conflict(mut conflict: CheckResult, ty: &Type, idents: &[Type]) -> Check
 
 /// Adds to `conflict` the const parameters `params`, whose type has no slot, as the causes that keep
 /// its type from being an entry: each gets its error too ([`AnalyzeVisitor::without_slot()`]).
-fn without_slot_causes(conflict: &mut CheckResult, params: &[&ConstParam]) {
+fn without_slot_causes(conflict: &mut Checked, params: &[&ConstParam]) {
     for param in params {
         let obstacle = Obstacle::soft(Reason::ConstWithoutSlot);
-        conflict.push_impossible(Cause::Unreadable(quote!(#param)), obstacle);
+        conflict.push_impossible(Syntax::Unreadable(quote!(#param)), obstacle);
         conflict.without_slot.push(param.ident.clone());
     }
 }
@@ -5578,15 +5572,15 @@ fn without_slot_causes(conflict: &mut CheckResult, params: &[&ConstParam]) {
 /// The error of `param`, a const parameter whose type has no slot, which keeps `ty` (the first
 /// such type found) from being an entry ([`Reason::ConstWithoutSlot`]). Its path is the type
 /// of the parameter, and it has no part: what the copy writes as written has its own error.
-fn without_slot_error(param: &ConstParam, ty: &Type) -> CheckResult {
+fn without_slot_error(param: &ConstParam, ty: &Type) -> Checked {
     let name = &param.ident;
     let param_ty = &param.ty;
     let shown = tidy(&quote!(#param_ty));
     let path = match unwrap_type_group(param_ty) {
-        Type::Path(TypePath { qself: None, path }) => Cause::type_path(&without_arguments(path)),
-        other => Cause::Type(other.clone()),
+        Type::Path(TypePath { qself: None, path }) => Syntax::type_path(&without_arguments(path)),
+        other => Syntax::Type(other.clone()),
     };
-    CheckResult {
+    Checked {
         note: Some(format!(
             "the copy can pass `{0}` through the Repeater only as a value of a primitive type, \
              which `{1}` does not show: a type that uses `{0}` is written as written, not leaked \
@@ -5604,16 +5598,16 @@ fn without_slot_error(param: &ConstParam, ty: &Type) -> CheckResult {
             shown, name
         )),
         paths: vec![path],
-        ..CheckResult::conflict(
-            vec![Cause::Type(param_ty.clone())],
+        ..Checked::conflict(
+            vec![Syntax::Type(param_ty.clone())],
             Vec::new(),
             Reason::ConstWithoutSlot,
         )
     }
 }
 
-fn cycle_error(ty: &Type, why: String) -> CheckResult {
-    CheckResult {
+fn cycle_error(ty: &Type, why: String) -> Checked {
+    Checked {
         note: Some(why),
         help: Some(format!(
             "write the leaked type of the bound with an absolute path, or use `{}` outside \
@@ -5625,8 +5619,8 @@ fn cycle_error(ty: &Type, why: String) -> CheckResult {
              type",
             tidy(&quote!(#ty))
         )),
-        ..CheckResult::conflict(
-            vec![Cause::Type(ty.clone())],
+        ..Checked::conflict(
+            vec![Syntax::Type(ty.clone())],
             Vec::new(),
             Reason::BoundCycle,
         )
@@ -5635,9 +5629,9 @@ fn cycle_error(ty: &Type, why: String) -> CheckResult {
 
 /// The error for `ty`, which is in the where predicate `predicate` that names the `Self` of an item
 /// with generics ([`AnalyzeVisitor::self_predicate()`]).
-fn self_predicate_error(ty: &Type, predicate: &WherePredicate) -> CheckResult {
+fn self_predicate_error(ty: &Type, predicate: &WherePredicate) -> Checked {
     let ty_text = tidy(&quote!(#ty));
-    CheckResult {
+    Checked {
         note: Some(format!(
             "the copy writes it as a path through the Repeater, whose impl is for the type of the \
              item (its `Self`) and must carry the predicate `{}`, and the copy has that predicate \
@@ -5654,8 +5648,8 @@ fn self_predicate_error(ty: &Type, predicate: &WherePredicate) -> CheckResult {
             "`{}` is in a where predicate that names `Self`, in an item with generics",
             ty_text
         )),
-        ..CheckResult::conflict(
-            vec![Cause::Type(ty.clone())],
+        ..Checked::conflict(
+            vec![Syntax::Type(ty.clone())],
             Vec::new(),
             Reason::BoundCycle,
         )
@@ -5664,12 +5658,12 @@ fn self_predicate_error(ty: &Type, predicate: &WherePredicate) -> CheckResult {
 
 /// The error for `ty`, which is in a predicate and needs `unstable`: like `cycle_error()`, with
 /// the headline and the advice of what the bound names.
-fn unstable_error(ty: &Type, unstable: &Unstable, why: String) -> CheckResult {
+fn unstable_error(ty: &Type, unstable: &Unstable, why: String) -> Checked {
     let named = match &unstable.why {
         Instability::Leaked => return cycle_error(ty, why),
         Instability::Named(named) => named,
     };
-    CheckResult {
+    Checked {
         note: Some(why),
         help: Some(format!(
             "{}, or use `{}` outside the bounds and where predicates",
@@ -5681,8 +5675,8 @@ fn unstable_error(ty: &Type, unstable: &Unstable, why: String) -> CheckResult {
             tidy(&quote!(#ty)),
             named.names()
         )),
-        ..CheckResult::conflict(
-            vec![Cause::Type(ty.clone())],
+        ..Checked::conflict(
+            vec![Syntax::Type(ty.clone())],
             Vec::new(),
             Reason::BoundCycle,
         )
@@ -5691,9 +5685,9 @@ fn unstable_error(ty: &Type, unstable: &Unstable, why: String) -> CheckResult {
 
 /// The error of `ty`, in the default of a parameter of a trait, which names `Self`: `paths` are its
 /// own. Its entry needs the parameter that it is the default of ([`Reason::DefaultNeedsItself`]).
-fn default_needs_itself_error(ty: &Type, paths: Vec<Cause>) -> CheckResult {
-    let must = vec![first_self_in_type(ty).unwrap_or_else(Cause::self_type)];
-    CheckResult {
+fn default_needs_itself_error(ty: &Type, paths: Vec<Syntax>) -> Checked {
+    let must = vec![first_self_in_type(ty).unwrap_or_else(Syntax::self_type)];
+    Checked {
         note: Some("a default of a parameter cannot depend on `Self`".to_string()),
         help: Some(format!(
             "name the type instead of `Self` in `{}`",
@@ -5705,11 +5699,11 @@ fn default_needs_itself_error(ty: &Type, paths: Vec<Cause>) -> CheckResult {
             tidy(&quote!(#ty))
         )),
         // The default as a whole is what to change, the note is at the `Self` in it.
-        cause: Some(Cause::Type(ty.clone())),
+        cause: Some(Syntax::Type(ty.clone())),
         paths,
-        ..CheckResult::conflict(
+        ..Checked::conflict(
             must,
-            vec![Cause::Type(ty.clone())],
+            vec![Syntax::Type(ty.clone())],
             Reason::DefaultNeedsItself,
         )
     }
@@ -6141,7 +6135,7 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
 
     /// Returns `true` if the path of `cause` means the same wherever the value is written: it
     /// starts with `Self`, a generic, a name the value declares, or is absolute or allowed.
-    fn is_known(&mut self, cause: &Cause) -> bool {
+    fn is_known(&mut self, cause: &Syntax) -> bool {
         let path = match cause.path() {
             Some(path) => path,
             None => return false,
@@ -6152,7 +6146,7 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
         }
         if self_head(path).is_some() {
             if self.self_items == 0 {
-                self.visitor.check_self_has_meaning(Cause::expr_path(path));
+                self.visitor.check_self_has_meaning(Syntax::expr_path(path));
             }
             return true;
         }
@@ -6168,16 +6162,16 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
 
     /// Rejects the relative path `cause`, with `help` for what to write if it has to say more than
     /// the absolute path. The copy writes the path as it is.
-    fn reject(&mut self, cause: Cause, help: Option<String>) {
+    fn reject(&mut self, cause: Syntax, help: Option<String>) {
         let entry = cause.path().map(|_| cause.bare());
         self.reject_as(cause, entry, help)
     }
 
     /// Like `reject()`. `entry`: the path of `cause`, for
-    /// [`ErrorItem::paths`](crate::ErrorItem::paths).
-    fn reject_as(&mut self, cause: Cause, entry: Option<Cause>, help: Option<String>) {
+    /// [`Checked::paths`].
+    fn reject_as(&mut self, cause: Syntax, entry: Option<Syntax>, help: Option<String>) {
         let headline = match &cause {
-            Cause::Macro(path) => Some(macro_headline(path)),
+            Syntax::Macro(path) => Some(macro_headline(path)),
             _ => None,
         };
         let mut note = format!("it is in {}, which the copy writes as it is", self.what);
@@ -6188,13 +6182,13 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
             ));
         }
         // The path is relative: it names no generic, no `Self` and no name of the value.
-        let paths: Vec<Cause> = entry.into_iter().collect();
-        self.visitor.push_error(CheckResult {
+        let paths: Vec<Syntax> = entry.into_iter().collect();
+        self.visitor.push_error(Checked {
             note: Some(note),
             help,
             headline,
             paths,
-            ..CheckResult::conflict(vec![cause.clone()], vec![cause], Reason::NotAType)
+            ..Checked::conflict(vec![cause.clone()], vec![cause], Reason::NotAType)
         });
     }
 
@@ -6205,15 +6199,15 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
             "{}. Every path in {} must be readable, since the copy writes it as it is",
             why, self.what
         );
-        self.visitor.push_error(CheckResult {
+        self.visitor.push_error(Checked {
             headline: Some(format!("cannot analyze `{}` in {}", shown, self.what)),
             note: Some(note),
             help: Some(
                 "write it with paths and expressions only, or move it out of the item".to_string(),
             ),
-            ..CheckResult::conflict(
-                vec![Cause::Unreadable(tokens.clone())],
-                vec![Cause::Unreadable(tokens)],
+            ..Checked::conflict(
+                vec![Syntax::Unreadable(tokens.clone())],
+                vec![Syntax::Unreadable(tokens)],
                 Reason::Unreadable,
             )
         });
@@ -6268,7 +6262,7 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
 
     /// Checks a path that is a name alone, as a `use` root, a macro argument or a pattern.
     fn check_name(&mut self, ident: &Ident) {
-        let cause = Cause::expr_path(&Path::from(ident.clone()));
+        let cause = Syntax::expr_path(&Path::from(ident.clone()));
         if !self.is_known(&cause) {
             self.reject(cause, None);
         }
@@ -6288,7 +6282,7 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
             0
         };
         if position > 0 {
-            let cause = Cause::Trait(trait_head(path, position));
+            let cause = Syntax::Trait(trait_head(path, position));
             if !self.is_known(&cause) {
                 self.reject(cause, None);
             }
@@ -6305,10 +6299,10 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
     fn use_roots(&mut self, tree: &UseTree, absolute: bool) {
         for ident in use_tree_roots(tree) {
             let path = Path::from(ident.clone());
-            let root = Cause::Unknown(path.clone());
+            let root = Syntax::Unknown(path.clone());
             if !absolute && !self.is_local(&path) && !self.visitor.is_free_path(&root) {
                 // What the root names (a crate, a module, a type, a trait) is not known.
-                self.reject_as(Cause::expr_path(&path), Some(root), None);
+                self.reject_as(Syntax::expr_path(&path), Some(root), None);
             }
         }
     }
@@ -6317,7 +6311,7 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
     /// them is read, not leaked: the visitor does not rewrite the tokens of a macro.
     fn macro_call(&mut self, mac: &Macro) {
         let path = &mac.path;
-        let cause = Cause::Macro(path.clone());
+        let cause = Syntax::Macro(path.clone());
         // A relative `std::vec!` is the library's if the rule allowed it, and the value does not
         // declare `std`.
         let allowed = path.leading_colon.is_none()
@@ -6394,7 +6388,7 @@ impl<'ast, A: Allow> Visit<'ast> for ValueWalk<'_, '_, A> {
     /// copy writes it as it is, so a custom attribute or derive must resolve there.
     fn visit_attribute(&mut self, i: &'ast Attribute) {
         for read in attribute_paths(&i.meta) {
-            let cause = Cause::expr_path(&read.path);
+            let cause = Syntax::expr_path(&read.path);
             if !self.is_known(&cause) {
                 self.reject(cause, read.help);
             }
@@ -6408,9 +6402,9 @@ impl<'ast, A: Allow> Visit<'ast> for ValueWalk<'_, '_, A> {
 
     /// Any path that no other method takes is told as a value, as its error is.
     fn visit_path(&mut self, i: &'ast Path) {
-        if !self.is_known(&Cause::expr_path(i)) {
+        if !self.is_known(&Syntax::expr_path(i)) {
             // Copied as written: the types in its arguments are analyzed as usual.
-            self.reject(Cause::expr_path(i), None);
+            self.reject(Syntax::expr_path(i), None);
         }
         syn::visit::visit_path(self, i)
     }

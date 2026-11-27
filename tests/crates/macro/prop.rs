@@ -37,15 +37,15 @@
 //!
 //! With `#[prop_leak_accept]` (`TYPE_LEAK_PROP_ACCEPT`, see `tests/prop_cross_crate/main.rs`), an item
 //! that the Leaker rejects is emitted as an accepted item with the Referrer of `finish()` (the report
-//! says `acc`, and has the errors) if `LeakerResult::allow(cause)` for the cause of every error drops
-//! every error. Its copy is made in
+//! says `acc`, and has the errors) if `LeakerResult::allow()` of the assumptions of every error (and
+//! `ignore()` of an error without one) drops every error. Its copy is made in
 //! the Referrer's crate of the accepted items only (`accept` in the invocation, [`apply()`]), where
 //! the parts that it keeps as written resolve.
 //!
 //! With `stages = true` in the attribute (`TYPE_LEAK_PROP_FEATURES=allow_stages`) the macro also
 //! makes two copies of the item for each [`Rule`], which the Referrer's crates of `allow_stages`
 //! build ([`rule_stage()`], [`stage_copy()`]): after the analysis without the rule, whose result is
-//! given the rule (`Rules::prelude()`, ...) and then `allow(cause)` for the causes of
+//! given the rule (`Rules::prelude()`, ...) and then `allow()` of the assumptions of
 //! the errors that remain, and after the analysis of a config that has the rule. When no error
 //! remains after the rule, the copy is also made in a crate with none of the Leaker's names (the
 //! invocation says `clean`). Their Repeater's impls have an `ID` of their own
@@ -419,8 +419,8 @@ fn config_of(args: &Args, rule: Option<Rule>) -> impl Allow {
         config = config.defaults();
     }
     let path_rule = crate::starts_with(vec![base_path()]);
-    config.or_if(move |cause: &Cause, place: Place| {
-        rule == Some(Rule::Path) && path_rule(cause, place)
+    config.or_if(move |assumption: &Assumption, place: Place| {
+        rule == Some(Rule::Path) && path_rule(assumption, place)
     })
 }
 
@@ -4579,31 +4579,107 @@ fn dollar() -> Punct {
 }
 
 /// The errors of a rejection (`__tl_errors_<id>!`, after the report): each is its message, the
-/// tokens it is about, its first note, its `Reason`, the kind of its cause and its paths (joined
-/// with `, `), which `\u{1f}` separates, and `\u{1d}` separates the errors.
+/// tokens it is about, its first note, its `Reason`, the kind of its syntax ([`syntax_kind()`]) and
+/// its assumptions (joined with `, `), which `\u{1f}` separates, and `\u{1d}` separates the errors.
 fn rejection_text(errors: &[ErrorItem]) -> String {
     let clean = |text: &str| -> String { text.replace(['\n', '|', '\u{1f}', '\u{1d}'], " ") };
     errors
         .iter()
         .map(|item| {
-            let cause = format!("{:?}", item.cause);
-            let paths: Vec<String> = item
-                .paths
+            let assumptions: Vec<String> = item
+                .assumptions
                 .iter()
-                .map(|path| clean(&path.to_token_stream().to_string()))
+                .map(|assumption| clean(&assumption.to_token_stream().to_string()))
                 .collect();
             format!(
                 "{}\u{1f}{}\u{1f}{}\u{1f}{:?}\u{1f}{}\u{1f}{}",
                 clean(&item.message),
-                clean(&item.cause.to_token_stream().to_string()),
+                clean(&item.syntax.to_string()),
                 clean(item.notes.first().map(|(_, n)| n.as_str()).unwrap_or("")),
                 item.reason,
-                cause.split('(').next().unwrap_or(""),
-                paths.join(", ")
+                syntax_kind(item),
+                assumptions.join(", ")
             )
         })
         .collect::<Vec<_>>()
         .join("\u{1d}")
+}
+
+/// The kind of the syntax of `error` as the reports of the property test name it (`Type`, `Trait`,
+/// `Expr`, `Macro`, `Unreadable`), which the error does not carry: told from its reason, its syntax
+/// and its first note, for the shapes that the generator writes.
+///
+/// - A macro: its path is written with its `!`.
+/// - The trait of a trait object or of `impl Trait`: a note is at the object (`dyn Tr + 'a`).
+/// - `NotAType`: a path in a value (its note says that the copy writes the value as it is), a
+///   bound with a binder or in parentheses (`for<'h> Fn(..)`, unreadable), else a trait.
+/// - `Unreadable`: the syntax itself (`cannot analyze ..`), else the type that holds it.
+/// - `UnconstrainedLifetime`: a trait of a trait object that takes the lifetime, or one written
+///   with `Fn(..)` or an associated type binding, else a type.
+/// - Any other reason: a type.
+fn syntax_kind(error: &ErrorItem) -> &'static str {
+    let tokens: Vec<TokenTree> = error.syntax.clone().into_iter().collect();
+    if matches!(tokens.last(), Some(TokenTree::Punct(punct)) if punct.as_char() == '!') {
+        return "Macro";
+    }
+    let note = error.notes.first().map_or("", |(_, note)| note.as_str());
+    let squashed = |tokens: &TokenStream| tokens.to_string().replace(char::is_whitespace, "");
+    let syntax = squashed(&error.syntax);
+    let object = error.notes.iter().any(|(at, _)| {
+        let mut at = at.clone().into_iter();
+        let keyword =
+            matches!(at.next(), Some(TokenTree::Ident(ident)) if ident == "dyn" || ident == "impl");
+        let rest = squashed(&at.collect());
+        keyword && (rest == syntax || rest.starts_with(&format!("{}+", syntax)))
+    });
+    if object {
+        return "Trait";
+    }
+    match error.reason {
+        Reason::NotAType => {
+            let bound_written = match tokens.first() {
+                Some(TokenTree::Ident(ident)) => ident == "for",
+                Some(TokenTree::Group(group)) => {
+                    group.delimiter() == proc_macro2::Delimiter::Parenthesis
+                }
+                _ => false,
+            };
+            if note.contains(", which the copy writes as it is") {
+                "Expr"
+            } else if bound_written {
+                "Unreadable"
+            } else {
+                "Trait"
+            }
+        }
+        Reason::Unreadable if error.message.starts_with("cannot analyze") => "Unreadable",
+        Reason::UnconstrainedLifetime => {
+            let trait_written = match parse2::<TypePath>(error.syntax.clone()) {
+                Ok(TypePath { qself: None, path }) => match path.segments.last() {
+                    Some(seg) => match &seg.arguments {
+                        PathArguments::Parenthesized(_) => true,
+                        PathArguments::AngleBracketed(args) => args.args.iter().any(|arg| {
+                            matches!(
+                                arg,
+                                GenericArgument::AssocType(_)
+                                    | GenericArgument::AssocConst(_)
+                                    | GenericArgument::Constraint(_)
+                            )
+                        }),
+                        PathArguments::None => false,
+                    },
+                    None => false,
+                },
+                _ => false,
+            };
+            if note.starts_with("the lifetime of the trait object defaults to") || trait_written {
+                "Trait"
+            } else {
+                "Type"
+            }
+        }
+        _ => "Type",
+    }
 }
 
 /// [`crate::allow_every_cause()`], which must drop every error (they are a flat list). If one
@@ -4613,7 +4689,7 @@ fn allow_all(result: LeakerResult, what: &str) -> LeakerResult {
     let allowed = crate::allow_every_cause(result);
     if !allowed.errors().is_empty() {
         panic!(
-            "ALLOW LEFT ERRORS: {}: allow() of the cause of every error left {}: {}",
+            "ALLOW LEFT ERRORS: {}: allow() of the assumptions of every error left {}: {}",
             what,
             allowed.errors().len(),
             crate::messages(allowed.errors()).replace('\n', " ; ")
@@ -4745,7 +4821,7 @@ pub(crate) fn leak(attr: TokenStream, item: TokenStream, mode: Mode) -> Result<T
         }
     };
     if !errors.is_empty() {
-        // With `accept`, the cause of every error is allowed, which must drop every error: the
+        // With `accept`, every error is allowed by its assumptions, which must drop every error: the
         // Referrer is the recovered one either way.
         if accept {
             allow_all(result.clone(), &format!("item {}", id));
@@ -5005,9 +5081,9 @@ impl Seen {
                 .as_ref()
                 .map(|(tokens, help)| format!("{} => {}", tokens, help));
             let paths: Vec<String> = error
-                .paths
+                .assumptions
                 .iter()
-                .map(|path| path.to_token_stream().to_string())
+                .map(|assumption| assumption.to_token_stream().to_string())
                 .collect();
             format!(
                 "{} | {} | {} | {:?} | {:?} | {:?} | {}",
@@ -5033,7 +5109,7 @@ impl Seen {
             "the spans of the errors",
             spans.unwrap_or_else(|panic| format!("panic: {}", panic)),
         ));
-        let allowed = result.clone().allow(|_: &Cause, _: Place| true);
+        let allowed = result.clone().allow(|_: &Assumption, _: Place| true);
         parts.push((
             "the result after allow() of everything",
             allowed.to_token_stream().to_string(),
@@ -5205,8 +5281,9 @@ struct Watched<R> {
 }
 
 impl<R: Allow> Allow for Watched<R> {
-    fn allow(&self, cause: &Cause, place: Place) -> bool {
-        if let Cause::Unknown(path) = cause {
+    fn allow(&self, assumption: &Assumption, place: Place) -> bool {
+        // Only the paths of attributes have these names.
+        if let Assumption::Resolves(path) = assumption {
             if let Some(ident) = path.get_ident() {
                 let name = ident.to_string();
                 if name.starts_with(PROBE) || name.starts_with(TAG) {
@@ -5217,7 +5294,7 @@ impl<R: Allow> Allow for Watched<R> {
                 }
             }
         }
-        self.inner.allow(cause, place)
+        self.inner.allow(assumption, place)
     }
 }
 
@@ -5661,7 +5738,7 @@ fn rule_stage(original: &Item, args: &Args, rule: Rule) -> (Vec<StageCopy>, Toke
     let after = rule.on_result(plain.clone());
     let text = |errors: &[ErrorItem]| -> Vec<String> { errors.iter().map(error_text).collect() };
     let causes = |result: &LeakerResult| -> String {
-        let text = |error: &ErrorItem| error.cause.to_token_stream().to_string();
+        let text = |error: &ErrorItem| error.syntax.to_string();
         let joined = result
             .errors()
             .iter()
@@ -5727,7 +5804,7 @@ fn rule_stage(original: &Item, args: &Args, rule: Rule) -> (Vec<StageCopy>, Toke
 /// it is the crate of the items accepted by `allow()`, or the one that makes only the names that the
 /// rule allows resolve (`clean`).
 ///
-/// The status of its report is `ok` if the analysis leaves no error, `acc` if the causes of the
+/// The status of its report is `ok` if the analysis leaves no error, `acc` if the assumptions of the
 /// errors were allowed (and dropped them all: [`allow_all()`]) and `skip` if the rule does not
 /// matter. A macro error of the copy is no error of the Leaker's crate: it is a `rewrite-error` of
 /// the report.
@@ -5840,24 +5917,26 @@ fn stage_copy(
 enum AllowArg {
     /// `Rules::std_crates()`
     StdCrates,
-    /// `LeakerResult::allow(cause)`: `trait Path` is a `Cause::Trait`, `type Ty` a `Cause::Type`.
-    Cause(Box<Cause>),
-    /// `all`: the cause of every error ([`crate::allow_every_cause()`]), as `prop_leak_accept` does.
-    AllCauses,
+    /// `LeakerResult::allow()` of `Assumption::Resolves` of the path: `trait Path` or `type Path`
+    /// (the kind is no part of it).
+    Resolves(Path),
+    /// `all`: every error, by its assumptions ([`crate::allow_every_cause()`]), as `prop_leak_accept`
+    /// does.
+    Every,
 }
 
 impl Parse for AllowArg {
     fn parse(input: ParseStream) -> Result<Self> {
         if input.parse::<Option<Token![trait]>>()?.is_some() {
-            return Ok(AllowArg::Cause(Box::new(Cause::Trait(input.parse()?))));
+            return Ok(AllowArg::Resolves(input.parse()?));
         }
         if input.parse::<Option<Token![type]>>()?.is_some() {
-            return Ok(AllowArg::Cause(Box::new(Cause::Type(input.parse()?))));
+            return Ok(AllowArg::Resolves(input.parse()?));
         }
         let word: Ident = input.parse()?;
         match word.to_string().as_str() {
             "std_crates" => Ok(AllowArg::StdCrates),
-            "all" => Ok(AllowArg::AllCauses),
+            "all" => Ok(AllowArg::Every),
             _ => Err(Error::new(
                 word.span(),
                 "expected `std_crates`, `trait <path>` or `type <type>`",
@@ -5866,20 +5945,24 @@ impl Parse for AllowArg {
     }
 }
 
-/// What the Referrer's invocation ignores (`ignore(trait Path, type Ty, all)`): the error that has
-/// the cause, each with `LeakerResult::ignore()`, or every error (`all`, [`ignore_all()`]).
+/// What the Referrer's invocation ignores (`ignore(trait Path, type Ty, all)`): the error about the
+/// syntax, each with `LeakerResult::ignore()`, or every error (`all`, [`ignore_all()`]).
 enum IgnoreArg {
-    Cause(Box<Cause>),
+    Syntax(TokenStream),
     All,
 }
 
 impl Parse for IgnoreArg {
     fn parse(input: ParseStream) -> Result<Self> {
         if input.parse::<Option<Token![trait]>>()?.is_some() {
-            return Ok(IgnoreArg::Cause(Box::new(Cause::Trait(input.parse()?))));
+            return Ok(IgnoreArg::Syntax(
+                input.parse::<Path>()?.into_token_stream(),
+            ));
         }
         if input.parse::<Option<Token![type]>>()?.is_some() {
-            return Ok(IgnoreArg::Cause(Box::new(Cause::Type(input.parse()?))));
+            return Ok(IgnoreArg::Syntax(
+                input.parse::<Type>()?.into_token_stream(),
+            ));
         }
         let word: Ident = input.parse()?;
         if word != "all" {
@@ -6004,7 +6087,7 @@ impl Parse for ApplyInput {
 
 /// `__prop_apply!`: the Referrer's side.
 ///
-/// An item that the Leaker accepted only by `allow()` of the causes of its errors
+/// An item that the Leaker accepted only by `allow()` of the assumptions of its errors
 /// (`Args::accepted`, `TYPE_LEAK_PROP_ACCEPT`) is copied in the crate that `tests/prop_cross_crate`
 /// makes for those (the invocation says `accept`), and expands to nothing in the other one; every
 /// other item is copied in the other one and expands to nothing in that one. The parts of an
@@ -6034,24 +6117,25 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
     if args.accepted != accept {
         return Ok(TokenStream::new());
     }
-    // `LeakerResult::ignore()` of the error that has each cause, or of every one, before the rest
-    // is allowed.
+    // `LeakerResult::ignore()` of the error about each syntax, or of every one, before the rest is
+    // allowed.
     for ignored in ignore {
         let cause = match ignored {
-            IgnoreArg::Cause(cause) => *cause,
+            IgnoreArg::Syntax(syntax) => syntax,
             IgnoreArg::All => {
                 result = ignore_all(result, &format!("item {}", args.id));
                 continue;
             }
         };
-        let found = result.errors().iter().find(|error| error.cause == cause);
+        // Compared as tokens, whatever the spacing.
+        let same = |syntax: &TokenStream| {
+            Assumption::SameTokens(syntax.clone()) == Assumption::SameTokens(cause.clone())
+        };
+        let found = result.errors().iter().find(|error| same(&error.syntax));
         let error = found.cloned().ok_or_else(|| {
             Error::new(
                 Span::call_site(),
-                format!(
-                    "test macro: no error has the cause `{}`",
-                    cause.to_token_stream()
-                ),
+                format!("test macro: no error is about `{}`", cause),
             )
         })?;
         result = result.ignore(&error);
@@ -6059,8 +6143,11 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
     for allowed in allow {
         result = match allowed {
             AllowArg::StdCrates => result.allow(Rules::new().std_crates()),
-            AllowArg::Cause(cause) => result.allow(|c: &Cause, _: Place| c == &*cause),
-            AllowArg::AllCauses => crate::allow_every_cause(result),
+            AllowArg::Resolves(path) => {
+                let resolves = Assumption::Resolves(path);
+                result.allow(move |a: &Assumption, _: Place| *a == resolves)
+            }
+            AllowArg::Every => crate::allow_every_cause(result),
         };
     }
     let errors = result.errors().to_vec();
@@ -6164,9 +6251,10 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
 /// compared as text). Then, by the number of the invocation (`carry(N)`), the errors are
 ///
 /// - kept: all remain;
-/// - allowed one: `LeakerResult::allow()` of the paths of the first error drops that error, and
-///   no other that has a path of its own;
-/// - allowed all: `allow()` of the cause of every error drops every one.
+/// - allowed one: `LeakerResult::allow()` of the assumptions of the first error drops that error,
+///   and no other that has an assumption of its own (an error without assumptions is ignored with
+///   those about the same syntax);
+/// - allowed all: `allow()` of the assumptions of every error drops every one.
 ///
 /// Each error that remains is reported with `ErrorItem::emit()`, whose tokens must be those of
 /// the pure `ErrorItem::to_compile_error()` (a `compile_error!`, on the stable compiler). The
@@ -6234,17 +6322,24 @@ pub(crate) fn carry(input: TokenStream) -> Result<TokenStream> {
     let mode = seed % 3;
     match mode {
         1 => {
-            if let Some(first) = result.errors().first() {
-                let paths = if first.paths.is_empty() {
-                    vec![first.cause.clone()]
-                } else {
-                    first.paths.clone()
-                };
+            if let Some(first) = result.errors().first().cloned() {
+                let assumptions = first.assumptions.clone();
                 let text = got[0].clone();
-                result = result.allow(move |c: &Cause, _: Place| paths.contains(c));
+                result = if assumptions.is_empty() {
+                    // No rule drops it: the errors about the same syntax that have no assumption
+                    // either are ignored instead.
+                    let same = |error: &ErrorItem| {
+                        error.assumptions.is_empty()
+                            && Assumption::SameTokens(error.syntax.clone())
+                                == Assumption::SameTokens(first.syntax.clone())
+                    };
+                    result.ignore_if(same)
+                } else {
+                    result.allow(move |a: &Assumption, _: Place| assumptions.contains(a))
+                };
                 if texts(&result).contains(&text) {
                     return Err(fail(format!(
-                        "`allow()` of the paths of the first error did not drop it: {}",
+                        "`allow()` of the assumptions of the first error did not drop it: {}",
                         text
                     )));
                 }
@@ -6254,7 +6349,7 @@ pub(crate) fn carry(input: TokenStream) -> Result<TokenStream> {
             result = crate::allow_every_cause(result);
             if !result.errors().is_empty() {
                 return Err(fail(
-                    "`allow()` of the cause of every error left some".to_string(),
+                    "`allow()` of the assumptions of every error left some".to_string(),
                 ));
             }
         }

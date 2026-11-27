@@ -9146,7 +9146,7 @@ fn f50_analyze(item: &ItemTrait, rule: Option<&str>) -> LeakerResult {
 
 /// The paths of the error `at` of `result`, as text.
 fn f50_paths(result: &LeakerResult, at: usize) -> Vec<String> {
-    result.errors()[at].paths.iter().map(s).collect()
+    result.errors()[at].assumptions.iter().map(s).collect()
 }
 
 /// F50 (fixed): a path rule given to the result dropped the error of a value's path and left the
@@ -9606,7 +9606,7 @@ fn f56_read(source: &str) -> (Vec<(String, bool, bool)>, Vec<String>) {
         let errors = (result.errors().iter())
             .map(|error| {
                 (
-                    s(&error.cause),
+                    s(&error.syntax),
                     error.place.in_value,
                     error.place.in_default,
                 )
@@ -10622,7 +10622,7 @@ fn f63_leak<A: Allow>(config: A, item: &ItemTrait) -> (String, Vec<(Reason, Stri
     let errors = result
         .errors()
         .iter()
-        .map(|error| (error.reason, s(&error.cause)))
+        .map(|error| (error.reason, s(&error.syntax)))
         .collect();
     let referrer = result.recovered();
     let mut copy = item.clone();
@@ -10664,7 +10664,13 @@ fn f63_the_types_that_hold_a_method_lifetime_inside_a_type_written_as_it_is_are_
     let errors: Vec<(Reason, String, Vec<String>)> = result
         .errors()
         .iter()
-        .map(|e| (e.reason, s(&e.cause), e.paths.iter().map(s).collect()))
+        .map(|e| {
+            (
+                e.reason,
+                s(&e.syntax),
+                e.assumptions.iter().map(s).collect(),
+            )
+        })
         .collect();
     assert_eq!(
         errors,
@@ -13300,8 +13306,8 @@ fn f78_an_id_that_the_referrer_does_not_have_is_named_in_the_panic() {
 #[test]
 fn f79_a_rule_on_self_is_never_asked_and_accepts_nothing() {
     let ty: Type = parse_quote!(Rel<Self>);
-    let self_ty = Cause::Type(parse_quote!(Self));
-    let rel = Cause::Type(parse_quote!(Rel));
+    let self_ty = Assumption::Resolves(parse_quote!(Self));
+    let rel = Assumption::Resolves(parse_quote!(Rel));
     fn scope<A: Allow>(leaker: &mut Leaker<A>, ty: &Type) {
         leaker.enter_generics(&Generics::default(), |view| view.visit_type(ty));
     }
@@ -13313,9 +13319,9 @@ fn f79_a_rule_on_self_is_never_asked_and_accepts_nothing() {
 
     // The rule is asked about `Rel` as the analysis walks (more than once), never about `Self`.
     let asked = std::cell::RefCell::new(Vec::new());
-    let on_self = |cause: &Cause, _: Place| {
-        asked.borrow_mut().push(cause.clone());
-        *cause == Cause::Type(parse_quote!(Self))
+    let on_self = |assumption: &Assumption, _: Place| {
+        asked.borrow_mut().push(assumption.clone());
+        *assumption == Assumption::Resolves(parse_quote!(Self))
     };
     let mut leaker = Leaker::with_rule(on_self);
     scope(&mut leaker, &ty);
@@ -14744,7 +14750,10 @@ fn f93_the_debug_of_the_public_types_is_the_same_in_every_run() {
     // The Referrer of the errors that are allowed: each one is a part.
     let allowed = || {
         let (result, top) = build();
-        let referrer = result.allow(|_: &Cause, _: Place| true).finish().unwrap();
+        let referrer = result
+            .allow(|_: &Assumption, _: Place| true)
+            .finish()
+            .unwrap();
         (referrer, top)
     };
     same("Referrer", &|| format!("{:?}", allowed().0));
@@ -14796,8 +14805,8 @@ fn f95_a_conflict_that_holds_a_bare_identifier_is_copied_whole() {
     for item in &items {
         let case = s(item);
         // The rule given to the Leaker: `N` may be a const, so the type is copied whole.
-        let mut early = Leaker::with_rule(|cause: &Cause, _: Place| {
-            cause
+        let mut early = Leaker::with_rule(|assumption: &Assumption, _: Place| {
+            assumption
                 .path()
                 .map_or(false, |path| path.is_ident("Rel") || path.is_ident("Tr"))
         });
@@ -14816,7 +14825,7 @@ fn f95_a_conflict_that_holds_a_bare_identifier_is_copied_whole() {
         let late = late.result();
         assert!(
             late.errors().iter().any(|e| e
-                .paths
+                .assumptions
                 .iter()
                 .any(|path| path.path().map_or(false, |path| path.is_ident("N")))),
             "{}: {}",
@@ -15062,7 +15071,7 @@ fn f101_a_value_in_a_block_in_an_array_length_is_part_of_the_type() {
         common::intern_item(&mut leaker, &item);
         let result = leaker.result();
         let errors: Vec<(Reason, String)> = (result.errors().iter())
-            .map(|error| (error.reason, s(&error.cause)))
+            .map(|error| (error.reason, s(&error.syntax)))
             .collect();
         (errors, entries_text(&result.recovered(), false))
     };
@@ -15279,7 +15288,7 @@ fn f101_a_value_in_a_block_in_an_array_length_is_part_of_the_type() {
             }
             let result = leaker.result();
             let errors: Vec<(Reason, String, bool)> = (result.errors().iter())
-                .map(|error| (error.reason, s(&error.cause), error.place.in_value))
+                .map(|error| (error.reason, s(&error.syntax), error.place.in_value))
                 .collect();
             let expected = if check_values {
                 vec![(Reason::NotAType, "rel :: N".to_string(), true); *count]
@@ -16175,7 +16184,7 @@ fn f105_a_macro_of_alloc_or_a_relative_std_macro_is_one_of_the_library() {
 /// an expression path, then their fields are read.
 #[test]
 fn f106_a_qualified_struct_literal_or_pattern_is_checked_like_a_qualified_path() {
-    let causes = |body: &str| -> (Vec<Cause>, Vec<Vec<Cause>>) {
+    let causes = |body: &str| -> (Vec<String>, Vec<Vec<Assumption>>) {
         let source = format!("fn f<T: ::p::Tr0, U>(x: U) {{ {} }}", body);
         let item: Item = parse_str(&source).unwrap();
         let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude());
@@ -16185,13 +16194,16 @@ fn f106_a_qualified_struct_literal_or_pattern_is_checked_like_a_qualified_path()
         let result = leaker.result();
         let errors = result.errors();
         (
-            errors.iter().map(|error| error.cause.clone()).collect(),
-            errors.iter().map(|error| error.paths.clone()).collect(),
+            errors.iter().map(|error| s(&error.syntax)).collect(),
+            errors
+                .iter()
+                .map(|error| error.assumptions.clone())
+                .collect(),
         )
     };
     let path = causes("let _v = <T as Tr2>::OUT;");
-    assert_eq!(path.0, [Cause::Trait(parse_quote!(Tr2))]);
-    assert_eq!(path.1, [vec![Cause::Trait(parse_quote!(Tr2))]]);
+    assert_eq!(path.0, ["Tr2"]);
+    assert_eq!(path.1, [vec![Assumption::Resolves(parse_quote!(Tr2))]]);
     for (what, body) in [
         ("a struct literal", "let _v = <T as Tr2>::Out { a: 1 };"),
         (
@@ -16206,10 +16218,7 @@ fn f106_a_qualified_struct_literal_or_pattern_is_checked_like_a_qualified_path()
         assert_eq!(found.0.first(), path.0.first(), "{}", what);
         assert_eq!(found.1.first(), path.1.first(), "{}", what);
         assert!(
-            found
-                .0
-                .iter()
-                .all(|cause| *cause == Cause::Trait(parse_quote!(Tr2))),
+            found.0.iter().all(|cause| *cause == "Tr2"),
             "{}: {:?}",
             what,
             found.0
@@ -16217,10 +16226,10 @@ fn f106_a_qualified_struct_literal_or_pattern_is_checked_like_a_qualified_path()
     }
     // An unqualified one is a path of an expression, as before.
     let found = causes("let _v = Out { a: 1 };");
-    assert_eq!(found.0, [Cause::Expr(parse_quote!(Out))]);
+    assert_eq!(found.0, ["Out"]);
     // The fields are read: a relative path in one is reported.
     let found = causes("let _v = <T as ::p::Tr2>::Out { a: rel::X };");
-    assert_eq!(found.0, [Cause::Expr(parse_quote!(rel::X))]);
+    assert_eq!(found.0, ["rel :: X"]);
     // And the qualified self type is leaked, as in a path.
     for body in [
         "let _v = <Rel as ::p::Tr2>::OUT;",
@@ -16483,7 +16492,7 @@ fn f110_a_name_that_a_block_in_a_type_declares_is_no_relative_path() {
         let context = common::intern_item(&mut leaker, &item);
         let result = leaker.result();
         let errors: Vec<(Reason, String)> = (result.errors().iter())
-            .map(|error| (error.reason, s(&error.cause)))
+            .map(|error| (error.reason, s(&error.syntax)))
             .collect();
         let referrer = result.recovered();
         let copy = s(&copied(&referrer, context, item)).replace(' ', "");
@@ -16783,7 +16792,7 @@ fn f110_a_name_that_a_block_in_a_type_declares_is_no_relative_path() {
             common::intern_item(&mut leaker, &item);
             let result = leaker.result();
             let errors: Vec<(Reason, String)> = (result.errors().iter())
-                .map(|error| (error.reason, s(&error.cause)))
+                .map(|error| (error.reason, s(&error.syntax)))
                 .collect();
             let expected: Vec<(Reason, String)> = (cause.into_iter())
                 .map(|cause| (Reason::NotAType, cause.to_string()))
@@ -16987,7 +16996,7 @@ fn f112_a_raw_identifier_is_its_name_without_r_hash() {
         let mut leaker = Leaker::with_rule(rule);
         common::intern_item(&mut leaker, &item);
         let result = leaker.result();
-        let errors = common::cause_texts(result.errors());
+        let errors = common::syntax_texts(result.errors());
         (common::entries_with_generics(&result.recovered()), errors)
     };
     // An item, the rule, and the entries with their generics.
@@ -17218,8 +17227,8 @@ fn f112_the_arguments_of_a_site_replace_a_raw_name_and_its_plain_one() {
 /// taken for a relative path.
 #[test]
 fn f113_the_root_of_a_use_in_a_block_in_a_type_is_read() {
-    // An error: its reason, its cause and its paths.
-    type Reported = (Reason, String, Vec<Cause>);
+    // An error: its reason, its syntax and its assumptions.
+    type Reported = (Reason, String, Vec<Assumption>);
     let found = |check_values: bool, crate_paths: bool, item: &Item| {
         let rule = Rules::new().external_crates().primitive().prelude();
         let rule = if crate_paths {
@@ -17232,7 +17241,7 @@ fn f113_the_root_of_a_use_in_a_block_in_a_type_is_read() {
         let context = common::intern_item(&mut leaker, item);
         let result = leaker.result();
         let errors: Vec<Reported> = (result.errors().iter())
-            .map(|error| (error.reason, s(&error.cause), error.paths.clone()))
+            .map(|error| (error.reason, s(&error.syntax), error.assumptions.clone()))
             .collect();
         let referrer = result.recovered();
         let copy = s(&copied(&referrer, context, item.clone())).replace(' ', "");
@@ -17455,8 +17464,10 @@ fn f113_the_root_of_a_use_in_a_block_in_a_type_is_read() {
     // Where the type cannot be leaked whole (a closure), the root is the error, once for the
     // `use`, and the names it brings are local. Outside a type, in a const argument of a bound, the
     // same.
-    let rel = || vec![Cause::Unknown(parse_quote!(rel))];
+    let rel = || vec![Assumption::Resolves(parse_quote!(rel))];
     let unparsed = || "use { :: abs :: M , rel :: N } ;".to_string();
+    // The `use` that `syn` leaves unparsed is written as written.
+    let same = || vec![Assumption::SameTokens(parse_str(&unparsed()).unwrap())];
     let errors: Vec<(&str, Vec<Reported>)> = vec![
         (
             "struct S<T>([rel::Rel<T>; { use rel::{M, N}; let _c = || 1; M + N }]);",
@@ -17464,7 +17475,7 @@ fn f113_the_root_of_a_use_in_a_block_in_a_type_is_read() {
         ),
         (
             "struct S<T>([rel::Rel<T>; { use {::abs::M, rel::N}; let _c = || 1; 3 }]);",
-            vec![(Reason::Unreadable, unparsed(), vec![])],
+            vec![(Reason::Unreadable, unparsed(), same())],
         ),
         (
             "struct S<T>([rel::Rel<T>; { use ::abs::N; let _c = || 1; N }]);",
@@ -17476,7 +17487,7 @@ fn f113_the_root_of_a_use_in_a_block_in_a_type_is_read() {
         ),
         (
             "struct S<T: ::p::Tr<{ use {::abs::M, rel::N}; 3 }>>(rel::Rel<T>);",
-            vec![(Reason::Unreadable, unparsed(), vec![])],
+            vec![(Reason::Unreadable, unparsed(), same())],
         ),
         (
             "struct S<T: ::p::Tr<{ use ::abs::N; N }>>(rel::Rel<T>);",
@@ -17515,8 +17526,8 @@ fn f113_the_root_of_a_use_in_a_block_in_a_type_is_read() {
 /// name that a block around declares is still local.
 #[test]
 fn f114_the_root_of_a_use_in_a_value_is_no_name_that_the_use_brings() {
-    // An error: its reason, its cause and its paths.
-    type Reported = (Reason, String, Vec<Cause>);
+    // An error: its reason, its syntax and its assumptions.
+    type Reported = (Reason, String, Vec<Assumption>);
     let found = |check_values: bool, check_bodies: bool, item: &str| -> Vec<Reported> {
         let item: Item = parse_str(item).unwrap();
         let mut leaker = Leaker::with_rule(Rules::new().external_crates().primitive().prelude());
@@ -17525,13 +17536,13 @@ fn f114_the_root_of_a_use_in_a_value_is_no_name_that_the_use_brings() {
         common::intern_item(&mut leaker, &item);
         let result = leaker.result();
         (result.errors().iter())
-            .map(|error| (error.reason, s(&error.cause), error.paths.clone()))
+            .map(|error| (error.reason, s(&error.syntax), error.assumptions.clone()))
             .collect()
     };
     let rel: Vec<Reported> = vec![(
         Reason::NotAType,
         "rel".to_string(),
-        vec![Cause::Unknown(parse_quote!(rel))],
+        vec![Assumption::Resolves(parse_quote!(rel))],
     )];
     // The blocks, and whether the root `rel` is a relative path.
     let blocks: Vec<(&str, &str, bool)> = vec![
@@ -17607,11 +17618,11 @@ fn f114_the_root_of_a_use_in_a_value_is_no_name_that_the_use_brings() {
 /// for a relative one.
 #[test]
 fn f115_a_relative_macro_in_a_const_argument_of_a_bound_is_an_error() {
-    // An error: its reason, its cause, its paths, its headline, its notes and its help.
+    // An error: its reason, its syntax, its assumptions, its headline, its notes and its help.
     type Reported = (
         Reason,
         String,
-        Vec<Cause>,
+        Vec<Assumption>,
         String,
         Vec<String>,
         Option<String>,
@@ -17631,8 +17642,8 @@ fn f115_a_relative_macro_in_a_const_argument_of_a_bound_is_an_error() {
             .map(|error| {
                 (
                     error.reason,
-                    s(&error.cause),
-                    error.paths.clone(),
+                    s(&error.syntax),
+                    error.assumptions.clone(),
                     error.message.clone(),
                     error.notes.iter().map(|(_, note)| note.clone()).collect(),
                     error.help.as_ref().map(|(_, help)| help.clone()),
@@ -17685,7 +17696,7 @@ fn f115_a_relative_macro_in_a_const_argument_of_a_bound_is_an_error() {
             }
         }
         // The texts are those of a relative macro in a value.
-        let m = |name: &str| Cause::Macro(parse_str(name).unwrap());
+        let m = |name: &str| Assumption::Resolves(parse_str(name).unwrap());
         assert_eq!(
             found(check_values, "struct S<T: ::p::Tr<{ m!() }>>(T);"),
             vec![(
@@ -17746,7 +17757,7 @@ fn f116_a_builtin_attribute_in_a_block_in_a_type_is_not_read() {
         let context = common::intern_item(&mut leaker, &item);
         let result = leaker.result();
         let errors: Vec<(Reason, String)> = (result.errors().iter())
-            .map(|error| (error.reason, s(&error.cause)))
+            .map(|error| (error.reason, s(&error.syntax)))
             .collect();
         let referrer = result.recovered();
         let copy = s(&copied(&referrer, context, item)).replace(' ', "");
@@ -17939,7 +17950,7 @@ fn f120_a_derive_of_the_prelude_is_read_like_any_other_name() {
             .map(|error| {
                 (
                     error.reason,
-                    s(&error.cause),
+                    s(&error.syntax),
                     error.help_text().unwrap_or("").to_string(),
                 )
             })
@@ -18026,9 +18037,9 @@ fn f120_a_derive_of_the_prelude_is_read_like_any_other_name() {
         let error = &result.errors()[0];
         assert_eq!(
             (
-                s(&error.cause),
+                s(&error.syntax),
                 error.help_text(),
-                (error.paths.iter().map(s).collect::<Vec<_>>()).join(" ")
+                (error.assumptions.iter().map(s).collect::<Vec<_>>()).join(" ")
             ),
             (cause.to_string(), Some(help), paths.to_string()),
             "prelude {}",
@@ -18102,7 +18113,7 @@ fn f120_the_attributes_in_a_value_and_in_a_body_are_read() {
             .map(|error| {
                 (
                     error.reason,
-                    s(&error.cause),
+                    s(&error.syntax),
                     error.help_text().unwrap_or("").to_string(),
                 )
             })
@@ -18383,7 +18394,7 @@ fn f120_the_attributes_in_a_value_and_in_a_body_are_read() {
     common::intern_item(&mut leaker, &item);
     let result = leaker.result();
     let error = &result.errors()[0];
-    assert!(matches!(&error.cause, Cause::Expr(_)), "{:?}", error.cause);
+    assert_eq!(s(&error.syntax), "MyDerive");
     assert_eq!(
         (
             error.message.as_str(),
@@ -18392,7 +18403,7 @@ fn f120_the_attributes_in_a_value_and_in_a_body_are_read() {
                 .iter()
                 .map(|(_, note)| note.as_str())
                 .collect::<Vec<_>>(),
-            error.paths.iter().map(s).collect::<Vec<_>>(),
+            error.assumptions.iter().map(s).collect::<Vec<_>>(),
             error.place.in_value,
         ),
         (
@@ -18411,7 +18422,7 @@ fn f120_the_attributes_in_a_value_and_in_a_body_are_read() {
 /// (F115), and the rest is as in a type.
 #[test]
 fn f120_the_attributes_in_a_const_argument_of_a_bound_are_read() {
-    // The errors of `item`: the reason, the path, the help, and the kind of the cause.
+    // The errors of `item`: the reason, the path, the help, and the assumptions.
     let found = |prelude: bool, item: &Item| {
         let rules = Rules::new().crate_paths().external_crates().primitive();
         let rules = if prelude { rules.prelude() } else { rules };
@@ -18422,9 +18433,9 @@ fn f120_the_attributes_in_a_const_argument_of_a_bound_are_read() {
             .map(|error| {
                 (
                     error.reason,
-                    s(&error.cause),
+                    s(&error.syntax),
                     error.help_text().unwrap_or("").to_string(),
-                    matches!(&error.cause, Cause::Expr(_)),
+                    error.assumptions.iter().map(s).collect::<Vec<_>>(),
                 )
             })
             .collect::<Vec<_>>()
@@ -18447,7 +18458,7 @@ fn f120_the_attributes_in_a_const_argument_of_a_bound_are_read() {
                 "write `{0}` with an absolute path (e.g. `::my_crate::{0}`)",
                 path.replace(' ', "")
             ),
-            true,
+            vec![path.to_string()],
         )
     };
     let derive = |name: &str, absolute: &str| {
@@ -18455,7 +18466,7 @@ fn f120_the_attributes_in_a_const_argument_of_a_bound_are_read() {
             Reason::NotAType,
             name.to_string(),
             format!("use `{}` instead of `{}`", absolute, name),
-            true,
+            vec![name.to_string()],
         )
     };
     let custom = vec![
@@ -18986,7 +18997,7 @@ fn f121_report(result: LeakerResult) -> F121Found {
         .map(|error| {
             (
                 error.reason,
-                s(&error.cause).replace(' ', ""),
+                s(&error.syntax).replace(' ', ""),
                 error.message.clone(),
             )
         })
@@ -19328,8 +19339,8 @@ fn f121_the_error_tells_why_and_the_predicate_is_written_as_it_is() {
     assert_eq!(
         (
             error.reason,
-            s(&error.cause),
-            (error.paths.iter().map(s).collect::<Vec<_>>()),
+            s(&error.syntax),
+            (error.assumptions.iter().map(s).collect::<Vec<_>>()),
             error.message.as_str(),
         ),
         (
@@ -19467,8 +19478,8 @@ fn f122_leak<A: Allow>(rule: A, item: &ItemTrait) -> F122Leak {
         .errors()
         .iter()
         .map(|error| {
-            let paths = error.paths.iter().map(s).collect();
-            (error.reason, s(&error.cause), paths)
+            let paths = error.assumptions.iter().map(s).collect();
+            (error.reason, s(&error.syntax), paths)
         })
         .collect();
     let referrer = result.recovered();
@@ -19665,7 +19676,9 @@ fn f122_a_type_leaked_whole_for_a_bare_identifier_that_keeps_a_method_lifetime_i
     );
 
     // The rule given to the Leaker gives the copy that `allow()` gives.
-    let allow_local = |cause: &Cause, _: Place| cause.path().map_or(false, |p| p.is_ident("Local"));
+    let allow_local = |assumption: &Assumption, _: Place| {
+        assumption.path().map_or(false, |p| p.is_ident("Local"))
+    };
     for input in ["::p::Wrap<'x, Local>", "(::p::Wrap<'x, Local>, Rel)"] {
         let item = in_trait(input);
         let rule = Rules::new().primitive().external_crates();
@@ -19708,10 +19721,10 @@ enum Names<'a> {
 }
 
 /// The rule that allows the paths among `names`, by their text without arguments.
-fn by_name(names: &[String]) -> impl Fn(&Cause, Place) -> bool + Clone {
+fn by_name(names: &[String]) -> impl Fn(&Assumption, Place) -> bool + Clone {
     let names = names.to_vec();
-    move |cause: &Cause, _: Place| {
-        cause
+    move |assumption: &Assumption, _: Place| {
+        assumption
             .path()
             .map_or(false, |path| names.contains(&common::path_name(path)))
     }
@@ -19736,12 +19749,18 @@ fn paths_leak<A: Allow + Clone>(rule: A, names: Names, item: &Item) -> PathsLeak
     let errors = result
         .errors()
         .iter()
-        .map(|error| (error.reason, error.paths.iter().map(s).collect()))
+        .map(|error| (error.reason, error.assumptions.iter().map(s).collect()))
         .collect();
     let referrer = result.recovered();
     let mut copy = item.clone();
     common::visitor(&referrer, context, common::placeholder).visit_item_mut(&mut copy);
     (errors, common::type_texts(&referrer), s(&copy))
+}
+
+/// `leak` without the errors that have no assumption: no rule drops them.
+fn with_assumptions(mut leak: PathsLeak) -> PathsLeak {
+    leak.0.retain(|(_, assumptions)| !assumptions.is_empty());
+    leak
 }
 
 /// The names of the paths that the errors of `item` list under `rule`, each once, in order.
@@ -19753,9 +19772,10 @@ fn listed_paths<A: Allow + Clone>(rule: A, item: &Item) -> Vec<String> {
         .result()
         .errors()
         .iter()
-        .flat_map(|error| &error.paths)
+        .flat_map(|error| &error.assumptions)
+        .filter_map(Assumption::path)
     {
-        let name = path.path().map(common::path_name).expect("a path");
+        let name = common::path_name(path);
         if !listed.contains(&name) {
             listed.push(name);
         }
@@ -19775,13 +19795,11 @@ fn assert_paths_promise<A: Allow + Clone>(rule: A, item: &Item, what: &str) {
         what
     );
     let listed = listed_paths(rule.clone(), item);
-    let mut every = listed.clone();
-    // The error of a `Self` that has no path is allowed by its cause.
-    every.push("Self".to_string());
-    let on_result = paths_leak(rule.clone(), Names::OnResult(&every), item);
+    // The error of a `Self` alone has no assumption, and no rule drops it.
+    let on_result = with_assumptions(paths_leak(rule.clone(), Names::OnResult(&listed), item));
     assert_eq!(on_result.0, [], "{}: allowing every path", what);
     assert_eq!(
-        paths_leak(rule.clone(), Names::InLeaker(&listed), item),
+        with_assumptions(paths_leak(rule.clone(), Names::InLeaker(&listed), item)),
         on_result,
         "{}: the rule in the Leaker",
         what
@@ -19789,9 +19807,8 @@ fn assert_paths_promise<A: Allow + Clone>(rule: A, item: &Item, what: &str) {
     for (at, left) in listed.iter().enumerate() {
         let mut rest = listed.clone();
         rest.remove(at);
-        let mut allowed = rest.clone();
-        allowed.push("Self".to_string());
-        let (errors, _, _) = paths_leak(rule.clone(), Names::OnResult(&allowed), item);
+        let (errors, _, _) =
+            with_assumptions(paths_leak(rule.clone(), Names::OnResult(&rest), item));
         let remaining: Vec<&Vec<String>> = errors.iter().map(|(_, paths)| paths).collect();
         assert!(
             !remaining.is_empty()
@@ -20040,7 +20057,7 @@ fn f124_the_error_of_a_type_copied_whole_for_a_bare_identifier_lists_every_relat
     let result = leaker.result();
     assert_eq!(result.errors().len(), 1);
     let error = &result.errors()[0];
-    assert_eq!(s(&error.cause), "Rel");
+    assert_eq!(s(&error.syntax), "Rel");
     assert_eq!(
         error.message,
         "`Rel` may be a const, and the type that holds it cannot be leaked as a whole"

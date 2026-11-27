@@ -14,7 +14,7 @@ use common::{
     entries_with_generics as entries, intern_item, leaker_allowing, messages, s, Recovered,
 };
 use syn::*;
-use type_leak::{Allow, Cause, Leaker, LeakerResultError, Referrer};
+use type_leak::{Allow, Leaker, LeakerResultError, Referrer};
 
 fn leaker() -> Leaker<impl Allow> {
     leaker_allowing(&[])
@@ -561,7 +561,9 @@ fn the_cycle_of_self_in_a_tuple_of_a_predicate_is_an_error() {
     let err = result.errors();
     assert_eq!(err.len(), 1, "{}", messages(err));
     assert!(messages(err).contains(HEADLINE), "{}", messages(err));
-    assert_eq!(err[0].cause, Cause::Type(parse_quote!(Self)));
+    assert_eq!(s(&err[0].syntax), "Self");
+    // No promise makes the copy compile.
+    assert!(err[0].assumptions.is_empty());
 }
 
 #[test]

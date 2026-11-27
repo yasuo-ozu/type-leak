@@ -1,11 +1,11 @@
 //! The errors of the analysis by the [`Leaker`](crate::Leaker): an [`ErrorItem`] for each part of
 //! an item that cannot be interned ([recovery](crate::Leaker#errors-and-recovery)).
 
-use crate::analysis::{CheckResult, Part};
+use crate::analysis::{Checked, Part};
 use crate::result::Place;
 use crate::util::{
-    absolute_example, has_lifetime_bound, ident_name, or_list, path_type, same_name, tidy,
-    without_arguments, KNOWN_NAMES,
+    absolute_example, has_lifetime_bound, ident_name, is_bare_self, or_list, path_type, same_name,
+    self_head, tidy, unwrap_type_group, without_arguments, KNOWN_NAMES,
 };
 use proc_macro2::{Delimiter, Literal, Span, TokenStream, TokenTree};
 use std::hash::{Hash, Hasher};
@@ -19,16 +19,11 @@ use syn::{
 };
 use template_quote::{quote, ToTokens};
 
-/// A piece of syntax, as written, by its kind: what an [`Allow`](crate::Allow) rule is asked
-/// about, and what an [`ErrorItem`] is about.
-///
-/// The cause of an error is usually the whole syntax with the error (`MyType<'_, Rel>`, not
-/// `MyType`). Two causes are equal if they have the same kind and tokens. Spans and spacing do
-/// not count, and `r#T` is `T`. So a rule can compare a cause with `==` to one written by hand
-/// (`Cause::Trait(parse_quote!(RelTr))`).
+/// A piece of syntax, as written, by its kind: what the analysis finds (a cause of a conflict) and
+/// what a part of the Referrer is. Two are equal if they have the same kind and tokens. Spans and
+/// spacing do not count, and `r#T` is `T`.
 #[derive(Clone, Debug)]
-#[non_exhaustive]
-pub enum Cause {
+pub(crate) enum Syntax {
     /// A type that must be leaked whole and cannot be (`MyType<'_, Rel>`), the type of a const
     /// parameter, or a type macro.
     Type(Type),
@@ -40,7 +35,7 @@ pub enum Cause {
     /// an array length). A path is an [`Expr::Path`], as written.
     Expr(Expr),
     /// The path of a macro call, with its `!` (`two!` in `[u8; two!()]`). A macro in the place of
-    /// a type is a [`Cause::Type`].
+    /// a type is a [`Syntax::Type`].
     Macro(Path),
     /// A lifetime: an elided one (`'_`), one of a method, or one that no scope declares.
     Lifetime(Lifetime),
@@ -53,29 +48,28 @@ pub enum Cause {
     Unreadable(TokenStream),
 }
 
-impl Cause {
-    /// The name of the kind in the serialized form of an [`ErrorItem`] and of a part of the
-    /// Referrer.
+impl Syntax {
+    /// The name of the kind in the serialized form of a part of the Referrer.
     pub(crate) fn kind(&self) -> &'static str {
         match self {
-            Cause::Type(_) => "type",
-            Cause::Trait(_) => "trait",
-            Cause::Expr(_) => "expr",
-            Cause::Macro(_) => "macro",
-            Cause::Lifetime(_) => "lifetime",
-            Cause::Unknown(_) => "unknown",
-            Cause::Unreadable(_) => "unreadable",
+            Syntax::Type(_) => "type",
+            Syntax::Trait(_) => "trait",
+            Syntax::Expr(_) => "expr",
+            Syntax::Macro(_) => "macro",
+            Syntax::Lifetime(_) => "lifetime",
+            Syntax::Unknown(_) => "unknown",
+            Syntax::Unreadable(_) => "unreadable",
         }
     }
 
     /// The cause that is the path of a type (`Rel`, `Self::Item`).
     pub(crate) fn type_path(path: &Path) -> Self {
-        Cause::Type(path_type(path))
+        Syntax::Type(path_type(path))
     }
 
     /// The cause that is a path in an expression.
     pub(crate) fn expr_path(path: &Path) -> Self {
-        Cause::Expr(Expr::Path(ExprPath {
+        Syntax::Expr(Expr::Path(ExprPath {
             attrs: Vec::new(),
             qself: None,
             path: path.clone(),
@@ -84,88 +78,61 @@ impl Cause {
 
     /// The cause that is the path expression `path`.
     pub(crate) fn of_expr_path(path: &ExprPath) -> Self {
-        Cause::Expr(Expr::Path(path.clone()))
+        Syntax::Expr(Expr::Path(path.clone()))
     }
 
     /// The cause that is `Self`, as the mention of a type macro leaves it.
     pub(crate) fn self_type() -> Self {
-        Cause::Type(syn::parse_quote!(Self))
+        Syntax::Type(syn::parse_quote!(Self))
     }
 
     /// The cause as messages show it: as written, but a macro by its path (`two`, not `two !`).
     pub(crate) fn shown(&self) -> TokenStream {
         match self {
-            Cause::Macro(path) => path.to_token_stream(),
+            Syntax::Macro(path) => path.to_token_stream(),
             other => other.to_token_stream(),
         }
     }
 
     /// Returns the path of the cause, as written, with its generic arguments.
     ///
-    /// It is `Some` for a [`Cause::Trait`], a [`Cause::Macro`], a [`Cause::Unknown`], and a
-    /// [`Cause::Type`] or [`Cause::Expr`] that is a path without a qualified self type.
-    pub fn path(&self) -> Option<&Path> {
+    /// It is `Some` for a [`Syntax::Trait`], a [`Syntax::Macro`], a [`Syntax::Unknown`], and a
+    /// [`Syntax::Type`] or [`Syntax::Expr`] that is a path without a qualified self type.
+    pub(crate) fn path(&self) -> Option<&Path> {
         match self {
-            Cause::Type(Type::Path(TypePath { qself: None, path }))
-            | Cause::Trait(path)
-            | Cause::Macro(path)
-            | Cause::Unknown(path)
-            | Cause::Expr(Expr::Path(ExprPath {
+            Syntax::Type(Type::Path(TypePath { qself: None, path }))
+            | Syntax::Trait(path)
+            | Syntax::Macro(path)
+            | Syntax::Unknown(path)
+            | Syntax::Expr(Expr::Path(ExprPath {
                 qself: None, path, ..
             })) => Some(path),
             _ => None,
         }
     }
 
-    /// Returns `true` if [`path()`](Cause::path) starts with `prefix`, compared segment by segment
-    /// by name. Both must have a leading `::`, or neither. Generic arguments do not count.
-    pub fn starts_with(&self, prefix: &Path) -> bool {
-        self.path().map_or(false, |path| {
-            prefix.leading_colon.is_some() == path.leading_colon.is_some()
-                && prefix.segments.len() <= path.segments.len()
-                && prefix
-                    .segments
-                    .iter()
-                    .zip(path.segments.iter())
-                    .all(|(prefix_seg, seg)| same_name(&prefix_seg.ident, &seg.ident))
-        })
-    }
-
     /// The cause of the same kind with the generic arguments of its path removed (`Rel`, not
-    /// `Rel<u8>`): what the rule is asked and what [`ErrorItem::paths`] holds. A cause that is not
-    /// a path stays as it is.
+    /// `Rel<u8>`): the path that the rule is asked about ([`Assumption::Resolves`]). A cause that
+    /// is not a path stays as it is.
     pub(crate) fn bare(&self) -> Self {
         match self {
-            Cause::Type(Type::Path(TypePath { qself: None, path })) => {
-                Cause::type_path(&without_arguments(path))
+            Syntax::Type(Type::Path(TypePath { qself: None, path })) => {
+                Syntax::type_path(&without_arguments(path))
             }
-            Cause::Trait(path) => Cause::Trait(without_arguments(path)),
-            Cause::Macro(path) => Cause::Macro(without_arguments(path)),
-            Cause::Unknown(path) => Cause::Unknown(without_arguments(path)),
-            Cause::Expr(Expr::Path(ExprPath {
+            Syntax::Trait(path) => Syntax::Trait(without_arguments(path)),
+            Syntax::Macro(path) => Syntax::Macro(without_arguments(path)),
+            Syntax::Unknown(path) => Syntax::Unknown(without_arguments(path)),
+            Syntax::Expr(Expr::Path(ExprPath {
                 qself: None, path, ..
-            })) => Cause::expr_path(&without_arguments(path)),
+            })) => Syntax::expr_path(&without_arguments(path)),
             other => other.clone(),
-        }
-    }
-
-    /// Returns `true` if [`bare()`](Cause::bare) gives this cause as it is: its path has no
-    /// generic arguments, and an expression path has no attributes.
-    pub(crate) fn is_bare(&self) -> bool {
-        match self {
-            Cause::Expr(Expr::Path(ExprPath {
-                attrs, qself: None, ..
-            })) if !attrs.is_empty() => false,
-            _ => self.path().map_or(true, |path| {
-                path.segments.iter().all(|seg| seg.arguments.is_none())
-            }),
         }
     }
 
     /// Reads the cause of the kind `kind` from all of `input`.
     pub(crate) fn parse(kind: &Ident, input: ParseStream) -> syn::Result<Self> {
         let cause = match kind.to_string().as_str() {
-            "type" => Cause::Type(input.parse()?),
+            "type" => Syntax::Type(input.parse()?),
             "trait" => {
                 // The sugar of `Fn(..) -> ..`, which `Path` leaves to its users.
                 let mut path: Path = input.parse()?;
@@ -179,7 +146,7 @@ impl Cause {
                         seg.arguments = PathArguments::Parenthesized(arguments);
                     }
                 }
-                Cause::Trait(path)
+                Syntax::Trait(path)
             }
             "expr" => {
                 // A path is an expression path, also one that is not that of an expression
@@ -187,21 +154,21 @@ impl Cause {
                 // expression.
                 let tokens: TokenStream = input.parse()?;
                 match syn::parse2::<ExprPath>(tokens.clone()) {
-                    Ok(path) => Cause::Expr(Expr::Path(path)),
+                    Ok(path) => Syntax::Expr(Expr::Path(path)),
                     Err(_) => match syn::parse2::<Path>(tokens.clone()) {
-                        Ok(path) => Cause::expr_path(&path),
-                        Err(_) => Cause::Expr(syn::parse2(tokens)?),
+                        Ok(path) => Syntax::expr_path(&path),
+                        Err(_) => Syntax::Expr(syn::parse2(tokens)?),
                     },
                 }
             }
             "macro" => {
                 let path = input.parse()?;
                 input.parse::<Token![!]>()?;
-                Cause::Macro(path)
+                Syntax::Macro(path)
             }
-            "lifetime" => Cause::Lifetime(input.parse()?),
-            "unknown" => Cause::Unknown(input.parse()?),
-            "unreadable" => Cause::Unreadable(input.parse()?),
+            "lifetime" => Syntax::Lifetime(input.parse()?),
+            "unknown" => Syntax::Unknown(input.parse()?),
+            "unreadable" => Syntax::Unreadable(input.parse()?),
             other => {
                 return Err(syn::Error::new(
                     kind.span(),
@@ -217,22 +184,22 @@ impl Cause {
     }
 }
 
-/// Writes the syntax as written, with its spans (a [`Cause::Macro`] with its `!`).
-impl ToTokens for Cause {
+/// Writes the syntax as written, with its spans (a [`Syntax::Macro`] with its `!`).
+impl ToTokens for Syntax {
     fn to_tokens(&self, tokens: &mut TokenStream) {
         match self {
-            Cause::Type(ty) => ty.to_tokens(tokens),
-            Cause::Trait(path) | Cause::Unknown(path) => path.to_tokens(tokens),
+            Syntax::Type(ty) => ty.to_tokens(tokens),
+            Syntax::Trait(path) | Syntax::Unknown(path) => path.to_tokens(tokens),
             // A path that a type holds (`Rel<u8>` in a pattern) is written as it is, whereas an
             // expression path would write its arguments with a turbofish (`Rel::<u8>`).
-            Cause::Expr(Expr::Path(path)) if path.qself.is_none() => {
+            Syntax::Expr(Expr::Path(path)) if path.qself.is_none() => {
                 for attr in &path.attrs {
                     attr.to_tokens(tokens);
                 }
                 path.path.to_tokens(tokens);
             }
-            Cause::Expr(expr) => expr.to_tokens(tokens),
-            Cause::Macro(path) => {
+            Syntax::Expr(expr) => expr.to_tokens(tokens),
+            Syntax::Macro(path) => {
                 path.to_tokens(tokens);
                 let span = path
                     .segments
@@ -240,8 +207,8 @@ impl ToTokens for Cause {
                     .map_or_else(Span::call_site, |seg| seg.ident.span());
                 token::Not(span).to_tokens(tokens);
             }
-            Cause::Lifetime(lifetime) => lifetime.to_tokens(tokens),
-            Cause::Unreadable(unreadable) => unreadable.to_tokens(tokens),
+            Syntax::Lifetime(lifetime) => lifetime.to_tokens(tokens),
+            Syntax::Unreadable(unreadable) => unreadable.to_tokens(tokens),
         }
     }
 }
@@ -294,41 +261,167 @@ impl TokenText {
     }
 }
 
-impl Cause {
+impl Syntax {
     /// The tokens of the cause, apart from their spans and their spacing.
     fn canonical(&self) -> Vec<TokenText> {
         TokenText::of(self.to_token_stream())
     }
 }
 
-impl PartialEq for Cause {
+impl PartialEq for Syntax {
     fn eq(&self, other: &Self) -> bool {
         // Syntax equal by `==` has the same tokens, which are compared only if it is not.
         let same_syntax = match (self, other) {
-            (Cause::Type(a), Cause::Type(b)) => a == b,
-            (Cause::Trait(a), Cause::Trait(b))
-            | (Cause::Macro(a), Cause::Macro(b))
-            | (Cause::Unknown(a), Cause::Unknown(b)) => a == b,
-            (Cause::Expr(a), Cause::Expr(b)) => a == b,
-            (Cause::Lifetime(a), Cause::Lifetime(b)) => a == b,
+            (Syntax::Type(a), Syntax::Type(b)) => a == b,
+            (Syntax::Trait(a), Syntax::Trait(b))
+            | (Syntax::Macro(a), Syntax::Macro(b))
+            | (Syntax::Unknown(a), Syntax::Unknown(b)) => a == b,
+            (Syntax::Expr(a), Syntax::Expr(b)) => a == b,
+            (Syntax::Lifetime(a), Syntax::Lifetime(b)) => a == b,
             _ => false,
         };
         same_syntax || (self.kind() == other.kind() && self.canonical() == other.canonical())
     }
 }
 
-impl Eq for Cause {}
+impl Eq for Syntax {}
 
-impl Hash for Cause {
+impl Hash for Syntax {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.kind().hash(state);
         self.canonical().hash(state);
     }
 }
 
+/// What the copy assumes where crate B writes it; a rule ([`Allow`](crate::Allow)) vouches for it.
+///
+/// An [`ErrorItem`] lists the assumptions of the syntax that the copy writes as written
+/// ([`ErrorItem::assumptions`]). Two assumptions are equal if they are the same variant with the
+/// same tokens. Spans and spacing do not count, and `r#T` is `T`. So a rule can compare an
+/// assumption with `==` to one written by hand.
+///
+/// ```
+/// # use type_leak::*;
+/// # use syn::*;
+/// let mut leaker = Leaker::new();
+/// leaker.intern_trait(&parse_quote!(trait Tr { fn f(&self, a: MyType<'_, Rel>); }));
+/// let result = leaker.result();
+/// // The copy writes `MyType` as written, and leaks `Rel`.
+/// let error = &result.errors()[0];
+/// assert_eq!(error.assumptions, [Assumption::Resolves(parse_quote!(MyType))]);
+/// assert!(error.assumptions[0].starts_with(&parse_quote!(MyType)));
+/// ```
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum Assumption {
+    /// The path, written as written, names the same item in crate B as where the Leaker read it.
+    /// It has no generic arguments: they are analyzed on their own.
+    Resolves(Path),
+    /// The bare name (`LEN` in `W<LEN>`) names a type, not a const. No error has it yet.
+    IsType(Path),
+    /// The projection written as written (`Self::A`, `<::p::S>::X`) names the same type in crate B.
+    ProjectionResolves(Type),
+    /// The syntax written as written means the same in crate B: syntax that the Leaker cannot read
+    /// (`use other::*;`, a `mod`), or that has no path of its own to resolve.
+    SameTokens(TokenStream),
+}
+
+impl Assumption {
+    /// Returns the path of a [`Resolves`](Assumption::Resolves) or an
+    /// [`IsType`](Assumption::IsType).
+    pub fn path(&self) -> Option<&Path> {
+        match self {
+            Assumption::Resolves(path) | Assumption::IsType(path) => Some(path),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` if [`path()`](Assumption::path) starts with `prefix`, compared segment by
+    /// segment by name. Both must have a leading `::`, or neither. Generic arguments do not count.
+    pub fn starts_with(&self, prefix: &Path) -> bool {
+        self.path().map_or(false, |path| {
+            prefix.leading_colon.is_some() == path.leading_colon.is_some()
+                && prefix.segments.len() <= path.segments.len()
+                && prefix
+                    .segments
+                    .iter()
+                    .zip(path.segments.iter())
+                    .all(|(prefix_seg, seg)| same_name(&prefix_seg.ident, &seg.ident))
+        })
+    }
+
+    /// The word of the variant in the serialized form of an [`ErrorItem`].
+    pub(crate) fn word(&self) -> &'static str {
+        match self {
+            Assumption::Resolves(_) => "resolves",
+            Assumption::IsType(_) => "is_type",
+            Assumption::ProjectionResolves(_) => "projection",
+            Assumption::SameTokens(_) => "tokens",
+        }
+    }
+
+    /// Reads the assumption of the word `word` from all of `input`: a path without generic
+    /// arguments, a type or any tokens.
+    fn parse(word: &Ident, input: ParseStream) -> syn::Result<Self> {
+        let bare_path = |input: ParseStream| -> syn::Result<Path> {
+            let span = input.span();
+            let path: Path = input.parse()?;
+            if path.segments.iter().any(|seg| !seg.arguments.is_none()) {
+                return Err(syn::Error::new(span, "expected a path without arguments"));
+            }
+            Ok(path)
+        };
+        let assumption = match word.to_string().as_str() {
+            "resolves" => Assumption::Resolves(bare_path(input)?),
+            "is_type" => Assumption::IsType(bare_path(input)?),
+            "projection" => Assumption::ProjectionResolves(input.parse()?),
+            "tokens" => Assumption::SameTokens(input.parse()?),
+            other => {
+                return Err(syn::Error::new(
+                    word.span(),
+                    format!("unknown assumption `{}`", other),
+                ))
+            }
+        };
+        if input.is_empty() {
+            Ok(assumption)
+        } else {
+            Err(input.error("unexpected token in the assumption"))
+        }
+    }
+}
+
+/// Writes the path, the type or the tokens with the spans where the Leaker read them, so
+/// `syn::spanned::Spanned` gives that span.
+impl ToTokens for Assumption {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        match self {
+            Assumption::Resolves(path) | Assumption::IsType(path) => path.to_tokens(tokens),
+            Assumption::ProjectionResolves(ty) => ty.to_tokens(tokens),
+            Assumption::SameTokens(syntax) => syntax.to_tokens(tokens),
+        }
+    }
+}
+
+impl PartialEq for Assumption {
+    fn eq(&self, other: &Self) -> bool {
+        self.word() == other.word()
+            && TokenText::of(self.to_token_stream()) == TokenText::of(other.to_token_stream())
+    }
+}
+
+impl Eq for Assumption {}
+
+impl Hash for Assumption {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.word().hash(state);
+        TokenText::of(self.to_token_stream()).hash(state);
+    }
+}
+
 /// What keeps a part of an item from being interned (made an entry). The copy writes the part as
-/// written, and the [`paths`](ErrorItem::paths) of the error are the relative paths that it writes
-/// so: they must resolve where the copy is.
+/// written, and the [`assumptions`](ErrorItem::assumptions) of the error are what that copy assumes
+/// where crate B writes it: mostly that the relative paths that it writes so resolve there.
 ///
 /// If several things keep a type from being interned, the reason is that of the first one in the
 /// order written. An elided lifetime ([`ElidedLifetime`](Reason::ElidedLifetime)), `impl Trait`
@@ -350,7 +443,7 @@ pub enum Reason {
     /// (the root of a `use`, a path in the tokens of a macro).
     ///
     /// ```ignore
-    /// struct S<T: MyTrait>(T);                 // `MyTrait`: paths [MyTrait]
+    /// struct S<T: MyTrait>(T);                 // `MyTrait`: Resolves(MyTrait)
     /// trait Tr { const C: usize = crate::LEN; } // `crate::LEN`, with `check_values`
     /// ```
     ///
@@ -363,7 +456,7 @@ pub enum Reason {
     /// written, and the types in its arguments are still leaked.
     ///
     /// ```ignore
-    /// trait Tr { fn f(&self) -> MyType<'_, Local>; }  // `MyType<'_, Local>`: paths [MyType]
+    /// trait Tr { fn f(&self) -> MyType<'_, Local>; }  // `MyType<'_, Local>`: Resolves(MyType)
     /// ```
     ///
     /// Name the lifetime, or write the path as an absolute path.
@@ -371,7 +464,7 @@ pub enum Reason {
     /// The type holds `impl Trait`, which means something only where it is written.
     ///
     /// ```ignore
-    /// trait Tr { fn f(&self, a: MyType<impl ::p::Tr>); }  // `MyType<..>`: paths [MyType]
+    /// trait Tr { fn f(&self, a: MyType<impl ::p::Tr>); }  // `MyType<..>`: Resolves(MyType)
     /// ```
     ///
     /// Write the path as an absolute path, or use a generic.
@@ -380,7 +473,7 @@ pub enum Reason {
     ///
     /// ```ignore
     /// // with `check_bodies`
-    /// trait Tr { fn f(&self) { let v: MyType<_> = todo!(); } }  // paths [MyType]
+    /// trait Tr { fn f(&self) { let v: MyType<_> = todo!(); } }  // Resolves(MyType)
     /// ```
     ///
     /// Write the type in full, or the path as an absolute path.
@@ -389,7 +482,7 @@ pub enum Reason {
     /// type, or `<u8>::X`. The impl of the Repeater has no trait to take `A` from.
     ///
     /// ```ignore
-    /// impl ::p::Tr for ::p::S { fn f(&self) -> Wrap<Self::A> { todo!() } }  // paths [Wrap]
+    /// impl ::p::Tr for ::p::S { fn f(&self) -> Wrap<Self::A> { todo!() } }  // Resolves(Wrap)
     /// ```
     ///
     /// Write `<Self as Tr>::A`.
@@ -399,7 +492,7 @@ pub enum Reason {
     /// `for<'x>` lifetime of an output that only a leaked type would keep (E0581, E0582).
     ///
     /// ```ignore
-    /// trait Tr { fn f<'x>(&self, a: Wrap<'x>) -> &'x u8; }  // `Wrap<'x>`: paths [Wrap]
+    /// trait Tr { fn f<'x>(&self, a: Wrap<'x>) -> &'x u8; }  // `Wrap<'x>`: Resolves(Wrap)
     /// ```
     ///
     /// Keep the lifetime in an input that is not leaked (`&'x self`; see
@@ -407,13 +500,13 @@ pub enum Reason {
     UnconstrainedLifetime,
     /// A bare identifier argument (`N` in `Wrap<N>`) may be a type or a const, and something else
     /// keeps the type that holds it from being interned whole. The copy writes the holder as
-    /// written, and its paths are the identifiers, then the other relative paths in it
+    /// written, and it assumes that the identifiers resolve, then the other relative paths in it
     /// ([Bare identifiers and consts](crate::Leaker#bare-identifiers-and-consts)).
     ///
     /// ```ignore
     /// // `::p` allowed
-    /// struct S { a: ::p::W<Self::A, LEN> }            // paths [LEN]
-    /// struct S { a: ::p::W<Self::A, LEN, Other<u8>> } // paths [LEN, Other]
+    /// struct S { a: ::p::W<Self::A, LEN> }            // Resolves(LEN)
+    /// struct S { a: ::p::W<Self::A, LEN, Other<u8>> } // Resolves(LEN), Resolves(Other)
     /// ```
     ///
     /// Write an absolute path (`{ ::my_crate::N }` for a const), or remove the other fault.
@@ -426,11 +519,13 @@ pub enum Reason {
     /// ([Bounds that name leaked types](crate::Leaker#bounds-that-name-leaked-types)).
     ///
     /// ```ignore
-    /// struct S<T>(T) where Rel<Self>: Copy;  // `Rel<Self>`: paths [Rel]
+    /// struct S<T>(T) where Rel<Self>: Copy;  // `Rel<Self>`: Resolves(Rel)
     /// ```
     ///
-    /// A self type that holds a bare identifier (`W<T, LEN>`) is written whole, so its paths are
-    /// every relative path in it.
+    /// A self type that holds a bare identifier (`W<T, LEN>`) is written whole, so it assumes that
+    /// every relative path in it resolves. `Self::A` there assumes the projection
+    /// ([`Assumption::ProjectionResolves`]), and `Self` alone assumes nothing: no promise makes that
+    /// copy compile, so no rule drops the error.
     ///
     /// Write the type with an absolute path, or use it outside the bounds: allowing the error
     /// does not make the copy compile.
@@ -439,7 +534,7 @@ pub enum Reason {
     /// implement the trait, and so the parameter that it is the default of.
     ///
     /// ```ignore
-    /// trait Tr<U = Wrap<Self>> {}  // `Wrap<Self>`: paths [Wrap]
+    /// trait Tr<U = Wrap<Self>> {}  // `Wrap<Self>`: Resolves(Wrap)
     /// ```
     ///
     /// Write the default without `Self`.
@@ -448,12 +543,12 @@ pub enum Reason {
     /// Repeater passes a const only by its primitive type. The declaration has this error if the
     /// path of the type is relative, and so has each type that uses the parameter, as it is not
     /// interned: its path is written as written, and the types in its arguments are leaked on
-    /// their own. The parameter has one more, whose cause and one path are its type, and which
-    /// has no part; a rule that allows that path drops it.
+    /// their own. The parameter has one more, whose syntax is its type and which assumes that
+    /// the type resolves, and which has no part; a rule that vouches for that path drops it.
     ///
     /// ```ignore
     /// trait Tr<const N: Size> { fn f(&self) -> Rel<N, Local>; }
-    /// // `Size` at the declaration, `Rel<N, Local>` (paths [Rel]), and `Size` for `N`
+    /// // `Size` at the declaration, `Rel<N, Local>` (Resolves(Rel)), and `Size` for `N`
     /// ```
     ///
     /// Write the primitive type (`const N: usize`).
@@ -463,12 +558,12 @@ pub enum Reason {
     /// glob import, or syntax that `syn` does not parse. In a type: a closure, an assignment or a
     /// macro in an expression (`[u8; m!()]`), a type that `syn` does not parse, or a bound in
     /// parentheses with a binder. Also a `mod` item given to
-    /// [`View::visit_item()`](crate::View::visit_item), or met in an item there (the cause is
-    /// `mod name`, with no paths): the Leaker analyzes no module.
+    /// [`View::visit_item()`](crate::View::visit_item), or met in an item there (the syntax is
+    /// `mod name`, which it assumes means the same): the Leaker analyzes no module.
     ///
     /// ```ignore
     /// // with `check_values`
-    /// trait Tr { const C: u8 = { use other::*; 0 }; }  // `use other::*;`: no paths
+    /// trait Tr { const C: u8 = { use other::*; 0 }; }  // SameTokens(use other::*;)
     /// ```
     ///
     /// Move the syntax out of the item, or give each item of a module its own call.
@@ -535,7 +630,8 @@ impl Reason {
 /// let item = &result.errors()[0];
 /// assert_eq!(item.message, "use absolute path: 'MyType<'_>'");
 /// assert_eq!(item.reason, Reason::ElidedLifetime);
-/// assert!(matches!(item.cause, Cause::Type(_))); // the whole `MyType<'_>`
+/// assert_eq!(item.syntax.to_string(), "MyType < '_ >"); // the whole `MyType<'_>`
+/// assert_eq!(item.assumptions, [Assumption::Resolves(parse_quote!(MyType))]);
 /// assert_eq!(item.notes[0].1, "it cannot be leaked as a whole because of `'_`");
 /// let help = "write `MyType` with an absolute path (e.g. `::my_crate::MyType`)";
 /// assert_eq!(item.help_text(), Some(help));
@@ -545,25 +641,24 @@ impl Reason {
 ///
 /// Report an error from a macro with [`emit()`](ErrorItem::emit).
 /// [`to_compile_error()`](ErrorItem::to_compile_error) does the same without the nightly
-/// diagnostic, and `syn::Error::from(error)` is a [`syn::Error`] at the span of the cause.
+/// diagnostic, and `syn::Error::from(error)` is a [`syn::Error`] at the span of the syntax.
 /// [`ToTokens`] and [`Parse`] write and read an error as one brace group, to pass it to another
 /// macro that uses the same version of type-leak.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct ErrorItem {
-    /// The syntax with the error, as written. The error is reported at its span
-    /// ([`ErrorItem::span()`]). An [`Allow`](crate::Allow) rule accepts an error without
-    /// [`paths`](ErrorItem::paths) by its cause.
-    pub cause: Cause,
+    /// The syntax that the error is about, as written. The error is reported at its span
+    /// ([`ErrorItem::span()`]). No rule is asked about it.
+    pub syntax: TokenStream,
     /// What keeps the part from being leaked.
     pub reason: Reason,
     /// What is wrong: `use absolute path: '..'` for a relative path, else the headline of the
     /// reason.
     pub message: String,
     /// Why, the most useful first, each with the tokens that it is about: the note of the reason,
-    /// then the causes that keep the type from being leaked whole, then the other paths that
-    /// depend on where they are written. A relative path that would be leaked once the cause is
-    /// fixed (`Local` in `Base<Local>`) is no note: it is in [`paths`](ErrorItem::paths).
+    /// then what keeps the type from being leaked whole, then the other paths that depend on where
+    /// they are written. A relative path that would be leaked once the fault is fixed (`Local` in
+    /// `Base<Local>`) is no note: it is in [`assumptions`](ErrorItem::assumptions).
     pub notes: Vec<(TokenStream, String)>,
     /// What to write instead, with the tokens that it is about. Every error of the analysis has
     /// one: it is `None` only if [`Parse`] read an error without it.
@@ -582,21 +677,23 @@ pub struct ErrorItem {
     /// struct S(Rel<'_>);               // `Rel<'_>`: neither
     /// ```
     pub place: Place,
-    /// The relative paths that the copy writes as written, each as a [`Cause`] of its kind,
-    /// without generic arguments: `MyType` for `MyType<'_, Rel>`. What is inside the arguments is
-    /// analyzed on its own, with its own errors and entries. A part written whole, or `dyn A + B`,
-    /// has several paths. A rule drops the error if it allows all of them. The one path of the
-    /// error of a const parameter ([`Reason::ConstWithoutSlot`]) is its type, which may be
-    /// absolute.
-    pub paths: Vec<Cause>,
+    /// What the copy assumes where crate B writes it, one for each place: mostly that the relative
+    /// paths that it writes as written resolve there, without generic arguments (`MyType` for
+    /// `MyType<'_, Rel>`: what is inside the arguments is analyzed on its own, with its own errors
+    /// and entries). A part written whole, or `dyn A + B`, has several. The path of the error of a
+    /// const parameter ([`Reason::ConstWithoutSlot`]) is its type, which may be absolute.
+    ///
+    /// A rule drops the error if it vouches for each. If it is empty, no promise makes the copy
+    /// right, and no rule drops the error.
+    pub assumptions: Vec<Assumption>,
     /// What the error is about in the Referrer, for
     /// [`LeakerResult::ignore()`](crate::LeakerResult::ignore).
     pub(crate) link: Link,
 }
 
 /// What an error is about, for [`LeakerResult::ignore()`](crate::LeakerResult::ignore): the
-/// analysis gives `raw`, which the Leaker resolves to indices. Serialized after the paths, each
-/// word if it is set: `id N`, `part N`, `inner [N, ..]`.
+/// analysis gives `raw`, which the Leaker resolves to indices. Serialized after the assumptions,
+/// each word if it is set: `id N`, `part N`, `inner [N, ..]`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Link {
     /// The number that the errors held in `inner` are known by: set only for an error that some
@@ -630,9 +727,9 @@ impl Link {
 }
 
 impl ErrorItem {
-    /// Returns the span of the cause, where the error is reported.
+    /// Returns the span of the syntax, where the error is reported.
     pub fn span(&self) -> Span {
-        self.cause.to_token_stream().span()
+        self.syntax.span()
     }
 
     /// Returns the text of the help.
@@ -676,7 +773,7 @@ impl ErrorItem {
             }
             message.push('\n');
         }
-        syn::Error::new_spanned(&self.cause, message)
+        syn::Error::new_spanned(&self.syntax, message)
     }
 }
 
@@ -707,7 +804,7 @@ impl ErrorItem {
     }
 }
 
-/// Two errors are equal if all their fields are equal. Tokens are compared by kind and text, not by
+/// Two errors are equal if all their fields are equal. Tokens are compared by their text, not by
 /// span or spacing. The part of the Referrer that the error is about (hidden, for
 /// [`LeakerResult::ignore()`](crate::LeakerResult::ignore)) must be equal too.
 impl PartialEq for ErrorItem {
@@ -715,7 +812,7 @@ impl PartialEq for ErrorItem {
         let same_at = |a: &(TokenStream, String), b: &(TokenStream, String)| {
             a.1 == b.1 && same_tokens(&a.0, &b.0)
         };
-        self.cause == other.cause
+        same_tokens(&self.syntax, &other.syntax)
             && self.reason == other.reason
             && self.message == other.message
             && self.notes.len() == other.notes.len()
@@ -730,7 +827,7 @@ impl PartialEq for ErrorItem {
                 _ => false,
             }
             && self.place == other.place
-            && self.paths == other.paths
+            && self.assumptions == other.assumptions
             && self.link == other.link
     }
 }
@@ -751,7 +848,7 @@ impl std::fmt::Display for ErrorItem {
 
 impl std::error::Error for ErrorItem {}
 
-/// Converts into a [`syn::Error`] at the span of the cause, with the notes and the help after the
+/// Converts into a [`syn::Error`] at the span of the syntax, with the notes and the help after the
 /// message.
 ///
 /// ```
@@ -776,7 +873,8 @@ impl From<ErrorItem> for syn::Error {
 }
 
 /// Reads an [`ErrorItem`] that its [`ToTokens`] wrote, and leaves the tokens after it. Fails on an
-/// unknown kind or reason, and on a cause that is not all of the content of its parentheses.
+/// unknown reason, word or assumption, and on an assumption that is not all of the content of its
+/// parentheses.
 impl Parse for ErrorItem {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         /// `( TOKENS ) "text"`.
@@ -787,27 +885,18 @@ impl Parse for ErrorItem {
             let text: LitStr = input.parse()?;
             Ok((tokens, text.value()))
         }
-        /// `kind ( PATH )`: one of the paths, without arguments.
-        fn parse_path_entry(input: ParseStream) -> syn::Result<Cause> {
-            let kind = input.call(Ident::parse_any)?;
-            let cause;
-            parenthesized!(cause in input);
-            let span = cause.span();
-            let entry = Cause::parse(&kind, &cause)?;
-            let bare = entry.path().map_or(false, |path| {
-                path.segments.iter().all(|seg| seg.arguments.is_none())
-            });
-            if !bare {
-                return Err(syn::Error::new(span, "expected a path without arguments"));
-            }
-            Ok(entry)
+        /// `word ( .. )`: one of the assumptions.
+        fn parse_assumption(input: ParseStream) -> syn::Result<Assumption> {
+            let word = input.call(Ident::parse_any)?;
+            let content;
+            parenthesized!(content in input);
+            Assumption::parse(&word, &content)
         }
         let item;
         braced!(item in input);
-        let kind = item.call(Ident::parse_any)?;
-        let cause;
-        parenthesized!(cause in item);
-        let cause = Cause::parse(&kind, &cause)?;
+        let syntax;
+        parenthesized!(syntax in item);
+        let syntax: TokenStream = syntax.parse()?;
         let reason = Reason::parse(&item.parse()?)?;
         let message = item.parse::<LitStr>()?.value();
         let list;
@@ -818,7 +907,7 @@ impl Parse for ErrorItem {
         } else {
             None
         };
-        let (mut place, mut paths) = (Place::default(), Vec::new());
+        let (mut place, mut assumptions) = (Place::default(), Vec::new());
         let mut link = Link::default();
         // Each word may be written once.
         let mut written: Vec<String> = Vec::new();
@@ -845,12 +934,12 @@ impl Parse for ErrorItem {
                 }
                 "value" => place.in_value = true,
                 "default" => place.in_default = true,
-                "paths" => {
+                "assumptions" => {
                     let list;
                     bracketed!(list in item);
                     let entries =
-                        Punctuated::<_, Token![,]>::parse_terminated_with(&list, parse_path_entry)?;
-                    paths.extend(entries);
+                        Punctuated::<_, Token![,]>::parse_terminated_with(&list, parse_assumption)?;
+                    assumptions.extend(entries);
                 }
                 _ => {
                     return Err(syn::Error::new(
@@ -861,13 +950,13 @@ impl Parse for ErrorItem {
             }
         }
         Ok(ErrorItem {
-            cause,
+            syntax,
             reason,
             message,
             notes: notes.into_iter().collect(),
             help,
             place,
-            paths,
+            assumptions,
             link,
         })
     }
@@ -877,9 +966,8 @@ impl Parse for ErrorItem {
 /// see [`emit()`](ErrorItem::emit).
 impl ToTokens for ErrorItem {
     fn to_tokens(&self, tokens: &mut TokenStream) {
-        let kind = Ident::new(self.cause.kind(), Span::call_site());
         let reason = Ident::new(self.reason.name(), Span::call_site());
-        let cause = &self.cause;
+        let syntax = &self.syntax;
         let message = &self.message;
         let notes: Vec<TokenStream> = self
             .notes
@@ -895,16 +983,16 @@ impl ToTokens for ErrorItem {
             .place
             .in_default
             .then(|| Ident::new("default", Span::call_site()));
-        let paths = (!self.paths.is_empty()).then(|| {
-            let paths: Vec<TokenStream> = self
-                .paths
+        let assumptions = (!self.assumptions.is_empty()).then(|| {
+            let assumptions: Vec<TokenStream> = self
+                .assumptions
                 .iter()
-                .map(|path| {
-                    let kind = Ident::new(path.kind(), Span::call_site());
-                    quote!(#kind (#path))
+                .map(|assumption| {
+                    let word = Ident::new(assumption.word(), Span::call_site());
+                    quote!(#word (#assumption))
                 })
                 .collect();
-            quote!(paths [#(for path in &paths), { #path }])
+            quote!(assumptions [#(for assumption in &assumptions), { #assumption }])
         });
         let link = &self.link;
         let number = |n: usize| Literal::usize_unsuffixed(n);
@@ -923,8 +1011,8 @@ impl ToTokens for ErrorItem {
             quote!(inner [#(for id in &ids), { #id }])
         });
         tokens.extend(quote!({
-            #kind (#cause) #reason #message [#(for note in &notes), { #note }] #help #value #default #paths
-            #id #part #inner
+            (#syntax) #reason #message [#(for note in &notes), { #note }] #help #value #default
+            #assumptions #id #part #inner
         }));
     }
 }
@@ -937,7 +1025,7 @@ pub(crate) const SELF_HELP: &str = "write the type instead of `Self`";
 
 /// The error of a conflict, reported at the first of its causes that depend on the context. A
 /// conflict without any is no error.
-pub(crate) fn report(conflict: &CheckResult) -> Option<ErrorItem> {
+pub(crate) fn report(conflict: &Checked) -> Option<ErrorItem> {
     let (first, others) = conflict.must.split_first()?;
     let reason = conflict.reason()?;
     let tokens = first.shown();
@@ -982,7 +1070,8 @@ pub(crate) fn report(conflict: &CheckResult) -> Option<ErrorItem> {
         )
     }));
     Some(ErrorItem {
-        cause,
+        syntax: cause.to_token_stream(),
+        assumptions: assumptions(&conflict.paths, &cause),
         reason,
         message: conflict
             .headline
@@ -991,7 +1080,6 @@ pub(crate) fn report(conflict: &CheckResult) -> Option<ErrorItem> {
         notes,
         help: Some(help),
         place: conflict.place,
-        paths: conflict.paths.clone(),
         link: Link {
             raw: Raw {
                 part: conflict.part.clone(),
@@ -1001,23 +1089,60 @@ pub(crate) fn report(conflict: &CheckResult) -> Option<ErrorItem> {
     })
 }
 
+/// What the copy of the error of `cause` assumes ([`ErrorItem::assumptions`]), where `paths` are
+/// the relative paths that it writes as written (bare): that each resolves. Without such a path,
+/// what it writes as written: a projection names the same type (`Self::A`), a path resolves, other
+/// syntax means the same; `Self` alone, nothing, as no promise makes that copy compile.
+fn assumptions(paths: &[Syntax], cause: &Syntax) -> Vec<Assumption> {
+    if !paths.is_empty() {
+        // Only the type of a const parameter may be no path (refused Rust): no rule allowed it.
+        return paths
+            .iter()
+            .map(|path| path.path().cloned().map(Assumption::Resolves))
+            .collect::<Option<_>>()
+            .unwrap_or_default();
+    }
+    match cause {
+        Syntax::Type(ty) if is_bare_self(ty) => Vec::new(),
+        Syntax::Type(ty) if is_projection(ty) => vec![Assumption::ProjectionResolves(ty.clone())],
+        _ => match cause.path() {
+            Some(path) if path.segments.iter().all(|seg| seg.arguments.is_none()) => {
+                vec![Assumption::Resolves(path.clone())]
+            }
+            _ => vec![Assumption::SameTokens(cause.to_token_stream())],
+        },
+    }
+}
+
+/// Returns `true` if `ty` is a projection: a qualified path (`<X>::A`, `<X as Tr>::A`), or
+/// `Self::A`.
+fn is_projection(ty: &Type) -> bool {
+    match unwrap_type_group(ty) {
+        Type::Path(TypePath { qself: Some(_), .. }) => true,
+        Type::Path(TypePath { qself: None, path }) => {
+            self_head(path).is_some() && path.segments.len() > 1
+        }
+        _ => false,
+    }
+}
+
 /// A trait object without a lifetime bound is a cause only under an elided lifetime, or where the
 /// path cannot be leaked (see [Trait objects](crate::Leaker#trait-objects)).
-fn is_default_lifetime_object(cause: &Cause) -> bool {
+fn is_default_lifetime_object(cause: &Syntax) -> bool {
     match cause {
-        Cause::Type(Type::TraitObject(object)) => !has_lifetime_bound(object),
+        Syntax::Type(Type::TraitObject(object)) => !has_lifetime_bound(object),
         _ => false,
     }
 }
 
 /// Returns the offending path of `cause`: the path of a type, a trait, an expression or a macro, or
 /// the trait of a bound that a path does not hold (`for<'a> Fn(&'a u8)`, `(Clone)`).
-fn offending_path(cause: &Cause) -> Option<Path> {
+fn offending_path(cause: &Syntax) -> Option<Path> {
     match cause {
-        Cause::Type(Type::Paren(TypeParen { elem, .. }) | Type::Group(TypeGroup { elem, .. })) => {
-            offending_path(&Cause::Type((**elem).clone()))
+        Syntax::Type(Type::Paren(TypeParen { elem, .. }) | Type::Group(TypeGroup { elem, .. })) => {
+            offending_path(&Syntax::Type((**elem).clone()))
         }
-        Cause::Unreadable(tokens) => syn::parse2::<Path>(tokens.clone()).ok().or_else(|| {
+        Syntax::Unreadable(tokens) => syn::parse2::<Path>(tokens.clone()).ok().or_else(|| {
             match syn::parse2(tokens.clone()).ok()? {
                 TypeParamBound::Trait(bound) => Some(bound.path),
                 _ => None,
@@ -1042,7 +1167,7 @@ fn prelude_help(path: &Path) -> Option<String> {
 /// The help for the path of `cause`: the absolute path of a prelude item, else how to write the
 /// path in full, at its first segment. `default_object`: a trait object takes its lifetime from the
 /// path around it.
-fn absolute_path_help(cause: &Cause, default_object: bool) -> (TokenStream, String) {
+fn absolute_path_help(cause: &Syntax, default_object: bool) -> (TokenStream, String) {
     let tokens = cause.shown();
     let path = offending_path(cause);
     // The help is about the name of the path: its first segment.

@@ -1,7 +1,7 @@
 //! Helpers for paths and types and the names and `Self` in them, the text of messages (`tidy()`,
 //! `or_list()`), the prelude and primitive names (`KNOWN_NAMES`), `ReplaceSelf` and `Sorted`.
 
-use crate::error::Cause;
+use crate::error::Syntax;
 use proc_macro2::{Span, TokenStream};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -63,15 +63,15 @@ impl<T: fmt::Debug, S> fmt::Debug for Sorted<HashSet<T, S>> {
 
 /// The cause of an error about `bound`: its trait path, or the bound as written (without `?`) if it
 /// has a binder or parentheses, which no node of the syntax holds.
-pub(crate) fn bound_cause(bound: &TraitBound) -> Cause {
+pub(crate) fn bound_cause(bound: &TraitBound) -> Syntax {
     if bound.lifetimes.is_none() && bound.paren_token.is_none() {
-        return Cause::Trait(bound.path.clone());
+        return Syntax::Trait(bound.path.clone());
     }
     let bound = TraitBound {
         modifier: TraitBoundModifier::None,
         ..bound.clone()
     };
-    Cause::Unreadable(quote!(#bound))
+    Syntax::Unreadable(quote!(#bound))
 }
 
 /// `path` without the arguments of its segments: `Vec`, not `Vec<Rel<'_>>`.
@@ -1123,22 +1123,22 @@ pub(crate) fn bounded_ident(ty: &Type) -> Option<String> {
 #[derive(Default)]
 struct SelfFinder {
     /// The mentions, as the syntax they are: a type, the trait of a bound or a value.
-    found: Vec<Cause>,
+    found: Vec<Syntax>,
     /// The paths of `found` with an item after `Self` (`Self::X`).
-    associated: Vec<Cause>,
+    associated: Vec<Syntax>,
 }
 
 impl SelfFinder {
     /// Scans tokens that are not parsed, such as those of a macro, for the name.
     fn scan(&mut self, tokens: TokenStream) {
         if names_in(tokens).contains("Self") {
-            self.found.push(Cause::self_type());
+            self.found.push(Syntax::self_type());
         }
     }
 
     /// Records `path` if it starts with `Self`, as the syntax `cause` makes of it, then visits its
     /// arguments.
-    fn path<'ast>(&mut self, path: &'ast Path, cause: fn(&Path) -> Cause) {
+    fn path<'ast>(&mut self, path: &'ast Path, cause: fn(&Path) -> Syntax) {
         if self_head(path).is_some() {
             self.found.push(cause(path));
             if path.segments.len() > 1 {
@@ -1152,20 +1152,20 @@ impl SelfFinder {
 impl<'ast> Visit<'ast> for SelfFinder {
     /// A path that is none of the following: a value (a pattern, a struct literal, an expression).
     fn visit_path(&mut self, i: &'ast Path) {
-        self.path(i, Cause::expr_path)
+        self.path(i, Syntax::expr_path)
     }
     fn visit_type_path(&mut self, i: &'ast TypePath) {
         if let Some(qself) = &i.qself {
             self.visit_qself(qself);
         }
-        self.path(&i.path, Cause::type_path)
+        self.path(&i.path, Syntax::type_path)
     }
     fn visit_trait_bound(&mut self, i: &'ast TraitBound) {
         self.visit_trait_bound_modifier(&i.modifier);
         if let Some(lifetimes) = &i.lifetimes {
             self.visit_bound_lifetimes(lifetimes);
         }
-        self.path(&i.path, |path| Cause::Trait(path.clone()))
+        self.path(&i.path, |path| Syntax::Trait(path.clone()))
     }
     fn visit_macro(&mut self, i: &'ast Macro) {
         self.scan(i.tokens.clone());
@@ -1232,7 +1232,7 @@ pub(crate) fn without_self_bounds(predicate: &WherePredicate) -> Option<WherePre
 }
 
 /// The first mention of `Self` in a generic parameter.
-pub(crate) fn self_in_param(param: &GenericParam) -> Option<Cause> {
+pub(crate) fn self_in_param(param: &GenericParam) -> Option<Syntax> {
     find_self(|f| f.visit_generic_param(param))
         .found
         .into_iter()
@@ -1240,28 +1240,28 @@ pub(crate) fn self_in_param(param: &GenericParam) -> Option<Cause> {
 }
 
 /// The first mention of `Self` in a where predicate.
-pub(crate) fn self_in_predicate(predicate: &WherePredicate) -> Option<Cause> {
+pub(crate) fn self_in_predicate(predicate: &WherePredicate) -> Option<Syntax> {
     find_self(|f| f.visit_where_predicate(predicate))
         .found
         .into_iter()
         .next()
 }
 
-pub(crate) fn first_self_in_generics(generics: &Generics) -> Option<Cause> {
+pub(crate) fn first_self_in_generics(generics: &Generics) -> Option<Syntax> {
     selves_in_generics(generics).into_iter().next()
 }
 
 /// Returns the mentions of `Self` in the bounds, defaults and where predicates of `generics`.
-pub(crate) fn selves_in_generics(generics: &Generics) -> Vec<Cause> {
+pub(crate) fn selves_in_generics(generics: &Generics) -> Vec<Syntax> {
     find_self(|f| f.visit_generics(generics)).found
 }
 
-pub(crate) fn first_self_in_type(ty: &Type) -> Option<Cause> {
+pub(crate) fn first_self_in_type(ty: &Type) -> Option<Syntax> {
     find_self(|f| f.visit_type(ty)).found.into_iter().next()
 }
 
 /// Returns the first `Self::X` in the bounds, defaults and where predicates of `generics`.
-pub(crate) fn first_associated_self_in_generics(generics: &Generics) -> Option<Cause> {
+pub(crate) fn first_associated_self_in_generics(generics: &Generics) -> Option<Syntax> {
     find_self(|f| f.visit_generics(generics))
         .associated
         .into_iter()

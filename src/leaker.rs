@@ -52,8 +52,8 @@ use template_quote::{quote, quote_spanned};
 ///   entry `Rel`.
 /// - For a type in a bound or a where predicate, a type that holds a bare identifier that may be a
 ///   const, a reference with a named lifetime, or a type that holds a trait object which takes its
-///   lifetime from it, the part is the whole type. Nothing in it is leaked, and the error lists all
-///   its relative paths ([`ErrorItem::paths`]).
+///   lifetime from it, the part is the whole type. Nothing in it is leaked, and the error assumes
+///   that each of its relative paths resolves ([`ErrorItem::assumptions`]).
 ///
 /// If a closure or the [`Allow`] rule panics, the scope records nothing, and the panic goes on.
 /// Accept the errors with [`LeakerResult::allow()`] or [`LeakerResult::ignore()`].
@@ -164,11 +164,11 @@ use template_quote::{quote, quote_spanned};
 /// A bare identifier argument (`MyType<MY_CONST>`) may be a type or a const. The Leaker leaks the
 /// type that holds it as a whole, which is right for both. In a trait bound, and where the holder
 /// has an elided lifetime or `impl Trait` or uses a const parameter that is not of a primitive
-/// type, it leaks the identifier alone, which fails for a const (E0573, E0747). Where another cause
+/// type, it leaks the identifier alone, which fails for a const (E0573, E0747). Where another fault
 /// keeps the holder from being leaked, the copy writes the holder whole, as written, and the error
-/// lists every relative path in it: it is [`Reason::UnknownKind`], or the error of the other cause
-/// ([`Reason::BoundCycle`] for the self type of an impl whose bounds name `Self`). Write an absolute
-/// path (`MyType<{ ::my_crate::MY_CONST }>`) or an [allowed](Allow) name.
+/// assumes that every relative path in it resolves: it is [`Reason::UnknownKind`], or the error of
+/// the other fault ([`Reason::BoundCycle`] for the self type of an impl whose bounds name `Self`).
+/// Write an absolute path (`MyType<{ ::my_crate::MY_CONST }>`) or an [allowed](Allow) name.
 pub struct Leaker<A = ()> {
     /// Reads values too, if `true` (default `false`): the values of consts and statics, and the
     /// values and defaults of associated consts. Set it before the calls that it should affect.
@@ -260,8 +260,9 @@ impl Default for Leaker {
 }
 
 impl<A: Allow> Leaker<A> {
-    /// Creates a [`Leaker`] that asks `rule` which paths the copy may write as written. A closure
-    /// needs the type of its first parameter: see [`Allow`].
+    /// Creates a [`Leaker`] that asks `rule` which paths the copy may write as written
+    /// ([`Assumption::Resolves`](crate::Assumption::Resolves)). A closure needs the type of its
+    /// first parameter: see [`Allow`].
     pub fn with_rule(rule: A) -> Self {
         Self {
             check_values: false,

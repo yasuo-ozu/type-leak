@@ -574,17 +574,14 @@ impl<'a, 's, A: Allow> Scan<'a, 's, A> {
         }
     }
 
-    /// Asks the rule about `path`, a trait if `trait_`, else a type, where the scan is: as the
-    /// analysis does, without the arguments. `first` is the name of its first segment.
-    fn ask(&mut self, trait_: bool, path: &Path, first: &str) -> Option<()> {
+    /// Asks the rule about `path` where the scan is: as the analysis does, without the arguments.
+    /// `first` is the name of its first segment.
+    fn ask(&mut self, path: &Path, first: &str) -> Option<()> {
         let place = Place {
             in_value: false,
             in_default: self.in_default,
         };
-        ensure(
-            self.answers
-                .allow_path(self.rule, trait_, path, first, place),
-        )
+        ensure(self.answers.allow_path(self.rule, path, Some(first), place))
     }
 
     /// Records the primitive name `ident` (`name`), copied as written.
@@ -868,7 +865,7 @@ impl<'a, 's, A: Allow> Scan<'a, 's, A> {
         let name = plain(&text)?;
         if path.leading_colon.is_none() {
             ensure(name != "Self" && !self.is_param(name) && primitive_index(name).is_none())?;
-            self.ask(true, path, name)?;
+            self.ask(path, name)?;
         }
         let outer = std::mem::replace(&mut self.in_bound, true);
         let result = self.arguments(path);
@@ -924,7 +921,7 @@ impl<'a, 's, A: Allow> Scan<'a, 's, A> {
             // `::core` is never an entry. Another crate is an optional entry, unless the rule
             // allows it.
             if name != "core" {
-                self.ask(false, path, name)?;
+                self.ask(path, name)?;
             }
             return self.arguments(path);
         }
@@ -949,7 +946,7 @@ impl<'a, 's, A: Allow> Scan<'a, 's, A> {
         // A relative path: the rule decides. A primitive name is copied as written.
         let primitive = primitive_index(name);
         ensure(primitive.is_none() || (len == 1 && first.arguments.is_none()))?;
-        self.ask(false, path, name)?;
+        self.ask(path, name)?;
         if let Some(index) = primitive {
             self.found_primitive(index, &first.ident);
         }

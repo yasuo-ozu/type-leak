@@ -689,7 +689,7 @@ pub const TAG_RELATIVE_STD: &str = "relative_std";
 /// - `unreadable_value`: with `values`, a body has syntax that the Leaker cannot read (a glob
 ///   import, a `macro_rules!`): `Reason::Unreadable`.
 /// - `macro_path`: a relative macro in a type or a value (`two!()` in an array length): the
-///   cause is a `Cause::Macro`.
+///   error is about the macro's path (its kind `Macro` in the reports).
 /// - `elided_arg`: `Rel<'_>`, a relative type with the elided lifetime in its arguments.
 /// - `discriminant`: an enum has discriminants, which the Leaker reads as values whether it reads
 ///   values or not.
@@ -2028,7 +2028,7 @@ impl Gen {
         let inner = self.ty(sc, elem, depth + 1);
         let len = self.array_len(sc, c.bounds.default || c.no_params || c.closed);
         // A macro call that expands to the length: the Leaker's own, by an absolute path (written
-        // as it is) or the bare name of the macro, which the copy cannot resolve (`Cause::Macro`).
+        // as it is) or the bare name of the macro, which the copy cannot resolve (a macro path).
         // Only as the whole type of a position: a holder around it that the Leaker leaks is an
         // error (the array cannot be leaked whole, and the holder's path is relative).
         if depth == 0 && self.hash_percent(b"macro_len", 12) {
@@ -5947,7 +5947,7 @@ impl Gen {
                 "macro_rules! mm { () => {}; }".to_string()
             });
         }
-        // The root of a `use` is a relative path (`Cause::Unknown` as a path of the error).
+        // The root of a `use` is a relative path (an assumption of the error).
         if self.hash_percent(b"relative_use", 3) {
             let up = self.env.up.clone();
             stmts.push(format!("use {}base::bf as local_bf;", up));
@@ -6191,7 +6191,7 @@ pub fn generate_with(
     lib += "type_leak_test_macro::define_repeater!(pub crate::Repeater);\n";
     // A macro that expands to a length, which an array may write by an absolute path (`::krate::two!()`:
     // a macro of another crate, written as it is) or bare (`two!()`: a macro that the Referrer's
-    // crate cannot name, an error of the cause `Cause::Macro`).
+    // crate cannot name, an error about the macro's path).
     lib += TWO_MACRO;
     let mut base = types_template("B");
     // The cast target and the function of a value, which the paths of `values` name.
@@ -6486,8 +6486,8 @@ fn clean_referrer(
 }
 
 /// The `lib.rs` of the second Referrer's crate of `TYPE_LEAK_PROP_ACCEPT` (the crate `tlp_a_NNN`),
-/// which copies the items that the Leaker accepts only by `LeakerResult::allow(cause)` of the
-/// causes of its errors, and the line where each item is invoked.
+/// which copies the items that the Leaker accepts only by `LeakerResult::allow()` of the
+/// assumptions of its errors, and the line where each item is invoked.
 ///
 /// The copy keeps what conflicts as written: of a type that cannot be leaked, the path of its head
 /// (its arguments are analyzed on their own, see `tests/errors/flat_errors.rs`), and whole the

@@ -27,7 +27,7 @@ use common::{check_in, e, leaker_allowing, leaker_with, messages, s, to_syn_erro
 use syn::punctuated::Punctuated;
 use syn::*;
 use template_quote::quote;
-use type_leak::{Allow, Cause, ContextId, Leaker, LeakerResultError, Referrer};
+use type_leak::{Allow, ContextId, Leaker, LeakerResultError, Referrer};
 
 /// A Leaker which allows `::p`, standing for an external crate which the Referrer's crate is known
 /// to have as the Leaker's: its types may be an anchor. The types of the other external crates may
@@ -480,11 +480,8 @@ fn check_tells_whether_the_holder_is_interned() {
         };
         let ty: Type = parse_str(ty).unwrap();
         let text = s(&ty);
-        let tokens = |causes: &[Cause]| -> Vec<String> {
-            causes
-                .iter()
-                .map(|cause| quote!(#cause).to_string())
-                .collect()
+        let tokens = |causes: &[proc_macro2::TokenStream]| -> Vec<String> {
+            causes.iter().map(|cause| cause.to_string()).collect()
         };
         let result = check_in(&mut leaker_allowing(allowed), &ty, &generics);
         if let Some(must) = must {

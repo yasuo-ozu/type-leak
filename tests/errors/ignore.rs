@@ -9,9 +9,9 @@
 
 use crate::common;
 
-use common::Recovered;
+use common::{s, Recovered};
 
-use quote::ToTokens;
+use quote::{quote, ToTokens};
 use syn::visit_mut::VisitMut;
 use syn::*;
 use type_leak::*;
@@ -58,18 +58,18 @@ fn analyze(item: &Item) -> (LeakerResult, ContextId) {
     (leaker.result(), top)
 }
 
-/// The reason and the cause of each error.
-fn errors_of(result: &LeakerResult) -> Vec<(Reason, Cause)> {
+/// The reason and the syntax of each error.
+fn errors_of(result: &LeakerResult) -> Vec<(Reason, String)> {
     result
         .errors()
         .iter()
-        .map(|error| (error.reason, error.cause.clone()))
+        .map(|error| (error.reason, s(&error.syntax)))
         .collect()
 }
 
-/// The causes of the errors.
-fn causes(result: &LeakerResult) -> Vec<Cause> {
-    result.errors().iter().map(|e| e.cause.clone()).collect()
+/// The syntax of the errors.
+fn causes(result: &LeakerResult) -> Vec<String> {
+    result.errors().iter().map(|e| s(&e.syntax)).collect()
 }
 
 /// The `EntryId` and the type of each entry that is left.
@@ -105,21 +105,26 @@ fn trip(result: &LeakerResult) -> LeakerResult {
     read(result.to_token_stream()).unwrap()
 }
 
+/// The text of the type `tokens`, as the syntax of an error prints it.
+fn ty(tokens: proc_macro2::TokenStream) -> String {
+    s(&parse2::<Type>(tokens).unwrap())
+}
+
 /// `(reason, a type)`.
-fn rt(reason: Reason, ty: Type) -> (Reason, Cause) {
-    (reason, Cause::Type(ty))
+fn rt(reason: Reason, ty: Type) -> (Reason, String) {
+    (reason, s(&ty))
 }
 
 /// `(reason, a trait)`.
-fn rtr(reason: Reason, path: Path) -> (Reason, Cause) {
-    (reason, Cause::Trait(path))
+fn rtr(reason: Reason, path: Path) -> (Reason, String) {
+    (reason, s(&path))
 }
 
 /// What `ignore()` of one error gives.
 struct Ignored {
     /// The error, by its index.
     error: usize,
-    left: Vec<(Reason, Cause)>,
+    left: Vec<(Reason, String)>,
     /// The entries that are left, by `EntryId`.
     live: Vec<(usize, Type)>,
     /// The number of Repeater impls.
@@ -131,7 +136,7 @@ struct Ignored {
 struct Row {
     name: &'static str,
     item: Item,
-    errors: Vec<(Reason, Cause)>,
+    errors: Vec<(Reason, String)>,
     live: Vec<(usize, Type)>,
     /// The copy as it is: `allow()` of every error changes no entry and no part.
     copy: Item,
@@ -705,16 +710,16 @@ fn ignore_if_of_one_error_is_ignore_of_it() {
     }
 }
 
-/// The causes that `ignore_if()` asks about, the closure picking what `pick` says, and the causes
-/// that remain.
+/// The syntax of the errors that `ignore_if()` asks about, the closure picking what `pick` says,
+/// and the syntax of the errors that remain.
 fn ignore_if_asked(
     result: &LeakerResult,
-    pick: impl Fn(&Cause) -> bool,
-) -> (Vec<Cause>, Vec<Cause>) {
+    pick: impl Fn(&String) -> bool,
+) -> (Vec<String>, Vec<String>) {
     let mut asked = Vec::new();
     let left = result.clone().ignore_if(|error| {
-        asked.push(error.cause.clone());
-        pick(&error.cause)
+        asked.push(s(&error.syntax));
+        pick(&s(&error.syntax))
     });
     (asked, causes(&left))
 }
@@ -726,16 +731,16 @@ fn ignore_if_does_not_ask_about_the_errors_that_go_with_an_ignored_one() {
     let (result, _) = analyze(&parse_quote!(
         struct S(Outer<'_, Middle<'_, Deep<'_>>>, Deep<'_>);
     ));
-    let outer = Cause::Type(parse_quote!(Outer<'_, Middle<'_, Deep<'_>>>));
-    let middle = Cause::Type(parse_quote!(Middle<'_, Deep<'_>>));
-    let deep = Cause::Type(parse_quote!(Deep<'_>));
+    let outer = ty(quote!(Outer<'_, Middle<'_, Deep<'_>>>));
+    let middle = ty(quote!(Middle<'_, Deep<'_>>));
+    let deep = ty(quote!(Deep<'_>));
     assert_eq!(
         causes(&result),
         [outer.clone(), middle.clone(), deep.clone(), deep.clone()]
     );
     // The outer error drops the two inside it. The `Deep<'_>` of the other field is asked about.
     // (What is left is the row "parts inside parts" of the table.)
-    let asked = |pick: &Cause| ignore_if_asked(&result, |c| c == pick).0;
+    let asked = |pick: &String| ignore_if_asked(&result, |c| c == pick).0;
     assert_eq!(asked(&outer), [outer.clone(), deep.clone()]);
     // The middle one: the `Deep<'_>` inside it goes, and the outer error stays.
     assert_eq!(
@@ -772,10 +777,10 @@ fn ignore_if_asks_about_the_errors_in_the_order_found() {
     assert_eq!(asked, found);
     assert_eq!(left, found);
     // What it picks is gone, and the other questions are about the errors that remain.
-    let other = Cause::Type(parse_quote!(Other<'_>));
+    let other = ty(quote!(Other<'_>));
     let (asked, left) = ignore_if_asked(&result, |c| *c == other);
     assert_eq!(asked, found);
-    let without: Vec<Cause> = found.iter().filter(|c| **c != other).cloned().collect();
+    let without: Vec<String> = found.iter().filter(|c| **c != other).cloned().collect();
     assert_eq!(left, without);
     // It may keep state, and its answers decide: only the first error is picked.
     let mut first = true;
@@ -796,10 +801,7 @@ fn ignore_if_does_not_show_a_link_to_an_error_that_an_earlier_one_dropped() {
     ));
     let errors = result.errors().to_vec();
     let after = result.clone().ignore(&errors[0]);
-    assert_eq!(
-        causes(&after),
-        [errors[1].cause.clone(), errors[2].cause.clone()]
-    );
+    assert_eq!(causes(&after), [s(&errors[1].syntax), s(&errors[2].syntax)]);
     assert_ne!(after.errors()[0], errors[1]);
     assert_ne!(after.errors()[1], errors[2]);
 
@@ -839,10 +841,7 @@ fn ignore_if_does_not_show_a_link_to_an_error_that_an_earlier_one_dropped() {
         *error == errors[2]
     });
     assert_eq!(seen, errors[..3]);
-    assert_eq!(
-        causes(&left),
-        [errors[0].cause.clone(), errors[1].cause.clone()]
-    );
+    assert_eq!(causes(&left), [s(&errors[0].syntax), s(&errors[1].syntax)]);
     assert_ne!(left.errors()[0], errors[0]);
     assert_ne!(left.errors()[1], errors[1]);
     assert_eq!(left.errors(), result.ignore(&errors[2]).errors());
@@ -887,7 +886,7 @@ fn ignore_twice_and_after_allow_changes_nothing() {
         )
     );
     // And the other way: what `ignore()` dropped is gone for `allow()`.
-    let left = once.allow(|_: &Cause, _: Place| true);
+    let left = once.allow(|_: &Assumption, _: Place| true);
     assert!(left.errors().is_empty());
 }
 
@@ -906,16 +905,19 @@ fn errors_about_the_same_part_go_together() {
     leaker.check_bodies = true;
     let top = leaker.intern_trait(&item);
     let result = leaker.result();
-    let my_type = Cause::Type(parse_quote!(MyType<'_, Rel>));
+    let my_type = ty(quote!(MyType<'_, Rel>));
     let errors: Vec<&ErrorItem> = result
         .errors()
         .iter()
-        .filter(|error| error.cause == my_type)
+        .filter(|error| s(&error.syntax) == my_type)
         .collect();
     assert_eq!(errors.len(), 2);
     assert!(!errors[0].place.in_value && errors[1].place.in_value);
     let after = result.clone().ignore(errors[1]);
-    assert!(after.errors().iter().all(|error| error.cause != my_type));
+    assert!(after
+        .errors()
+        .iter()
+        .all(|error| s(&error.syntax) != my_type));
     // The part is whole in the signature and in the body.
     let item = Item::Trait(item);
     let copy = copy_after(&after, top, &item);
@@ -1143,7 +1145,7 @@ fn the_errors_of_several_calls_are_linked_each_to_those_of_its_own_call() {
         common::intern_item(&mut leaker, &second),
     );
     let result = leaker.result();
-    let cause = |ty: Type| Cause::Type(ty);
+    let cause = |ty: Type| s(&ty);
     assert_eq!(
         causes(&result),
         [
@@ -1189,11 +1191,8 @@ fn ignore_after_allow_dropped_an_error_inside_the_part_still_drops_the_part() {
     assert_eq!(result.errors().len(), 2);
     // `allow()` drops the inner error, and the outer one no longer holds it.
     let allowed =
-        result.allow(|cause: &Cause, _: Place| *cause == Cause::Type(parse_quote!(Inner)));
-    assert_eq!(
-        causes(&allowed),
-        [Cause::Type(parse_quote!(Outer<'_, Inner<'_>, Rel>))]
-    );
+        result.allow(|a: &Assumption, _: Place| *a == Assumption::Resolves(parse_quote!(Inner)));
+    assert_eq!(causes(&allowed), [ty(quote!(Outer<'_, Inner<'_>, Rel>))]);
     let again = trip(&allowed);
     assert_eq!(tokens(&again), tokens(&allowed));
     let after = again.clone().ignore(&again.errors()[0].clone());

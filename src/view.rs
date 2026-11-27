@@ -62,7 +62,7 @@ impl<'v, 'a, A: Allow> View<'v, 'a, A> {
     /// It finds what [`View::visit_type()`] would find in `ty` here, but leaves no entry, context
     /// or error in the Leaker.
     pub fn check(&mut self, ty: &Type) -> CheckResult {
-        self.visitor.check(ty)
+        self.visitor.check(ty).public()
     }
 
     /// Opens a scope that declares more generics:

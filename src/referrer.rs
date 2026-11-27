@@ -4,7 +4,7 @@ use crate::analysis::{Anchoring, PartItem, SignatureFacts, SignatureMark};
 use crate::context::{Context, ContextId, Enclosing, Gat, Scope, SelfRequirement};
 use crate::elided::{after_fold, before_fold, FnSig};
 use crate::encode::{complete_params, encode_self_outlives, EncodeError, Substitute};
-use crate::error::Cause;
+use crate::error::Syntax;
 use crate::graph::TypeKey;
 #[cfg(doc)]
 use crate::repeater::repeater_definition;
@@ -67,10 +67,10 @@ pub struct Referrer {
     /// Serialized after the format tag.
     parts: Vec<PartItem>,
     /// The indices in `parts`, by the part.
-    parts_by_cause: Sorted<HashMap<Cause, Vec<usize>>>,
+    parts_by_cause: Sorted<HashMap<Syntax, Vec<usize>>>,
     /// The indices in `parts` of the parts with an anchor (`within`), by the anchor, as a
-    /// `Cause::Type`.
-    parts_by_anchor: Sorted<HashMap<Cause, Vec<usize>>>,
+    /// `Syntax::Type`.
+    parts_by_anchor: Sorted<HashMap<Syntax, Vec<usize>>>,
 }
 
 /// Two Referrers are equal if they have the same entries, contexts and parts copied as written.
@@ -274,7 +274,7 @@ impl Referrer {
                 .or_default()
                 .push(ix);
             if let Some((anchor, _)) = within {
-                let anchor = Cause::Type(anchor.clone());
+                let anchor = Syntax::Type(anchor.clone());
                 referrer.parts_by_anchor.entry(anchor).or_default().push(ix);
             }
         }
@@ -611,7 +611,7 @@ impl Referrer {
     /// anchor ([`Referrer::anchors()`]), or without one a mark or `whole`.
     fn part_of(
         &self,
-        cause: &Cause,
+        cause: &Syntax,
         ty: &Type,
         at: Lookup,
         scopes: &[Scope],
@@ -661,7 +661,7 @@ impl Referrer {
         scopes: &[Scope],
         enclosing: &Enclosing,
     ) -> bool {
-        let items = self.parts_by_cause.get(&Cause::Type(ty.clone()));
+        let items = self.parts_by_cause.get(&Syntax::Type(ty.clone()));
         items.map_or(false, |items| {
             items.iter().any(|&ix| {
                 let PartItem {
@@ -690,7 +690,7 @@ impl Referrer {
         if self.parts_by_anchor.is_empty() {
             return;
         }
-        let items = match self.parts_by_anchor.get(&Cause::Type(ty.clone())) {
+        let items = match self.parts_by_anchor.get(&Syntax::Type(ty.clone())) {
             Some(items) => items,
             None => return,
         };
@@ -912,7 +912,7 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> EntryFolder<'a, 'b, N> 
         }
         if !self.referrer.parts_by_cause.is_empty() {
             if let Some(whole) = self.referrer.part_of(
-                &Cause::Type(ty.clone()),
+                &Syntax::Type(ty.clone()),
                 ty,
                 self.at,
                 self.scopes,
@@ -1330,7 +1330,7 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
 
     /// Returns `true` if `cause`, a bound whose trait path conflicts, is a part: it is no type.
     /// `path` stands for it as a type, to give it its context.
-    fn is_part_bound(&self, cause: impl FnOnce() -> Cause, path: &Path) -> bool {
+    fn is_part_bound(&self, cause: impl FnOnce() -> Syntax, path: &Path) -> bool {
         if self.referrer.parts_by_cause.is_empty() || self.state.place.protected {
             return false;
         }
@@ -1778,18 +1778,20 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
 // - `Self pub = Type` is the `Self` of a `pub` struct, enum or union (`SelfRequirement::Public`),
 //   and its `where` clause holds the outlives bounds that rustc infers for the type
 //   (`Context::implied`), as `T: 'a` and `'b: 'a`, sorted.
-// - The `KIND ( CAUSE )` of a part is that of an `ErrorItem`; its `id` is that of its context, and
+// - The `KIND ( CAUSE )` of a part is the kind of its syntax (`type`, `trait`, `expr`, `macro`,
+//   `lifetime`, `unknown`, `unreadable`) and the syntax; its `id` is that of its context, and
 //   after `in ( Type )` that of the context of its anchor. A bracket cannot start a group, so
 //   `parts` needs no marker. The count lets other tokens follow the Referrer.
 // - A `LeakerResult` writes the errors after the Referrer: `@ [ { error } .. ]`, each error
-//   `KIND ( CAUSE ) Reason "message" notes [help] [value] [default] [paths [..]] [id N] [part N]
-//   [inner [N, ..]]`, where `notes` is `[ ( tokens ) "note" , .. ]`, even if empty, and `Reason`
-//   is one of `NotAType`, `ElidedLifetime`, `ImplTrait`, `Inferred`, `UnknownTrait`,
+//   `( SYNTAX ) Reason "message" notes [help] [value] [default] [assumptions [..]] [id N]
+//   [part N] [inner [N, ..]]`, where `notes` is `[ ( tokens ) "note" , .. ]`, even if empty,
+//   `Reason` is one of `NotAType`, `ElidedLifetime`, `ImplTrait`, `Inferred`, `UnknownTrait`,
 //   `UnconstrainedLifetime`, `UnknownKind`, `BoundCycle`, `DefaultNeedsItself`,
-//   `ConstWithoutSlot`, `Unreadable`. `part N` is an index of `parts`: what
-//   `LeakerResult::ignore()` changes for the error. An error that another error holds inside its
-//   part has an `id`, which the `inner` of the other lists. The parser refuses an index that is
-//   not there.
+//   `ConstWithoutSlot`, `Unreadable`, and each assumption is `resolves ( PATH )`,
+//   `is_type ( PATH )`, `projection ( Type )` or `tokens ( .. )`. `part N` is an index of
+//   `parts`: what `LeakerResult::ignore()` changes for the error. An error that another error
+//   holds inside its part has an `id`, which the `inner` of the other lists. The parser refuses an
+//   index that is not there.
 
 const FORMAT_TAG_PREFIX: &str = "type-leak-format-";
 
@@ -1918,6 +1920,10 @@ impl Referrer {
     //      adds `&'a T` or `&'a &'b ()` after the other elements.
     //    - Serialized: a context with a const parameter whose type has no slot (an alias) has no
     //      entries: the parser refuses them, as no impl or call could be written for them.
+    //    - Serialized: an error writes the syntax that it is about as `( SYNTAX )`, without a kind,
+    //      and what the copy assumes as `assumptions [resolves (P), projection (T), tokens (..)]`
+    //      in place of `paths [type (P), ..]` (`Cause` gave way to `Assumption`); the parser
+    //      refuses the old words.
     //    - Serialized: the reason of an error names what keeps its part from being an entry:
     //      `NotAType`, `ElidedLifetime`, `ImplTrait`, `Inferred`, `UnknownTrait`,
     //      `UnconstrainedLifetime`, `UnknownKind`, `BoundCycle`, `DefaultNeedsItself`,
@@ -2200,7 +2206,7 @@ impl Parse for PartItem {
         let kind = input.call(Ident::parse_any)?;
         let cause;
         parenthesized!(cause in input);
-        let part = Cause::parse(&kind, &cause)?;
+        let part = Syntax::parse(&kind, &cause)?;
         let context = input.parse()?;
         let mut mark = None;
         let (mut whole, mut in_predicate) = (false, false);
