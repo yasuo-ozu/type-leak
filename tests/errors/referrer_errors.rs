@@ -544,6 +544,19 @@ fn a_referrer_error_is_a_std_error() {
     );
 }
 
+/// The errors of one analysis made twice are equal, and the errors of another item are not.
+#[test]
+fn referrer_errors_are_equal_by_their_errors() {
+    let (one, again) = (with_errors().finish(), with_errors().finish());
+    common::assert_eq_to_clone(&one.unwrap_err(), &again.unwrap_err());
+    let mut leaker = Leaker::new();
+    leaker.intern_struct(&parse_quote!(
+        struct S(Other<'_>);
+    ));
+    let other = leaker.into_referrer().finish().unwrap_err();
+    assert_ne!(with_errors().finish().unwrap_err(), other);
+}
+
 /// `ToTokens` writes each error's `to_compile_error()`, in order: not the serialized Referrer.
 #[test]
 fn a_referrer_error_writes_the_compile_errors_as_tokens() {

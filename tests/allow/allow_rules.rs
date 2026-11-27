@@ -43,8 +43,6 @@ use common::{
 };
 use proc_macro2::TokenStream;
 use std::cell::{Cell, RefCell};
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use syn::visit_mut::VisitMut;
@@ -2003,13 +2001,6 @@ fn accepting_a_predicate_in_an_impl_leaves_the_bound_of_its_context_leaked() {
 
 // ── the spacing of the tokens of an assumption ───────────────────────────────────────────────
 
-/// The hash of an assumption.
-fn hash_of(assumption: &Assumption) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    assumption.hash(&mut hasher);
-    hasher.finish()
-}
-
 #[test]
 fn every_assumption_ignores_the_spacing_and_the_spans() {
     // `: :` and `::` are the same two characters of punctuation.
@@ -2044,15 +2035,14 @@ fn every_assumption_ignores_the_spacing_and_the_spans() {
         ),
     ];
     for (a, b) in &pairs {
-        assert_eq!(a, b);
-        assert_eq!(hash_of(a), hash_of(b));
+        common::assert_eq_and_hash(a, b);
     }
     // An error read back from its serialized form is the one the analysis made.
     let made = errors_of_f_and_g().remove(0);
     let read: ErrorItem = parse2(made.to_token_stream()).unwrap();
-    assert_eq!(read, made);
+    common::assert_eq_to_clone(&read, &made);
     assert_eq!(read.assumptions, made.assumptions);
-    assert_eq!(hash_of(&read.assumptions[0]), hash_of(&made.assumptions[0]));
+    common::assert_eq_and_hash(&read.assumptions[0], &made.assumptions[0]);
     // Other tokens, other delimiters and another variant are not equal.
     let unequal = [
         (

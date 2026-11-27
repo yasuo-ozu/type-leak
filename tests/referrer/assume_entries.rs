@@ -307,7 +307,7 @@ fn in_crate_a_a_removed_entry_has_no_impl_and_the_others_keep_their_keys() {
         .collect();
     assert_eq!(kept.len(), 3);
     for (imp, was) in impls.iter().zip(kept) {
-        assert_eq!(imp, was);
+        common::assert_eq_to_clone(imp, was);
         assert_eq!(s(imp), s(was), "the impl of the entry {}", imp.entry);
     }
     // The KEY of each live entry is that of the Referrer without the rule.
@@ -319,7 +319,7 @@ fn in_crate_a_a_removed_entry_has_no_impl_and_the_others_keep_their_keys() {
     // Shorter, and read back equal, with the same impls.
     assert!(tokens_len(&after) < tokens_len(&referrer));
     let read = trip(&after);
-    assert_eq!(read, after);
+    common::assert_eq_to_clone(&read, &after);
     assert_eq!(read.repeater_impls(&projection), impls);
     assert_eq!(read.has_self(), after.has_self());
     assert!(!after.to_token_stream().to_string().contains(":: p ::"));

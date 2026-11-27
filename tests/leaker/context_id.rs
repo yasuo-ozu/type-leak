@@ -9,7 +9,7 @@ use crate::common::Clean;
 
 use common::{id, s, AcceptSyntax, Recovered};
 use proc_macro2::{TokenStream, TokenTree};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::{quote, ToTokens};
@@ -331,6 +331,55 @@ fn equal_requirements_are_shared_and_different_ones_are_not() {
     ]);
     assert_eq!(referrer.iter().count(), 2);
 }
+
+/// `SelfRequirement`s are equal if their tokens are, whatever the spacing and the spans, and equal
+/// ones hash alike: a set holds each once.
+#[test]
+fn self_requirements_are_equal_and_hash_by_their_tokens() {
+    let spaced = |text: &str| -> Type { parse_str(text).unwrap() };
+    let pairs = [
+        (
+            SelfRequirement::Type(spaced("a :: B < u8 >")),
+            SelfRequirement::Type(parse_quote!(a::B<u8>)),
+        ),
+        (
+            SelfRequirement::Bound(parse_str(":: p :: Tr").unwrap()),
+            SelfRequirement::Bound(parse_quote!(::p::Tr)),
+        ),
+        (
+            SelfRequirement::Public(spaced("S < 'a , T >")),
+            SelfRequirement::Public(parse_quote!(S<'a, T>)),
+        ),
+        (SelfRequirement::Any, SelfRequirement::Any),
+    ];
+    for (a, b) in &pairs {
+        common::assert_eq_and_hash(a, b);
+    }
+    let set: HashSet<SelfRequirement> = (pairs.iter())
+        .flat_map(|(a, b)| [a.clone(), b.clone()])
+        .collect();
+    assert_eq!(set.len(), pairs.len());
+    // Another type, and the same type for another kind of `Self`, are different.
+    let unequal = [
+        (
+            SelfRequirement::Type(parse_quote!(S<u8>)),
+            SelfRequirement::Type(parse_quote!(S<u16>)),
+        ),
+        (
+            SelfRequirement::Type(parse_quote!(S)),
+            SelfRequirement::Public(parse_quote!(S)),
+        ),
+        (
+            SelfRequirement::Bound(parse_quote!(Tr)),
+            SelfRequirement::Type(parse_quote!(Tr)),
+        ),
+    ];
+    for (a, b) in &unequal {
+        assert_ne!(a, b);
+        assert_eq!(HashSet::from([a.clone(), b.clone()]).len(), 2);
+    }
+}
+
 /// `ContextId` docs, "equal declarations give equal contexts": the bounds of a lifetime parameter
 /// are sorted, and a where predicate on a lifetime (`where 'b: 'a`) is the bound of the lifetime
 /// (`'b: 'a`), as it is for a type parameter. Audit mutants `ctx_lifetime_bounds_unsorted` and

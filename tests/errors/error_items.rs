@@ -27,7 +27,7 @@ use common::{
 };
 use proc_macro2::TokenStream;
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::{quote, ToTokens};
@@ -1080,6 +1080,7 @@ fn the_triggers_have_every_reason_and_every_assumption() {
         .into_iter()
         .flat_map(|(_, items)| items)
         .collect();
+    let reasons: HashSet<Reason> = items.iter().map(|item| item.reason).collect();
     for reason in [
         Reason::NotAType,
         Reason::ElidedLifetime,
@@ -1093,11 +1094,7 @@ fn the_triggers_have_every_reason_and_every_assumption() {
         Reason::ConstWithoutSlot,
         Reason::Unreadable,
     ] {
-        assert!(
-            items.iter().any(|item| item.reason == reason),
-            "{:?}",
-            reason
-        );
+        assert!(reasons.contains(&reason), "{:?}", reason);
     }
     // Each assumption that the Leaker gives. No error of an item analyzed whole has none (F127).
     for expected in ["resolves", "projection", "tokens"] {
@@ -1142,7 +1139,7 @@ fn every_error_is_written_and_read_back() {
                 "{}",
                 name
             );
-            assert_eq!(read, *item, "{}", name);
+            common::assert_eq_to_clone(&read, item);
         }
         // Several items follow one another, and are read in a loop.
         let all: proc_macro2::TokenStream = items.iter().map(ToTokens::to_token_stream).collect();

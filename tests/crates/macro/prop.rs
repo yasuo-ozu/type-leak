@@ -64,8 +64,8 @@
 //! `allow(cause)`), [`apply()`] reports every error that remains with
 //! `ErrorItem::emit()`, and copies the item with the recovered Referrer either way.
 
-use proc_macro2::{Punct, Spacing, Span, TokenStream, TokenTree};
-use std::collections::HashSet;
+use proc_macro2::{Delimiter, Punct, Spacing, Span, TokenStream, TokenTree};
+use std::collections::{HashMap, HashSet};
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
@@ -231,8 +231,8 @@ impl Args {
 
     /// The item is nested in `enter_generics` and has a `Self` of its own: the copy is wrapped in a
     /// module for the visitor, and the entries that name its `Self` are finished ([`Finish`]). Not
-    /// with `via = "nested"`, which analyzes the type by `enter_type`: the copy is that of a type
-    /// analyzed by itself.
+    /// with `via = "nested"`, which analyzes the type by `View::enter_type`: the copy is that of a
+    /// type analyzed by itself.
     fn nested(&self) -> bool {
         self.scope == "nested" && self.via != "nested"
     }
@@ -381,6 +381,14 @@ fn ident(name: &str) -> Ident {
 /// - `impl`: an impl in `enter_impl(.., None, ..)`, where only the self type and the arguments of
 ///   the trait are visited (the shape of a macro that resolves the trait by its name, so it gives
 ///   none). The generics and the items of the impl are not analyzed, and not compared.
+///
+/// `via` (`Args::via`) analyzes the item within its scope by other calls of the same API; the
+/// analysis must be that of the plain scope ([`leak()`] compares them). `"view"` and `"nested"`
+/// use the calls of a [`View`] in `enter_generics(&Generics::default(), ..)`, an item in a fn body
+/// without generics: `View::enter_trait` for a trait, `View::enter_impl` for an impl and
+/// `View::enter_type` for a struct, an enum or a union of the scope `nested`. Their plain scope is
+/// `View::visit_item()` in the same outer scope (`nested`), so the generics are local on both
+/// sides.
 fn analyze(item: &Item, args: &Args) -> (Referrer, ContextId, TokenStream) {
     analyze_with(item, args, None)
 }
@@ -509,13 +517,29 @@ fn analyze_config<A: Allow>(
                 })
                 .0
         }
-        // The type of a nested item analyzed by `enter_type` and the walk, as the item itself: the
-        // copy is that of the type analyzed by itself, and the analysis is that of `intern_*`.
+        // The type of a nested item analyzed by `View::enter_type` and the walk, in the scope of an
+        // item in a fn body: the copy is that of the type analyzed by itself, and the analysis is
+        // that of `View::visit_item()` in the scope `nested`.
         ("nested", "nested", Item::Struct(_) | Item::Enum(_) | Item::Union(_)) => {
             let (ident, generics) = adt_head(item);
             leaker
-                .enter_type(ident, generics, |view| walk_adt(view, item))
-                .0
+                .enter_generics(&Generics::default(), |view| {
+                    view.enter_type(ident, generics, |view| walk_adt(view, item))
+                        .0
+                })
+                .1
+        }
+        // A trait by `View::enter_trait` and the walk, in the same outer scope: the copy is that of
+        // the trait analyzed by itself, and the analysis is that of `View::visit_item()`.
+        ("view", "trait", Item::Trait(i)) => {
+            leaker
+                .enter_generics(&Generics::default(), |view| {
+                    view.enter_trait(&i.ident, &i.generics, |view| {
+                        syn::visit::visit_item_trait(view, i)
+                    })
+                    .0
+                })
+                .1
         }
         // The path of the trait is given to the scope (it is absolute, and checked there).
         ("some", "impl", Item::Impl(i)) if i.trait_.is_some() => {
@@ -540,6 +564,18 @@ fn analyze_config<A: Allow>(
                 })
                 .0
         }
+        // The same by `View::enter_impl`, in the same outer scope.
+        ("view", "", Item::Impl(i)) => {
+            let path = i.trait_.as_ref().map(|(_, path, _)| path);
+            leaker
+                .enter_generics(&Generics::default(), |view| {
+                    view.enter_impl(&i.generics, &i.self_ty, path, |view| {
+                        syn::visit::visit_item_impl(view, i)
+                    })
+                    .0
+                })
+                .1
+        }
         ("", _, _) => analyze_scope(&mut leaker, item, args),
         (via, scope, _) => panic!("test macro: `via = {:?}` with the scope {:?}", via, scope),
     };
@@ -552,7 +588,10 @@ fn analyze_config<A: Allow>(
 /// `enter_generics`, `enter_trait` and `enter_impl`.
 fn analyze_scope<A: Allow>(leaker: &mut Leaker<A>, item: &Item, args: &Args) -> ContextId {
     match (args.scope.as_str(), item) {
-        ("nested", Item::Struct(_) | Item::Enum(_) | Item::Union(_) | Item::Trait(_)) => {
+        (
+            "nested",
+            Item::Struct(_) | Item::Enum(_) | Item::Union(_) | Item::Trait(_) | Item::Impl(_),
+        ) => {
             leaker
                 .enter_generics(&Generics::default(), |view| view.visit_item(item))
                 .0
@@ -676,6 +715,9 @@ struct Checked {
     must: usize,
     impossible: usize,
     is_own: bool,
+    /// The result as text (`{:?}`), for the message: the result holds tokens, which a thread-local
+    /// of the macro must not keep after the call.
+    said: String,
 }
 
 thread_local! {
@@ -718,6 +760,7 @@ fn check_positions<A: Allow>(view: &mut View<'_, '_, A>, item: &Item, args: &Arg
                 must: result.must.len(),
                 impossible: result.impossible.len(),
                 is_own: result.is_own,
+                said: format!("{:?}", result),
             })
         });
     }
@@ -3861,12 +3904,11 @@ fn shadow_check(
         return Ok(0);
     }
     let mut draw = Draw(seed);
-    let shadowable: Vec<(EntryId, std::collections::BTreeSet<String>)> = referrer
+    let shadowable: HashMap<EntryId, std::collections::BTreeSet<String>> = referrer
         .iter()
         .map(|(ix, _, _)| (ix, shadowable(referrer, ix)))
         .collect();
-    let candidates: std::collections::BTreeSet<&String> =
-        shadowable.iter().flat_map(|(_, names)| names).collect();
+    let candidates: std::collections::BTreeSet<&String> = shadowable.values().flatten().collect();
     if candidates.is_empty() {
         return Ok(0);
     }
@@ -3922,10 +3964,7 @@ fn shadow_check(
         .map(|name| name.to_string())
         .collect();
     let hidden = |ix: &EntryId| {
-        shadowable
-            .iter()
-            .filter(|(id, _)| id == ix)
-            .any(|(_, names)| names.iter().any(|name| declared.contains(name)))
+        (shadowable.get(ix)).is_some_and(|names| names.iter().any(|name| declared.contains(name)))
     };
     let expected: std::collections::BTreeSet<EntryId> = control
         .used
@@ -4830,8 +4869,10 @@ pub(crate) fn leak(attr: TokenStream, item: TokenStream, mode: Mode) -> Result<T
     if args.fast && args.scope.is_empty() && args.via.is_empty() {
         fast_check(&original, &args, (&result, context, &assertions));
     }
-    // Another call of the same API gives the same analysis as the plain scope (for `via =
-    // "nested"`, `enter_type` gives that of the type analyzed by itself).
+    // Another call of the same API gives the same analysis as the plain scope. A call of a `View`
+    // in `enter_generics(&Generics::default(), ..)` (`nested` and `view`) is compared with
+    // `View::visit_item()` in the same outer scope (the scope `nested`), where the generics are
+    // local on both sides.
     if !args.via.is_empty() {
         let mut plain_args = args.clone();
         plain_args.via = if args.via == "check" {
@@ -4839,8 +4880,8 @@ pub(crate) fn leak(attr: TokenStream, item: TokenStream, mode: Mode) -> Result<T
         } else {
             String::new()
         };
-        if args.via == "nested" {
-            plain_args.scope = String::new();
+        if matches!(args.via.as_str(), "nested" | "view") {
+            plain_args.scope = "nested".to_string();
         }
         let (plain, plain_context, plain_assertions) = analyze(&original, &plain_args);
         let plain = (&plain, plain_context, &plain_assertions);
@@ -5066,16 +5107,34 @@ fn same_analysis(
     };
     // Only `intern_*` sees that an item is `pub`, which gives its `Self` the impls for any type
     // (`SelfRequirement::Public`): `enter_type()` gives `SelfRequirement::Type`.
-    let referrer = |result: &Referrer| {
-        without_public_self(crate::recovered(result.clone()).to_token_stream()).to_string()
+    let referrer =
+        |result: &Referrer| without_public_self(crate::recovered(result.clone()).to_token_stream());
+    // `View::visit_item()` returns no context and interns none for the item, which the call of
+    // `View::enter_*` (`nested`, `view`) does (the one it returns, that its copy uses): its Referrer
+    // has one context more, and the numbers after it differ ([`ByDeclaration`]).
+    let item_context = matches!(args.via.as_str(), "nested" | "view");
+    let same_referrer = if item_context {
+        let (mut got_named, plain_named) = (
+            ByDeclaration::of(referrer(got.0)),
+            ByDeclaration::of(referrer(plain.0)),
+        );
+        got_named.without_context(got.1);
+        got_named == plain_named
+    } else {
+        referrer(got.0).to_string() == referrer(plain.0).to_string()
     };
-    let what = if got.1 != plain.1 {
+    let same_assertions = if item_context {
+        assertion_set(got.2) == assertion_set(plain.2)
+    } else {
+        got.2.to_string() == plain.2.to_string()
+    };
+    let what = if !item_context && got.1 != plain.1 {
         Some("the context")
-    } else if referrer(got.0) != referrer(plain.0) {
+    } else if !same_referrer {
         Some("the Referrer")
     } else if errors(got.0) != errors(plain.0) {
         Some("the errors")
-    } else if got.2.to_string() != plain.2.to_string() {
+    } else if !same_assertions {
         Some("the assertions")
     } else {
         None
@@ -5089,6 +5148,176 @@ fn same_analysis(
                 args.via, args.scope, what
             ),
         )),
+    }
+}
+
+/// The checks of [`Referrer::assertions()`], one per primitive name, sorted. `View::enter_*`
+/// analyzes the parameter defaults after the walk and `View::visit_item()` before it, so the two
+/// meet the names in another order; each check stands alone.
+fn assertion_set(assertions: &TokenStream) -> Vec<String> {
+    if assertions.is_empty() {
+        return Vec::new();
+    }
+    let item: ItemConst = parse2(assertions.clone()).expect("the assertions are one const item");
+    let mut checks: Vec<String> = match *item.expr {
+        Expr::Block(block) => (block.block.stmts.iter())
+            .map(|stmt| stmt.to_token_stream().to_string())
+            .collect(),
+        other => panic!("the assertions: {}", other.to_token_stream()),
+    };
+    checks.sort();
+    checks
+}
+
+/// A serialized Referrer with each context named by its declaration (the tokens that declare it:
+/// its generics, its `Self`) in place of its number. The contexts that no entry has are a sorted
+/// list, as their order is that of the numbers. Two of them are equal if they differ only in the
+/// numbers.
+struct ByDeclaration {
+    /// The text before the groups, the parts included (a part names its context by declaration), and
+    /// the text after them.
+    others: String,
+    /// The declaration of each context, by number.
+    names: std::collections::BTreeMap<usize, String>,
+    /// The groups that have entries, in order: the declaration of the context and the entries.
+    groups: Vec<String>,
+    /// The declarations of the contexts without an entry, sorted.
+    empty: Vec<String>,
+}
+
+impl PartialEq for ByDeclaration {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.others, &self.groups, &self.empty) == (&other.others, &other.groups, &other.empty)
+    }
+}
+
+impl ByDeclaration {
+    /// Reads `tokens`, which are those of a Referrer (the grammar is at `FORMAT_TAG_PREFIX` in the
+    /// library): the tag, the parts, `removed [..]`, `no_lifetimes [..]`, the number of groups, the
+    /// groups, the errors.
+    fn of(tokens: TokenStream) -> Self {
+        let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+        let is_word = |at: usize, word: &str| matches!(tokens.get(at), Some(TokenTree::Ident(i)) if i == word);
+        let is_punct = |at: usize, c: char| matches!(tokens.get(at), Some(TokenTree::Punct(p)) if p.as_char() == c);
+        let group_of = |at: usize, delimiter: Delimiter| match tokens.get(at) {
+            Some(TokenTree::Group(group)) if group.delimiter() == delimiter => Some(group.clone()),
+            _ => None,
+        };
+        // The tag, the parts, `removed [..]` and `no_lifetimes [..]`, and the number of groups.
+        let mut at = 1;
+        let parts = group_of(at, Delimiter::Bracket);
+        at += usize::from(parts.is_some());
+        let mut words = Vec::new();
+        for word in ["removed", "no_lifetimes"] {
+            if is_word(at, word) {
+                words.push(format!("{} {}", word, tokens[at + 1]));
+                at += 2;
+            }
+        }
+        if matches!(tokens.get(at), Some(TokenTree::Literal(_))) {
+            at += 1;
+        }
+        // Each group is `[# id] [declaration] ( entries )`; a declaration ends with `;`.
+        let (mut next, mut names, mut runs) = (0, std::collections::BTreeMap::new(), Vec::new());
+        while at < tokens.len() && !is_punct(at, '@') {
+            let mut id = next;
+            if is_punct(at, '#') {
+                id = tokens[at + 1]
+                    .to_string()
+                    .parse()
+                    .expect("a context number");
+                at += 2;
+            }
+            let start = at;
+            while !(group_of(at, Delimiter::Parenthesis).is_some()
+                && (at == start || is_punct(at - 1, ';')))
+            {
+                at += 1;
+            }
+            let declaration: TokenStream = tokens[start..at].iter().cloned().collect();
+            names.entry(id).or_insert_with(|| declaration.to_string());
+            let entries = group_of(at, Delimiter::Parenthesis).expect("the entries of a group");
+            runs.push((id, entries.stream().to_string()));
+            at += 1;
+            next = id + 1;
+        }
+        let tail: TokenStream = tokens[at..].iter().cloned().collect();
+        // A part names its context, and the context of its anchor after `in (..)`, by number.
+        let name_of = |token: &TokenTree| match token {
+            TokenTree::Literal(number) => {
+                names[&number.to_string().parse::<usize>().unwrap()].clone()
+            }
+            _ => unreachable!("a context number"),
+        };
+        let parts = parts.map(|parts| {
+            parts
+                .stream()
+                .into_iter()
+                .map(|item| match item {
+                    TokenTree::Group(item) => {
+                        let inner: Vec<TokenTree> = item.stream().into_iter().collect();
+                        let named = |at: usize| {
+                            at > 0
+                                && matches!(&inner[at - 1], TokenTree::Group(g) if g.delimiter() == Delimiter::Parenthesis)
+                                && (at == 2 || matches!(&inner[at - 2], TokenTree::Ident(i) if i == "in"))
+                                && matches!(&inner[at], TokenTree::Literal(_))
+                        };
+                        let written: Vec<String> = inner
+                            .iter()
+                            .enumerate()
+                            .map(|(at, token)| {
+                                if named(at) {
+                                    format!("<{}>", name_of(token))
+                                } else {
+                                    token.to_string()
+                                }
+                            })
+                            .collect();
+                        format!("{{ {} }}", written.join(" "))
+                    }
+                    other => other.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+        let (mut groups, mut empty) = (Vec::new(), Vec::new());
+        for (id, entries) in runs {
+            if entries.is_empty() {
+                empty.push(names[&id].clone());
+            } else {
+                groups.push(format!("{} ({})", names[&id], entries));
+            }
+        }
+        empty.sort();
+        ByDeclaration {
+            others: format!(
+                "{} {} {} {}",
+                tokens[0],
+                parts.unwrap_or_default(),
+                words.join(" "),
+                tail
+            ),
+            names,
+            groups,
+            empty,
+        }
+    }
+
+    /// Leaves out the context `id` that `View::enter_*` returns for the item: it has no entry, and
+    /// `View::visit_item()` interns none, unless it is the outer scope's own `declared < > ;`
+    /// (an item with no generics, that no entry makes name its `Self`), which both have.
+    fn without_context(&mut self, id: ContextId) {
+        let declaration = self.declaration(id);
+        if declaration != "declared < > ;" {
+            let at = self.empty.iter().position(|name| name == declaration);
+            let at = at.expect("the context of the item, without an entry");
+            self.empty.remove(at);
+        }
+    }
+
+    /// The declaration of the context `id`.
+    fn declaration(&self, id: ContextId) -> &str {
+        &self.names[&id.index()]
     }
 }
 
@@ -5604,11 +5833,12 @@ fn check_against_copy(
             return Err(Error::new(
                 Span::call_site(),
                 format!(
-                    "CHECK DISAGREES: `View::check()` of `{}` found {}: {}; the copy has `{}`",
+                    "CHECK DISAGREES: `View::check()` of `{}` found {}: {}; the copy has `{}` ({})",
                     text(&o.ty),
                     c.must,
                     says,
-                    text(&k.ty)
+                    text(&k.ty),
+                    c.said
                 ),
             ));
         }

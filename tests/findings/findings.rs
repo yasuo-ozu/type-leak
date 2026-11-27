@@ -9326,74 +9326,93 @@ fn f58_entered(item: &ItemImpl) -> (String, Vec<String>, Vec<String>) {
 /// and the help for `Self::A` named a placeholder.
 /// Fix: `enter_impl(generics, self_ty, trait_: Option<&Path>, f)`: `None` is inherent (methods not
 /// compared), `Some(path)` is the trait.
+/// The Referrer of `item` entered by `Leaker::enter_impl()`, or by `View::enter_impl()` in a scope
+/// around it (`nested`), with the trait `trait_`, and walked if `walk`.
+fn f58_impl_scope(nested: bool, item: &ItemImpl, trait_: Option<&Path>, walk: bool) -> Referrer {
+    let mut leaker = common::std_leaker();
+    if nested {
+        leaker.enter_generics(&Generics::default(), |view| {
+            view.enter_impl(&item.generics, &item.self_ty, trait_, |view| {
+                if walk {
+                    syn::visit::visit_item_impl(view, item)
+                }
+            });
+        });
+    } else {
+        leaker.enter_impl(&item.generics, &item.self_ty, trait_, |view| {
+            if walk {
+                syn::visit::visit_item_impl(view, item)
+            }
+        });
+    }
+    leaker.into_referrer()
+}
+
 #[test]
 fn f58_enter_impl_is_told_the_trait_of_the_impl() {
-    // The inherent impl: no error, two entries (`u8` is allowed).
-    let item: ItemImpl = parse_quote!(
-        impl S {
-            fn f<'a>(&self, x: Wrap<'a>) -> &'a u8 {
-                todo!()
+    // Each check holds for `Leaker::enter_impl()` and for `View::enter_impl()`.
+    for nested in [false, true] {
+        // The inherent impl: no error, two entries (`u8` is allowed).
+        let item: ItemImpl = parse_quote!(
+            impl S {
+                fn f<'a>(&self, x: Wrap<'a>) -> &'a u8 {
+                    todo!()
+                }
             }
-        }
-    );
-    let mut leaker = common::std_leaker();
-    leaker.enter_impl(&item.generics, &item.self_ty, None, |view| {
-        syn::visit::visit_item_impl(view, &item)
-    });
-    let result = leaker.into_referrer();
-    assert!(result.errors().is_empty(), "{}", s(&result));
-    let entries: Vec<String> = result
-        .finished()
-        .unwrap()
-        .iter()
-        .map(|(_, ty, _)| s(ty))
-        .collect();
-    assert_eq!(entries, ["S", "Wrap < 'a >"]);
-    // The same method in an impl of a trait is compared with the trait's signature: E0195.
-    let item: ItemImpl = parse_quote!(
-        impl ::p::Tr for S {
-            fn f<'a>(&self, x: Wrap<'a>) -> &'a u8 {
-                todo!()
+        );
+        let result = f58_impl_scope(nested, &item, None, true);
+        assert!(result.errors().is_empty(), "{}: {}", nested, s(&result));
+        let entries: Vec<String> = result
+            .finished()
+            .unwrap()
+            .iter()
+            .map(|(_, ty, _)| s(ty))
+            .collect();
+        assert_eq!(entries, ["S", "Wrap < 'a >"], "{}", nested);
+        // The same method in an impl of a trait is compared with the trait's signature: E0195.
+        let item: ItemImpl = parse_quote!(
+            impl ::p::Tr for S {
+                fn f<'a>(&self, x: Wrap<'a>) -> &'a u8 {
+                    todo!()
+                }
             }
-        }
-    );
-    let mut leaker = common::std_leaker();
-    let trait_ = item.trait_.as_ref().map(|(_, path, _)| path);
-    leaker.enter_impl(&item.generics, &item.self_ty, trait_, |view| {
-        syn::visit::visit_item_impl(view, &item)
-    });
-    let reasons: Vec<Reason> = leaker
-        .into_referrer()
-        .errors()
-        .iter()
-        .map(|e| e.reason)
-        .collect();
-    assert_eq!(reasons, [Reason::UnconstrainedLifetime]);
-    // The path of the trait is checked on entering the scope.
-    let item: ItemImpl = parse_quote!(impl RelTr for S {});
-    let (_, trait_, _) = item.trait_.as_ref().unwrap();
-    let mut leaker = common::std_leaker();
-    leaker.enter_impl(&item.generics, &item.self_ty, Some(trait_), |_| ());
-    let result = leaker.into_referrer();
-    assert_eq!(messages(result.errors()), "use absolute path: 'RelTr'");
-    // The help for `Self::A` names the trait.
-    let item: ItemImpl = parse_quote!(
-        impl ::p::Tr for S {
-            type A = u8;
-            fn f(&self) -> Wrap<Self::A> {
-                todo!()
+        );
+        let trait_ = item.trait_.as_ref().map(|(_, path, _)| path);
+        let reasons: Vec<Reason> = f58_impl_scope(nested, &item, trait_, true)
+            .errors()
+            .iter()
+            .map(|e| e.reason)
+            .collect();
+        assert_eq!(reasons, [Reason::UnconstrainedLifetime], "{}", nested);
+        // The path of the trait is checked on entering the scope.
+        let item: ItemImpl = parse_quote!(impl RelTr for S {});
+        let trait_ = item.trait_.as_ref().map(|(_, path, _)| path);
+        let result = f58_impl_scope(nested, &item, trait_, false);
+        assert_eq!(
+            messages(result.errors()),
+            "use absolute path: 'RelTr'",
+            "{}",
+            nested
+        );
+        // The help for `Self::A` names the trait.
+        let item: ItemImpl = parse_quote!(
+            impl ::p::Tr for S {
+                type A = u8;
+                fn f(&self) -> Wrap<Self::A> {
+                    todo!()
+                }
             }
-        }
-    );
-    let mut leaker = common::std_leaker();
-    let trait_ = item.trait_.as_ref().map(|(_, path, _)| path);
-    leaker.enter_impl(&item.generics, &item.self_ty, trait_, |view| {
-        syn::visit::visit_item_impl(view, &item)
-    });
-    let result = leaker.into_referrer();
-    let helps = all_helps(result.errors());
-    assert_eq!(helps.len(), 1, "{}", s(&result));
-    assert_eq!(helps[0], "replace `Self::A` with `<Self as ::p::Tr>::A`");
+        );
+        let trait_ = item.trait_.as_ref().map(|(_, path, _)| path);
+        let result = f58_impl_scope(nested, &item, trait_, true);
+        let helps = all_helps(result.errors());
+        assert_eq!(helps.len(), 1, "{}: {}", nested, s(&result));
+        assert_eq!(
+            helps[0], "replace `Self::A` with `<Self as ::p::Tr>::A`",
+            "{}",
+            nested
+        );
+    }
 }
 
 /// F58: `enter_impl()` with the trait and the walk of the impl gives what `intern_impl()` gives,

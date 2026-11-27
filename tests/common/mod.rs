@@ -21,6 +21,28 @@ pub fn s(x: &impl ToTokens) -> String {
     quote!(#x).to_string()
 }
 
+/// `a` and `b` are equal, `a` equals a clone of itself, and the two hash alike: what `Eq` and
+/// `Hash` promise (the bound is the use of both).
+#[track_caller]
+pub fn assert_eq_and_hash<T: Eq + std::hash::Hash + Clone + std::fmt::Debug>(a: &T, b: &T) {
+    use std::hash::Hasher;
+    let hash = |value: &T| {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        value.hash(&mut hasher);
+        hasher.finish()
+    };
+    assert_eq_to_clone(a, b);
+    assert_eq!(hash(a), hash(b), "equal values hash alike: {:?}", a);
+}
+
+/// `a` and `b` are equal and `a` equals a clone of itself: what `Eq` promises of a type that has no
+/// `Hash` (the bound is the use).
+#[track_caller]
+pub fn assert_eq_to_clone<T: Eq + Clone + std::fmt::Debug>(a: &T, b: &T) {
+    assert_eq!(a, b);
+    assert_eq!(a, &a.clone());
+}
+
 /// The reasons and the syntax of the errors, as text.
 pub fn described(errors: &[ErrorItem]) -> Vec<(Reason, String)> {
     errors

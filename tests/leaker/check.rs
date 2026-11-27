@@ -271,6 +271,27 @@ fn strings(causes: &[TokenStream]) -> Vec<String> {
     causes.iter().map(|cause| cause.to_string()).collect()
 }
 
+/// A result can be kept: its clone says the same, and `{:?}` shows the tokens that it found.
+#[test]
+fn a_check_result_is_cloned_and_printed() {
+    let result = check_in(
+        &mut Leaker::new(),
+        &parse_quote!(Rel<'_>),
+        &Generics::default(),
+    );
+    let kept = result.clone();
+    assert_eq!(strings(&kept.must), strings(&result.must));
+    assert_eq!(strings(&kept.impossible), strings(&result.impossible));
+    assert_eq!(
+        (kept.is_own, kept.optional),
+        (result.is_own, result.optional)
+    );
+    assert_eq!(kept.note, result.note);
+    let shown = format!("{:?}", kept);
+    assert!(shown.contains("must") && shown.contains("Rel"), "{}", shown);
+    assert!(shown.contains("impossible"), "{}", shown);
+}
+
 fn check_ty(view: &mut View<'_, '_>, ty: Type) -> CheckResult {
     view.check(&ty)
 }

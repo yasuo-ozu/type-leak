@@ -4,6 +4,7 @@
 //! each.
 #![allow(dead_code)] // Each crate uses a part.
 
+use std::collections::HashSet;
 use std::result::Result;
 use syn::punctuated::Punctuated;
 use syn::*;
@@ -99,7 +100,7 @@ pub fn vouching_except(
     errors: &[ErrorItem],
     skip: impl Fn(&Assumption) -> bool,
 ) -> impl Fn(&Assumption) -> bool + Clone {
-    let known: Vec<Assumption> = (errors.iter())
+    let known: HashSet<Assumption> = (errors.iter())
         .flat_map(|error| error.assumptions.iter().cloned())
         .filter(|assumption| !skip(assumption))
         .collect();

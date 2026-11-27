@@ -254,8 +254,11 @@
 //!   of the macro): a struct, an enum or a union by `enter_type`, with its generics given to the view
 //!   by parts (`visit_type_param_bound`, `visit_where_clause`, `visit_type`), with `View::check()` on its
 //!   types first (a scope for the generics of a method nested in the view), or nested in `enter_generics`
-//!   by `View::enter_type`; a trait by `enter_trait` with the parts or the checks; a trait impl by
-//!   `enter_impl` with the path of its trait, and an impl by `enter_impl` and the walk of syn. The
+//!   by `View::enter_type`; a trait by `enter_trait` with the parts or the checks, or nested in
+//!   `enter_generics` by `View::enter_trait`; a trait impl by `enter_impl` with the path of its trait,
+//!   and an impl by `enter_impl` and the walk of syn, or nested in `enter_generics` by `View::enter_impl`
+//!   (the plain scope of the nested ones is `View::visit_item()` in the same `enter_generics`: the
+//!   generics are local on both sides). The
 //!   analysis must equal that of the plain scope (`VIA DIFFERS`; but for the `Self` of a `pub` item,
 //!   `SelfRequirement::Public`, which only `intern_*` sees), `check()` must record nothing and
 //!   say what the copy does (`CHECK DISAGREES`), and the copy is compared as the others are.

@@ -115,9 +115,10 @@ impl<A: Allow> View<'_, '_, A> {
     /// Analyzes a nested item (a struct, a trait, an impl, a function, ..).
     ///
     /// Its generics are local, and the generics around stay in scope; to make them the root, use
-    /// an `intern_*` method. A struct, enum, union, trait or impl declares its own `Self`, and
-    /// [`Referrer::visitor()`](crate::Referrer::visitor) finds its entries; other items keep the
-    /// `Self` around. The copy must nest the same scopes.
+    /// an `intern_*` method. A type that names a local generic is leaked by its parts, not whole
+    /// (`(Rel<T>, Rel2)` gives `Rel<T>` and `Rel2`). A struct, enum, union, trait or impl declares
+    /// its own `Self`, and [`Referrer::visitor()`](crate::Referrer::visitor) finds its entries;
+    /// other items keep the `Self` around. The copy must nest the same scopes.
     ///
     /// In a nested struct, enum or union, `Self` is the copy's own type:
     ///

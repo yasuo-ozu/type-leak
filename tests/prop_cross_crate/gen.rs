@@ -4380,10 +4380,15 @@ impl Gen {
     ///   (`visit_type_param_bound`, `visit_where_clause`, `visit_type`);
     /// - `check`: `View::check()` on the types first, in a scope nested in the view for the
     ///   generics of a method; it must record nothing, and say what the copy does;
-    /// - `nested`: a struct, an enum or a union of the scope `nested` by `enter_type` (the analysis
-    ///   of the type by itself);
+    /// - `nested`: a struct, an enum or a union of the scope `nested` by `View::enter_type` in
+    ///   `enter_generics(&Generics::default(), ..)`, as `View::visit_item()` analyzes it there (not
+    ///   one with a parameter default or one that names `Self`);
     /// - `some`: the types of a trait impl in `enter_impl` with the path of the trait;
-    /// - `visit`: an impl by `enter_impl` and the walk of syn, as `intern_impl` does it.
+    /// - `visit`: an impl by `enter_impl` and the walk of syn, as `intern_impl` does it;
+    /// - `view`: the same walk in `enter_generics(&Generics::default(), ..)` by `View::enter_trait`
+    ///   for a trait (scope `trait`, not one with a parameter default) and by `View::enter_impl` for
+    ///   an impl (not one that names `Self`), as `View::visit_item()` analyzes them there (the
+    ///   generics are local, as for `nested`).
     ///
     /// The copy and the checks are those of the scope. The draw is by the hash of the state and
     /// of the number of the item, and it draws nothing, so the items are the same as without it.
@@ -4402,6 +4407,13 @@ impl Gen {
             let at = text.find("\nimpl").map_or(0, |at| at + 1);
             has_word(&text[at..], "Self")
         };
+        // `View::visit_item()` analyzes the defaults of the parameters that do not name `Self`
+        // before the walk, `View::enter_type()` and `View::enter_trait()` after it: the same
+        // entries, in another order (`analyze_defaults_alone()`, `end_scope()`), so the items
+        // that have a default are not drawn for them.
+        let has_default = self
+            .tags
+            .contains(format!("{}param_default", TAG_CONSTRUCT).as_str());
         let via = match (kind, scope) {
             _ if adt && scope.is_empty() => match draw {
                 0..=9 => "type",
@@ -4414,20 +4426,20 @@ impl Gen {
                 25..=49 => "check",
                 _ => "",
             },
-            // Not the shapes that name the own `Self` of a nested item in a bound (`self_bound_adts`).
-            _ if adt
-                && scope == "nested"
-                && !self.tags.contains(TAG_SELF_BOUND_ADT)
-                && !self.tags.contains(TAG_SELF_BOUND_TYPE) =>
+            // Not an item that names its own `Self` (the shapes of `self_bound_adts`, a fn pointer
+            // with `Self`, ..): `View::visit_item()` gives a nested struct, enum or union its own
+            // `Self`, which the copy writes (`View::visit_item`, `with_nested_self()`), and
+            // `View::enter_type()` the `Self` of `SelfRequirement::Type`, whose entries are for the
+            // type (`Leaker::enter_type()`).
+            _ if adt && scope == "nested" && !has_default && !has_word(&text, "Self") => match draw
             {
-                match draw {
-                    0..=29 => "nested",
-                    _ => "",
-                }
-            }
+                0..=29 => "nested",
+                _ => "",
+            },
             ("trait", "trait") => match draw {
                 0..=34 => "parts",
                 35..=69 => "check",
+                70..=89 if !has_default => "view",
                 _ => "",
             },
             ("impl-trait", "impl") => match draw {
@@ -4436,6 +4448,7 @@ impl Gen {
             },
             ("impl-trait" | "impl-inherent", "") if !item_self() => match draw {
                 0..=19 => "visit",
+                20..=34 => "view",
                 _ => "",
             },
             _ => "",
