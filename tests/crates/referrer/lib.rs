@@ -539,6 +539,11 @@ pub mod accepted {
     // The types in a type written as it is that hold a lifetime of a method are written as they are.
     type_leak_test_leaker::__tl_prop_9221!(path = ::type_leak_test_leaker::kinds, accept);
     type_leak_test_leaker::__tl_prop_9222!(path = ::type_leak_test_leaker::kinds, accept);
+    // A type leaked whole for its bare identifier, which alone keeps a lifetime of the method, is
+    // written whole (F122).
+    #[allow(unused_imports)]
+    use type_leak_test_leaker::kinds::{Local9285, Ref9285, LEN9285};
+    type_leak_test_leaker::__tl_prop_9285!(path = ::type_leak_test_leaker::kinds, accept);
 
     // `LeakerResult::ignore()`: one call drops the error of `Two<Leaf, Held<'_>>` and the error
     // inside it, and the copy writes the whole type as it is. `IgnoredEntry` writes its field with

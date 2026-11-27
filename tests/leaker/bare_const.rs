@@ -354,6 +354,31 @@ fn hard_causes_are_errors() {
         common::type_texts(&referrer),
         ["& 'b dyn :: core :: convert :: AsRef < ILEN >"]
     );
+    // The path names the lifetime itself, so it is the only input that keeps it (F122).
+    let item = item!(
+        trait Tr {
+            fn f<'b>(&self, y: ::l::W<'b, ILEN>) -> &'b u8;
+        }
+    );
+    let err = analyze(&item).err().unwrap();
+    assert_eq!(
+        shown(&err),
+        [error(
+            "ILEN",
+            &[
+                "the type that holds it names `'b`, a lifetime of the method which its return \
+                 type mentions and no other argument keeps as written (e.g. `&'b self`), so the \
+                 copy would have `'b` only in a projection, and rustc rejects the implementation \
+                 of a method whose lifetime is early-bound where the trait's is late-bound \
+                 (E0195)",
+                &because_of("'b")
+            ],
+            &format!(
+                "keep `'b` in another argument of the method (for example `&'b self`), or {}",
+                absolute("ILEN")
+            )
+        )]
+    );
 
     // An expression that cannot be leaked, and a type-relative path.
     let item = item!(

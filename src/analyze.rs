@@ -4,8 +4,8 @@ use crate::analysis::{
     adopt, ambiguous_types, anchor_parts, as_written, block_optional, correct_effects,
     each_pending, each_pending_mut, error_effects, has_error, has_optional_candidate, input_type,
     kept_lifetimes, names_self, optional_keys, part_names_self, primitive_effects, primitive_names,
-    scan_anchors, scan_inputs, scope_errors, unconstrained_in_output, Anchoring, CheckResult,
-    Effect, Lifetimes, Obstacle, Origin, OutputUse, Part, PendingType, SignatureFacts,
+    required_paths, scan_anchors, scan_inputs, scope_errors, unconstrained_in_output, Anchoring,
+    CheckResult, Effect, Lifetimes, Obstacle, Origin, OutputUse, Part, PendingType, SignatureFacts,
     SignatureMark,
 };
 use crate::context::{
@@ -82,6 +82,9 @@ struct Frame {
     /// leaked alone (see [`AnalyzeVisitor::decide_as_owner()`]): its meaning depends on its owner,
     /// so the owner copied as written keeps it whole.
     adopted: Vec<usize>,
+    /// The type has no cause of its own, and owns the causes in it for its bare identifiers
+    /// ([`AnalyzeVisitor::bare_identifiers()`]).
+    bare_owner: bool,
     /// What the types in it add to the graph, in order.
     effects: Vec<Effect>,
 }
@@ -101,6 +104,7 @@ impl Frame {
             unconstrained: None,
             assoc_self: None,
             adopted: Vec::new(),
+            bare_owner: false,
             effects: Vec::new(),
         }
     }
@@ -759,9 +763,38 @@ struct SignatureWalk {
     /// Its lifetimes that the copy would leave unconstrained (E0195), if a trait object inherits
     /// them.
     risky: Vec<Lifetime>,
-    /// The types leaked whole that name a lifetime of it, by address: the lifetimes they name and
-    /// the conflict to report if the copy has nothing but them to constrain a lifetime.
-    leaked: HashMap<usize, (Vec<Lifetime>, CheckResult)>,
+    /// The types leaked whole that name a lifetime of it, by address.
+    leaked: HashMap<usize, LeakedType>,
+}
+
+/// A type leaked whole that names a lifetime of a signature ([`SignatureWalk::leaked`]).
+struct LeakedType {
+    /// The lifetimes of the signature that it names.
+    named: Vec<Lifetime>,
+    /// The conflict to report if the copy has nothing but such types to constrain a lifetime.
+    conflict: CheckResult,
+    /// Its bare identifiers, if it has some: they may be consts, so it is copied whole then.
+    bare: Option<BareHolder>,
+}
+
+impl LeakedType {
+    /// Returns `true` if, as the culprit for `lifetime`, it is copied whole: it holds a bare
+    /// identifier and names the lifetime.
+    fn whole_for(&self, lifetime: &Lifetime) -> bool {
+        self.bare.is_some() && has_lifetime(&self.named, lifetime)
+    }
+}
+
+/// The bare identifiers of a [`LeakedType`], which may be consts.
+struct BareHolder {
+    /// The type that holds them.
+    ty: Type,
+    /// The identifiers.
+    idents: Vec<Type>,
+    /// The type has no cause of its own: its error is theirs ([`bare_conflict()`]).
+    owner: bool,
+    /// The relative paths of the entries in it, which the copy writes as written with it.
+    paths: Vec<Cause>,
 }
 
 /// What a trait object without a lifetime bound takes its lifetime from. See
@@ -1603,7 +1636,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             advice.clone().give(&mut conflict);
         }
         if let (None, Some(lifetime)) = (&conflict.note, &inner.unconstrained) {
-            unconstrained_advice(&mut conflict, lifetime, true);
+            unconstrained_advice(&mut conflict, lifetime, Keeper::Object);
         }
         let self_is_type = matches!(
             self.self_scope.ty,
@@ -1828,6 +1861,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         };
         self.own_causes(inner.must_start, depth);
         inner.min_depth = depth;
+        inner.bare_owner = true;
         bare
     }
 
@@ -3096,15 +3130,32 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             return;
         }
         let conflict = self.conflict_causes(inner.must_start, inner.impossible_start, depth);
+        // Copied as written, a type that holds a bare identifier is whole, as a conflict of a hard
+        // cause is in `decide()`.
+        let bare = holds_bare_ident(ty, inner).then(|| {
+            let mut paths = Vec::new();
+            required_paths(&inner.effects, &mut paths);
+            BareHolder {
+                ty: ty.clone(),
+                idents: ambiguous_types(&inner.effects),
+                owner: inner.bare_owner,
+                paths,
+            }
+        });
+        let leaked = LeakedType {
+            named,
+            conflict,
+            bare,
+        };
         if let Some(walk) = self.signatures.last_mut() {
-            walk.leaked
-                .insert(ty as *const Type as usize, (named, conflict));
+            walk.leaked.insert(ty as *const Type as usize, leaked);
         }
     }
 
     /// Reports the lifetimes of the signature just visited that only types leaked whole hold in the
     /// inputs (E0195, see [Method lifetimes](crate::Leaker#method-lifetimes)). A culprit is copied
-    /// by its own path, so the next ones inside it are reported too ([`unconstraining_types()`]).
+    /// by its own path, so the next ones inside it are reported too ([`unconstraining_types()`]),
+    /// unless it holds a bare identifier: then it is copied whole.
     fn check_leaked_lifetimes(&mut self, sig: &Signature) {
         let (leaked, start, risky) = match self.signatures.last_mut() {
             Some(walk) if !walk.leaked.is_empty() || !walk.risky.is_empty() => (
@@ -3145,7 +3196,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         &mut self,
         sig: &Signature,
         facts: &SignatureFacts,
-        leaked: &HashMap<usize, (Vec<Lifetime>, CheckResult)>,
+        leaked: &HashMap<usize, LeakedType>,
         risky: &[Lifetime],
         kept_optional: &mut HashSet<usize>,
     ) -> Vec<(usize, CheckResult)> {
@@ -3156,13 +3207,19 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             let used = scan_inputs(self, &sig.inputs, lifetime, false, &[]);
             // The original constrains it, and in the copy only types leaked whole hold it: the
             // first on the way to each occurrence is what to report, and then the next ones.
-            let culprits = unconstraining_types(&used.anchors, |ty| leaked.contains_key(&ty));
+            let culprits = unconstraining_types(&used.anchors, |ty| {
+                leaked.get(&ty).map(|leaked| leaked.whole_for(lifetime))
+            });
             if has_lifetime(risky, lifetime) {
                 kept_optional
                     .extend(self.optional_anchors(sig, lifetime, &used, leaked, &culprits));
             }
             for ty in culprits {
-                let (named, conflict) = &leaked[&ty];
+                let LeakedType {
+                    named,
+                    conflict,
+                    bare,
+                } = &leaked[&ty];
                 if has_lifetime(named, lifetime) {
                     let mut conflict = conflict.clone();
                     // Each conflict is one of its own, though the type is the same.
@@ -3170,7 +3227,24 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                     let cause = Cause::Lifetime(lifetime.clone());
                     conflict
                         .insert_impossible(cause, Obstacle::hard(Reason::UnconstrainedLifetime));
-                    unconstrained_advice(&mut conflict, lifetime, false);
+                    // A type leaked whole only for its bare identifiers has the error of the
+                    // identifiers: the advice names the first.
+                    let owner = bare.as_ref().filter(|bare| bare.owner);
+                    let keeper = match owner {
+                        Some(bare) => {
+                            conflict.must = bare.idents.iter().cloned().map(Cause::Type).collect();
+                            Keeper::Holder
+                        }
+                        None => Keeper::Type,
+                    };
+                    unconstrained_advice(&mut conflict, lifetime, keeper);
+                    if let Some(bare) = owner {
+                        conflict = bare_conflict(conflict, &bare.ty, &bare.idents);
+                    }
+                    // They may be consts: the type is copied whole, with the paths in it.
+                    for path in bare.iter().flat_map(|bare| &bare.paths) {
+                        push_once(&mut conflict.paths, path.clone());
+                    }
                     conflicts.push((ty, conflict));
                 }
             }
@@ -3178,14 +3252,14 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         conflicts
     }
 
-    /// Copies as written whole the types of the signature (its effects from `start`) that the
-    /// reported `conflicts` are about. Returns the part that each is made, and the types inside it,
-    /// by address.
+    /// Copies as written the types of the signature (its effects from `start`) that the reported
+    /// `conflicts` are about: whole if they hold a bare identifier, else by their own paths. Returns
+    /// the part that each is made, and the types inside it, by address.
     fn correct_leaked(
         &mut self,
         start: usize,
         facts: &SignatureFacts,
-        leaked: &HashMap<usize, (Vec<Lifetime>, CheckResult)>,
+        leaked: &HashMap<usize, LeakedType>,
         conflicts: &[(usize, CheckResult)],
     ) -> HashMap<usize, (Part, Vec<usize>)> {
         // The types that the conflicts are about, by address.
@@ -3210,8 +3284,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 if !corrected.contains(&pending.address) {
                     return None;
                 }
-                let mut part = pending.part();
-                part.mark = Some(facts.unconstrained_mark(&leaked[&pending.address].0));
+                let leaked = &leaked[&pending.address];
+                let mut part = pending.part(leaked.bare.is_some());
+                part.mark = Some(facts.unconstrained_mark(&leaked.named));
                 let mut inside = Vec::new();
                 let mut note = |inner: &PendingType| inside.push(inner.address);
                 each_pending(&pending.inside, &mut note);
@@ -3224,19 +3299,25 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Returns the optional types that alone keep `lifetime` constrained in the copy, with those
     /// inside them on the way to it (`Vec<Box<dyn Fn() + 'x>>`: both): a Referrer that replaces
-    /// them leaves it in a projection only (E0195). The `culprits` keep what is in them.
+    /// them leaves it in a projection only (E0195). The `culprits` keep what is in them, a whole one
+    /// all that is in it.
     fn optional_anchors(
         &mut self,
         sig: &Signature,
         lifetime: &Lifetime,
         used: &OutputUse,
-        leaked: &HashMap<usize, (Vec<Lifetime>, CheckResult)>,
+        leaked: &HashMap<usize, LeakedType>,
         culprits: &[usize],
     ) -> HashSet<usize> {
         let kept = |anchor: &&Vec<usize>| {
-            anchor
-                .iter()
-                .all(|ty| !leaked.contains_key(ty) || culprits.contains(ty))
+            for ty in anchor.iter() {
+                match leaked.get(ty) {
+                    Some(_) if !culprits.contains(ty) => return false,
+                    Some(leaked) if leaked.whole_for(lifetime) => return true,
+                    _ => (),
+                }
+            }
+            true
         };
         // The scan goes on inside the types that stopped it, now that they are no entries.
         let mut blocked: Vec<usize> = Vec::new();
@@ -4991,8 +5072,12 @@ impl AssocSelf {
 
 /// The types to report for a method lifetime that the copy would leave unconstrained: while every
 /// way in `anchors` (types by address, from an input down to an occurrence) meets a type that
-/// `leaked` tells, the next such type on each way. A culprit is copied by its own path only.
-fn unconstraining_types(anchors: &[Vec<usize>], leaked: impl Fn(usize) -> bool) -> Vec<usize> {
+/// `leaked` tells (`Some(whole)`), the next such type on each way. A culprit is copied by its own
+/// path only, unless it is `whole`: then its way keeps the lifetime.
+fn unconstraining_types(
+    anchors: &[Vec<usize>],
+    leaked: impl Fn(usize) -> Option<bool>,
+) -> Vec<usize> {
     let mut culprits: Vec<usize> = Vec::new();
     if anchors.is_empty() {
         return culprits;
@@ -5002,14 +5087,18 @@ fn unconstraining_types(anchors: &[Vec<usize>], leaked: impl Fn(usize) -> bool) 
     loop {
         let mut next = Vec::with_capacity(anchors.len());
         for (anchor, from) in anchors.iter().zip(&from) {
-            match anchor[*from..].iter().position(|ty| leaked(*ty)) {
+            match anchor[*from..].iter().position(|ty| leaked(*ty).is_some()) {
                 Some(at) => next.push(*from + at),
                 None => return culprits,
             }
         }
         for ((anchor, from), at) in anchors.iter().zip(from.iter_mut()).zip(next) {
             push_once(&mut culprits, anchor[at]);
-            *from = at + 1;
+            // A whole culprit copies the rest of the way as written.
+            *from = match leaked(anchor[at]) {
+                Some(true) => anchor.len(),
+                _ => at + 1,
+            };
         }
     }
 }
@@ -5069,7 +5158,7 @@ fn cut_conflicts(
             let whole_reference = is_whole_reference(&pending.ty);
             if pending.required_candidate && (pending.required || whole_reference) {
                 // The type is copied as written instead.
-                let part = pending.part();
+                let part = pending.part(false);
                 let whole = part.whole;
                 error.part = Some(part);
                 error.place = place;
@@ -5233,19 +5322,31 @@ fn self_type_conflict(pending: &PendingType, declared: &Generics) -> Option<Chec
     })
 }
 
+/// What takes a method lifetime that the copy would leave unconstrained, as the note of the error
+/// of a type says it ([`unconstrained_advice()`]).
+#[derive(Clone, Copy, PartialEq)]
+enum Keeper {
+    /// The type names it.
+    Type,
+    /// The type that holds the bare identifier of the error names it.
+    Holder,
+    /// The type is a trait object that defaults to it.
+    Object,
+}
+
 /// Makes `conflict` the error of a type that would leave `lifetime`, a lifetime of the method,
-/// unconstrained in the copy (E0195). `object`: the type is a trait object that defaults to the
-/// lifetime, else it names it.
-fn unconstrained_advice(conflict: &mut CheckResult, lifetime: &Lifetime, object: bool) {
+/// unconstrained in the copy (E0195), which `keeper` takes.
+fn unconstrained_advice(conflict: &mut CheckResult, lifetime: &Lifetime, keeper: Keeper) {
+    let object = keeper == Keeper::Object;
     conflict.note = Some(format!(
         "{} `{1}`, a lifetime of the method which its return type mentions and no other argument \
          keeps as written (e.g. `&{1} self`), so the copy would have `{1}` only in a projection, \
          and rustc rejects the implementation of a method whose lifetime is early-bound where \
          the trait's is late-bound (E0195)",
-        if object {
-            "the lifetime of the trait object defaults to"
-        } else {
-            "it names"
+        match keeper {
+            Keeper::Type => "it names",
+            Keeper::Holder => "the type that holds it names",
+            Keeper::Object => "the lifetime of the trait object defaults to",
         },
         lifetime
     ));

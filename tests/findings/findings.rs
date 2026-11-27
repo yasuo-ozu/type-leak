@@ -11450,7 +11450,7 @@ fn f66_a_braced_const_parameter_is_braced_once_at_a_use_site() {
 ///
 /// Fix: the scan goes on inside the types that stopped it, until a way reaches the lifetime or
 /// none is left. Every optional type on the way is written as it is, and only `R0` is replaced. A
-/// leaked type that keeps the lifetime is still the error of F63 (`Wrap<'x, R0>`).
+/// leaked type that keeps the lifetime is still the error of F63 (`Wrap<'x, R0<u8>>`).
 #[test]
 fn f67_the_optional_types_on_the_way_to_a_method_lifetime_are_all_written_as_they_are() {
     let shapes: Vec<ItemTrait> = vec![
@@ -11549,7 +11549,25 @@ fn f67_the_optional_types_on_the_way_to_a_method_lifetime_are_all_written_as_the
         assert_eq!((errors, entries), (vec![], vec![whole.to_string()]));
     }
 
-    // A leaked type that holds the lifetime is still the error of F63, and `R0` the entry.
+    // A leaked type that holds the lifetime is still the error of F63, and `R0<u8>` the entry.
+    let (_, errors, entries) = f63_leak(
+        Rules::new().primitive(),
+        &parse_quote!(
+            trait Tr {
+                fn m<'x>(a0: ::std::vec::Vec<Wrap<'x, R0<u8>>>) -> &'x ();
+            }
+        ),
+    );
+    assert_eq!(
+        errors,
+        [(
+            Reason::UnconstrainedLifetime,
+            "Wrap < 'x , R0 < u8 > >".to_string()
+        )]
+    );
+    assert_eq!(entries, ["R0 < u8 >"]);
+    // `::ext::Wrap<'x, R0>` is leaked whole for its bare `R0`, which may be a const: it is written
+    // whole, and the error is `R0`'s (F122).
     let (_, errors, entries) = f63_leak(
         Rules::new().primitive(),
         &parse_quote!(
@@ -11558,8 +11576,8 @@ fn f67_the_optional_types_on_the_way_to_a_method_lifetime_are_all_written_as_the
             }
         ),
     );
-    assert_eq!(errors, [(Reason::UnconstrainedLifetime, "R0".to_string())]);
-    assert_eq!(entries, ["R0"]);
+    assert_eq!(errors, [(Reason::UnknownKind, "R0".to_string())]);
+    assert_eq!(entries, Vec::<String>::new());
 }
 
 // ── F68 ──────────────────────────────────────────────────────────────────────
@@ -19604,4 +19622,230 @@ fn f121_the_scopes_give_the_error_and_a_nested_struct_is_left_as_it_was() {
         (errors, entries),
         (vec![], vec!["inner::G<Self>".to_string()])
     );
+}
+
+// ── F122 ─────────────────────────────────────────────────────────────────────
+
+/// The errors (the reason, the cause and the paths of each), the entries and the copy of the trait
+/// `item` with the entries replaced by `P<ix>` (every cause allowed), for the rule `rule`.
+type F122Leak = (Vec<(Reason, String, Vec<String>)>, Vec<String>, String);
+
+fn f122_leak<A: Allow>(rule: A, item: &ItemTrait) -> F122Leak {
+    let mut leaker = Leaker::with_rule(rule);
+    let context = leaker.intern_trait(item);
+    let result = leaker.result();
+    let errors = result
+        .errors()
+        .iter()
+        .map(|error| {
+            let paths = error.paths.iter().map(s).collect();
+            (error.reason, s(&error.cause), paths)
+        })
+        .collect();
+    let referrer = result.recovered();
+    let mut copy = item.clone();
+    common::visitor(&referrer, context, common::placeholder).visit_item_trait_mut(&mut copy);
+    (errors, common::type_texts(&referrer), s(&copy))
+}
+
+/// F122 (fixed): a type leaked whole for its bare identifier, which keeps a lifetime of the method
+/// alone, gave an `UnconstrainedLifetime` error that named the identifier, and the identifier was
+/// leaked alone.
+///
+/// Trigger: `fn f<'x>(&self, a: ::p::Wrap<'x, Local>) -> &'x u8` in a trait, with
+/// `Rules::new().primitive().external_crates()` (or without `external_crates()`): the error "`Local`
+/// leaves the lifetime `'x` of the method unconstrained in the copy (E0195)", paths `[Local]`, and
+/// `Local` an entry. `Local` holds no `'x`, and the help ("write `Local` with an absolute path")
+/// fixed nothing. With the error allowed, the copy was `::p::Wrap<'x, <projection>>`: right for a
+/// type, but a const `Local` was a type in the Repeater's impl (E0573) and in the copy (E0747).
+/// Fixture 9285.
+///
+/// Cause: not the one cut (the holder is no required entry for `Local`): `Local` is a bare
+/// identifier, which may be a const, so the holder takes its cause and is leaked whole
+/// (`bare_identifiers()`). The holder alone keeps `'x`, so the check of the method lifetimes after
+/// the signature (F63) reported it, with the cause that it had taken from `Local`, and copied only
+/// its head, which left `Local` leaked alone. A method lifetime is a hard cause: under it a bare
+/// identifier is never leaked alone (`tests/leaker/bare_const.rs`), and a conflict found while the
+/// type is analyzed, such as a trait object that takes the lifetime, is copied whole (F95).
+///
+/// Fix: such a type is copied whole, with the relative paths in it among the paths of its error,
+/// and the types in it are not reported again (the F63 rounds end there). Without a cause of its
+/// own, the error is the identifier's (`UnknownKind`, as for the trait object); with one
+/// (`Wrap<'x, Local>`), the error is its own (`UnconstrainedLifetime`), and the identifier is among
+/// its paths. A rule given to the Leaker that allows `Local` gives the same copy as `allow()` of
+/// the error.
+#[test]
+fn f122_a_type_leaked_whole_for_a_bare_identifier_that_keeps_a_method_lifetime_is_written_whole() {
+    use Reason::{UnconstrainedLifetime, UnknownKind};
+    let local = |reason: Reason, cause: &str, paths: &[&str]| {
+        (
+            reason,
+            cause.to_string(),
+            paths
+                .iter()
+                .map(|path| path.to_string())
+                .collect::<Vec<_>>(),
+        )
+    };
+    let in_trait = |input: &str| -> ItemTrait {
+        parse_str(&format!(
+            "trait Tr {{ fn f<'x>(&self, a: {}) -> &'x u8; }}",
+            input
+        ))
+        .unwrap()
+    };
+    // The input of `f`, the errors, the entries, and the copy of the input. The same with and
+    // without `external_crates()`.
+    let cases: Vec<(&str, Vec<_>, Vec<&str>, &str)> = vec![
+        // The finding: the holder is written whole.
+        (
+            "::p::Wrap<'x, Local>",
+            vec![local(UnknownKind, "Local", &["Local"])],
+            vec![],
+            ":: p :: Wrap < 'x , Local >",
+        ),
+        // A relative head: its own error, with `Local` among its paths (it was `[Wrap]`, and
+        // `Local` an entry).
+        (
+            "Wrap<'x, Local>",
+            vec![local(
+                UnconstrainedLifetime,
+                "Wrap < 'x , Local >",
+                &["Wrap", "Local"],
+            )],
+            vec![],
+            "Wrap < 'x , Local >",
+        ),
+        // The holder deeper: in an absolute type, in a tuple beside an entry, and in a relative
+        // type, which is an error of its own first (F63).
+        (
+            "::p::Outer<::p::Wrap<'x, Local>>",
+            vec![local(UnknownKind, "Local", &["Local"])],
+            vec![],
+            ":: p :: Outer < :: p :: Wrap < 'x , Local > >",
+        ),
+        (
+            "(::p::Wrap<'x, Local>, Rel)",
+            vec![local(UnknownKind, "Local", &["Local"])],
+            vec!["Rel"],
+            "(:: p :: Wrap < 'x , Local > , P < 0usize >)",
+        ),
+        (
+            "Rel<::p::Wrap<'x, Local>>",
+            vec![
+                local(
+                    UnconstrainedLifetime,
+                    "Rel < :: p :: Wrap < 'x , Local > >",
+                    &["Rel"],
+                ),
+                local(UnknownKind, "Local", &["Local"]),
+            ],
+            vec![],
+            "Rel < :: p :: Wrap < 'x , Local > >",
+        ),
+        // The relative types in the holder are written with it, so they are among its paths, and
+        // the types in it are not reported again (`Rel<'x>` was an error of its own).
+        (
+            "::p::Wrap<'x, Local, Rel<'x>>",
+            vec![local(UnknownKind, "Local", &["Local", "Rel"])],
+            vec![],
+            ":: p :: Wrap < 'x , Local , Rel < 'x > >",
+        ),
+        (
+            "::p::Wrap<Rel<'x>, Local>",
+            vec![local(UnknownKind, "Local", &["Local", "Rel"])],
+            vec![],
+            ":: p :: Wrap < Rel < 'x > , Local >",
+        ),
+        // The reference keeps `'x`: the holder is the entry, as before.
+        (
+            "&'x ::p::Wrap<Local>",
+            vec![],
+            vec![":: p :: Wrap < Local >"],
+            "& 'x P < 0usize >",
+        ),
+        // Controls: no bare identifier, so the holder is not leaked whole and keeps `'x`.
+        (
+            "::p::Wrap<'x, Local<u8>>",
+            vec![],
+            vec!["Local < u8 >"],
+            ":: p :: Wrap < 'x , P < 0usize > >",
+        ),
+        (
+            "::p::Wrap<'x, m::Local>",
+            vec![],
+            vec!["m :: Local"],
+            ":: p :: Wrap < 'x , P < 0usize > >",
+        ),
+    ];
+    for (input, errors, entries, copy) in cases {
+        let item = in_trait(input);
+        let expected = (
+            errors,
+            entries.iter().map(|entry| entry.to_string()).collect(),
+            s(&in_trait(&copy.replace("P < 0usize >", "P<0usize>"))),
+        );
+        let external = Rules::new().primitive().external_crates();
+        assert_eq!(f122_leak(external, &item), expected, "{}", input);
+        assert_eq!(
+            f122_leak(Rules::new().primitive(), &item),
+            expected,
+            "{}",
+            input
+        );
+    }
+
+    // The error says what keeps the holder from being leaked, and that `Local` needs braces if it
+    // is a const.
+    let mut leaker = Leaker::with_rule(Rules::new().primitive().external_crates());
+    leaker.intern_trait(&in_trait("::p::Wrap<'x, Local>"));
+    let result = leaker.result();
+    let error = &result.errors()[0];
+    assert_eq!(
+        error.message,
+        "`Local` may be a const, and the type that holds it cannot be leaked as a whole"
+    );
+    assert_eq!(
+        error.help.as_ref().map(|(_, help)| help.as_str()),
+        Some(
+            "keep `'x` in another argument of the method (for example `&'x self`), or write \
+             `Local` with an absolute path (`::my_crate::Local`, or `{ ::my_crate::Local }` for a \
+             const)"
+        )
+    );
+    assert!(
+        error.notes[0]
+            .1
+            .starts_with("the type that holds it names `'x`"),
+        "{:?}",
+        error.notes
+    );
+
+    // The rule given to the Leaker gives the copy that `allow()` gives.
+    let allow_local = |cause: &Cause, _: Place| cause.path().map_or(false, |p| p.is_ident("Local"));
+    for input in ["::p::Wrap<'x, Local>", "(::p::Wrap<'x, Local>, Rel)"] {
+        let item = in_trait(input);
+        let rule = Rules::new().primitive().external_crates();
+        let (_, entries, copy) = f122_leak(rule.clone().or_if(allow_local), &item);
+        let (_, after_entries, after) = f122_leak(rule, &item);
+        assert_eq!((entries, copy), (after_entries, after), "{}", input);
+    }
+
+    // Another way keeps `'x`, or the output does not name it: the holder is the entry.
+    for item in [
+        parse_quote!(
+            trait Tr {
+                fn f<'x>(&self, a: ::p::Wrap<'x, Local>, b: &'x u8) -> &'x u8;
+            }
+        ),
+        parse_quote!(
+            trait Tr {
+                fn f<'x>(&self, a: ::p::Wrap<'x, Local>);
+            }
+        ),
+    ] {
+        let (errors, entries, _) = f122_leak(Rules::new().primitive().external_crates(), &item);
+        assert_eq!(errors, [], "{}", s(&item));
+        assert_eq!(entries, [":: p :: Wrap < 'x , Local >"], "{}", s(&item));
+    }
 }

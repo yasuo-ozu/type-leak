@@ -2263,11 +2263,12 @@ pub mod kinds {
     /// (`UnconstrainedLifetime`): leaked, `'b` would be in no input that constrains it, early-bound
     /// where the trait has it late-bound (E0195 in the impl of the host). Both are written as
     /// they are, so `'b` stays in the copy, and `Leaf` is an entry. In `g` every one of three
-    /// types is in the way of the lifetime, in `h` two ways, each through a `Held<'d>`.
+    /// types is in the way of the lifetime, in `h` two ways, each through a `Held<'d>`. (`Leaf` is
+    /// in a tuple: a bare `Leaf` may be a const, and the type that holds it is written whole, F122.)
     #[prop_leak_accept(id = 9221, prelude = true)]
     pub trait NestedMethodLifetime {
-        fn f<'b>(&self, x: Two<Leaf, *mut Held<'b>>) -> &'b u8;
-        fn g<'c>(&self, x: Two<Two<Leaf, Held<'c>>, Leaf>) -> &'c u8;
+        fn f<'b>(&self, x: Two<(Leaf,), *mut Held<'b>>) -> &'b u8;
+        fn g<'c>(&self, x: Two<Two<(Leaf,), Held<'c>>, (Leaf,)>) -> &'c u8;
         fn h<'d>(&self, x: Two<Held<'d>, *mut Held<'d>>) -> &'d u8;
     }
 
@@ -2276,7 +2277,7 @@ pub mod kinds {
     /// `'b` constrained, and then it is written as it is, with `Held<'b>` in it.
     #[prop_leak_accept(id = 9222, prelude = true)]
     pub trait NestedOptionalLifetime {
-        fn f<'b>(&self, x: Two<Leaf, ::type_leak_test_leaker::kinds::Wrap<Held<'b>>>) -> &'b u8;
+        fn f<'b>(&self, x: Two<(Leaf,), ::type_leak_test_leaker::kinds::Wrap<Held<'b>>>) -> &'b u8;
     }
 
     /// The where predicate of the trait names `Self` (`BoundCycle`): the type in it is
@@ -2785,6 +2786,48 @@ pub mod kinds {
     pub trait AliasConst9284<const N: ::type_leak_test_leaker::kinds::Size9284> {
         fn f(&self) -> ::type_leak_test_leaker::kinds::Rel9284<N, Local9284>;
         fn g(&self) -> Other9284;
+    }
+
+    // F122 (`tests/findings/findings.rs`): a type leaked whole for a bare identifier in it, which
+    // alone keeps a lifetime of the method, is written whole. It fails to build on the code before
+    // the fix.
+
+    /// A const and a type of this crate (fixture 9285).
+    pub const LEN9285: usize = 2;
+    pub struct Local9285;
+    /// Types of this crate with a lifetime, and a const or a type parameter, and one without a
+    /// lifetime (fixture 9285).
+    pub struct ConstRef9285<'a, const N: usize>(pub &'a u8);
+    pub struct Ref9285<'a, T>(pub &'a u8, pub PhantomData<T>);
+    pub struct Outer9285<T>(pub PhantomData<T>);
+
+    /// 9285: the rule allows the absolute paths, so only `LEN9285`, `Local9285`, `Rel` and the
+    /// relative `Ref9285` of `k` depend on the context. In `f`, `g`, `h` and `i` the holder of the
+    /// bare identifier is leaked whole for it, as it may be a const, and is the only input that
+    /// keeps `'x`, so it cannot be: its bare identifier was leaked alone (`type Type = LEN9285;` in
+    /// the Repeater's impl, E0573), with an `UnconstrainedLifetime` error that named it. Now each
+    /// holder is written whole (`UnknownKind`), and `Rel` in `h` is an entry. In `j` the reference
+    /// keeps `'x`, and the holder is the entry. In `k` the relative holder is its own error, written
+    /// whole with `Local9285`.
+    #[prop_leak_accept(
+        id = 9285,
+        prelude = true,
+        allow = "::type_leak_test_leaker::kinds::ConstRef9285, \
+                 ::type_leak_test_leaker::kinds::Ref9285, ::type_leak_test_leaker::kinds::Outer9285"
+    )]
+    pub trait BareMethodLifetime9285 {
+        fn f<'x>(&self, a: ::type_leak_test_leaker::kinds::ConstRef9285<'x, LEN9285>) -> &'x u8;
+        fn g<'x>(&self, a: ::type_leak_test_leaker::kinds::Ref9285<'x, Local9285>) -> &'x u8;
+        fn h<'x>(&self, a: (::type_leak_test_leaker::kinds::Ref9285<'x, Local9285>, Rel))
+            -> &'x u8;
+        fn i<'x>(
+            &self,
+            a: ::type_leak_test_leaker::kinds::Outer9285<
+                ::type_leak_test_leaker::kinds::Ref9285<'x, Local9285>,
+            >,
+        ) -> &'x u8;
+        fn j<'x>(&self, a: &'x ::type_leak_test_leaker::kinds::Outer9285<Local9285>) -> &'x u8;
+        fn k<'x>(&self, a: Ref9285<'x, Local9285>) -> &'x u8;
     }
 
     // F102 (`tests/findings/findings.rs`): the `Self` of an item in the default of a type parameter

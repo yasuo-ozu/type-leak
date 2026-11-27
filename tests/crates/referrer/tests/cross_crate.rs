@@ -2516,7 +2516,7 @@ fn a_type_whose_own_path_conflicts_is_written_as_it_is_and_the_types_in_it_are_l
 }
 
 /// Flat recovery: the types in a type written as it is that hold the lifetime of a method are
-/// written as they are too. `Two<Leaf, *mut Held<'b>>` is the only input of `f` that names `'b`
+/// written as they are too. `Two<(Leaf,), *mut Held<'b>>` is the only input of `f` that names `'b`
 /// (`UnconstrainedLifetime`), and `Held<'b>` in it is leaked as an entry, so the copy had `'b` in a
 /// projection only: early-bound where the trait of the Leaker's crate has it late-bound (E0195 in
 /// the impl of the host). Each type on every way to the lifetime that is leaked whole is an error,
@@ -2544,10 +2544,10 @@ fn the_types_that_hold_a_method_lifetime_in_a_type_written_as_it_is_are_written_
     assert_eq!(
         causes(__tl_errors_9221!()),
         unconstrained(&[
-            "Two<Leaf,*mutHeld<'b>>",
+            "Two<(Leaf,),*mutHeld<'b>>",
             "Held<'b>",
-            "Two<Two<Leaf,Held<'c>>,Leaf>",
-            "Two<Leaf,Held<'c>>",
+            "Two<Two<(Leaf,),Held<'c>>,(Leaf,)>",
+            "Two<(Leaf,),Held<'c>>",
             "Held<'c>",
             "Two<Held<'d>,*mutHeld<'d>>",
             "Held<'d>",
@@ -2562,12 +2562,40 @@ fn the_types_that_hold_a_method_lifetime_in_a_type_written_as_it_is_are_written_
     assert_eq!(
         causes(__tl_errors_9222!()),
         unconstrained(&[
-            "Two<Leaf,::type_leak_test_leaker::kinds::Wrap<Held<'b>>>",
+            "Two<(Leaf,),::type_leak_test_leaker::kinds::Wrap<Held<'b>>>",
             "Held<'b>",
         ])
     );
     fn strict_hosts<T: l::NestedOptionalLifetime>() {}
     strict_hosts::<r::Host9222>();
+}
+
+/// F122: a type leaked whole for its bare identifier, which may be a const, is the only input that
+/// keeps the lifetime of the method. It is written whole, with the error of the identifier
+/// (`UnknownKind`): leaked alone, the const `LEN9285` was a type in the Repeater's impl (E0573 in
+/// the Leaker's crate). The host implements the trait with the copies, so `'x` is constrained
+/// (no E0195) in each: the holder alone (`f`, `g`), beside an entry (`h`, `Rel`), in an absolute
+/// type (`i`), behind a reference that keeps `'x` (`j`, the holder is the entry), and with a
+/// relative head (`k`, its own error).
+#[test]
+fn a_type_that_holds_a_bare_identifier_and_keeps_a_method_lifetime_is_written_whole() {
+    use type_leak_test_leaker::kinds as l;
+    use type_leak_test_leaker::*;
+    use type_leak_test_referrer::accepted as r;
+
+    assert_reported!(9285, __tl_report_9285!(), allowed("trait", 2, 12, 12));
+    assert_eq!(
+        errors(__tl_errors_9285!()),
+        [
+            error("UnknownKind", "Type", "LEN9285"),
+            error("UnknownKind", "Type", "Local9285"),
+            error("UnknownKind", "Type", "Local9285"),
+            error("UnknownKind", "Type", "Local9285"),
+            error("UnconstrainedLifetime", "Type", "Ref9285<'x,Local9285>"),
+        ]
+    );
+    fn hosts<T: l::BareMethodLifetime9285>() {}
+    hosts::<r::Host9285>();
 }
 
 /// F64: `Wrap<Self>` in a predicate of a trait, next to a bound of the trait that names the generic

@@ -266,19 +266,20 @@ fn rows() -> Vec<Row> {
             }],
         },
         // A part that a signature made: it is left as written where the copy would leave the
-        // lifetime of the method unconstrained, `f`, and `g` has the entry.
+        // lifetime of the method unconstrained, `f`, and `g` has the entry. (`Rel<u8>`: a bare
+        // identifier there would make the part whole, F122.)
         Row {
             name: "a part made by a signature",
             item: parse_quote!(
                 trait Tr {
-                    fn f<'b>(&self, x: Wrap<'b, Rel>) -> &'b u8;
-                    fn g<'b>(&self, x: Wrap<'b, Rel>);
+                    fn f<'b>(&self, x: Wrap<'b, Rel<u8>>) -> &'b u8;
+                    fn g<'b>(&self, x: Wrap<'b, Rel<u8>>);
                 }
             ),
-            errors: vec![rt(UnconstrainedLifetime, parse_quote!(Wrap<'b, Rel>))],
+            errors: vec![rt(UnconstrainedLifetime, parse_quote!(Wrap<'b, Rel<u8>>))],
             live: vec![
-                (0, parse_quote!(Wrap<'b, Rel>)),
-                (1, parse_quote!(Rel)),
+                (0, parse_quote!(Wrap<'b, Rel<u8>>)),
+                (1, parse_quote!(Rel<u8>)),
                 (2, parse_quote!(u8)),
             ],
             copy: parse_quote!(
@@ -291,14 +292,14 @@ fn rows() -> Vec<Row> {
                 error: 0,
                 left: vec![],
                 live: vec![
-                    (0, parse_quote!(Wrap<'b, Rel>)),
-                    (1, parse_quote!(Rel)),
+                    (0, parse_quote!(Wrap<'b, Rel<u8>>)),
+                    (1, parse_quote!(Rel<u8>)),
                     (2, parse_quote!(u8)),
                 ],
                 impls: 3,
                 copy: parse_quote!(
                     trait Tr {
-                        fn f<'b>(&self, x: Wrap<'b, Rel>) -> &'b E2;
+                        fn f<'b>(&self, x: Wrap<'b, Rel<u8>>) -> &'b E2;
                         fn g<'b>(&self, x: E0);
                     }
                 ),

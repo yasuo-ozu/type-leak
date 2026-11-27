@@ -11,7 +11,7 @@ use crate::leaker::Leaker;
 use crate::result::Place;
 use crate::util::{
     binder_declares, has_lifetime, has_lifetime_bound, ident_name, is_named, is_whole_reference,
-    names_in, same_lifetime, tokens_text, trait_object_of,
+    names_in, push_once, same_lifetime, tokens_text, trait_object_of,
 };
 #[cfg(doc)]
 use crate::view::View;
@@ -782,9 +782,10 @@ impl PendingType {
 
     /// The part that the Referrer leaves as written if the type is copied so instead of leaked: a
     /// reference is copied whole, as its parts cannot stand for it ([`is_whole_reference()`]), and
-    /// so is a type in a predicate and a type that holds one that depends on it.
-    pub(crate) fn part(&self) -> Part {
-        let whole = self.adopted || self.in_predicate || is_whole_reference(&self.ty);
+    /// so is a type in a predicate, a type that holds one that depends on it, and one that the
+    /// caller says is `whole`.
+    pub(crate) fn part(&self, whole: bool) -> Part {
+        let whole = whole || self.adopted || self.in_predicate || is_whole_reference(&self.ty);
         let mut primitives = Vec::new();
         if whole {
             primitives = self.primitives.clone();
@@ -1265,6 +1266,22 @@ pub(crate) fn as_written(effects: Vec<Effect>, paths: &mut Vec<Cause>) -> Vec<Ef
     };
     written(effects, false, &mut enter, &mut found);
     found
+}
+
+/// Pushes to `paths` the relative paths that [`as_written()`] pushes for `effects`, those of the
+/// required entries in them.
+pub(crate) fn required_paths(effects: &[Effect], paths: &mut Vec<Cause>) {
+    for effect in effects {
+        if let Effect::Type(pending) = effect {
+            if pending.required {
+                for path in &pending.paths {
+                    push_once(paths, path.clone());
+                }
+            }
+            required_paths(&pending.inside, paths);
+            required_paths(&pending.components, paths);
+        }
+    }
 }
 
 /// Returns the errors among `effects`, without their parts: the caller copies the type that holds
