@@ -28,10 +28,10 @@ use crate::util::{
     generic_param_mentions_self, generic_param_name, has_lifetime, has_lifetime_bound, ident_name,
     is_bare_self, is_lifetime_param, is_named, is_primitive_name, is_self_projection,
     is_std_crate_path, is_type_param_named, is_whole_reference, lifetime_name, names_in, or_list,
-    path_type, plain_self_head, push_once, same_lifetime, self_head, self_in_param,
-    self_in_predicate, selves_in_generics, tidy, tokens_text, trait_head, trait_object_of,
-    type_mentions_self, unwrap_type_group, where_clause, where_predicate_mentions_self,
-    without_arguments, without_default, without_defaults,
+    path_type, plain_self_head, predicate_contains, push_once, same_lifetime, self_head,
+    self_in_param, self_in_predicate, selves_in_generics, tidy, tokens_text, trait_head,
+    trait_object_of, type_mentions_self, unwrap_type_group, where_clause,
+    where_predicate_mentions_self, without_arguments, without_default, without_defaults,
 };
 use crate::view::View;
 use proc_macro2::TokenStream;
@@ -1821,7 +1821,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         // context everywhere, as the Referrer finds an entry by its type and context.
         Ok(
             match optional.filter(|_| optional_binder.is_none() && optional_elision.is_none()) {
-                Some(context) if self.env_blocked(&context, true) => {
+                Some(context) if self.env_blocked(ty, &context, true) => {
                     self.records.not_optional.push((context, tokens_text(ty)));
                     None
                 }
@@ -1982,12 +1982,12 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         // A type that names a nested `Self` is no entry for its parts either: `Self` in it is the
         // copy's own (`SelfScope::nested`).
         let nested_self = self.names_nested_self(ty, &context);
-        let no_required_entry = has_must && (nested_self || self.env_blocked(&context, false));
+        let no_required_entry = has_must && (nested_self || self.env_blocked(ty, &context, false));
         if has_must && !no_required_entry {
             self.not_optional_in_bounds(&context);
         }
         let no_optional_entry =
-            optional_candidate && (nested_self || self.env_blocked(&context, true));
+            optional_candidate && (nested_self || self.env_blocked(ty, &context, true));
         // A reference that is an entry is one as a whole, so its parts cannot stand for
         // it. If it cannot be an entry, the optional entries in it are not either.
         if no_optional_entry && is_whole_reference(ty) {
@@ -2117,7 +2117,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Returns the conflict if `ty`, leaked whole in `context`, would make a cycle in the copy: it
     /// is in a predicate of the item and a bound of its generics is unstable (see
-    /// [`crate::unstable`]), or it names `Self` in a predicate of the trait that declares it.
+    /// [`crate::unstable`]), it names `Self` in a predicate of the trait that declares it, or it
+    /// is in a where predicate that names the `Self` of an item with generics
+    /// ([`AnalyzeVisitor::self_predicate()`]).
     fn env_cycle(&mut self, ty: &Type, context: &Context) -> Option<CheckResult> {
         match self.env_unstable_bound(context, false) {
             Some(unstable) => {
@@ -2138,6 +2140,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 Some(unstable_error(ty, &unstable, why))
             }
             None => {
+                if let Some(predicate) = self.self_predicate(ty, context) {
+                    return Some(self_predicate_error(ty, &predicate));
+                }
                 let bound = self.trait_cycle(context)?;
                 let why = format!(
                     "the copy writes it as a path through the Repeater, whose impl is for the \
@@ -2300,9 +2305,39 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         }
     }
 
-    /// Returns `true` if a type in `context` that is an entry would make a cycle (`env_cycle()`).
-    fn env_blocked(&mut self, context: &Context, optional: bool) -> bool {
-        self.env_unstable_bound(context, optional).is_some() || self.trait_cycle(context).is_some()
+    /// Returns the where predicate that holds `ty` and names `Self`, if `ty` is in a predicate of
+    /// the item (or of a method) and its context is for the item's own `Self` and has a type or
+    /// const generic: the Repeater's impl of `ty` carries the predicate, and the copy can state it
+    /// only as a path through the Repeater, which rustc cannot use to prove it for the generics
+    /// (E0277). Without generics the impl proves the predicate by itself, and so it does with only
+    /// lifetimes. Whether the predicate holds for all generics is not known: a redundant one is
+    /// an error too. A predicate that does not name `Self` is not one (`Rel<T>: Clone` in the
+    /// context of a `T: AsRef<Self>`: the limit of F71). A bound of a generic that names a leaked
+    /// type is [`Instability::Leaked`] already, and the `Self` of a nested item is the copy's own
+    /// (`SelfScope::nested`).
+    fn self_predicate(&self, ty: &Type, context: &Context) -> Option<WherePredicate> {
+        let generic = |param: &GenericParam| !matches!(param, GenericParam::Lifetime(_));
+        if !self.checks_env()
+            || self.self_scope.nested
+            || !matches!(context.self_ty, Some(SelfRequirement::Type(_)))
+            || !context.generics.params.iter().any(generic)
+        {
+            return None;
+        }
+        (context.generics.where_clause.iter())
+            .flat_map(|where_clause| &where_clause.predicates)
+            .find(|predicate| {
+                where_predicate_mentions_self(predicate) && predicate_contains(predicate, ty)
+            })
+            .cloned()
+    }
+
+    /// Returns `true` if `ty`, a type in `context` that is an entry, would make a cycle
+    /// (`env_cycle()`).
+    fn env_blocked(&mut self, ty: &Type, context: &Context, optional: bool) -> bool {
+        self.env_unstable_bound(context, optional).is_some()
+            || self.trait_cycle(context).is_some()
+            || self.self_predicate(ty, context).is_some()
     }
 
     /// Runs `visit` on a probe visitor that has the generics and the `Self` of `context`, and
@@ -5333,6 +5368,35 @@ fn cycle_error(ty: &Type, why: String) -> CheckResult {
             "`{}` is in a bound or where predicate, and a bound of its generics names a leaked \
              type",
             tidy(&quote!(#ty))
+        )),
+        ..CheckResult::conflict(
+            vec![Cause::Type(ty.clone())],
+            Vec::new(),
+            Reason::UnprovableBound,
+        )
+    }
+}
+
+/// The error for `ty`, which is in the where predicate `predicate` that names the `Self` of an item
+/// with generics ([`AnalyzeVisitor::self_predicate()`]).
+fn self_predicate_error(ty: &Type, predicate: &WherePredicate) -> CheckResult {
+    let ty_text = tidy(&quote!(#ty));
+    CheckResult {
+        note: Some(format!(
+            "the copy writes it as a path through the Repeater, whose impl is for the type of the \
+             item (its `Self`) and must carry the predicate `{}`, and the copy has that predicate \
+             only as the same path, which rustc cannot use to prove it for the generics of the \
+             item (E0277)",
+            tidy(&quote!(#predicate))
+        )),
+        help: Some(format!(
+            "write `{0}` with an absolute path, or use `{0}` outside the bounds and where \
+             predicates",
+            ty_text
+        )),
+        headline: Some(format!(
+            "`{}` is in a where predicate that names `Self`, in an item with generics",
+            ty_text
         )),
         ..CheckResult::conflict(
             vec![Cause::Type(ty.clone())],

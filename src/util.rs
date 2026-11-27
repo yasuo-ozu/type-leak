@@ -270,29 +270,45 @@ pub(crate) fn is_primitive_name(ident: &Ident) -> bool {
     known_kind(&ident_name(ident)) == Some(Known::Primitive)
 }
 
-/// Returns `true` if `ty` is `part` or has it as a component, compared by [`tokens_text()`].
-pub(crate) fn type_contains(ty: &Type, part: &Type) -> bool {
-    struct Contains {
-        part: String,
-        found: bool,
-    }
-    impl<'ast> Visit<'ast> for Contains {
-        fn visit_type(&mut self, i: &'ast Type) {
-            if self.found {
-                return;
-            }
-            if tokens_text(unwrap_type_group(i)) == self.part {
-                self.found = true;
-                return;
-            }
-            syn::visit::visit_type(self, i)
+/// Finds a type, compared by [`tokens_text()`], in the syntax that it visits.
+struct Contains {
+    part: String,
+    found: bool,
+}
+
+impl Contains {
+    fn of(part: &Type) -> Self {
+        Self {
+            part: tokens_text(unwrap_type_group(part)),
+            found: false,
         }
     }
-    let mut contains = Contains {
-        part: tokens_text(unwrap_type_group(part)),
-        found: false,
-    };
+}
+
+impl<'ast> Visit<'ast> for Contains {
+    fn visit_type(&mut self, i: &'ast Type) {
+        if self.found {
+            return;
+        }
+        if tokens_text(unwrap_type_group(i)) == self.part {
+            self.found = true;
+            return;
+        }
+        syn::visit::visit_type(self, i)
+    }
+}
+
+/// Returns `true` if `ty` is `part` or has it as a component, compared by [`tokens_text()`].
+pub(crate) fn type_contains(ty: &Type, part: &Type) -> bool {
+    let mut contains = Contains::of(part);
     contains.visit_type(ty);
+    contains.found
+}
+
+/// Returns `true` if `predicate` has `part` as a type in it, compared like [`type_contains()`].
+pub(crate) fn predicate_contains(predicate: &WherePredicate, part: &Type) -> bool {
+    let mut contains = Contains::of(part);
+    contains.visit_where_predicate(predicate);
     contains.found
 }
 

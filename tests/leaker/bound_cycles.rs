@@ -424,7 +424,8 @@ fn an_entry_that_names_self_in_a_predicate_of_its_trait_is_rejected() {
         }
     ))
     .unwrap();
-    // `Self` alone is not leaked, and the `Self` of a struct is the struct, which the copy declares.
+    // `Self` alone is not leaked. The `Self` of a struct is the struct: with no generics the impl
+    // proves the predicate by itself (with generics it is an error, F121).
     leak(parse_quote!(
         pub trait Tr<T>
         where
@@ -434,7 +435,7 @@ fn an_entry_that_names_self_in_a_predicate_of_its_trait_is_rejected() {
     ))
     .unwrap();
     leak(parse_quote!(
-        pub struct S<T>(T)
+        pub struct S(u8)
         where
             Rel<Self>: Sized;
     ))

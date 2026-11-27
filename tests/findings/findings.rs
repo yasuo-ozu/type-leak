@@ -19119,3 +19119,569 @@ fn f119_the_context_of_an_entry_has_the_predicates_of_the_scopes_inside() {
         Blames::Leaked,
     );
 }
+
+// ── F121 ─────────────────────────────────────────────────────────────────────
+
+/// What the Leaker finds in an item: the errors (reason, cause without spaces, message), the
+/// entries without spaces, and what `repeater_impls()` gives for `ImplSelf::Marker`, `Param` and
+/// `Bucket` (the number of impls, or `NeedsSelf`).
+type F121Found = (Vec<(Reason, String, String)>, Vec<String>, [String; 3]);
+
+/// What the Leaker finds in `item` with `Rules::new().crate_paths().external_crates().prelude()`,
+/// and `primitive()` if asked.
+fn f121_found(item: &Item, primitive: bool) -> F121Found {
+    let rules = Rules::new().crate_paths().external_crates().prelude();
+    let rules = if primitive { rules.primitive() } else { rules };
+    let mut leaker = Leaker::with_rule(rules);
+    common::intern_item(&mut leaker, item);
+    f121_report(leaker.result())
+}
+
+/// The report of `f121_found()` for `result`.
+fn f121_report(result: LeakerResult) -> F121Found {
+    let errors = (result.errors().iter())
+        .map(|error| {
+            (
+                error.reason,
+                s(&error.cause).replace(' ', ""),
+                error.message.clone(),
+            )
+        })
+        .collect();
+    let entries = entries_text(&result.clone().recovered(), false);
+    let impls = [
+        ImplSelf::Marker(parse_quote!(())),
+        ImplSelf::Param(parse_quote!(__S)),
+        ImplSelf::Bucket {
+            param: parse_quote!(__S),
+        },
+    ]
+    .map(|target| {
+        match result.repeater_impls(&Projection::new(parse_quote!(crate::R), 1, target)) {
+            Ok(impls) => format!("ok {}", impls.len()),
+            Err(EncodeError::NeedsSelf(_)) => "NeedsSelf".to_string(),
+            Err(other) => panic!("{:?}", other),
+        }
+    });
+    (errors, entries, impls)
+}
+
+/// F121 (fixed): a leaked type in a where predicate that names `Self` was an entry, and the copy
+/// could not prove the predicate.
+///
+/// Trigger: `pub struct S<T: From<u8>>(pub T) where inner::G<Self>: Copy;` with `G<X>: Copy` only
+/// for `X: Send`, and the primitive names allowed (announce issue 19, fixture 9281). `inner::G<Self>`
+/// is an entry, and the impl of the Repeater for it carries the predicate (crate A proves it from
+/// the impl's own where clause). The copy has the predicate only as `<S<T> as Repeater<..>>::Type:
+/// Copy`: rustc normalizes the path with that impl, which needs `inner::G<S<T>>: Copy`, and the
+/// environment has no other form of it (E0277: "`T` cannot be sent between threads safely"). It
+/// compiles only if the predicate holds for every `T`. The same for `where inner::G<T>: Into<Self>`
+/// and `where Self: Into<inner::G<T>>`, for a const generic, for an enum, a union and an impl,
+/// and for the where clause of a method of an impl. The result depended on another bound of `T`:
+/// if one named a leaked type (`T: From<Local>`) the predicate was an `UnprovableBound` error,
+/// else the entry made `ImplSelf::Marker` fail for the whole item (`NeedsSelf`).
+///
+/// Cause: `env_cycle()` looks at the bounds of the generics in the context of the entry, and
+/// skips a where predicate that does not bound a generic (an impl may prove it), and
+/// `trait_cycle()` knows only the predicates of a trait.
+///
+/// Fix: `self_predicate()`: a type in a bound or where predicate whose context is for the item's
+/// own `Self`, with a type or const generic, and whose where clause has a predicate that names
+/// `Self` and holds the type, is no entry: the predicate is copied as written, with an
+/// `UnprovableBound` error. Whatever the rule and the `ImplSelf`. The Leaker cannot tell a predicate
+/// that holds for every `T` from one that constrains it, so it is an error too. Left as they were:
+/// an item with no generics (crate A proves the predicate itself), with only lifetimes (the
+/// regions do not matter to rustc there), a predicate that does not name `Self`, a type that is
+/// not in a predicate, the `Self` of a nested item (the copy's own), and a trait
+/// (`SelfInTraitPredicate`).
+#[test]
+fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_item_with_generics() {
+    let new = |ty: &str| {
+        format!(
+            "`{}` is in a where predicate that names `Self`, in an item with generics",
+            ty
+        )
+    };
+    let old = |ty: &str| {
+        format!(
+            "`{}` is in a bound or where predicate, and a bound of its generics names a leaked type",
+            ty
+        )
+    };
+    let fine = ["ok 1".to_string(), "ok 1".to_string(), "ok 1".to_string()];
+    let none = ["ok 0".to_string(), "ok 0".to_string(), "ok 0".to_string()];
+    let needs =
+        |marker: &str, others: &str| [marker.to_string(), others.to_string(), others.to_string()];
+    let from_u8 = "::core::convert::From<u8>";
+    let from_local = "::core::convert::From<Local>";
+    let (copy, into) = ("::core::marker::Copy", "::core::convert::Into");
+    // (item, primitive, errors, entries, impls)
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(
+        String,
+        bool,
+        Vec<(Reason, &str, String)>,
+        Vec<&str>,
+        [String; 3],
+    )> = vec![
+        // The table of announce issue 19: the first row was no error, and `NeedsSelf` for the marker.
+        (
+            format!("pub struct S<T: {from_u8}>(pub T) where inner::G<Self>: {copy};"),
+            true,
+            vec![(
+                Reason::UnprovableBound,
+                "inner::G<Self>",
+                new("inner::G<Self>"),
+            )],
+            vec![],
+            none.clone(),
+        ),
+        (
+            format!("pub struct S<T: {from_u8}>(pub T) where inner::G<Self>: {copy};"),
+            false,
+            vec![(
+                Reason::UnprovableBound,
+                "inner::G<Self>",
+                old("inner::G<Self>"),
+            )],
+            vec!["u8"],
+            fine.clone(),
+        ),
+        (
+            format!("pub struct S<T: {from_local}>(pub T) where inner::G<Self>: {copy};"),
+            true,
+            vec![(
+                Reason::UnprovableBound,
+                "inner::G<Self>",
+                old("inner::G<Self>"),
+            )],
+            vec!["Local"],
+            fine.clone(),
+        ),
+        (
+            format!("pub struct S<T: {from_local}>(pub T) where inner::G<Self>: {copy};"),
+            false,
+            vec![(
+                Reason::UnprovableBound,
+                "inner::G<Self>",
+                old("inner::G<Self>"),
+            )],
+            vec!["Local"],
+            fine.clone(),
+        ),
+        // The type is in the bound of the predicate, and the predicate names `Self` only there or
+        // in the bounded type.
+        (
+            format!("pub struct S<T: {from_u8}>(pub T) where inner::G<T>: {into}<Self>;"),
+            true,
+            vec![(Reason::UnprovableBound, "inner::G<T>", new("inner::G<T>"))],
+            vec![],
+            none.clone(),
+        ),
+        (
+            format!("pub struct S<T: {from_u8}>(pub T) where Self: {into}<inner::G<T>>;"),
+            true,
+            vec![(Reason::UnprovableBound, "inner::G<T>", new("inner::G<T>"))],
+            vec![],
+            none.clone(),
+        ),
+        (
+            format!("pub struct S<T: {from_u8}>(pub T) where inner::G<T>: {into}<Self>;"),
+            false,
+            vec![(Reason::UnprovableBound, "inner::G<T>", old("inner::G<T>"))],
+            vec!["u8"],
+            fine.clone(),
+        ),
+        // A bound of a generic that names the type is an error that has always been one.
+        (
+            format!("pub struct S<T: {from_u8} + {into}<inner::G<Self>>>(pub T);"),
+            true,
+            vec![(
+                Reason::UnprovableBound,
+                "inner::G<Self>",
+                old("inner::G<Self>"),
+            )],
+            vec![],
+            none.clone(),
+        ),
+        (
+            format!("pub struct S<T: {from_u8}>(pub T) where T: {into}<inner::G<Self>>;"),
+            true,
+            vec![(
+                Reason::UnprovableBound,
+                "inner::G<Self>",
+                old("inner::G<Self>"),
+            )],
+            vec![],
+            none.clone(),
+        ),
+        // Two predicates, and a binder.
+        (
+            format!(
+                "pub struct S<T: {from_u8}>(pub T) where inner::G<Self>: {copy}, \
+                 inner::G<(Self, u8)>: ::core::clone::Clone;"
+            ),
+            true,
+            vec![
+                (
+                    Reason::UnprovableBound,
+                    "inner::G<Self>",
+                    new("inner::G<Self>"),
+                ),
+                (
+                    Reason::UnprovableBound,
+                    "inner::G<(Self,u8)>",
+                    new("inner::G<(Self, u8)>"),
+                ),
+            ],
+            vec![],
+            none.clone(),
+        ),
+        (
+            format!("pub struct S<T: {from_u8}>(pub T) where for<'a> inner::G<&'a Self>: {copy};"),
+            true,
+            vec![(
+                Reason::UnprovableBound,
+                "inner::G<&'aSelf>",
+                new("inner::G<&'a Self>"),
+            )],
+            vec![],
+            none.clone(),
+        ),
+        // A const generic, an enum, a union.
+        (
+            format!("pub struct S<const N: usize>(pub [u8; N]) where inner::G<Self>: {copy};"),
+            true,
+            vec![(
+                Reason::UnprovableBound,
+                "inner::G<Self>",
+                new("inner::G<Self>"),
+            )],
+            vec![],
+            none.clone(),
+        ),
+        (
+            format!("pub enum E<T: {from_u8}> where inner::G<Self>: {copy} {{ A(T) }}"),
+            true,
+            vec![(
+                Reason::UnprovableBound,
+                "inner::G<Self>",
+                new("inner::G<Self>"),
+            )],
+            vec![],
+            none.clone(),
+        ),
+        (
+            format!("pub union U<T: Copy> where inner::G<Self>: {copy} {{ a: T }}"),
+            true,
+            vec![(
+                Reason::UnprovableBound,
+                "inner::G<Self>",
+                new("inner::G<Self>"),
+            )],
+            vec![],
+            none.clone(),
+        ),
+        // An impl: the self type is an entry that names no `Self`, which the marker can encode.
+        (
+            format!("impl<T: {from_u8}> S<T> where inner::G<Self>: {copy} {{}}"),
+            true,
+            vec![(
+                Reason::UnprovableBound,
+                "inner::G<Self>",
+                new("inner::G<Self>"),
+            )],
+            vec!["S<T>"],
+            fine.clone(),
+        ),
+        (
+            format!("impl<T: {from_u8}> S<T> where Self: {into}<inner::G<T>> {{}}"),
+            true,
+            vec![
+                (Reason::UnprovableBound, "inner::G<T>", new("inner::G<T>")),
+                (
+                    Reason::SelfInImplSelfType,
+                    "S<T>",
+                    "`S<T>` is in the self type of the impl, and a bound of its generics names \
+                     `Self`"
+                        .to_string(),
+                ),
+            ],
+            vec![],
+            none.clone(),
+        ),
+        (
+            format!("impl<T: {from_u8}> {into}<T> for S<T> where inner::G<Self>: {copy} {{}}"),
+            true,
+            vec![(
+                Reason::UnprovableBound,
+                "inner::G<Self>",
+                new("inner::G<Self>"),
+            )],
+            vec!["S<T>"],
+            fine.clone(),
+        ),
+        // The where clause of a method, with a generic of the impl and with one of the method.
+        (
+            format!("impl<T: {from_u8}> S<T> {{ fn m(&self) where inner::G<Self>: {copy} {{}} }}"),
+            true,
+            vec![(
+                Reason::UnprovableBound,
+                "inner::G<Self>",
+                new("inner::G<Self>"),
+            )],
+            vec!["S<T>"],
+            fine.clone(),
+        ),
+        (
+            format!("impl S {{ fn m<U>(&self) where inner::G<(Self, U)>: {copy} {{}} }}"),
+            true,
+            vec![(
+                Reason::UnprovableBound,
+                "inner::G<(Self,U)>",
+                new("inner::G<(Self, U)>"),
+            )],
+            vec!["S"],
+            fine.clone(),
+        ),
+        // The same type in an argument is an entry: its impl carries the predicate, which the copy
+        // writes as it is (see below). The marker cannot encode it, as for any type that names
+        // `Self`.
+        (
+            format!(
+                "impl<T: {from_u8}> S<T> {{ fn m(&self, a: inner::G<Self>) where inner::G<Self>: \
+                 {copy} {{}} }}"
+            ),
+            true,
+            vec![(
+                Reason::UnprovableBound,
+                "inner::G<Self>",
+                new("inner::G<Self>"),
+            )],
+            vec!["S<T>", "inner::G<Self>"],
+            needs("NeedsSelf", "ok 2"),
+        ),
+        // Controls, as they were. No generics: crate A proves the predicate, and the copy proves it
+        // by the impl, as there is nothing to constrain.
+        (
+            format!("pub struct S(pub u8) where inner::G<Self>: {copy};"),
+            true,
+            vec![],
+            vec!["inner::G<Self>"],
+            needs("NeedsSelf", "ok 1"),
+        ),
+        (
+            format!("pub struct S(pub u8) where inner::G<Self>: {copy};"),
+            false,
+            vec![],
+            vec!["inner::G<Self>", "u8"],
+            needs("NeedsSelf", "ok 2"),
+        ),
+        (
+            format!("impl S {{ fn m(&self) where inner::G<Self>: {copy} {{}} }}"),
+            true,
+            vec![],
+            vec!["S", "inner::G<Self>"],
+            needs("NeedsSelf", "ok 2"),
+        ),
+        // Only lifetimes: the Repeater's impl has no type to constrain (the copy compiles).
+        (
+            format!("pub struct S<'a>(pub &'a u8) where inner::G<Self>: {copy};"),
+            true,
+            vec![],
+            vec!["inner::G<Self>"],
+            needs("NeedsSelf", "ok 1"),
+        ),
+        // The type is in a bound of an `impl Trait` argument, which no predicate of the item
+        // carries: the impl of the entry has no predicate to prove.
+        (
+            format!("impl<T> S<T> {{ fn m(&self, a: impl {into}<inner::G<Self>>) {{}} }}"),
+            true,
+            vec![],
+            vec!["S<T>", "inner::G<Self>"],
+            needs("NeedsSelf", "ok 2"),
+        ),
+        // A predicate that names no `Self` is not one, though a bound of `T` brings `Self` into the
+        // context (the limit of F71, in "Bounds that name leaked types").
+        (
+            format!("pub struct S<T: {into}<Self>>(pub T) where Rel<T>: ::core::clone::Clone;"),
+            true,
+            vec![],
+            vec!["Rel<T>"],
+            needs("NeedsSelf", "ok 1"),
+        ),
+        // A trait has its own error.
+        (
+            format!("pub trait Tr where inner::G<Self>: {copy} {{}}"),
+            true,
+            vec![(
+                Reason::SelfInTraitPredicate,
+                "inner::G<Self>",
+                "`inner::G<Self>` names `Self` in a bound or where predicate of its trait"
+                    .to_string(),
+            )],
+            vec![],
+            none.clone(),
+        ),
+    ];
+    for (source, primitive, errors, entries, impls) in rows {
+        let item: Item = parse_str(&source).unwrap();
+        let errors: Vec<(Reason, String, String)> = errors
+            .into_iter()
+            .map(|(reason, cause, message)| (reason, cause.to_string(), message))
+            .collect();
+        let entries: Vec<String> = entries.into_iter().map(str::to_string).collect();
+        assert_eq!(
+            f121_found(&item, primitive),
+            (errors, entries, impls),
+            "{}, primitive {}",
+            source,
+            primitive
+        );
+    }
+}
+
+/// F121: the error says what the copy cannot do, and the help what to write. The predicate is
+/// written as it is when the error is allowed (a macro that writes `inner` in its own crate), and a
+/// field that holds the same type is still an entry: the copy has the predicate as written, which
+/// the impl of the entry proves.
+#[test]
+fn f121_the_error_tells_why_and_the_predicate_is_written_as_it_is() {
+    let item: ItemStruct = parse_quote!(
+        pub struct S<T: ::core::convert::From<u8>>(pub T, pub inner::G<Self>)
+        where
+            inner::G<Self>: ::core::marker::Copy;
+    );
+    let mut leaker = Leaker::with_rule(Rules::new().crate_paths().prelude().primitive());
+    let context = leaker.intern_struct(&item);
+    let result = leaker.result();
+    let errors = result.errors().to_vec();
+    assert_eq!(errors.len(), 1);
+    let error = &errors[0];
+    assert_eq!(
+        (
+            error.reason,
+            s(&error.cause),
+            (error.paths.iter().map(s).collect::<Vec<_>>()),
+            error.message.as_str(),
+        ),
+        (
+            Reason::UnprovableBound,
+            "inner :: G < Self >".to_string(),
+            vec!["inner :: G".to_string()],
+            "`inner::G<Self>` is in a where predicate that names `Self`, in an item with generics",
+        )
+    );
+    assert_eq!(
+        all_notes(&errors),
+        [
+            "the copy writes it as a path through the Repeater, whose impl is for the type of the \
+             item (its `Self`) and must carry the predicate `inner::G<Self> : ::core::marker::Copy`, \
+             and the copy has that predicate only as the same path, which rustc cannot use to prove \
+             it for the generics of the item (E0277)"
+        ]
+    );
+    assert_eq!(
+        all_helps(&errors),
+        [
+            "write `inner::G<Self>` with an absolute path, or use `inner::G<Self>` outside the \
+             bounds and where predicates"
+        ]
+    );
+    // Allowed (the rule of the macro accepts `inner::G`): the predicate stays, the field is replaced.
+    let referrer = result.recovered();
+    assert_eq!(
+        entries_text(&referrer, false),
+        ["inner::G<Self>"],
+        "the field is the entry"
+    );
+    let copy = copied(&referrer, context, Item::Struct(item.clone()));
+    let expected: Item = parse_quote!(
+        pub struct S<T: ::core::convert::From<u8>>(pub T, pub P<0usize>)
+        where
+            inner::G<Self>: ::core::marker::Copy;
+    );
+    assert_eq!(s(&copy), s(&expected));
+    // The Visitor reads it back from the tokens too.
+    let again: Referrer = parse2(quote!(#referrer)).unwrap();
+    assert_eq!(again, referrer);
+    assert_eq!(
+        s(&copied(&again, context, Item::Struct(item))),
+        s(&expected)
+    );
+
+    // An absolute path is the fix: the type is no entry in a predicate.
+    let item: ItemStruct = parse_quote!(
+        pub struct S<T: ::core::convert::From<u8>>(pub T)
+        where
+            ::inner::G<Self>: ::core::marker::Copy;
+    );
+    let mut leaker = Leaker::with_rule(Rules::new().crate_paths().prelude().primitive());
+    leaker.intern_struct(&item);
+    assert_eq!(
+        f121_report(leaker.result()),
+        (vec![], vec![], ["ok 0", "ok 0", "ok 0"].map(str::to_string))
+    );
+}
+
+/// F121: the scopes of `enter_type()` and `enter_impl()` give the error as the whole item does, and
+/// the `Self` of a nested struct, which is the copy's own, is left as it was.
+#[test]
+fn f121_the_scopes_give_the_error_and_a_nested_struct_is_left_as_it_was() {
+    let rules = || {
+        Rules::new()
+            .crate_paths()
+            .external_crates()
+            .prelude()
+            .primitive()
+    };
+    let expected = |ty: &str| {
+        (
+            vec![(
+                Reason::UnprovableBound,
+                ty.replace(' ', ""),
+                format!(
+                    "`{}` is in a where predicate that names `Self`, in an item with generics",
+                    ty
+                ),
+            )],
+            vec![],
+            ["ok 0", "ok 0", "ok 0"].map(str::to_string),
+        )
+    };
+    let item: ItemStruct = parse_quote!(
+        pub struct S<T: ::core::convert::From<u8>>(pub T)
+        where
+            inner::G<Self>: ::core::marker::Copy;
+    );
+    let where_clause = item.generics.where_clause.as_ref().unwrap();
+    let mut leaker = Leaker::with_rule(rules());
+    leaker.enter_type(&item.ident, &item.generics, |view| {
+        view.visit_where_clause(where_clause)
+    });
+    assert_eq!(f121_report(leaker.result()), expected("inner::G<Self>"));
+    // An impl: the self type is an entry that the marker can encode.
+    let item: ItemImpl = parse_quote!(
+        impl<T: ::core::convert::From<u8>> S<T> where inner::G<T>: ::core::convert::Into<Self> {}
+    );
+    let where_clause = item.generics.where_clause.as_ref().unwrap();
+    let mut leaker = Leaker::with_rule(rules());
+    leaker.enter_impl(&item.generics, &item.self_ty, None, |view| {
+        view.visit_where_clause(where_clause)
+    });
+    assert_eq!(f121_report(leaker.result()), expected("inner::G<T>"));
+    // A struct nested in the analyzed syntax: its `Self` is the copy's own, and the entry is left
+    // as before (the copy writes it as it is, unless a macro gives the self type).
+    let nested: Item = parse_quote!(
+        pub struct S<T: ::core::convert::From<u8>>(pub T)
+        where
+            inner::G<Self>: ::core::marker::Copy;
+    );
+    let mut leaker = Leaker::with_rule(rules());
+    leaker.enter_generics(&Generics::default(), |view| view.visit_item(&nested));
+    let (errors, entries, _) = f121_report(leaker.result());
+    assert_eq!(
+        (errors, entries),
+        (vec![], vec!["inner::G<Self>".to_string()])
+    );
+}

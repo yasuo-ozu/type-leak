@@ -749,11 +749,13 @@ pub const FORCED_ELIDED_ARG: &str = "forced:elided_arg";
 pub const FORCED_RELATIVE_DISCRIMINANT: &str = "forced:relative_discriminant";
 pub const FORCED_VALUE_PATH: &str = "forced:value_path";
 /// The shapes that the items accepted by `LeakerResult::allow()` fail on (`TYPE_LEAK_PROP_ACCEPT`;
-/// `accept_families()` in `main.rs` lists the failures). They explain no rejection:
+/// `accept_families()` in `main.rs` lists the failures). They explain no rejection, except
+/// `self_in_predicate`:
 ///
 /// - `self_in_predicate`: a where predicate of the item names `Self` or `Self::A`
 ///   (`where X: Into<Self::A>`, `where Y: Fn(&Self) -> u8`), which `bound_cycle` (a bound of the
-///   generics that names a leaked type) makes unprovable;
+///   generics that names a leaked type) makes unprovable. It also explains the rejection of a
+///   leaked type in such a predicate in an item with generics (F121, `family()`);
 /// - `alias_bound`: a bound of an iterator names its `Item` (`T: Fn(<T as Iterator>::Item) -> u8`,
 ///   also through the alias `BIt<T>`) next to a bound or a supertrait that fixes it, which no impl of
 ///   a trait can have next to a method predicate that names `Self::A`.

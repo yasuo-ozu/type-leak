@@ -710,6 +710,17 @@ fn every_item_kind_is_leaked_across_crates() {
             __tl_report_9280!(),
             rejected("trait", "useabsolutepath:'Dbg9280'"),
         ),
+        // F121: a leaked type in a where predicate that names `Self`, in a struct with generics, is an
+        // error: the item is rejected (the copy had the predicate only as a path through the
+        // Repeater, which rustc cannot use to prove it: E0277).
+        (
+            9281,
+            __tl_report_9281!(),
+            rejected(
+                "struct",
+                "`Guard9281<Self>`isinawherepredicatethatnames`Self`,inanitemwithgenerics",
+            ),
+        ),
         // F102: the `Self` of a struct in a block in the default of a type parameter is its own: the
         // Leaker rejected the default (`SelfInDefault`).
         (9265, __tl_report_9265!(), ok("struct", 1, 2, 2)),

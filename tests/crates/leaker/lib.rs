@@ -2684,6 +2684,27 @@ pub mod kinds {
         };
     }
 
+    // F121 (`tests/findings/findings.rs`): a type in a where predicate that names `Self`, in an item
+    // with generics, is an error. It fails to build on the code before the fix.
+
+    /// A type of this crate that is `Copy` only if its argument is `Send`.
+    pub struct Guard9281<X: ?Sized>(pub PhantomData<X>);
+    impl<X: ?Sized + Send> Clone for Guard9281<X> {
+        fn clone(&self) -> Self {
+            *self
+        }
+    }
+    impl<X: ?Sized + Send> Copy for Guard9281<X> {}
+
+    /// F121: the predicate holds only if `T` is `Send`, so it constrains `T`. `Guard9281<Self>` was
+    /// an entry: the impl of the Repeater carries the predicate, and the copy had it only as the
+    /// path through the Repeater, which rustc cannot use to prove it (E0277: `T` cannot be sent
+    /// between threads safely). It is rejected now: the Referrer's macro expands to nothing.
+    #[prop_leak(id = 9281, prelude = true)]
+    pub struct SelfPredicate<T: Clone>(pub T)
+    where
+        Guard9281<Self>: Copy;
+
     // F102 (`tests/findings/findings.rs`): the `Self` of an item in the default of a type parameter
     // is its own. It fails to build on the code before the fix.
 

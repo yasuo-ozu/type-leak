@@ -326,6 +326,9 @@ pub mod kinds {
     // A relative derive in a block in a value is an error: the item is rejected and expands to
     // nothing, as the derive could not be found here (F120).
     type_leak_test_leaker::__tl_prop_9280!(path = ::type_leak_test_leaker::kinds);
+    // A where predicate that names `Self`, in an item with generics, is an error: the item is
+    // rejected and expands to nothing, as the copy could not prove the predicate here (F121).
+    type_leak_test_leaker::__tl_prop_9281!(path = ::type_leak_test_leaker::kinds);
     // The `Self` of an item in the default of a type parameter is the item's own (F102).
     type_leak_test_leaker::__tl_prop_9265!(path = ::type_leak_test_leaker::kinds);
     // The argument of a generic associated type replaces its parameter in its where clause (F89).

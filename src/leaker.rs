@@ -136,7 +136,12 @@ use template_quote::{quote, quote_spanned};
 ///
 /// A where predicate on a leaked type (`Pair<T, T>: Clone`) stays in the contexts, but the copy
 /// has it only through the Repeater. If no impl proves it without the predicate (a derived `Clone`
-/// needs `T: Clone`), the copy fails (E0277). The Leaker does not report this.
+/// needs `T: Clone`), the copy fails (E0277). The Leaker does not report this, except for a
+/// predicate that names `Self`: a leaked type in it is an error if the item has a type or const
+/// generic (`struct S<T>(T) where Wrap<Self>: Copy`, `where Wrap<T>: Into<Self>`), in a struct,
+/// an enum, a union, an impl, and a method of an impl. It is an error even if an impl proves the
+/// predicate for every type, as the Leaker cannot tell. Without such a generic the impl proves the
+/// predicate by itself.
 ///
 /// ## Bare identifiers and consts
 ///

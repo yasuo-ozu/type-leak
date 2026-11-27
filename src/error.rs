@@ -391,9 +391,9 @@ pub enum Reason {
     /// The same type in a default of a parameter (E0735), or in a bound, is still an error.
     NestedSelfInBounds,
     /// A type in a bound or a where predicate that the copy cannot write through the Repeater
-    /// ([Bounds that name leaked types](crate::Leaker#bounds-that-name-leaked-types)). Write the
-    /// type with an absolute path, or use it outside the bounds: allowing the error does not make
-    /// the copy compile.
+    /// ([Bounds that name leaked types](crate::Leaker#bounds-that-name-leaked-types)): `Rel<Self>`
+    /// in `struct S<T>(T) where Rel<Self>: Copy`. Write the type with an absolute path, or use it
+    /// outside the bounds: allowing the error does not make the copy compile.
     UnprovableBound,
     /// A type that names `Self` in a supertrait bound of its trait, or in a where predicate on a
     /// type that is neither `Self` nor a generic (E0275): `Rel<Self>` in

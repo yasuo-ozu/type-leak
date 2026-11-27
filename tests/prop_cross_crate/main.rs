@@ -1785,6 +1785,10 @@ enum Agree {
     Hidden,
 }
 
+/// What the note of an `UnprovableBound` says of a type in a where predicate that names `Self`, in an
+/// item with generics (F121).
+const SELF_PREDICATE_NOTE: &str = "whose impl is for the type of the item (its `Self`)";
+
 /// What the note of an `UnprovableBound` says of a bound that may hide a projection.
 const HIDDEN_NOTE: &str = "whose path may be a type alias of a projection";
 
@@ -1905,6 +1909,13 @@ fn family(error: &Rejection) -> Option<Family> {
             "a bound of a generic that names it in the arguments of a path that may be an alias of a projection that another bound of the generic fixes",
             &[gen::TAG_HIDDEN_AT],
             Agree::Hidden,
+        ),
+        // A type in a where predicate that names `Self`, in an item with generics (F121): the item
+        // has a where predicate that names `Self` (`gen::names_self_in_where()`). The Leaker cannot
+        // tell a predicate that constrains the generics from one that every type satisfies.
+        "UnprovableBound" if error.note.contains(SELF_PREDICATE_NOTE) => family_of(
+            "a leaked type in a where predicate that names `Self`, in an item with generics",
+            &[gen::TAG_SELF_IN_PREDICATE],
         ),
         // The bound of a generic that makes the cycle is one the item wrote: `Gen::note_bounds()`.
         "UnprovableBound" => family_agreeing(
@@ -5269,6 +5280,50 @@ mod checks {
         assert_eq!(unexplained(&tags(&["bare:Default"]), &two).len(), 1);
         // A rejection with no error (the report was not read) is not explained either.
         assert_eq!(unexplained(&tags(&[]), &report(Vec::new())).len(), 1);
+    }
+
+    /// F121: a leaked type in a where predicate that names `Self`, in an item with generics, is
+    /// explained by the shape that has such a predicate, and by no bound that names a leaked type.
+    #[test]
+    fn a_type_in_a_where_predicate_that_names_self_is_explained_by_that_shape() {
+        let text = "impl<E: Debug> Tr for (i32, E) where super::base::B1<Self>: Default { }";
+        assert!(gen::names_self_in_where(text));
+        let error = Rejection {
+            message: "`super::base::B1<Self>` is in a where predicate that names `Self`, in an item with generics".to_string(),
+            tokens: "super :: base :: B1 < Self >".to_string(),
+            note: format!(
+                "the copy writes it as a path through the Repeater, {} and must carry the predicate `super::base::B1<Self> : Default`",
+                SELF_PREDICATE_NOTE
+            ),
+            reason: "UnprovableBound".to_string(),
+            kind: "Type".to_string(),
+        };
+        let report = rejected(vec![error.clone()]);
+        assert!(unexplained(&tags(&["self_in_predicate"]), &report).is_empty());
+        assert_eq!(
+            reason_head(&report),
+            "a leaked type in a where predicate that names `Self`, in an item with generics"
+        );
+        // The bound of a generic that names a leaked type is no shape for it, nor is no predicate.
+        for wrong in [
+            &["bound_cycle"][..],
+            &["bound_cycle=T|Fn(R0)->u8"][..],
+            &[][..],
+        ] {
+            let problems = unexplained(&tags(wrong), &report);
+            assert_eq!(problems.len(), 1, "{:?}", problems);
+            assert!(
+                problems[0].starts_with("NO SHAPE THAT GIVES IT"),
+                "{:?}",
+                problems
+            );
+        }
+        // A cycle of a bound is still explained by the bound that the item wrote, not by this shape.
+        let cycle = unprovable("Wrap < T >", "T : Fn(R0) -> u8");
+        assert_eq!(
+            unexplained(&tags(&["self_in_predicate"]), &rejected(vec![cycle])).len(),
+            1
+        );
     }
 
     /// The settings of a Leaker's crate that allows nothing but the primitive types.
