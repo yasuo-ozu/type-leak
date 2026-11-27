@@ -110,7 +110,10 @@
 //!   `impl_header_self` (the generics or the where clause of an impl name `Self`), an
 //!   `Unreadable` that cannot analyze syntax `unreadable_value` (a glob import or a
 //!   `macro_rules!` in a body, with `values`), a cause of the kind `Macro` `macro_path`, a path
-//!   that holds an array whose length is a macro call `macro_call`, and `Rl<'_>` `elided_arg`. A
+//!   that holds an array whose length is a macro call `macro_call`, `Rl<'_>` `elided_arg`, an
+//!   `UnknownKind` for a bare `RLEN` in a trait bound `bare_const_bound`, a `BoundCycle` whose note
+//!   says that the impl needs a bound `impl_self_cut` (F127), and an `ElidedLifetime` of `Self`
+//!   `forced:hidden_output_hides`. A
 //!   `Self` that `enter_generics` gives no meaning (`self_without_meaning`) is no error of the
 //!   Leaker's, with or without a relative path around it: rustc reports it. The shapes of
 //!   `self_bound_adts` with a field that names `Self` (`nested_self_in_bounds`, and
@@ -375,6 +378,9 @@
 //! - `TYPE_LEAK_PROP_F125`: if set (and not `0`), the summary has F125's counter (relative paths that
 //!   the copy writes as written that no error lists and no rule vouches for) without
 //!   `TYPE_LEAK_PROP_CUT`, which prints it always.
+//! - `TYPE_LEAK_PROP_SHARED`: if set, an `allow_stages` copy after the result that fails like the
+//!   copy after the config, with no listed failure (`SHARED`), is printed with its item, its tags and
+//!   the diagnostics; with `all`, the listed failures too (`LISTED`, the class, the item and its tags).
 //! - `TYPE_LEAK_PROP_FEATURES`: a comma-separated list of constructs that `type-leak` is known to
 //!   fail on (see `gen::Features`). The generator avoids them by default, so that the test passes
 //!   on the current library, and a new failure is a new finding. A name turns a feature on and
@@ -1923,6 +1929,10 @@ const TRAIT_PREDICATE_NOTE: &str = "whose impl is for the implementors of the tr
 /// `Self` (it was the reason `SelfInImplSelfType`).
 const IMPL_SELF_TYPE_NOTE: &str = "so no type can be written for `Self`";
 
+/// What the note of a `BoundCycle` says of the self type of an impl whose generics have a bound that
+/// names a leaked type, while `Self` is in a bound or where predicate (F127).
+const IMPL_SELF_CUT_NOTE: &str = "whose impl needs the bound";
+
 /// The reason of a rejection among the ones that the generator knows (the allow-list), or `None`.
 ///
 /// A rejection counts as a success of the property, so one must not hide a defect: each error of
@@ -1993,7 +2003,11 @@ fn family(error: &Rejection) -> Option<Family> {
         // Or a path in the output may hide it too, which the copy assumes it does not.
         "ElidedLifetime" if error.tokens.trim() == "Self" => family_of(
             "`Self` in the inputs of `Fn(..)` whose lifetime one of two paths hides",
-            &[gen::TAG_HIDDEN_ELISION_TWO, gen::TAG_HIDDEN_OUTPUT_PATH],
+            &[
+                gen::TAG_HIDDEN_ELISION_TWO,
+                gen::TAG_HIDDEN_OUTPUT_PATH,
+                gen::TAG_HIDDEN_OUTPUT_HIDES,
+            ],
         ),
         // A path that the copy writes as written, for what keeps the type around it from being
         // leaked whole (`use absolute path: '..'`).
@@ -2511,12 +2525,39 @@ fn explain_copies(
         };
         match verdict {
             Ok(class) => {
+                if stage && std::env::var("TYPE_LEAK_PROP_SHARED").map_or(false, |v| v == "all") {
+                    eprintln!(
+                        "LISTED {} case {} item {:?} tags {:?}",
+                        class,
+                        case,
+                        id,
+                        item.map(|item| &item.tags)
+                    );
+                }
                 *documented.entry(class).or_default() += 1;
                 if let Some(id) = id {
                     verdicts.insert((case, id), class);
                 }
             }
-            Err(_) if id.map_or(false, |id| shared.contains(&(case, id))) => {
+            Err(problems) if id.map_or(false, |id| shared.contains(&(case, id))) => {
+                if std::env::var("TYPE_LEAK_PROP_SHARED").is_ok() {
+                    eprintln!(
+                        "SHARED case {} item {:?} tags {:?}\n  {}\n  {}",
+                        case,
+                        id,
+                        item.map(|item| item.tags.clone()),
+                        problems.join("\n  "),
+                        group
+                            .iter()
+                            .map(|f| format!(
+                                "{} {}",
+                                f.code,
+                                f.text.lines().take(12).collect::<Vec<_>>().join("\n    ")
+                            ))
+                            .collect::<Vec<_>>()
+                            .join("\n  ")
+                    );
+                }
                 verdicts.insert((case, id.unwrap()), "SHARED");
             }
             Err(problems) => {
@@ -2870,6 +2911,22 @@ const SHAPE_TAGS: &[(&str, &str)] = &[
         gen::TAG_HIDDEN_OUTPUT_PATH,
         "the same, a path in the output that may hide it",
     ),
+    (
+        gen::TAG_BARE_CONST_BOUND,
+        "a bare constant in the arguments of a trait bound",
+    ),
+    (
+        gen::TAG_IMPL_SELF_CUT,
+        "an impl whose self type a bound cuts, a method names `Self`",
+    ),
+    (
+        gen::TAG_HIDDEN_OUTPUT_HIDES,
+        "the same, a path in the output that hides it and is unknown",
+    ),
+    (
+        gen::TAG_HIDDEN_FIELD,
+        "a function pointer field that names `Self`, with an elided output",
+    ),
     (gen::FORCED_VALUE_PATH, "relative path in a value"),
 ];
 
@@ -3079,6 +3136,32 @@ const FORCED: &[Forced] = &[
     Forced {
         tag: gen::TAG_HIDDEN_OUTPUT_PATH,
         shape: gen::TAG_HIDDEN_OUTPUT_PATH,
+        expect: &[Expect::reason("ElidedLifetime").tokens("Self")],
+        in_body: false,
+        values: false,
+    },
+    // A bare constant in the arguments of a trait bound (`T: ::k::base::BTC<RLEN>`): the rule does not
+    // vouch that it is a type, so the bound is written as written, with an error.
+    Forced {
+        tag: gen::TAG_BARE_CONST_BOUND,
+        shape: gen::TAG_BARE_CONST_BOUND,
+        expect: &[Expect::reason("UnknownKind")],
+        in_body: false,
+        values: false,
+    },
+    // F127: the self type of an impl is cut when a bound of its generics names a leaked type and a
+    // method's predicate names `Self`.
+    Forced {
+        tag: gen::TAG_IMPL_SELF_CUT,
+        shape: gen::TAG_IMPL_SELF_CUT,
+        expect: &[Expect::reason("BoundCycle").note(IMPL_SELF_CUT_NOTE)],
+        in_body: false,
+        values: false,
+    },
+    // F133: a path in the output that hides a lifetime and that the Leaker does not know.
+    Forced {
+        tag: gen::TAG_HIDDEN_OUTPUT_HIDES,
+        shape: gen::TAG_HIDDEN_OUTPUT_HIDES,
         expect: &[Expect::reason("ElidedLifetime").tokens("Self")],
         in_body: false,
         values: false,

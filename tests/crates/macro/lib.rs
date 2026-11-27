@@ -379,10 +379,23 @@ pub(crate) fn starts_with(prefixes: Vec<Path>) -> impl Fn(&Assumption) -> bool {
     }
 }
 
-/// The rule that vouches for exactly the assumptions of `errors`, and for nothing else.
+/// Whether `path` is one of the std types that the generator writes in an output and that hide a
+/// lifetime, which the Leaker does not know (`::core::str::Split<char>`, `Lines`).
+fn hides_a_lifetime(path: &Path) -> bool {
+    path.segments
+        .last()
+        .is_some_and(|seg| seg.ident == "Split" || seg.ident == "Lines")
+}
+
+/// The rule that vouches for exactly the assumptions of `errors`, and for nothing else, but for
+/// `Assumption::NoLifetimes` of a path that hides a lifetime: that promise is false, and a copy
+/// that relies on it does not compile.
 pub(crate) fn vouching(errors: &[ErrorItem]) -> impl Fn(&Assumption) -> bool + Clone {
     let known: Vec<Assumption> = (errors.iter())
         .flat_map(|error| error.assumptions.iter().cloned())
+        .filter(|assumption| {
+            !matches!(assumption, Assumption::NoLifetimes(path) if hides_a_lifetime(path))
+        })
         .collect();
     move |assumption: &Assumption| known.contains(assumption)
 }

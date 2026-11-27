@@ -1,7 +1,7 @@
 //! A seeded generator of random but valid Rust: the Leaker's crate and the Referrer's crate.
 //!
 //! The Leaker's crate has a module `base` of types and traits (`B0`, `B1<T>`, `BL<'a, T>`, `BC<T,
-//! N>`, `BB<B>`, `Bl<'a>`, `BT0`, `BT1<T>`, `BT2`, `BLEN`), then modules `m0..` whose items are
+//! N>`, `BB<B>`, `Bl<'a>`, `BT0`, `BT1<T>`, `BT2`, `BTC<N>`, `BLEN`), then modules `m0..` whose items are
 //! analyzed one by one (`intern_struct`, `intern_enum`, `intern_union`, `intern_trait`,
 //! `intern_impl`, or through a scope), some with a nested module.
 //!
@@ -113,6 +113,23 @@
 //! With a path in the output whose type the Leaker does not know (`::core::time::Duration`), the
 //! copy assumes that it hides no lifetime (`Assumption::NoLifetimes`): the item is rejected, and
 //! accept mode vouches for it (`forced:hidden_output_path`).
+//!
+//! The same predicate with an output path that hides a lifetime and that the Leaker does not know
+//! (`(&u8, ::core::str::Split<char>)`, `HIDDEN_HIDES_PERCENT`): the copy would have to promise that
+//! the path hides none, which is false, so no mode accepts the item (`forced:hidden_output_hides`).
+//! A function pointer field `fn(&u8, Self) -> ::core::str::Split<char>` (`HIDDEN_FIELD_PERCENT`,
+//! `hidden_field`) is an entry for `Self`, which the Leaker accepts; a host written for `Self` in it
+//! would break the elision.
+//!
+//! An inherent impl of a struct of the module with `where T: Into<self::R0>` and a method with
+//! `where Y: AsRef<Self>` (`IMPL_SELF_CUT_PERCENT`, F127): the Leaker cuts the self type and rejects
+//! the item (`impl_self_cut`); a Leaker that left it an entry would fail in the Referrer's crate.
+//!
+//! A where predicate `T: ::krate::base::BTC<RLEN>` of a struct, an enum or a union
+//! (`BARE_CONST_BOUND_PERCENT`): a bare constant in the arguments of a trait bound. The macros'
+//! rule vouches that a bare name is a type, but not `RLEN` and `ILEN`, so the Leaker must reject
+//! the item (`UnknownKind`, `bare_const_bound`); a Leaker that took the constant for a type would
+//! fail to build the Leaker's crate.
 //!
 //! Not generated: type macros (the test macro's witness cannot return a type that a macro
 //! expands to), and unsized or `dyn` implementors. Const expressions with types in them, and the
@@ -748,6 +765,31 @@ pub const TAG_FOR_PREDICATE: &str = "for_predicate";
 /// shape of the declaration analyzed by itself ([`hidden_output_path()`]), as
 /// `forced:hidden_elision_two`; accept mode vouches for it, and the copy must compile.
 pub const TAG_HIDDEN_OUTPUT_PATH: &str = "forced:hidden_output_path";
+/// `bare_const_bound`: a where predicate `T: ::krate::base::BTC<RLEN>` of a struct, an enum or a union
+/// analyzed by itself: a trait bound with a bare constant as its argument. The name may be a type,
+/// so the Leaker leaks it alone only if the rule vouches that it is one (`Assumption::IsType`), and
+/// the macros' rule does not vouch for the constants (`RLEN`, `ILEN`). The Leaker must reject it
+/// with `UnknownKind` (a forced shape); a Leaker that leaked the constant would write `type Type =
+/// RLEN` (E0573). Strict runs reject it too; accept mode vouches that the path resolves.
+pub const TAG_BARE_CONST_BOUND: &str = "bare_const_bound";
+/// `impl_self_cut`: an inherent impl of a struct of the module, `impl<T> S<T> where T: Into<self::R0>`
+/// with a method `fn m<Y>(y: Y) where Y: AsRef<Self>` (F127). The self type `S<T>` is an entry whose
+/// context has a bound that names a leaked type, and `Self`, which is the self type, is in a
+/// bound: the copy would need the Repeater to normalize in that bound (E0277). The Leaker cuts the
+/// self type and must reject the item with a `BoundCycle` that says so (a forced shape); without
+/// the cut the copy fails in the Referrer's crate.
+pub const TAG_IMPL_SELF_CUT: &str = "impl_self_cut";
+/// `forced:hidden_output_hides`: the output is `(&u8, ::core::str::Split<char>)`, a path that hides a
+/// lifetime and that the Leaker does not know. The copy cannot name the lifetime, and the promise
+/// that the path hides none (`Assumption::NoLifetimes`) is false: the Leaker must reject it with the
+/// error of `Self`, and no mode accepts it. A forced shape of the declaration analyzed by itself
+/// ([`hidden_output_hides()`]).
+pub const TAG_HIDDEN_OUTPUT_HIDES: &str = "forced:hidden_output_hides";
+/// `hidden_field`: a field of a struct, an enum or a union with a lifetime parameter is a function
+/// pointer whose inputs name `Self` and whose output takes an elided lifetime, which a path hides
+/// or not (`fn(&u8, Self) -> Split<char>`, [`hidden_field_signature()`]). It is an entry for `Self`,
+/// which the Leaker accepts; the host that the copy writes for `Self` would break the elision.
+pub const TAG_HIDDEN_FIELD: &str = "hidden_field";
 /// The shapes the Leaker must reject, under the settings of every item (`main.rs`, `FORCED`, which
 /// says which `Reason` rejects each). Of the tags above `nested_self_in_bounds`,
 /// `self_in_default` and `unreadable_value` are such shapes. The others are
@@ -932,6 +974,22 @@ const HIDDEN_ELISION_PERCENT: u32 = 50;
 /// output `Ref<u8>` (F133), 25% the form of F134 and 15% a path in the output that the Leaker does
 /// not know ([`HiddenShape`]).
 const HIDDEN_ELISION_TWO_PERCENT: u32 = 30;
+/// The share of the structs, enums and unions analyzed by themselves with a free type parameter that
+/// get the where predicate `T: ::krate::base::BTC<RLEN>` ([`TAG_BARE_CONST_BOUND`]), decided by the
+/// hash after the draws.
+const BARE_CONST_BOUND_PERCENT: u32 = 10;
+/// The share of the structs, enums and unions with a lifetime parameter and a free type parameter
+/// (and no predicate of F128) that get `T: Fn(Iter<u8>, Self) -> (&u8, Split<char>)`, whose output
+/// path really hides a lifetime and is unknown to the Leaker ([`HiddenShape::OutputHides`]).
+const HIDDEN_HIDES_PERCENT: u32 = 25;
+/// The share of the structs, enums and unions with a lifetime parameter that get one more field, a
+/// function pointer whose inputs name `Self` ([`hidden_field_signature()`]).
+const HIDDEN_FIELD_PERCENT: u32 = 25;
+/// The share of the inherent impls of a struct, an enum or a union of the module, whose generics
+/// and where clause name no `Self` and that have a free type parameter, that get the predicate `T:
+/// Into<self::R0>` and a method with the predicate `Y: AsRef<Self>` ([`TAG_IMPL_SELF_CUT`]). Not
+/// under `relative_std`, whose pass would draw for the paths of `::core`.
+const IMPL_SELF_CUT_PERCENT: u32 = 25;
 
 // ---------------------------------------------------------------------------------------------
 // The model: bounds, types, the generics in scope.
@@ -1339,6 +1397,7 @@ fn types_template(p: &str) -> String {
     s += &format!("pub trait {p}T0 {{}}\n");
     s += &format!("pub trait {p}T1<T: ?::core::marker::Sized> {{}}\n");
     s += &format!("pub trait {p}T2 {{ type Out; }}\n");
+    s += &format!("pub trait {p}TC<const N: usize> {{}}\n");
     s += &format!("pub const {p}LEN: usize = 2;\n");
     s
 }
@@ -4778,6 +4837,76 @@ impl Gen {
         // Not for a parameter with a default: rustc checks the predicate for the default (`T =
         // (Vec<u8>, ..)` does not satisfy `String: Into<Vec<T>>`).
 
+        // The predicate whose output path really hides the lifetime (`HIDDEN_HIDES_PERCENT`), and a
+        // function pointer field that names `Self` (`HIDDEN_FIELD_PERCENT`), by the hash after the
+        // draws, in the items that the predicate above did not take.
+        if scope.is_empty() && !self.flags.relative_std && !sk.lifetimes.is_empty() {
+            let hides_tag = format!("hidden_hides {}", name);
+            if !self.tags.contains(TAG_HIDDEN_ELISION)
+                && self.hash_percent(hides_tag.as_bytes(), HIDDEN_HIDES_PERCENT)
+            {
+                let draw = self.hash_draw(format!("{} shape", hides_tag).as_bytes());
+                let free: Vec<&TyParam> = (sk.tys.iter())
+                    .filter(|t| {
+                        t.sized
+                            && t.bound_texts.iter().all(|text| marker_bound(text))
+                            && !elided_names.contains(&t.name)
+                            && !sk.defaults.iter().any(|(name, _)| *name == t.name)
+                    })
+                    .collect();
+                if !free.is_empty() {
+                    let param = free[(draw / 100) as usize % free.len()].name.clone();
+                    sk.preds
+                        .push(hidden_elision_predicate(&param, HiddenShape::OutputHides));
+                }
+            }
+            let field_tag = format!("hidden_field {}", name);
+            if self.hash_percent(field_tag.as_bytes(), HIDDEN_FIELD_PERCENT) {
+                let draw = self.hash_draw(format!("{} shape", field_tag).as_bytes());
+                let text = hidden_field_signature(draw / 100);
+                if let Some(fields) = variants
+                    .iter_mut()
+                    .find(|fields| kind != AdtKind::Enum || !fields.is_empty())
+                {
+                    fields.push(if kind == AdtKind::Union {
+                        format!("::core::mem::ManuallyDrop<{}>", text)
+                    } else {
+                        text
+                    });
+                    self.tags.insert(TAG_HIDDEN_FIELD.to_string());
+                }
+            }
+        }
+
+        // `T: ::krate::base::BTC<RLEN>` for a free parameter (`BARE_CONST_BOUND_PERCENT`), by the hash
+        // after the draws. `RLEN` may be a type to the Leaker, and it is asked in a trait bound.
+        let const_tag = format!("bare_const_bound {}", name);
+        if scope.is_empty() && self.hash_percent(const_tag.as_bytes(), BARE_CONST_BOUND_PERCENT) {
+            let draw = self.hash_draw(format!("{} shape", const_tag).as_bytes());
+            let free: Vec<&TyParam> = (sk.tys.iter())
+                .filter(|t| {
+                    t.sized
+                        && t.bound_texts.iter().all(|text| marker_bound(text))
+                        && !elided_names.contains(&t.name)
+                        && !sk.defaults.iter().any(|(name, _)| *name == t.name)
+                })
+                .collect();
+            if !free.is_empty() {
+                let param = free[(draw / 100) as usize % free.len()].name.clone();
+                let imported = self.env.consts.iter().any(|c| c == "ILEN");
+                let konst = if imported && (draw / 10_000) % 2 == 0 {
+                    "ILEN"
+                } else {
+                    "RLEN"
+                };
+                sk.preds.push(format!(
+                    "{}: ::{}::base::BTC<{}>",
+                    param, self.cfg.krate, konst
+                ));
+                self.tags.insert(TAG_BARE_CONST_BOUND.to_string());
+            }
+        }
+
         let attr = self.attr_with(ann, scope);
         let params = sk.params_decl();
         let wc = sk.where_clause();
@@ -5831,11 +5960,13 @@ impl Gen {
             })
             .cloned()
             .collect();
+        let mut of_adt = false;
         let (sk, self_text) = if !adts.is_empty() && self.chance(55) {
             // An ADT of this module, with the generics it declares.
             let (name, sk) = self.pick(&adts).clone();
             self.extend_tags(&sk.tags);
             let text = format!("{}{}", name, sk.args());
+            of_adt = true;
             (sk, text)
         } else {
             // A type of the module or of `base`, with generics all used.
@@ -5895,6 +6026,29 @@ impl Gen {
             ));
         }
         self.self_prob = saved_prob;
+        // The self type of an impl whose bound names a leaked type, and a method whose where
+        // predicate names `Self` (`IMPL_SELF_CUT_PERCENT`, F127), by the hash after the draws.
+        let cut_tag = format!("impl_self_cut {}", ann.0);
+        if of_adt
+            && !self.flags.relative_std
+            && !has_word(&format!("{}{}", sk.params(), sk.where_clause()), "Self")
+            && self.hash_percent(cut_tag.as_bytes(), IMPL_SELF_CUT_PERCENT)
+        {
+            let draw = self.hash_draw(format!("{} shape", cut_tag).as_bytes());
+            let free: Vec<&TyParam> = (sk.tys.iter())
+                .filter(|t| t.sized && t.bound_texts.iter().all(|text| marker_bound(text)))
+                .collect();
+            if !free.is_empty() {
+                let param = free[(draw / 100) as usize % free.len()].name.clone();
+                sk.preds
+                    .push(format!("{}: ::core::convert::Into<self::R0>", param));
+                body.push(format!(
+                    "pub fn m_cut{}<Y>(y: Y) where Y: ::core::convert::AsRef<Self> {{ loop {{}} }}",
+                    ann.0
+                ));
+                self.tags.insert(TAG_IMPL_SELF_CUT.to_string());
+            }
+        }
         let scope = self.impl_scope(&format!("{}{}", sk.params(), sk.where_clause()));
         let attr = self.attr_with(ann, scope);
         format!(
@@ -6870,6 +7024,9 @@ pub fn forced_in(text: &str) -> Vec<&'static str> {
     if hidden_output_path(text) {
         out.push(TAG_HIDDEN_OUTPUT_PATH);
     }
+    if hidden_output_hides(text) {
+        out.push(TAG_HIDDEN_OUTPUT_HIDES);
+    }
     out
 }
 
@@ -6878,6 +7035,10 @@ const HIDDEN_ELISION_TWO_INPUTS: &str = "::core::str::Lines, ::core::time::Durat
 
 /// The output of [`HiddenShape::OutputPath`].
 const HIDDEN_OUTPUT_PATH: &str = "(&::core::primitive::u8, ::core::time::Duration)";
+
+/// The output of [`HiddenShape::OutputHides`].
+const HIDDEN_OUTPUT_HIDES: &str =
+    "(&::core::primitive::u8, ::core::str::Split<::core::primitive::char>)";
 
 /// Whether `text` is a struct, an enum or a union analyzed by itself (`scope = ""`) whose where
 /// clause has the predicate of F128 with two paths: an impl of it, or the item in a scope, is not
@@ -6889,6 +7050,11 @@ fn hidden_elision_two(text: &str) -> bool {
 /// The same for the output of [`HiddenShape::OutputPath`].
 fn hidden_output_path(text: &str) -> bool {
     analyzed_alone_with(text, &format!("Self) -> {}", HIDDEN_OUTPUT_PATH))
+}
+
+/// The same for the output of [`HiddenShape::OutputHides`].
+fn hidden_output_hides(text: &str) -> bool {
+    analyzed_alone_with(text, &format!("Self) -> {}", HIDDEN_OUTPUT_HIDES))
 }
 
 /// Whether `text` is a `pub` struct, enum or union analyzed by itself (`scope = ""`) that writes
@@ -7172,6 +7338,33 @@ fn hidden_elision_predicate(param: &str, shape: HiddenShape) -> String {
             "{}: ::core::ops::Fn({}, Self) -> {}",
             param, iter, HIDDEN_OUTPUT_PATH
         ),
+        HiddenShape::OutputHides => format!(
+            "{}: ::core::ops::Fn({}, Self) -> {}",
+            param, iter, HIDDEN_OUTPUT_HIDES
+        ),
+    }
+}
+
+/// The type of a field that names `Self` in the inputs of a function pointer whose output takes an
+/// elided lifetime (`HIDDEN_FIELD_PERCENT`). The host that the copy writes for `Self` adds a
+/// lifetime to the inputs, so the signature relies on the path in it or the input that hides the
+/// one lifetime. The field is an entry for `Self`, so the copy replaces it, but a Leaker that
+/// skipped it would leave the host in it. `draw` chooses: half have a path in the output that
+/// hides the lifetime and that the Leaker does not know.
+fn hidden_field_signature(draw: u64) -> String {
+    let (u8, iter) = (
+        "::core::primitive::u8",
+        "::core::slice::Iter<::core::primitive::u8>",
+    );
+    match draw % 20 {
+        0..=5 => format!(
+            "fn(&{}, Self) -> ::core::str::Split<::core::primitive::char>",
+            u8
+        ),
+        6..=9 => format!("fn(&{}, Self) -> ::core::str::Lines", u8),
+        10..=12 => format!("fn({}, Self) -> &{}", iter, u8),
+        13..=15 => format!("fn({}, Self) -> ::core::cell::Ref<{}>", iter, u8),
+        _ => format!("fn(&{}, Self) -> (::core::time::Duration, &{})", u8, u8),
     }
 }
 
@@ -7188,6 +7381,9 @@ enum HiddenShape {
     ForPredicate,
     /// A path in the output that the Leaker does not know to hide no lifetime (F133).
     OutputPath,
+    /// A path in the output that hides a lifetime and that the Leaker does not know (F133): the
+    /// promise that it hides none is false.
+    OutputHides,
 }
 
 fn optional_predicate(param: &str, draw: u64) -> String {

@@ -398,12 +398,18 @@ fn analyze_with(
 /// The rule of the Leaker for `args`, and for `rule` if `allow_stages` gives one. It is made anew
 /// for each Leaker ([`fast_check()`] has others), and it is pure.
 fn config_of(args: &Args, rule: Option<Rule>) -> impl Allow {
-    let mut config = Rules::new().or_if(crate::starts_with(args.allow.clone()));
+    // The rule vouches that a bare name in generic arguments is a type (`Rules::bare_types()`),
+    // except for the generator's constants (`RLEN`, `ILEN`): they are no types, so a Leaker that
+    // leaked one alone would write `type Type = RLEN` (E0573).
+    let bare_types = args.bare_types;
+    let mut config = Rules::new()
+        .or_if(crate::starts_with(args.allow.clone()))
+        .or_if(move |assumption: &Assumption| {
+            bare_types
+                && matches!(assumption, Assumption::IsType(path) if !is_generator_const(path))
+        });
     if args.primitive {
         config = config.primitive();
-    }
-    if args.bare_types {
-        config = config.bare_types();
     }
     if args.prelude || rule == Some(Rule::Prelude) {
         config = config.prelude();
@@ -416,6 +422,13 @@ fn config_of(args: &Args, rule: Option<Rule>) -> impl Allow {
     }
     let path_rule = crate::starts_with(vec![base_path()]);
     config.or_if(move |assumption: &Assumption| rule == Some(Rule::Path) && path_rule(assumption))
+}
+
+/// Whether `path` names a constant of the generator (`RLEN` of a module, `ILEN` its import of
+/// `BLEN`).
+fn is_generator_const(path: &Path) -> bool {
+    path.get_ident()
+        .is_some_and(|ident| ident.to_string().ends_with("LEN"))
 }
 
 /// [`analyze()`] with the whole `config`.
@@ -1712,6 +1725,8 @@ fn hides_lifetime(output: &ReturnType) -> bool {
                 "CharIndices",
                 "Bytes",
                 "Cow",
+                "Split",
+                "Lines",
             ];
             if let Some(last) = i.segments.last() {
                 let named = matches!(&last.arguments, PathArguments::AngleBracketed(args)
