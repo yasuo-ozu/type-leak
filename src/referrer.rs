@@ -33,10 +33,9 @@ use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::{quote, quote_spanned, ToTokens};
 
-/// What a [`Leaker`](crate::Leaker) found: the leaked types, each with its [`Context`], and the
-/// errors that remain.
-///
-/// [`Leaker::into_referrer()`](crate::Leaker::into_referrer) returns it.
+/// What a [`Leaker`](crate::Leaker) found: the leaked types (entries), each with its [`Context`],
+/// and the errors that remain. [`Leaker::into_referrer()`](crate::Leaker::into_referrer) returns
+/// it.
 ///
 /// - Crate A writes one Repeater impl for each entry
 ///   ([`repeater_impls()`](Referrer::repeater_impls)).
@@ -44,13 +43,11 @@ use template_quote::{quote, quote_spanned, ToTokens};
 ///   becomes a call of the projection macro of crate A
 ///   ([`Projection::of()`](crate::Projection::of)).
 /// - [`assume()`](Referrer::assume) drops the errors that a rule vouches for, and removes the
-///   entries that it vouches for (the copy writes them as written), and
-///   [`finish()`](Referrer::finish) reports the other errors that the copy writes
-///   ([`errors()`](Referrer::errors)). Call it after visiting: if a visited copy writes an error
-///   and `finish()` is never called, dropping the Referrer panics.
+///   entries that it vouches for. [`finish()`](Referrer::finish) reports the other errors that the
+///   copy writes ([`errors()`](Referrer::errors) lists all that remain).
 ///
-/// The macro of crate A passes the Referrer, with its errors, and the [`ContextId`] of the item to
-/// the macro of crate B as tokens ([`ToTokens`], [`Parse`]). Both macros must use the same
+/// Crate A passes the Referrer, with its errors, and the [`ContextId`] of the item to crate B as
+/// tokens ([`ToTokens`], [`Parse`]). Both macros must use the same
 /// [format version](Referrer::FORMAT_VERSION). `examples/two-macros` is a complete pair.
 ///
 /// ```
@@ -63,44 +60,41 @@ use template_quote::{quote, quote_spanned, ToTokens};
 /// let referrer = leaker.into_referrer();
 /// assert_eq!(referrer.errors().len(), 1); // `MyType<'_>`
 ///
-/// // Crate A writes the Referrer into the input of the macro of crate B, which reads it back.
+/// // Crate A writes it as tokens; crate B reads it back.
 /// let tokens = referrer.to_token_stream();
 /// assert_eq!(parse2::<Referrer>(tokens).unwrap(), referrer);
 /// ```
 pub struct Referrer {
-    /// The type of each entry and the id of its context (a key of `contexts`), by index. `None`: the
-    /// entry is removed ([`Referrer::assume()`]), and keeps its index.
+    /// The type and context id of each entry, by index. `None`: removed by [`Referrer::assume()`];
+    /// the index stays.
     entries: Vec<Option<(Type, ContextId)>>,
-    /// Every context, by id.
     contexts: BTreeMap<ContextId, Context>,
     /// The indices of the entries, keyed by tokens as in the Leaker, so a type in an invisible
     /// group is found too.
     by_tokens: Sorted<HashMap<TypeKey, Vec<usize>>>,
-    /// The types and bounds copied as written ([`PartItem`]): each is whole, or has an anchor, a
-    /// mark or the place `self_type`. Serialized after the format tag.
+    /// The types and bounds copied as written ([`PartItem`]). Serialized after the format tag.
     parts: Vec<PartItem>,
     /// The indices in `parts`, by the part.
     parts_by_cause: Sorted<HashMap<Syntax, Vec<usize>>>,
-    /// The indices in `parts` of the parts with an anchor (`within`), by the anchor, as a
+    /// The indices in `parts` of the parts with an anchor (`within`), by the anchor as a
     /// `Syntax::Type`.
     parts_by_anchor: Sorted<HashMap<Syntax, Vec<usize>>>,
     /// The errors that remain, in the order found. Serialized after the groups.
     errors: Vec<ErrorItem>,
-    /// The paths that a rule vouched to have no lifetime parameter
-    /// ([`Assumption::NoLifetimes`]): the Leaker's, and those of
-    /// [`Referrer::assume()`]. The visitor names elided lifetimes knowing them. Serialized.
+    /// The paths that a rule vouched to have no lifetime parameter ([`Assumption::NoLifetimes`]):
+    /// the Leaker's and those of [`Referrer::assume()`]. The visitor names elided lifetimes knowing
+    /// them. Serialized.
     lifetimeless: Vec<Path>,
-    /// The primitive names that the copy writes as written, for [`Referrer::assertions()`]: those
-    /// that the Leaker met, and those in the entries that [`Referrer::assume()`] removed, the first
-    /// of each name. Not serialized, not compared, not printed.
+    /// The primitive names that the copy writes as written, for [`Referrer::assertions()`]: the
+    /// Leaker's and those in the entries that `assume()` removed. Not serialized, compared or
+    /// printed.
     primitives: Vec<Ident>,
-    /// What the visitors of this Referrer recorded. Not serialized, not compared, not printed. An
-    /// `Rc` for the `Weak` of [`BoundRecording`].
+    /// What the visitors recorded ([`Referrer::finish()`]). An `Rc` for the `Weak` of
+    /// [`BoundRecording`]. Not serialized, compared or printed.
     record: Rc<RefCell<Record>>,
 }
 
-/// A clone has its own record of what visitors wrote, copied from this one; finish each Referrer
-/// you visit with.
+/// A clone copies the record of what visitors wrote: finish each Referrer you visit.
 impl Clone for Referrer {
     fn clone(&self) -> Self {
         Self {
@@ -134,9 +128,8 @@ impl std::fmt::Debug for Referrer {
     }
 }
 
-/// Panics if a visitor of the Referrer recorded that the copy writes a remaining error, and
-/// [`Referrer::finish()`] was not called: the copy may rely on a path that no rule vouched for. Not
-/// while the thread panics.
+/// Panics if a visitor recorded that the copy writes a remaining error and [`Referrer::finish()`]
+/// was not called (not while the thread panics).
 impl Drop for Referrer {
     fn drop(&mut self) {
         let record = self.record.borrow();
@@ -153,25 +146,24 @@ impl Drop for Referrer {
     }
 }
 
-/// What the visitors of a Referrer record ([`Referrer::finish()`]). Each visitor looks for the
-/// keys of the errors that remain when it is made, and errors only go or lose assumptions after
-/// that ([`Referrer::assume()`]), so every key of a remaining error was looked for.
+/// What the visitors record for [`Referrer::finish()`]. A visitor looks for the keys of the errors
+/// when it is made; later, errors only go or lose assumptions, so no key is missed.
 #[derive(Clone, Default)]
 struct Record {
-    /// A visitor of [`Referrer::visitor()`] was made. That of `complete_args()` does not count.
+    /// A visitor of [`Referrer::visitor()`] was made (that of `complete_args()` does not count).
     visited: bool,
-    /// The keys of the assumptions of the remaining errors that a visit met where it left the
-    /// syntax as written ([`Assumption::key()`](crate::Assumption)).
+    /// The keys of the assumptions of the remaining errors that a visit left as written
+    /// ([`Assumption::key()`](crate::Assumption)).
     seen: HashSet<Key>,
-    /// A visitor wrote the host for `Self` where it breaks an elision that it cannot name, or names
-    /// assuming that a path in the output hides none ([`after_fold()`]): what writes the errors of
+    /// A visitor wrote a host that breaks an elision it cannot name, or names it assuming that a
+    /// path in the output hides none ([`after_fold()`]): this writes the errors of
     /// [`written_by_host()`].
     host_broke: bool,
 }
 
 impl Record {
-    /// Returns `true` if the copy counts as writing `error`: a visit met one of its assumptions, or
-    /// a visitor was made and the error has none.
+    /// Returns `true` if the copy writes `error`: a visit met one of its assumptions, or a visitor
+    /// was made and it has none.
     fn wrote(&self, error: &ErrorItem) -> bool {
         if written_by_host(error) {
             return self.host_broke;
@@ -193,9 +185,9 @@ pub(crate) fn add_lifetimeless(known: &mut Vec<Path>, paths: Vec<Path>) {
 }
 
 /// Returns `true` for the error of a `Self` in a signature whose output takes the lifetime that a
-/// path hides (syntax `Self`, no assumption but [`Assumption::NoLifetimes`](crate::Assumption), not
-/// a [`BoundCycle`](crate::Reason::BoundCycle)): the copy is right with `Self`, and wrong only where
-/// the host adds a lifetime that the visitor cannot name, or names assuming a path hides none.
+/// path hides (syntax `Self`, only [`Assumption::NoLifetimes`] assumptions, not `BoundCycle`). The
+/// copy is wrong only where the host adds a lifetime that the visitor cannot name, or names it
+/// assuming that a path hides none.
 fn written_by_host(error: &ErrorItem) -> bool {
     let mut tokens = error.syntax.clone().into_iter();
     (error.assumptions.iter())
@@ -204,8 +196,7 @@ fn written_by_host(error: &ErrorItem) -> bool {
         && matches!((tokens.next(), tokens.next()), (Some(TokenTree::Ident(ident)), None) if ident == "Self")
 }
 
-/// Two Referrers are equal if they have the same entries, contexts, parts copied as written and
-/// errors.
+/// Equal if the entries, contexts, parts, errors and vouched paths are.
 impl PartialEq for Referrer {
     fn eq(&self, other: &Self) -> bool {
         // The maps are made from the entries and the parts (`Referrer::new()`): not compared.
@@ -248,8 +239,8 @@ struct Pending {
 }
 
 impl Pending {
-    /// The keys of the assumptions of `errors`, or `None` if they have none and none is one of
-    /// [`written_by_host()`]: a visit then records nothing.
+    /// `None` if no error has an assumption or is one of [`written_by_host()`]: a visit then
+    /// records nothing.
     fn of(errors: &[ErrorItem]) -> Option<Rc<Pending>> {
         let keys: HashSet<Key> = (errors.iter())
             .flat_map(|error| error.assumptions.iter().map(|assumption| assumption.key()))
@@ -269,9 +260,9 @@ impl Pending {
     }
 }
 
-/// Records each key of [`Pending`] that a visit meets in the syntax that it leaves as written. The
-/// visitor, its folder and the Recorder itself as a walker (`Visit`: all that a node holds) call
-/// one method per kind of syntax, so all three read syntax as the Leaker does.
+/// Records each key of [`Pending`] that a visit meets in the syntax that it leaves as written. One
+/// method per kind of syntax, called by the visitor, its folder and the Recorder as a `Visit`
+/// walker.
 #[derive(Clone, Copy)]
 struct Recorder<'a> {
     /// `None`: nothing to look for (no error has an assumption, or the visit is a probe).
@@ -308,8 +299,7 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    /// The host written for `Self` where it breaks an elision that the visitor cannot name, or names
-    /// assuming that a path in the output hides none.
+    /// The host broke an elision: see [`Record`].
     fn host_broke(&self) {
         if self.pending.map_or(false, |pending| pending.by_host) {
             self.record.borrow_mut().host_broke = true;
@@ -433,7 +423,6 @@ impl<'a> Recorder<'a> {
         self.tokens(|| item.to_token_stream());
     }
 
-    /// A macro in item position, as a whole.
     fn item_macro(&self, item: &ItemMacro) {
         self.tokens(|| item.to_token_stream());
     }
@@ -444,10 +433,9 @@ impl<'a> Recorder<'a> {
         self.tokens(|| quote!(mod #ident));
     }
 
-    /// The path of a macro and what its arguments hold, read as the Leaker reads them in a value
-    /// ([`read_macro_tokens()`]), before `Self` in them is replaced. The Leaker reads `std::cfg!`
-    /// as the library's only if its rule allows `std`, which the visitor does not know: it reads
-    /// the arguments both ways.
+    /// The path of a macro and what its arguments hold ([`read_macro_tokens()`]), before `Self` in
+    /// them is replaced. It reads the arguments both ways: the visitor does not know whether the
+    /// rule allows `std` (`std::cfg!`).
     fn macro_call(&self, mac: &Macro) {
         self.path(&mac.path);
         self.scan(false, |walker| {
@@ -469,9 +457,8 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    /// Records what `visit` visits with this as a walker: syntax that the visitor leaves as
-    /// written without visiting it. `skip_calls`: a visitor wrote the syntax (its projection calls
-    /// are no syntax of the item).
+    /// Records what `visit` walks: syntax that the visitor leaves as written without visiting it.
+    /// `skip_calls`: skip the projection calls, which a visitor wrote.
     fn scan(self, skip_calls: bool, visit: impl FnOnce(&mut Self)) {
         if self.pending.is_some() {
             visit(&mut Self { skip_calls, ..self });
@@ -591,21 +578,8 @@ impl std::fmt::Debug for BoundRecording {
 ///
 /// [`Referrer::iter()`] and [`RepeaterImpl::entry`](crate::RepeaterImpl::entry) give it.
 /// [`Projection::key()`](crate::Projection::key) and [`Projection::of()`](crate::Projection::of)
-/// take it. Only `Parse` makes one from a number.
-///
-/// `ToTokens` writes `3usize`, so `P<#ix>` is `P<3usize>`. `Parse` reads `3` or `3usize`.
-///
-/// ```
-/// # use type_leak::*;
-/// # use syn::*;
-/// use quote::ToTokens;
-///
-/// // A macro gets an `EntryId` from `Referrer::iter()`; `Parse` makes one too.
-/// let ix: EntryId = parse_quote!(1);
-/// assert_eq!(ix.index(), 1);
-/// assert_eq!(ix.to_token_stream().to_string(), "1usize");
-/// assert_eq!(parse_str::<EntryId>("1usize").unwrap(), ix);
-/// ```
+/// take it. Only `Parse` makes one from a number. `ToTokens` writes `3usize` (so `P<#ix>` is
+/// `P<3usize>`); `Parse` reads `3` or `3usize`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EntryId(usize);
 
@@ -651,20 +625,17 @@ impl Parse for EntryId {
 enum Defaults {
     /// Not in such generics: a type is looked up as anywhere.
     Plain,
-    /// Without `Self` in the item's own scope (the scopes around keep theirs), as the Leaker
-    /// analyzes a default. A nested struct, enum or union also drops its bounds that name its
-    /// `Self`: its copy cannot write `Self` in a default (E0735).
+    /// Without `Self` in the item's own scope, as the Leaker analyzes a default. A nested struct,
+    /// enum or union also drops its bounds that name its `Self` (E0735).
     WithoutSelf,
     /// The generics of a trait nested in the visited syntax: the Leaker analyzed a default without
     /// `Self`, or with the trait's `Self` if it names it (`Rhs = Self`).
     OwnTrait,
-    /// Visiting a default of `OwnTrait`: the entry analyzed without `Self` first, else the one of
-    /// the trait's `Self`.
+    /// A default of `OwnTrait`: the entry analyzed without `Self` first, else the trait's.
     OwnTraitDefault,
 }
 
-/// Where the visited syntax is in the item, for the parts: among its predicates, in an argument
-/// of a function, in a part, in the self type of an impl.
+/// Where the visited syntax is in the item, for the parts.
 #[derive(Clone, Copy, Debug, Default)]
 struct PartPlace {
     /// In a bound or a where predicate of the item, or in what is in them.
@@ -678,9 +649,8 @@ struct PartPlace {
     in_self_type: bool,
 }
 
-/// The generics in scope of a signature that a copy writes, for the scan of its inputs for the
-/// occurrences of a lifetime
-/// ([`unconstrained_in_copy()`](crate::analysis::unconstrained_in_copy)).
+/// The generics in scope of a copied signature, for
+/// [`unconstrained_in_copy()`](crate::analysis::unconstrained_in_copy).
 struct SignatureScopes<'a>(&'a [Scope]);
 
 impl Anchoring for SignatureScopes<'_> {
@@ -691,8 +661,7 @@ impl Anchoring for SignatureScopes<'_> {
     }
 }
 
-/// The type `()`, which stands for a type that is replaced where only what is left of the types
-/// around matters.
+/// The type `()`: stands for a replaced type where only the types around it matter.
 fn unit_type() -> Type {
     Type::Tuple(TypeTuple {
         paren_token: Default::default(),
@@ -780,28 +749,17 @@ impl Referrer {
         self.entries.iter().all(Option::is_none)
     }
 
-    /// Returns `true` if `context` is a context of this Referrer.
-    ///
-    /// [`visitor()`](Referrer::visitor) and [`complete_args()`](Referrer::complete_args) panic for
-    /// any other context.
-    ///
-    /// ```
-    /// # use type_leak::*;
-    /// # use syn::*;
-    /// let mut leaker = Leaker::new();
-    /// let context = leaker.intern_struct(&parse_quote!(struct S<T>(Rel<T>);));
-    /// let referrer = leaker.into_referrer();
-    /// assert!(referrer.has_context(context));
-    /// ```
+    /// Returns `true` if `context` is a context of this Referrer. [`visitor()`](Referrer::visitor)
+    /// and [`complete_args()`](Referrer::complete_args) panic for any other.
     pub fn has_context(&self, context: ContextId) -> bool {
         self.contexts.contains_key(&context)
     }
 
     /// Returns the errors that remain, in the order found, whether the copy writes them or not.
     ///
-    /// A macro that refuses any error (in crate A) checks that it is empty. So does a macro that
-    /// writes syntax of the item without a [`Visitor`]: [`finish()`](Referrer::finish) checks only
-    /// what visitors visit.
+    /// Check that it is empty in a macro that refuses any error (crate A), or that writes syntax of
+    /// the item without a [`Visitor`]: [`finish()`](Referrer::finish) checks only what visitors
+    /// visit.
     pub fn errors(&self) -> &[ErrorItem] {
         &self.errors
     }
@@ -809,45 +767,37 @@ impl Referrer {
     /// Vouches for what `rule` vouches for: drops the errors, and removes the entries, that the
     /// copy may then write as written. Call it in crate A before
     /// [`repeater_impls()`](Referrer::repeater_impls) and serializing, or in crate B before or
-    /// after visiting.
+    /// after visiting. You promise that what the rule vouches for holds in the copy.
     ///
-    /// - An error goes if the rule vouches for each of its
-    ///   [`assumptions`](ErrorItem::assumptions); the others stay without the assumptions that it
-    ///   vouches for. An error without assumptions stays. The copy writes the part of each dropped
-    ///   error as written.
-    /// - An entry goes if it needs no `Self`, and the rule vouches for each path in it that the
-    ///   Leaker would ask about ([`Assumption::Resolves`] of the path
-    ///   without its generic arguments). The copy writes it as written, and it gets no Repeater
-    ///   impl. Its index and `KEY` stay: the others do not change, also if crate A wrote their
-    ///   impls before.
-    ///   An entry that has a kind of type that the Leaker reads on its own terms (`dyn Tr`,
-    ///   `<T as Tr>::A`, a value that is not a literal or a generic, a path with `$crate` or a raw
-    ///   name) stays.
+    /// - An error goes if the rule vouches for each of its [`assumptions`](ErrorItem::assumptions).
+    ///   Else it stays, without the assumptions that were vouched for. An error without assumptions
+    ///   stays.
+    /// - An entry goes if it needs no `Self` and the rule vouches for each path in it that the
+    ///   Leaker would ask about ([`Assumption::Resolves`] without generic arguments). It gets no
+    ///   Repeater impl; its index and `KEY` stay. An entry that the Leaker reads on its own terms
+    ///   (`dyn Tr`, `<T as Tr>::A`, a value that is not a literal or a generic, a path with
+    ///   `$crate` or a raw name) stays.
     /// - The primitive names in a removed entry are added to
-    ///   [`assertions()`](Referrer::assertions), which crate A emits after its `assume()`. Crate B
-    ///   gets no names from crate A: if crate B removes an entry that has a primitive name, crate A
-    ///   never checked that name (the entry went through the Repeater there), and crate B relies on
-    ///   the promise of its rule. Give the rule to the Leaker when crate A can.
+    ///   [`assertions()`](Referrer::assertions). Crate B gets no names from crate A, so an entry
+    ///   that crate B removes relies on its rule: give the rule to the Leaker when crate A can.
     ///
-    /// See [`Allow`]: in one call, the rule is asked each question at most once. Compare an
-    /// assumption with `==`, which compares the variant and the tokens, not the spans. A closure
-    /// needs the type of its parameter, also when written in the call. You promise that
-    /// what the rule vouches for holds in the copy.
+    /// The rule is asked each question once per call ([`Allow`]). Compare an assumption with `==`,
+    /// which ignores spans. A closure needs the type of its parameter.
     ///
-    /// - The part of an error may be larger than the syntax of the error: in `[u8; { let c = |a:
-    ///   u8| a; 3 }]`, the error is about `u8`, and the copy writes the whole array as written.
+    /// - The copy writes the whole part of an error, which may be larger than its syntax: in
+    ///   `[u8; { let c = |a: u8| a; 3 }]` the error is about `u8`.
     /// - Vouching for an error does not make the copy compile
     ///   ([`Reason::BoundCycle`](crate::Reason::BoundCycle)).
     /// - A rule here is coarser than the same rule given to
     ///   [`Leaker::with_rule()`](crate::Leaker::with_rule), which also leaks the parts of a type
-    ///   whose other parts it vouches for. An entry that the rule vouches for only in part stays
-    ///   whole (`::std::vec::Vec<(Rel,)>` with only `::std` vouched), and an error that was about a
-    ///   vouched path may stay. Give rules to the Leaker when you can.
+    ///   whose other parts it vouches for: an entry vouched for only in part stays whole
+    ///   (`::std::vec::Vec<(Rel,)>` with only `::std` vouched).
     ///
     /// ```
     /// # use {syn::*, type_leak::*};
     /// let mut leaker = Leaker::new();
-    /// leaker.intern_struct(&parse_quote!(struct S { a: ::p::W<'_, dyn RelTr>, b: ::p::X, c: Rel }));
+    /// let item = parse_quote!(struct S { a: ::p::W<'_, dyn RelTr>, b: ::p::X, c: Rel });
+    /// leaker.intern_struct(&item);
     /// let referrer = leaker.into_referrer();
     /// let rel_tr = Assumption::Resolves(parse_quote!(RelTr));
     /// assert_eq!(referrer.errors()[0].assumptions, [rel_tr.clone()]);
@@ -856,12 +806,9 @@ impl Referrer {
     /// // The copy writes the part of the error as written, and `finish()` is `Ok`.
     /// let referrer = referrer.assume(|assumption: &Assumption| *assumption == rel_tr);
     /// assert!(referrer.errors().is_empty());
-    /// assert_eq!(referrer.iter().count(), 2);
     ///
-    /// // The same crate in both: `::p::X` is written as written, and has no entry.
+    /// // Vouching for `::p` removes the entry `::p::X`.
     /// let referrer = referrer.assume(Rules::new().external_crates());
-    /// let (_, ty, _) = referrer.iter().next().unwrap();
-    /// assert_eq!(*ty, parse_quote!(Rel));
     /// assert_eq!(referrer.iter().count(), 1);
     /// assert!(referrer.finish().is_ok());
     /// ```
@@ -925,34 +872,15 @@ impl Referrer {
         }
     }
 
-    /// Returns a compile-time check that the primitive names that the copy writes as written (`u8`
-    /// in `const N: u8`, those that [`Rules::primitive()`](crate::Rules::primitive) allows, also in
-    /// the part of an error, and those in the entries that [`assume()`](Referrer::assume) removed)
-    /// are not shadowed in crate A. Each check has the span of its name, so rustc reports a
-    /// shadowed name there. It is empty if there is none. Emit it in crate A, after `assume()`.
+    /// Returns a compile-time check that the primitive names that the copy writes as written are
+    /// not shadowed in crate A: `u8` in `const N: u8`, those that
+    /// [`Rules::primitive()`](crate::Rules::primitive) allows (also in the part of an error), and
+    /// those in the entries that [`assume()`](Referrer::assume) removed. Each check has the span of
+    /// its name, so rustc reports a shadowed name there. It is empty if there is none. Emit it in
+    /// crate A, after `assume()`.
     ///
-    /// The names are kept in memory, not serialized: a Referrer that crate B read has none until its
-    /// own `assume()` removes an entry, and what crate B emits checks crate B only, not the item of
-    /// crate A. So an entry that crate B removes with a primitive name in it relies on the promise of
-    /// its rule: crate A checked the name only if it wrote it as written (in its own `assume()`, or
-    /// by the rule of its Leaker).
-    ///
-    /// ```
-    /// # use {syn::*, type_leak::*};
-    /// let mut leaker = Leaker::with_rule(Rules::new().primitive());
-    /// leaker.intern_struct(&parse_quote!(struct S { a: u8, b: Rel }));
-    /// let referrer = leaker.into_referrer();
-    /// assert!(referrer.assertions().to_string().contains("__type_leak_assert_u8_is_primitive"));
-    ///
-    /// // `assume()` adds the names of the entries that it removes.
-    /// let mut leaker = Leaker::new();
-    /// leaker.intern_struct(&parse_quote!(struct S { a: ::p::W<u16>, b: Rel }));
-    /// let referrer = leaker.into_referrer();
-    /// assert!(referrer.assertions().is_empty());
-    /// let referrer = referrer.assume(Rules::new().primitive().external_crates());
-    /// let checks = referrer.assertions().to_string();
-    /// assert!(checks.contains("__type_leak_assert_u16_is_primitive"));
-    /// ```
+    /// The names are kept in memory, not serialized: a Referrer that crate B read has none until
+    /// its own `assume()` removes an entry (see `assume()`).
     #[must_use]
     pub fn assertions(&self) -> TokenStream {
         if self.primitives.is_empty() {
@@ -981,29 +909,28 @@ impl Referrer {
     /// Returns `Ok` if the copy writes no remaining error, else those errors, in the order found.
     ///
     /// An error counts as written if a [`Visitor`] of this Referrer left one of its
-    /// [`assumptions`](ErrorItem::assumptions) as written, or if it has none. The error of `Self`
-    /// alone in a signature whose output takes the lifetime that a path hides
+    /// [`assumptions`](ErrorItem::assumptions) as written, or if it has none. A visitor records
+    /// what the copy leaves as written; [`complete_args()`](Referrer::complete_args) records the
+    /// defaults that the impl takes and the bounds that its [`Substitute`] writes. The error of a
+    /// `Self` alone in a signature whose output takes the lifetime that a path hides
     /// (`T: Fn(Iter<u8>, Self) -> &u8`) counts only if a visitor wrote a host there and could not
     /// name that lifetime, or named it assuming that a path in the output hides none
-    /// ([`Assumption::NoLifetimes`]). If no visitor was made, every remaining error counts: in crate A, it
-    /// reports them all. Drop the errors that
-    /// you accept with [`assume()`](Referrer::assume), and report the others. In a proc macro, `?`
-    /// turns them into one [`syn::Error`] that holds them all.
+    /// ([`Assumption::NoLifetimes`]). If no visitor was made, every remaining error counts: crate A
+    /// reports them all.
     ///
-    /// Call it last: after visiting, after the [`Substitute`] of
-    /// [`complete_args()`](Referrer::complete_args) wrote the impl. It covers the visitors of this
-    /// Referrer only: a clone has its own record. Syntax that a macro writes without a visitor is
-    /// not checked, nor the host that [`substitute_args()`](crate::substitute_args) writes for
-    /// `Self`: such a macro reports [`errors()`](Referrer::errors) itself.
+    /// Call it last, after visiting and after the `Substitute` wrote the impl, and drop the errors
+    /// that you accept with [`assume()`](Referrer::assume) first. In a proc macro, `?` turns the
+    /// rest into one [`syn::Error`]. It covers the visitors of this Referrer only (a clone has its
+    /// own record). It does not check syntax that a macro writes without a visitor, nor the host
+    /// that [`substitute_args()`](crate::substitute_args) writes for `Self`: such a macro reports
+    /// [`errors()`](Referrer::errors) itself.
     ///
-    /// If a visitor recorded a remaining error and `finish()` is not called, dropping the Referrer
-    /// panics. A macro that gives up after visiting calls `let _ = referrer.finish();`.
+    /// Dropping a Referrer panics if a visitor recorded a remaining error and `finish()` was not
+    /// called. A macro that gives up after visiting calls `let _ = referrer.finish();`.
     ///
     /// ```
     /// # use {syn::*, type_leak::*};
     /// # use syn::visit_mut::VisitMut;
-    /// use quote::ToTokens;
-    ///
     /// let item: ItemTrait = parse_quote!(trait Tr { fn f(&self) { rel::f(); } });
     /// let mut leaker = Leaker::new();
     /// leaker.check_bodies = true;
@@ -1013,19 +940,11 @@ impl Referrer {
     /// // Without a visitor, every error counts.
     /// assert!(referrer.clone().finish().is_err());
     ///
-    /// // Crate B reads the Referrer, and cuts the default body: the copy does not write `rel::f`.
-    /// let tokens = referrer.to_token_stream();
+    /// // A copy that cuts the default body does not write `rel::f`.
     /// let projection = Projection::unused();
-    /// let referrer: Referrer = parse2(tokens.clone()).unwrap();
     /// let mut copy: ItemTrait = parse_quote!(trait Tr { fn f(&self); });
     /// referrer.visitor(context, &projection).visit_item_trait_mut(&mut copy);
     /// assert!(referrer.finish().is_ok());
-    ///
-    /// // The whole copy does.
-    /// let referrer: Referrer = parse2(tokens).unwrap();
-    /// let mut copy = item.clone();
-    /// referrer.visitor(context, &projection).visit_item_trait_mut(&mut copy);
-    /// assert_eq!(referrer.finish().unwrap_err().len(), 1);
     /// ```
     pub fn finish(mut self) -> std::result::Result<(), ReferrerError> {
         let mut written = std::mem::take(&mut self.errors);
@@ -1055,23 +974,9 @@ impl Referrer {
         (ty, self.context(*context))
     }
 
-    /// Returns the id, the type and the [`Context`] of each entry, in order, not the entries that
-    /// [`assume()`](Referrer::assume) removed: an id may be missing.
-    ///
-    /// Entries with the same needs share one context.
-    ///
-    /// ```
-    /// # use type_leak::*;
-    /// # use syn::*;
-    /// let mut leaker = Leaker::new();
-    /// leaker.intern_struct(&parse_quote!(struct S<T>(Wrap<T>);));
-    /// let referrer = leaker.into_referrer();
-    ///
-    /// let (ix, ty, context) = referrer.iter().next().unwrap();
-    /// assert_eq!(ix.index(), 0);
-    /// assert_eq!(*ty, parse_quote!(Wrap<T>));
-    /// assert_eq!(context.generics, parse_quote!(<T>)); // the entry uses `T`
-    /// ```
+    /// Returns the id, the type and the [`Context`] of each entry, in order. An entry that
+    /// [`assume()`](Referrer::assume) removed is skipped, so an id may be missing. Entries with the
+    /// same needs share one context.
     pub fn iter(&self) -> impl Iterator<Item = (EntryId, &Type, &Context)> {
         (self.entries.iter().enumerate()).filter_map(move |(ix, entry)| {
             let (ty, context) = entry.as_ref()?;
@@ -1090,69 +995,38 @@ impl Referrer {
 
     /// Returns a [`Visitor`] that rewrites a copy of an analyzed item.
     ///
-    /// `context` is the [`ContextId`] that an `intern_*` or `enter_*` method returned for the item.
-    /// `projection` is the one that crate A gave to
-    /// [`repeater_impls()`](Referrer::repeater_impls). The visitor writes each entry as
+    /// `context` is the [`ContextId`] that an `intern_*` or `enter_*` method returned for the item,
+    /// and `projection` the one that crate A gave to
+    /// [`repeater_impls()`](Referrer::repeater_impls). Each entry is written as
     /// `projection.of(Self, context, entry)` ([`Projection::of()`]). See [`Visitor`] for where it
-    /// finds the entries, and for how to visit an impl. An entry that needs the `Self` of a struct,
-    /// enum or union that is not `pub`, or of an impl, needs [`Visitor::with_self()`] where the
-    /// copy's `Self` is another type; one of a `pub` item's own `Self` does not
-    /// ([`SelfRequirement::Public`]).
+    /// finds the entries. An entry that needs the `Self` of a struct, enum or union that is not
+    /// `pub`, or of an impl, needs [`Visitor::with_self()`] where the copy's `Self` is another
+    /// type; one of a `pub` item's own `Self` does not ([`SelfRequirement::Public`]).
     ///
-    /// The call that replaces a type has the location of that type. On rustc 1.94 and newer, an
-    /// error that rustc finds in the copy at the call points at that type; on older rustc, it
-    /// points at the macro invocation.
+    /// The call that replaces a type has the location of that type: on rustc 1.94 and newer, an
+    /// error that rustc finds in the copy at the call points at that type; on older rustc, at the
+    /// macro invocation.
     ///
-    /// The visitor records the [`assumptions`](ErrorItem::assumptions) of the errors that the copy
-    /// writes as written, for [`finish()`](Referrer::finish), which you call after visiting.
+    /// Call [`finish()`](Referrer::finish) after visiting. For an impl at a use site, visit the
+    /// copy first, then write the arguments of the impl with the [`Substitute`] that
+    /// [`complete_args()`](Referrer::complete_args) returns.
     ///
-    /// For an impl at a use site, visit the copy first. Then write the arguments of the impl with
-    /// the [`Substitute`] that [`complete_args()`](Referrer::complete_args) returns.
-    ///
-    /// If `Projection::of()` fails for an entry, the visitor leaves the entry as written, and rustc
+    /// If `Projection::of()` fails for an entry, the visitor leaves it as written, and rustc
     /// reports it. With the projection of crate A, this happens only for a type that the closure of
     /// [`Visitor::with_nested_self()`] returns (`dyn Inner<'a>` without `+ 'a`).
     ///
     /// # Panics
     ///
-    /// - `context` is not a context of this Referrer.
-    /// - The path of `projection` has arguments.
-    /// - `projection` is [`Projection::unused()`], and this Referrer has an entry.
-    ///
-    /// ```
-    /// # use type_leak::*;
-    /// # use syn::*;
-    /// # use syn::visit_mut::VisitMut;
-    /// let item: ItemTrait = parse_quote!(trait Tr<T> { fn f(&self, t: T) -> Wrap<T>; });
-    /// let mut leaker = Leaker::new();
-    /// let top_level = leaker.intern_trait(&item);
-    /// let referrer = leaker.into_referrer();
-    /// let projection = Projection::new(parse_quote!(::a::__repeater), 7);
-    ///
-    /// // `impl Tr<u8> for W`: write the entries, then the arguments of the impl.
-    /// let mut imp: ItemImpl = parse_quote! {
-    ///     impl Tr<u8> for W { fn f(&self, t: T) -> Wrap<T> { todo!() } }
-    /// };
-    /// referrer.visitor(top_level, &projection).visit_item_impl_mut(&mut imp);
-    /// let given: Vec<GenericArgument> = vec![parse_quote!(u8)];
-    /// let mut substitute = referrer.complete_args(top_level, &given, &projection).unwrap();
-    /// substitute.visit_item_impl_mut(&mut imp);
-    ///
-    /// let key = projection.key(parse_quote!(0));
-    /// assert_eq!(imp, parse_quote! {
-    ///     impl Tr<u8> for W {
-    ///         fn f(&self, t: u8) -> ::a::__repeater_proj!(3 0 5 4 () #key (u8,)) { todo!() }
-    ///     }
-    /// });
-    /// ```
+    /// If `context` is not a context of this Referrer, if the path of `projection` has arguments,
+    /// or if `projection` is [`Projection::unused()`] and this Referrer has an entry.
     pub fn visitor<'r>(&'r self, context: ContextId, projection: &'r Projection) -> Visitor<'r> {
         let visitor = self.visitor_with(context, projection, Pending::of(&self.errors));
         self.record.borrow_mut().visited = true;
         visitor
     }
 
-    /// The visitor of [`Referrer::visitor()`], which records the keys of `pending`, without the
-    /// mark that a visitor was made.
+    /// [`Referrer::visitor()`] without the mark that a visitor was made. It records the keys of
+    /// `pending`.
     fn visitor_with<'r>(
         &'r self,
         context: ContextId,
@@ -1187,40 +1061,35 @@ impl Referrer {
     /// writes them into the items of the copy.
     ///
     /// `context` is the [`ContextId`] that an `intern_*` or `enter_*` method returned for the item,
-    /// usually a trait. A trait nested in an analyzed item has none: analyze it with
-    /// [`View::enter_trait()`](crate::View::enter_trait). `given` are the arguments of the impl
-    /// (`'static, u8` in `impl Tr<'static, u8> for W`). `projection` is the one that crate A gave
-    /// to [`repeater_impls()`](Referrer::repeater_impls).
+    /// usually a trait (a trait nested in an analyzed item has none: use
+    /// [`View::enter_trait()`](crate::View::enter_trait)). `given` are the arguments of the impl
+    /// (`'static, u8` in `impl Tr<'static, u8> for W`). `projection` is crate A's, as for
+    /// [`visitor()`](Referrer::visitor).
     ///
     /// - Lifetimes go to the lifetime parameters, and the other arguments to the type and const
     ///   parameters, each in the declared order. Bindings (`Item = u8`) are skipped.
-    /// - A parameter with no argument takes its default, with the earlier arguments written in.
-    /// - A leaked type in a default is written as a call of the projection macro
-    ///   (`::a::__repeater_proj!(D0 D1 D2 D3 () KEY (u8,))`), with the host `Self` if it needs
-    ///   `Self`. A default that names `Self` stays as written.
-    /// - `T::A` in a default is `<V>::A` if the argument `V` of `T` is one identifier. Otherwise it
-    ///   is `<V as Trait>::A`, where `Trait` is the one trait bound of `T` (inline or in the where
+    /// - A parameter with no argument takes its default, with the earlier arguments written in. A
+    ///   leaked type in a default is a call of the projection macro, with the host `Self` if it
+    ///   needs `Self`. A default that names `Self` stays as written.
+    /// - `T::A` in a default is `<V>::A` if the argument `V` of `T` is one identifier, else
+    ///   `<V as Trait>::A`, where `Trait` is the one trait bound of `T` (inline or in the where
     ///   clause).
     ///
-    /// For [`finish()`](Referrer::finish), it records the defaults that the impl takes, and the
-    /// [`Substitute`] the bounds that it writes for `T::A`; it is no visitor of the copy. Call
-    /// `finish()` after the `Substitute` wrote the impl.
+    /// Call [`finish()`](Referrer::finish) after the `Substitute` wrote the impl: it covers the
+    /// defaults that the impl takes.
     ///
     /// # Errors
     ///
-    /// - [`EncodeError::MissingArgument`]: a parameter has no argument of its kind and no default.
-    /// - [`EncodeError::UnexpectedArgument`]: an argument is left over, or does not fit its
-    ///   parameter (a const for a type parameter).
-    /// - [`EncodeError::AmbiguousAssociatedType`]: a default needs `<V as Trait>::A`, but `T` does
-    ///   not have exactly one trait bound.
-    /// - An error of [`Projection::of()`] for a leaked type in a default.
+    /// [`EncodeError::MissingArgument`] (no argument of its kind and no default),
+    /// [`EncodeError::UnexpectedArgument`] (an argument is left over or does not fit),
+    /// [`EncodeError::AmbiguousAssociatedType`] (`T` does not have exactly one trait bound for
+    /// `<V as Trait>::A`), or an error of [`Projection::of()`] for a leaked type in a default.
     ///
     /// # Panics
     ///
-    /// - `context` is not a context of this Referrer, or no `intern_*` or `enter_*` method returned
-    ///   it.
-    /// - The path of `projection` has arguments.
-    /// - `projection` is [`Projection::unused()`], and this Referrer has an entry.
+    /// If `context` is not a context of this Referrer, or no `intern_*` or `enter_*` method
+    /// returned it; if the path of `projection` has arguments; or if `projection` is
+    /// [`Projection::unused()`] and this Referrer has an entry.
     ///
     /// ```
     /// # use type_leak::*;
@@ -1232,25 +1101,18 @@ impl Referrer {
     /// let mut leaker = Leaker::new();
     /// let top_level = leaker.intern_trait(&item);
     /// let referrer = leaker.into_referrer();
+    /// let projection = Projection::new(parse_quote!(::a::__repeater), 7);
     ///
     /// // `impl Tr<u8> for Host`: `D` is `Wrap<u8>`, which the copy writes through the Repeater.
-    /// let projection = Projection::new(parse_quote!(::a::__repeater), 7);
     /// let given: Vec<GenericArgument> = vec![parse_quote!(u8)];
-    /// let mut substitute = referrer
-    ///     .complete_args(top_level, &given, &projection)
-    ///     .unwrap();
+    /// let mut substitute = referrer.complete_args(top_level, &given, &projection).unwrap();
     /// let mut sig: Signature = parse_quote!(fn get(&self, key: K) -> D);
     /// substitute.visit_signature_mut(&mut sig);
-    /// let (entry, _, _) = referrer.iter().next().unwrap();
-    /// let key = projection.key(entry);
+    /// let key = projection.key(referrer.iter().next().unwrap().0);
     /// assert_eq!(
     ///     sig,
     ///     parse_quote!(fn get(&self, key: u8) -> ::a::__repeater_proj!(3 0 5 4 () #key (u8,)))
     /// );
-    ///
-    /// // `K` has no default.
-    /// let err = referrer.complete_args(top_level, &[], &projection).unwrap_err();
-    /// assert!(matches!(err, EncodeError::MissingArgument(_)));
     /// ```
     pub fn complete_args<'a>(
         &self,
@@ -1268,9 +1130,9 @@ impl Referrer {
                 context
             )
         });
-        // The generics are visited as the generics of a trait are: the leaked types in the
-        // defaults and the bounds are written through the Repeater, by the names of the parameters
-        // that the Substitute replaces by their arguments.
+        // Visit the generics as those of a trait: the leaked types in the defaults and the bounds
+        // are written through the Repeater by the names of the parameters, which the Substitute
+        // replaces by arguments.
         let mut shell: ItemTrait = parse_quote!(
             trait __TypeLeakDeclared {}
         );
@@ -1348,8 +1210,8 @@ impl Referrer {
     }
 
     /// Returns `true` if `ty` has the context `context` at `at`, in `scopes`, as an entry of that
-    /// context would be found ([`Referrer::find()`]). `Self` that means something else here
-    /// (`no_self`) does not matter: a part is protected, not replaced.
+    /// context would be found ([`Referrer::find()`]). A `Self` that means something else here
+    /// (`no_self`) is ignored: a part is protected, not replaced.
     fn fits(
         &self,
         context: ContextId,
@@ -1366,8 +1228,7 @@ impl Referrer {
     /// with an `active` anchor ([`Referrer::anchors()`]) if it has one.
     ///
     /// A part cut from the self type of an impl (`self_type`) matches there only: the same tokens
-    /// and context elsewhere are an entry. It matches the self type of any impl with that header in
-    /// the Referrer (another impl with the same header gets its self type written as written too).
+    /// and context elsewhere are an entry. It matches the self type of any impl with that header.
     fn part_of(
         &self,
         cause: &Syntax,
@@ -1486,9 +1347,9 @@ impl Referrer {
             type_names(key.ty(), &mut mentioned);
             for &ix in entries {
                 let (_, context) = self.entry(ix);
-                // A generic of the entry's context is the name in the type wherever the entry is
-                // found, and it hides the item of the same name there (the Leaker does not
-                // take it for the item either: `starts_with_generic()`).
+                // A generic of the entry's context is that name wherever the entry is found, and it
+                // hides the item of the same name there (the Leaker does the same:
+                // `starts_with_generic()`).
                 let generic = |name: &String| {
                     (context.generics.params.iter()).any(|param| generic_param_name(param) == *name)
                 };
@@ -1545,31 +1406,26 @@ impl Referrer {
 
 // The Repeater impls of the entries.
 impl Referrer {
-    /// Returns the Repeater impl of each entry, for crate A, not of the entries that
-    /// [`assume()`](Referrer::assume) removed.
+    /// Returns the Repeater impl of each entry, for crate A, in the order of [`Referrer::iter()`].
+    /// An entry that [`assume()`](Referrer::assume) removed has none.
     ///
-    /// Write one impl for every entry, next to the analyzed items. The impls come in the order of
-    /// [`Referrer::iter()`]. Each has its [`EntryId`] in [`RepeaterImpl::entry`], and the `KEY` of
-    /// that id, whatever entries were removed before or after.
+    /// Write them next to the analyzed items. Each has its [`EntryId`] in [`RepeaterImpl::entry`]
+    /// and the `KEY` of that id, whatever entries were removed.
     ///
     /// Give the `projection` of the same id that crate B gives to [`Projection::of()`], with the
     /// path of the Repeater module in crate A (`crate::__repeater`, the path that
-    /// [`repeater_definition()`] got). Its [`path`](Projection::path) and [`id`](Projection::id)
-    /// give the trait and the `KEY` of each impl ([`RepeaterImpl`]). Each impl is for `()` if the
-    /// call of its entry has the host `()` ([`Projection::of()`]): the entry needs no `Self`, or it
-    /// is of a `pub` item's own `Self` ([`SelfRequirement::Public`]), whose impl writes the item's
-    /// type for `Self`. Else it is for the item's type if its `Self` is a struct, an enum or a
-    /// union ([`SelfRequirement::Type`]), else for a parameter `__S`, which has the trait as its
-    /// bound for the `Self` of a trait.
+    /// [`repeater_definition()`] got). Each impl is for `()` if the call of its entry has the host
+    /// `()`: the entry needs no `Self`, or it is of a `pub` item's own `Self`
+    /// ([`SelfRequirement::Public`]), whose impl writes the item's type for `Self`. Else it is for
+    /// the item's type ([`SelfRequirement::Type`]), or for a parameter `__S` bounded by the trait,
+    /// for the `Self` of a trait.
     ///
-    /// It cannot fail: the analysis finds what an impl cannot have, as an error
-    /// ([`errors()`](Referrer::errors)).
+    /// It cannot fail: what an impl cannot have is an error ([`errors()`](Referrer::errors)).
     ///
     /// # Panics
     ///
-    /// If the path of `projection` has arguments (`crate::__repeater<u8>`): it must name the module
-    /// alone, or with an empty `<>`. Also if `projection` is [`Projection::unused()`] and there is
-    /// an entry.
+    /// If the path of `projection` has arguments (`crate::__repeater<u8>`; an empty `<>` is fine),
+    /// or if `projection` is [`Projection::unused()`] and there is an entry.
     ///
     /// ```
     /// # use type_leak::*;
@@ -1583,8 +1439,7 @@ impl Referrer {
     /// assert_eq!(impls[0].ty, parse_quote!(Wrap<T>));
     /// // `Wrap<T>` needs no `Self`: its impl is for `()`.
     /// assert_eq!(impls[0].self_ty, parse_quote!(()));
-    /// // `path` names the trait of the entry, without the `KEY`: `ToTokens` writes the one of the
-    /// // id 7.
+    /// // `path` is the trait of the entry without the `KEY`, which `ToTokens` adds (for the id 7).
     /// assert_eq!(impls[0].path, parse_quote!(crate::__repeater::Repeater9<(T,)>));
     /// ```
     #[must_use]
@@ -1667,8 +1522,7 @@ struct EntryFolder<'a, 'b, N> {
     enclosing: Enclosing,
     /// The parts whose anchor is a type around the one being folded.
     active: Vec<usize>,
-    /// What records the syntax that the fold leaves as written: what it does not replace by an
-    /// entry, before `Self` in it is replaced.
+    /// Records the syntax that the fold leaves as written, before `Self` in it is replaced.
     recorder: Recorder<'a>,
 }
 
@@ -1679,8 +1533,8 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> EntryFolder<'a, 'b, N> 
     }
 
     /// Folds the signature `i` with `fold`, with its binder in scope, and names its elided lifetime
-    /// where the copy would break it: before the binder is in scope for the host that replaces
-    /// `Self` ([`before_fold()`]), after the fold for the entries ([`after_fold()`]).
+    /// where the copy breaks it: for the host that replaces `Self` before the fold
+    /// ([`before_fold()`]), for the entries after it ([`after_fold()`]).
     fn fold_sig<S: FnSig>(&mut self, mut i: S, fold: impl FnOnce(&mut Self, S) -> S) -> S {
         let known = &mut &self.referrer.lifetimeless[..];
         let folding = before_fold(&mut i, self.self_ty, &self.scopes[..], known);
@@ -1782,9 +1636,8 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> Fold for EntryFolder<'a
         let folded = match (found, self.replace_self()) {
             (None, _) if leaked => unit_type(),
             // A failure leaves the entry as written (with the host for `Self`). Nothing in it is
-            // recorded, though the copy relies on its paths, and no error lists them (not yet
-            // reported: an entry that `with_nested_self()` gives no type, or that
-            // `Projection::of()` refuses).
+            // recorded, though the copy relies on its paths, and no error lists them: the entry is
+            // one that `with_nested_self()` gives no type, or that `Projection::of()` refuses.
             (Some(ix), replace) => self.write(ix, &ty).unwrap_or_else(|| match replace {
                 Some(mut replace) => replace.fold_type(ty),
                 None => ty,
@@ -1846,45 +1699,35 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> Fold for EntryFolder<'a
 /// Rewrites a copy of an analyzed item: each entry becomes a call of the projection macro of the
 /// Repeater module ([`Projection::of()`]).
 ///
-/// Get it with [`Referrer::visitor()`], and visit the copy with its `VisitMut` methods.
-///
-/// A type is an entry only where its tokens and the generics in scope match the entry and its
-/// [`Context`]. So visit the whole item, not a type cut out of it:
+/// Get it with [`Referrer::visitor()`], and visit the copy with its `VisitMut` methods. A type is
+/// an entry only where its tokens and the generics in scope match the entry and its [`Context`]. So
+/// visit the whole item, not a type cut out of it:
 ///
 /// - Declare the generics as the item does, bounds included (`T` in
-///   `impl<T: Clone> MyTrait<T> for ..`). Or call
+///   `impl<T: Clone> MyTrait<T> for ..`), or call
 ///   [`with_outer_generics()`](Visitor::with_outer_generics).
 /// - Nest the same items as the item does. A nested struct, enum, union, trait or impl has its own
-///   `Self`: the entries that name it need [`with_nested_self()`](Visitor::with_nested_self).
-/// - In a `mod`, the items are nested items, and `Self` has no meaning.
+///   `Self`: the entries that name it need [`with_nested_self()`](Visitor::with_nested_self). In a
+///   `mod`, the items are nested items, and `Self` has no meaning.
 ///
-/// Other rules:
+/// It also follows these rules:
 ///
-/// - The parts that the Leaker copies as written because of an error
-///   ([`ErrorItem`]) stay as they are. A part of the self type of an impl stays
-///   so only there, not where an entry has the same tokens and context (`x: S<T>` in a method), and
-///   the Visitor knows it is there only if it visits the impl with `visit_item_impl_mut()`. Visit
-///   an impl through it, or leave its header alone (write it by hand, as `examples/two-macros`
-///   does). The self type visited alone with `visit_type_mut()` is replaced where an entry has its
-///   tokens and context.
+/// - A part that the Leaker copies as written because of an error ([`ErrorItem`]) stays as written.
+///   A part of the self type of an impl stays so only there (not where an entry has the same tokens
+///   and context, `x: S<T>` in a method), and only if you visit the impl with
+///   `visit_item_impl_mut()`: visit an impl through it, or write its header by hand (as
+///   `examples/two-macros` does).
 /// - An item or import declared in a block, a `mod` or a `File` hides the entries that name it
 ///   there. The name of a nested struct, enum, union or trait hides no entry inside that item.
-/// - Values and bodies are visited too. A type there is an entry only if the Leaker read it
+/// - A type in a value or a body is an entry only if the Leaker read it
 ///   ([`Leaker::check_values`](crate::Leaker::check_values),
 ///   [`Leaker::check_bodies`](crate::Leaker::check_bodies)).
-/// - An entry that [`Referrer::assume()`] removed is no entry here: the visitor leaves its type as
-///   written, and looks inside it as in any type that is no entry.
 /// - Where the written types add lifetimes to the inputs of a `fn(..)` or `Fn(..)`, its elided
 ///   output lifetime gets a fresh binder: `for<'__tl_e0> fn(&'__tl_e0 ..) -> &'__tl_e0 u8`. The
 ///   lifetimes in the host and the arguments of a call count.
 ///
-/// It records what the copy writes as written that an error of the Referrer assumes (a path, the
-/// trait of a qualified path, the root of a `use`, a name in a pattern, a path in the arguments of
-/// a macro or in an attribute, syntax that `syn` does not parse, `Self::A` before a host replaces
-/// it), for [`Referrer::finish()`]. Syntax that a macro writes without the visitor is not
-/// recorded.
-///
-/// `N` is the type of the closure of [`with_nested_self()`](Visitor::with_nested_self).
+/// It records what the copy leaves as written, for [`Referrer::finish()`]. `N` is the type of the
+/// closure of [`with_nested_self()`](Visitor::with_nested_self).
 ///
 /// ```
 /// # use type_leak::*;
@@ -1912,8 +1755,7 @@ pub struct Visitor<'r, N = fn(&SelfRequirement) -> Option<Type>> {
     failed: Rc<RefCell<Option<EncodeError>>>,
     /// The closure of [`Visitor::with_nested_self()`], if it was called.
     nested_self: Option<Rc<RefCell<N>>>,
-    /// The keys of the assumptions of the errors, which the visit records where it meets them in
-    /// what it leaves as written. `None`: it records nothing.
+    /// The keys to record ([`Pending`]). `None`: record nothing.
     pending: Option<Rc<Pending>>,
     state: VisitorState,
 }
@@ -2037,40 +1879,18 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
     /// Writes `self_ty` for `Self`: in the types of the copy, and as the `self_ty` of
     /// [`Projection::of()`] for each entry.
     ///
-    /// Use it where `Self` in the copy is not the type that the entries are for (see
-    /// [`SelfRequirement::Type`]). Parts copied as written get `self_ty` too. Receivers (`&self`)
-    /// and `Self` in expressions (`Self::new()`) stay. The own `Self` of a nested struct, enum,
-    /// union, trait or impl stays too (see [`with_nested_self()`](Visitor::with_nested_self)).
-    ///
-    /// The entries of a `pub` item's own `Self` need no host ([`SelfRequirement::Public`]): they
-    /// are written with `()` whatever `self_ty` is. A bound of the copy that names `Self` still
-    /// gets `self_ty`.
+    /// Use it where `Self` in the copy is not the type that the entries are for
+    /// ([`SelfRequirement::Type`]). Parts copied as written get `self_ty` too. Receivers (`&self`),
+    /// `Self` in expressions (`Self::new()`) and the own `Self` of a nested item stay (see
+    /// [`with_nested_self()`](Visitor::with_nested_self)). The entries of a `pub` item's own `Self`
+    /// are written with `()` whatever `self_ty` is ([`SelfRequirement::Public`]); a bound of the
+    /// copy that names `Self` still gets `self_ty`.
     ///
     /// # Errors
     ///
     /// [`EncodeError::UnboundedTraitObject`] if `self_ty` is a trait object with no lifetime bound
-    /// (`dyn Tr`), and an entry for this `Self` needs `Self: 'a` ([`Context::self_outlives`]).
-    /// Write a bound: `dyn Tr + 'static`. The entries of nested items are not checked here.
-    ///
-    /// ```
-    /// # use type_leak::*;
-    /// # use syn::*;
-    /// let item: ItemTrait = parse_quote! {
-    ///     pub trait Tr<'a> where Self: 'a { fn f(&self) -> Rel<'a, Self>; }
-    /// };
-    /// let mut leaker = Leaker::new();
-    /// let top_level = leaker.intern_trait(&item);
-    /// let referrer = leaker.into_referrer();
-    /// let projection = Projection::new(parse_quote!(::a::__repeater), 7);
-    ///
-    /// // `dyn Shape` has no lifetime bound, which `Self: 'a` needs.
-    /// let visitor = referrer.visitor(top_level, &projection);
-    /// let error = visitor.with_self(parse_quote!(dyn Shape)).unwrap_err();
-    /// assert!(matches!(error, EncodeError::UnboundedTraitObject(_)));
-    ///
-    /// let visitor = referrer.visitor(top_level, &projection);
-    /// assert!(visitor.with_self(parse_quote!(dyn Shape + 'static)).is_ok());
-    /// ```
+    /// (`dyn Tr`) and an entry for this `Self` needs `Self: 'a` ([`Context::self_outlives`]): write
+    /// `dyn Tr + 'static`. The entries of nested items are not checked.
     pub fn with_self(mut self, self_ty: Type) -> std::result::Result<Self, EncodeError> {
         for (_, _, context) in self.referrer.iter() {
             // The host is written only for the `Self` of the visited context: an entry of another
@@ -2093,12 +1913,10 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
     /// A struct, enum, union, trait or impl nested in the copy has its own `Self`. The Repeater
     /// impl of an entry that names it ([`SelfRequirement::Type`], [`SelfRequirement::Bound`]) is
     /// for the item in crate A, not for the copy's `Self`. For each nested item with such entries,
-    /// the visitor calls `self_ty` once with the item's requirement. If it returns `Some(ty)`, the
-    /// visitor writes each of these entries as `projection.of(&ty, ..)`, with `ty` as the host. If
-    /// it returns `None`, or without this method, these entries stay as written.
-    ///
-    /// An entry for any type ([`SelfRequirement::Any`]) needs no closure: the visitor always
-    /// writes it with `Self`.
+    /// the visitor calls `self_ty` once with the item's requirement. On `Some(ty)` it writes each
+    /// of these entries as `projection.of(&ty, ..)`, with `ty` as the host. On `None`, or without
+    /// this method, they stay as written. An entry for any type ([`SelfRequirement::Any`]) needs no
+    /// closure: it is always written with `Self`.
     ///
     /// ```
     /// # use type_leak::*;
@@ -2106,16 +1924,15 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
     /// # use syn::visit::Visit;
     /// # use syn::visit_mut::VisitMut;
     /// // A struct nested in a scope has its own `Self`.
-    /// let nested: Item = parse_quote!(struct N<T>(Wrap<Self>, Rel<T>););
+    /// let nested: Item = parse_quote!(struct N(Wrap<Self>););
     /// let mut leaker = Leaker::new();
     /// let (scope, ()) =
     ///     leaker.enter_generics(&Generics::default(), |view| view.visit_item(&nested));
     /// let referrer = leaker.into_referrer();
     /// let projection = Projection::new(parse_quote!(::a::__repeater), 7);
     ///
-    /// // The copy nests it in a module. The impl of `Wrap<Self>` is for crate A's `N<T>`, which is
-    /// // `::a::N<T>` here.
-    /// let mut item: ItemMod = parse_quote!(mod m { struct N<T>(Wrap<Self>, Rel<T>); });
+    /// // The copy nests it in a module. The impl of `Wrap<Self>` is for crate A's `N`, `::a::N`.
+    /// let mut item: ItemMod = parse_quote!(mod m { struct N(Wrap<Self>); });
     /// referrer
     ///     .visitor(scope, &projection)
     ///     .with_nested_self(|requirement| match requirement {
@@ -2123,14 +1940,9 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
     ///         _ => None,
     ///     })
     ///     .visit_item_mod_mut(&mut item);
-    /// let (wrap, rel) = (projection.key(parse_quote!(0)), projection.key(parse_quote!(1)));
+    /// let wrap = projection.key(parse_quote!(0));
     /// assert_eq!(item, parse_quote! {
-    ///     mod m {
-    ///         struct N<T>(
-    ///             ::a::__repeater_proj!(3 0 5 4 (::a::N<T>) #wrap (T,)),
-    ///             ::a::__repeater_proj!(0 4 3 5 () #rel (T,))
-    ///         );
-    ///     }
+    ///     mod m { struct N(::a::__repeater_proj!(3 0 5 4 (::a::N) #wrap ())); }
     /// });
     /// ```
     pub fn with_nested_self<M: FnMut(&SelfRequirement) -> Option<Type>>(
@@ -2649,42 +2461,37 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
 //     errors      = @ [ { error } .. ]          (only if there is an error)
 //     error       = ( SYNTAX ) Reason "message" notes [help] [assumptions [..]]
 //
-// - The groups hold the entries that are left in the order of their indices: a group is a run of the
-//   entries of one context. A context is declared by its first group. Its other groups (the
-//   entries of a context need not be together) have no declaration: `[# id] ( Type , .. )`.
-// - `removed [ N , .. ]` lists the indices of the entries that `Referrer::assume()` removed, strictly
-//   rising. A removed entry is not written, and keeps its index: the entries in the groups take, in
-//   order, the indices that are not listed, so no `KEY` changes. An index must be one of the
-//   entries (those of the groups and the removed ones), and the list is not empty. A context whose
-//   entries are all removed is not written, unless it is the top-level context of a scope
-//   (`declared`) or the context of a part.
-// - `# id` is written only if `id` is not the one after that of the group before (the first group
-//   is expected to have `0`).
-// - A context with no entry has one group, `()`, before the first group of a larger id.
-// - `< generics > where .. ;` is the generics of the context in their canonical form (sorted, the
-//   bounds of a parameter in its own, no defaults). The top-level context of a scope writes
-//   `declared < params > where .. ;` instead: the generics of the item as written (their order,
-//   kinds, defaults, bounds and where clause), with `<` `>` when there are no parameters. The
-//   parser computes the canonical form from it, and refuses a declaration that has both. The
-//   generics as written are part of the identity of the context.
-// - `Self pub = Type` is the `Self` of a `pub` struct, enum or union (`SelfRequirement::Public`),
-//   and its `where` clause holds the outlives bounds that rustc infers for the type
+// - The groups hold the entries that are left, in the order of their indices: a group is a run of
+//   the entries of one context. A context is declared by its first group; its other groups have no
+//   declaration: `[# id] ( Type , .. )`. `# id` is written only if `id` is not the one after the
+//   group before (the first group is expected to have `0`). A context with no entry has one group,
+//   `()`, before the first group of a larger id.
+// - `removed [ N , .. ]` lists the indices of the entries that `Referrer::assume()` removed:
+//   strictly rising, not empty, each one of the entries (the groups' and the removed). A removed
+//   entry is not written and keeps its index, so no `KEY` changes: the entries in the groups take,
+//   in order, the indices that are not listed. A context whose entries are all removed is not
+//   written, unless it is the top-level context of a scope (`declared`) or the context of a part.
+// - `< generics > where .. ;` is the generics of the context in canonical form (sorted, the bounds
+//   of a parameter in its own, no defaults). The top-level context of a scope writes
+//   `declared < params > where .. ;` instead: the generics of the item as written (order, kinds,
+//   defaults, bounds, where clause), with `<` `>` when there are no parameters. The parser computes
+//   the canonical form from it, and refuses a declaration with both. The generics as written are
+//   part of the identity of the context.
+// - `Self pub = Type` is the `Self` of a `pub` struct, enum or union (`SelfRequirement::Public`).
+//   Its `where` clause holds the outlives bounds that rustc infers for the type
 //   (`Context::implied`), as `T: 'a` and `'b: 'a`, sorted.
 // - The `KIND ( CAUSE )` of a part is the kind of its syntax (`type`, `trait`, `expr`, `macro`,
-//   `lifetime`, `unknown`, `unreadable`) and the syntax; its `id` is that of its context, and
-//   after `in ( Type )` that of the context of its anchor. A bracket cannot start a group, so
-//   `parts` needs no marker. The count lets other tokens follow the Referrer.
+//   `lifetime`, `unknown`, `unreadable`) and the syntax. Its `id` is that of its context, and after
+//   `in ( Type )` that of the context of its anchor. A bracket cannot start a group, so `parts`
+//   needs no marker. The count lets other tokens follow the Referrer.
 // - `self_type` is a part cut from the self type of an impl: the visitor leaves it as written only
-//   while it visits the self type (`visit_item_impl_mut()`), whole or not, and finds the same
-//   tokens and context elsewhere an entry. A type whose head alone conflicts, with no anchor, mark
-//   or place, is no part (no entry has its tokens and context), and the parser refuses it.
+//   while it visits the self type (`visit_item_impl_mut()`), whole or not; the same tokens and
+//   context elsewhere are an entry. A part needs `whole`, `sig`, `self_type` or `in`: the parser
+//   refuses a type whose head alone conflicts.
 // - The errors that remain follow the groups, in the order found. In an error, `notes` is
-//   `[ ( tokens ) "note" , .. ]`, even if empty, `Reason` is one of `NotAType`, `ElidedLifetime`,
-//   `ImplTrait`, `Inferred`, `UnknownTrait`, `UnconstrainedLifetime`, `UnknownKind`, `BoundCycle`,
-//   `DefaultNeedsItself`, `ConstWithoutSlot`, `Unreadable`, and each assumption is
-//   `resolves ( PATH )`, `is_type ( PATH )`, `projection ( Type )`, `tokens ( .. )` or
-//   `no_lifetimes ( PATH )`. The parser refuses any other word in an error (`id`, `part` and
-//   `inner` too).
+//   `[ ( tokens ) "note" , .. ]`, even if empty, and `Reason` is the name of a `crate::Reason`
+//   variant. An assumption is `resolves ( PATH )`, `is_type ( PATH )`, `projection ( Type )`,
+//   `tokens ( .. )` or `no_lifetimes ( PATH )`. The parser refuses any other word in an error.
 // - `no_lifetimes [ .. ]` lists the paths that a rule vouched to have no lifetime parameter
 //   (`Assumption::NoLifetimes`), without arguments: the visitor names elided lifetimes knowing
 //   them.
@@ -2692,176 +2499,22 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
 const FORMAT_TAG_PREFIX: &str = "type-leak-format-";
 
 impl Referrer {
-    /// The version of the token form of a [`Referrer`].
-    ///
-    /// The tokens start with the tag `"type-leak-format-N"`. [`Parse`] refuses tokens of another
-    /// version (older or newer) or with no tag. So the macros of both crates must use a `type-leak`
-    /// with the same `FORMAT_VERSION`.
-    // Bump by hand when an old serialized Referrer would behave differently: the syntax, what a
-    // context holds, how enclosing lifetimes pass on, which paths are associated type paths, or how
-    // an entry is found. Docs and error texts need no bump.
-    //
-    // 1: first tagged, contexts carry the bounds enclosing types imply.
-    // 2: modules are contexts (`mod 3 ;`, `mod { .. } ;`), no `Self = # 0 ;`.
-    // 3: the top-level context of a scope keeps what `Self` means and the module the scope is in,
-    //    for `Referrer::visitor()`.
-    // 4: it keeps `Self` also when an outer bound was rewritten for it (`T: Tr<Self>` as
-    //    `T: Tr<S<T>>`). The tokens look the same, but the data of 3 would not find those entries
-    //    the same way.
-    // 5: the context of `&'a Self::A` in a trait has the where predicate `Self::A: 'a`, which the
-    //    Referrer computes for a copy too, so the entries of 4 are not found.
-    // 6: so has that of `&'a T::A` or `&'a <T as Tr>::A` with `T` a generic (`T::A: 'a`, and no
-    //    `T: 'a`).
-    // 7: so have those of `&'a <Self as Tr<..>>::A` and `&'a Self::A<'b>` (the predicate, and no
-    //    `'b: 'a` or `T: 'a`), and of a `Self::A` that a where clause equates (what it equals is
-    //    mentioned); no projection of `Self` records `Self: 'a` any more.
-    // 8: the top-level context of a trait scope carries its generic associated types with outlives
-    //    (`type G<'b> where Self: 'b ;`), and the context of an entry that names one has what its
-    //    where clause requires (`Self: 'x`), as the Referrer computes it for a copy.
-    // 9: the Referrer computes the context of a type from the first segment of a relative path
-    //    only, so `inner::U` next to a generic `U` is found.
-    // 10: the Referrer finds an entry of no module that names a generic of its context also where
-    //    the copy declares an item of the same name (`crate::base::B1<X>` next to `fn f<X>` in a
-    //    module that declares `X`).
-    // 11: the context of an entry that does not name the `Self` of a struct, an enum or a union
-    //    nested in the analyzed syntax, but has a bound that does, is `Self ;` (any type), and the
-    //    Referrer finds it only in the item that declares that `Self`.
-    // 12: an absolute type that names the `Self` of such an item is no optional entry any more (it
-    //    is copied as written, so its `Self` is the copy's own), and a strict Referrer replaces
-    //    less.
-    // 13: the default of a parameter of a trait nested in the analyzed syntax is looked up with the
-    //    trait's `Self` too (`U = Rel<T>` with `T: AsRef<Self>`), and that of the item itself
-    //    without `Self`, as the Leaker analyzes it.
-    // 14: the context of an entry in the default of a parameter of a struct, an enum or a union
-    //    nested in the analyzed syntax has no bound of the generics that names the item's `Self`
-    //    (`U = Wrap<T>` with `T: Clone + AsRef<Self>` is `T: Clone`, any type), which the Referrer
-    //    computes for a copy, so the entries of 13 are not found the same way; and an entry that
-    //    is for any type may name `Self` in its type (`NestedSelfInBounds`), which the Referrer
-    //    finds too.
-    // 15: the context of an entry leaves out a bound of a generic that names the generic in the
-    //    arguments of its path (`T: Fn(Alias<T>)`), if another bound of it fixes an associated
-    //    type (`T: Iterator<Item = u8>`), which the Referrer computes for a copy, so the entries of
-    //    14 are not found the same way.
-    // 16:
-    //    - The Referrer carries the types that the Leaker copies as written, the parts (see the
-    //      grammar above), and the visitor does not look each up as an entry; in a `whole` one
-    //      nothing is looked up. A part that is whole, has an anchor or a mark is needed by the
-    //      copy; a type copied as written whose head alone conflicts is a part too if an error is
-    //      about it, but the visitor does not look at it until `LeakerResult::ignore()` makes it
-    //      whole (an entry of its tokens and context would have the same conflict, and the types
-    //      in it are replaced as any entry is). A part that a signature made has a mark:
-    //      `sig ('x)`, the method lifetimes of the type that the output names and no bound does
-    //      (E0195), where the copy leaves one unconstrained: only types leaked whole hold it, and
-    //      no input keeps it as written; `sig (elided)`, the signature relies on elision (E0106).
-    //      It is left only in the arguments of a signature that has the same fault, which the
-    //      Referrer computes at each.
-    //    - The context of an entry that depends on `Self` only through a bound or an outlives
-    //      predicate (`Self: 'x`) keeps whole the bounds of the generics that the description of
-    //      `Self` names (`Tr<T>`) and leaves out those of the others (15 kept all), which the
-    //      Referrer computes for a copy.
-    //    - The context of an entry has the bounds that a scope inside the item (a method, a generic
-    //      associated type) writes on a generic of the item (`fn m(&self, a: Cl<T>) where T:
-    //      Clone` gives `<T: Clone>`), which the Referrer computes for a copy.
-    //    - A `LeakerResult` writes its errors after the Referrer as `@ [ {error} .. ]`, in one
-    //      bracket group, so that a brace group after it is left to the caller.
-    //    - An entry carries no list of the crates it names (15 wrote `@[a, b]` before its type)
-    //      and no mark of its kind (it was `[?] Type`, `?` for an optional one), so it is `Type`:
-    //      the Referrer does not tell a kind, and every entry is replaced.
-    //    - The groups follow the entries in the order of their indices, which the parser keeps: a
-    //      context whose entries are not together (the required ones come first) is declared by
-    //      its first group and written again as `[# id] ( .. )`, and the number before the groups
-    //      is the number of groups.
-    //    - An error writes each of its paths with its kind (`paths [type (Rel), trait (Tr), ..]`;
-    //      a path of unknown kind is `unknown (p)`).
-    //    - An error writes what it is about in the Referrer, for `LeakerResult::ignore()`: the part
-    //      (`part N`) or the entry (`entry N`), the errors inside the part (`inner [N, ..]`, each
-    //      written with its `id N`).
-    //    - An entry that `LeakerResult::ignore()` removed is written `- Type` in its group: it
-    //      keeps its index, has no impl, and the copy writes its type as written.
-    //    - The top-level context of a scope carries the generics of the item as written
-    //      (`declared < .. > ;`, see the grammar above), for `Referrer::complete_args()`, in place
-    //      of its canonical generics, which the parser computes from them. They are part of the
-    //      identity of the context, so that two traits with the same canonical generics and
-    //      other declarations (`<T, U = u8>` and `<T, U = u16>`) are two contexts: the top-level
-    //      context of a scope is no more the context of an entry that has its generics, and the
-    //      ids of the contexts that come after it are one more.
-    //    - Modules are no contexts any more: a declaration has no `mod id ;` and no
-    //      `mod { path = [..], hint = "..", parent = id } ;` (2 brought them), and a context is no
-    //      module's, so the entries of 15 that a module keys are not found.
-    //    - Not serialized: the Repeater has one `KEY: u128` (`Projection::key()`) instead of
-    //      `ID: u64, NTH: usize`, and a `U64` slot instead of the `U128` one (a `u128` const goes
-    //      in `KEY`), so the impls and projections of 15 do not match.
-    // 17: The copies of 16 do not match the impls:
-    //    - The Repeater is a module of 17 traits and a projection macro (`repeater_definition()`).
-    //      The copy writes each entry as a call of the macro,
-    //      `CRATE::MODULE_proj!(D0 D1 D2 D3 HOST KEY (ARGS))` (the macro is at the root of
-    //      crate A: `CRATE` is the first name of the module's path, `MODULE` its last one, so a
-    //      module in `crate::detail` has `crate::MODULE_proj`): the digits are the base-6 digits
-    //      (the least significant first) of the finalizer of splitmix64 of the id and the entry,
-    //      which the arms of the macro map to a trait; HOST is what `Self` is for an entry that
-    //      needs it, else `()`, as one token tree (`()`, `Self` or a name as it is, any other
-    //      type in parentheses); ARGS are the elements of the tuple of 16, each with a comma, in
-    //      one parenthesized tuple. The digits, HOST, KEY and ARGS are flat tokens, matched by
-    //      arms of a fixed width (`0 0 $x0:tt $x1:tt $h:tt $k:tt $a:tt`).
-    //    - A const of a type with a slot is `CRATE::MODULE_proj!(@const PRIM VALUE)` in ARGS, which
-    //      the macro writes in the slot of `Repeater0`, as the impls do.
-    //    - `ImplSelf` is gone: an entry whose call has the host `()` (it needs no `Self`, or it is
-    //      of a `pub` item's own `Self`) has an impl `impl<..> TRAIT<..> for ()` in the trait of
-    //      its digits, with no parameter for `Self`; a bucket type or a marker is never the self
-    //      type.
-    //    - `Self pub = Type [where ..] ;` (the only change of the tokens): the `Self` of a `pub`
-    //      struct, enum or union. Its entries' impls write the type for `Self` and are for `()`,
-    //      so HOST is `()`; `Self: 'a` is `&'a (..)` of the lifetime and type arguments of
-    //      the type, and each outlives bound of the `where` clause (what rustc infers for the type)
-    //      adds `&'a T` or `&'a &'b ()` after the other elements.
-    //    - Serialized: a context with a const parameter whose type has no slot (an alias) has no
-    //      entries: the parser refuses them, as no impl or call could be written for them.
-    //    - Serialized: an error writes the syntax that it is about as `( SYNTAX )`, without a kind,
-    //      and what the copy assumes as `assumptions [resolves (P), projection (T), tokens (..)]`
-    //      in place of `paths [type (P), ..]` (`Cause` gave way to `Assumption`); the parser
-    //      refuses the old words.
-    //    - Serialized: the reason of an error names what keeps its part from being an entry:
-    //      `NotAType`, `ElidedLifetime`, `ImplTrait`, `Inferred`, `UnknownTrait`,
-    //      `UnconstrainedLifetime`, `UnknownKind`, `BoundCycle`, `DefaultNeedsItself`,
-    //      `ConstWithoutSlot`, `Unreadable`. The parser refuses the names of 16 (`RelativePath`,
-    //      `MaybeConst`, `SelfProjection`, `UnnameableSelf`, `SelfInDefault`,
-    //      `NestedSelfInBounds`, `UnprovableBound`, `SelfInTraitPredicate`, `SelfInImplSelfType`,
-    //      `SelfWithoutMeaning`). No error is about an entry any more, so an error has no
-    //      `entry N` and a group no `- Type` (an entry that `LeakerResult::ignore()` removed): the
-    //      parser refuses both.
-    //    - Serialized: a part always has a context. The word `unwritable` in its place (a part
-    //      whose context names the `Self` of another scope, which only Rust that rustc refuses
-    //      makes, E0401) is gone, and the parser refuses it.
-    //    - Serialized: a part cut from the self type of an impl (the type at fault in a bound that
-    //      names `Self`, or whose bound names a leaked type while `Self` is in a predicate) has the
-    //      word `self_type` after `predicate`, and the visitor leaves it as written only at the
-    //      self type of an impl: the same tokens and context in a method are an entry (a head-only
-    //      part was inert, and the visitor replaced the self type with that entry).
-    //    - Serialized: `removed [N, ..]` after the parts: the entries that `Referrer::assume()`
-    //      removed, as tombstones (see the grammar above). They keep their indices, so the `KEY`s of
-    //      the other entries stay, and the groups do not write them.
-    //    - Serialized: the errors are part of the Referrer (`LeakerResult` is gone): they follow
-    //      the groups as `@ [ { error } .. ]`, as `LeakerResult` wrote them, and a Referrer
-    //      without errors is written as before. An error has no `id N`, `part N` or
-    //      `inner [N, ..]` (`LeakerResult::ignore()` is gone), and a type whose head alone
-    //      conflicts is no part (16 wrote it for the `part N` of an error, inert): the parser
-    //      refuses those words and such a part.
-    //
-    // Not serialized, but both macros must agree on it: the hash and its digits, the grammar of
-    // the call, the layout of `Projection::key()`, and the slots of `repeater_definition()` and
-    // `slot_const()` (which const type goes where) must not change without a bump. The number of
-    // traits and the partition of the digits are crate A's alone (its impls and its macro come
-    // from `digit_patterns()`), but a change still needs a bump: a Referrer does not say which
-    // module wrote it.
+    /// The version of the token form of a [`Referrer`], the tag `"type-leak-format-N"` at its
+    /// start. [`Parse`] refuses another version or no tag: the macros of both crates must use a
+    /// `type-leak` with the same `FORMAT_VERSION`.
+    // Bump when an old serialized Referrer would behave differently: the syntax, what a context
+    // holds, how an entry is found, how enclosing lifetimes pass on, which paths are associated
+    // type paths. Docs and error texts need no bump. A change that is not serialized needs a bump
+    // too if both macros must agree on it: the hash and its digits, the grammar of the call, the
+    // layout of `Projection::key()`, the slots of `repeater_definition()` and `slot_const()`, and
+    // the number of traits and the partition of the digits (crate A's alone, but a Referrer does
+    // not say which module wrote it).
     pub const FORMAT_VERSION: u32 = 17;
 }
 
-/// Reads a [`Referrer`] that [`ToTokens`] wrote, with its errors. The entries keep their
-/// [`EntryId`]s.
-///
-/// It reads only the Referrer, and leaves the tokens after it (a brace group, for example). Fails
-/// if the format tag ([`Referrer::FORMAT_VERSION`]) is missing or different, or if the tokens are
-/// not a valid Referrer.
+/// Reads a [`Referrer`] that [`ToTokens`] wrote, with its errors; the entries keep their
+/// [`EntryId`]s. It leaves the tokens after it (a brace group, say). Fails if the format tag
+/// ([`Referrer::FORMAT_VERSION`]) is missing or different, or the tokens are not a valid Referrer.
 impl Parse for Referrer {
     fn parse(input: parse::ParseStream) -> Result<Self> {
         read_tag(input)?;

@@ -2,11 +2,10 @@
 //! names it where what it writes in the inputs adds lifetimes (E0106).
 //!
 //! A copy writes the host for `Self`, an argument for a type parameter and a call of the projection
-//! macro for an entry (whose host and arguments the visits here see as types): with the host
-//! `::p::S<'a>`, `fn(&Self) -> &u8` becomes `for<'e> fn(&'e ::p::S<'a>) -> &'e u8`. A signature
-//! is named where its inputs show their one lifetime, as the Leaker expects
-//! ([`AnalyzeVisitor::self_elision_broken()`]), and, for the host, where one path that the copy
-//! writes as written may hide it ([`hiding_input()`], [`output_paths()`]). See
+//! macro for an entry. With the host `::p::S<'a>`, `fn(&Self) -> &u8` becomes
+//! `for<'e> fn(&'e ::p::S<'a>) -> &'e u8`. A signature is named where its inputs show their one
+//! lifetime ([`AnalyzeVisitor::self_elision_broken()`]), and, for the host, where one path that the
+//! copy leaves as written may hide it ([`hiding_input()`], [`output_paths()`]). See
 //! [Elided lifetimes](crate::Leaker#elided-lifetimes).
 
 #[cfg(doc)]
@@ -81,9 +80,9 @@ impl Writer for SelfWriter<'_> {
     }
 }
 
-/// The fresh lifetimes of a signature that the Visitor has written, with the paths through the
-/// Repeater in it: `'__tl_e<n>` as for `Self`, and none that the signature names already (what the
-/// Visitor wrote may name any: a binder inside it is not in `scopes`).
+/// The fresh lifetimes `'__tl_e<n>` of a signature that the Visitor wrote, with the paths through
+/// the Repeater in it: none that the signature names already (a binder inside what it wrote is not
+/// in `scopes`).
 struct WrittenNames<'a> {
     scopes: &'a [Scope],
     taken: HashSet<String>,
@@ -95,9 +94,9 @@ impl Fresh for WrittenNames<'_> {
     }
 }
 
-/// The fresh lifetimes of a copy at a use site (`substitute_args()`, `Substitute`): `'__tl_s<n>`
-/// with the first `n` that nothing [reserved](FreshLifetimes::reserve) takes, counting the
-/// signatures around, so that a signature in the binder of another gets another name (E0496).
+/// The fresh lifetimes `'__tl_s<n>` of a copy at a use site: the first `n` that nothing
+/// [reserved](FreshLifetimes::reserve) takes. It counts the signatures around, so a signature in
+/// the binder of another gets another name (E0496).
 #[derive(Default)]
 pub(crate) struct FreshLifetimes {
     taken: HashSet<String>,
@@ -197,7 +196,6 @@ type SigParts<'a> = (
 /// A function pointer, or a bound that may be `Fn(..) -> R`: a signature whose output may take its
 /// elided lifetime from its inputs.
 pub(crate) trait FnSig: ToTokens {
-    /// The lifetimes that it binds.
     fn binder(&self) -> Option<&BoundLifetimes>;
 
     /// Its parts, or `None` for a bound that is not `Fn(..) -> R`.
@@ -507,7 +505,6 @@ struct OutputPaths {
     unsure: Vec<Path>,
 }
 
-/// The [`OutputPaths`] of `output`.
 fn output_paths(
     output: &ReturnType,
     scopes: &[Scope],
@@ -538,7 +535,7 @@ fn output_paths(
 }
 
 /// The absolute std types (after `::std`, `::core` or `::alloc`) whose only lifetime parameter is
-/// their first: the copy names the elided lifetime of an output there (F133).
+/// their first: the copy names the elided lifetime of an output there.
 const ONE_LIFETIME: [&str; 10] = [
     "borrow::Cow",
     "cell::Ref",
@@ -823,8 +820,8 @@ fn add_lifetime(path: &mut Path, lifetime: &Lifetime) {
 }
 
 /// Moves into the `for<..>` of `predicate` the lifetimes that the copy declared on its bounds: a
-/// bound in such a predicate has no binder of its own (E0316, F134). The same name declared twice is
-/// one lifetime there, as `for<'e> T: A<'e> + B<'e>` means what the two binders meant.
+/// bound in such a predicate has no binder of its own (E0316). The same name declared twice is one
+/// lifetime there, as `for<'e> T: A<'e> + B<'e>` means what the two binders meant.
 pub(crate) fn merge_binders(predicate: &mut PredicateType) {
     let outer = match &mut predicate.lifetimes {
         Some(outer) => outer,
@@ -872,8 +869,8 @@ fn bind(binder: &mut Option<BoundLifetimes>, name: &Lifetime) {
 fn name_elided(writer: &mut impl Writer, sig: &mut impl FnSig) -> Option<Lifetime> {
     let (binder, inputs, output) = sig.parts()?;
     let elision = Elision::of_copy(inputs.iter().map(|input| &**input), output)?;
-    // The copy's inputs show that lifetime and no other, in one input: rustc counts the lifetimes
-    // of each input apart (F132).
+    // The inputs of the copy must show that lifetime in one input and no other: rustc counts the
+    // lifetimes of each input apart.
     let written: Vec<Type> = inputs.iter().map(|input| writer.written(input)).collect();
     let with_lifetimes = (written.iter())
         .filter(|input| !InputLifetimes::of(std::iter::once(*input)).is_empty())
@@ -889,8 +886,8 @@ fn name_elided(writer: &mut impl Writer, sig: &mut impl FnSig) -> Option<Lifetim
 /// (E0106). See [Elided lifetimes](crate::Leaker#elided-lifetimes).
 #[derive(Clone, Debug)]
 pub(crate) struct Elision {
-    /// The depth of the type holding the signature, leaked whole instead (0 for a method or a
-    /// bound, which no type holds).
+    /// The depth of the type holding the signature, which is leaked whole instead (0 for a method
+    /// or a bound, which no type holds).
     pub(crate) owner: usize,
     /// The only lifetime of the inputs as written, `None` if it is elided or hidden.
     pub(crate) kept: Option<Lifetime>,
@@ -910,7 +907,7 @@ pub(crate) struct Elision {
     /// No path in the inputs may hide a lifetime: the output has none to take (E0106 in the
     /// original), and no copy breaks it ([`Elision::with_example()`]).
     pub(crate) lifetimeless: bool,
-    /// The output shows no elided lifetime, but a path in it may hide one (`Ref<u8>`, F133):
+    /// The output shows no elided lifetime, but a path in it may hide one (`Ref<u8>`):
     /// [`Elision::of_any()`].
     pub(crate) output_hidden: bool,
     /// The paths in the output that may hide a lifetime that the copy cannot name: it assumes they
@@ -1039,7 +1036,6 @@ impl Elision {
     /// which gives the output its lifetime. Any other receiver is left out of the count, as rustc
     /// before 1.81 does (`self: &Box<Self>`).
     pub(crate) fn of_signature(sig: &Signature) -> Option<Self> {
-        // Without an output, there is nothing to keep.
         if let ReturnType::Default = sig.output {
             return None;
         }
@@ -1278,7 +1274,6 @@ struct InputLifetimes {
 }
 
 impl InputLifetimes {
-    /// The lifetimes of `inputs`.
     fn of<'a>(inputs: impl IntoIterator<Item = &'a Type>) -> Self {
         let mut lifetimes = Self::default();
         for input in inputs {
