@@ -3022,6 +3022,34 @@ pub mod kinds {
         T: Fn(::core::slice::Iter<u8>, Self) -> Option<u8>,
         U: Fn(::core::slice::Iter<u8>, Self) -> (&u8, Wrap<u8>);
 
+    // Fix 1 (`tests/findings/findings.rs`, `fix1_`): a projection and a type that the copy leaks
+    // hide no lifetime. It fails to build on the code before the change.
+
+    /// 9300: the output of each bound takes the lifetime that `Iter<u8>` hides, beside a projection
+    /// (`U::Item`) or a type that the copy leaks (`Wrap<u8>`), or in a projection of the output. The
+    /// copy gave up on the first two (`finish()` reported the error of `Self`) and wrote the third
+    /// unnamed (E0106 in the Referrer's crate). Now it names each.
+    #[prop_leak(id = 9300, prelude = true)]
+    pub struct Projections9300<'a, T, U: Iterator, V, W>(pub T, pub U, pub V, pub W, pub &'a u8)
+    where
+        T: Fn(U::Item, ::core::slice::Iter<u8>, Self) -> &u8,
+        V: Fn(Wrap<u8>, ::core::slice::Iter<u8>, Self) -> &u8,
+        W: Fn(&u8, Self) -> <::core::slice::Iter<u8> as ::core::iter::IntoIterator>::IntoIter;
+
+    /// 9301: one path hides the lifetime of each bound: `Lines` beside a projection, whose paths
+    /// hide none where the item builds, and `Iter<u8>` beside `Duration`, as `Iter<u8>` surely has
+    /// a lifetime. The copy gave up on both (`finish()` reported the error of `Self`); now it names
+    /// them.
+    #[prop_leak(id = 9301, prelude = true)]
+    pub struct OnePath9301<'a, T, U>(pub T, pub U, pub &'a u8)
+    where
+        T: Fn(
+            <::core::time::Duration as ::core::ops::Add>::Output,
+            ::core::str::Lines,
+            Self,
+        ) -> &u8,
+        U: Fn(::core::slice::Iter<u8>, ::core::time::Duration, Self) -> &u8;
+
     // F102 (`tests/findings/findings.rs`): the `Self` of an item in the default of a type parameter
     // is its own. It fails to build on the code before the fix.
 

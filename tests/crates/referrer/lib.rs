@@ -418,6 +418,16 @@ pub mod kinds {
     type_leak_test_leaker::__tl_prop_9299!(path = ::type_leak_test_leaker::kinds);
     #[allow(dead_code)]
     type Copy9297<'a, T> = HiddenOutput9297<'a, T>;
+    // A projection or an entry beside the path that hides the lifetime, and a projection in the
+    // output: the copy names the lifetime (Fix 1).
+    type_leak_test_leaker::__tl_prop_9300!(path = ::type_leak_test_leaker::kinds);
+    #[allow(dead_code)]
+    type Copy9300<'a, T, U, V, W> = Projections9300<'a, T, U, V, W>;
+    // A path in a projection, and one beside a std type of one lifetime parameter, hide none: the
+    // copy names the lifetime of the other path.
+    type_leak_test_leaker::__tl_prop_9301!(path = ::type_leak_test_leaker::kinds);
+    #[allow(dead_code)]
+    type Copy9301<'a, T, U> = OnePath9301<'a, T, U>;
     // The argument of a generic associated type replaces its parameter in its where clause (F89).
     type_leak_test_leaker::__tl_prop_9251!(path = ::type_leak_test_leaker::kinds);
     // The trait arguments in the path of a generic associated type are paired with the parameters

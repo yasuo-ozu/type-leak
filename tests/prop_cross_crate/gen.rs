@@ -108,7 +108,8 @@
 //! A where predicate `T: Fn(::core::slice::Iter<u8>, Self) -> &u8` of a struct, an enum or a union
 //! with a lifetime parameter (`HIDDEN_ELISION_PERCENT`, F128): the copy names the lifetime that
 //! `Iter<u8>` hides where it writes the host for `Self`, and must compile (`hidden_elision`). With
-//! a second path in the inputs it cannot, and the item is rejected (`forced:hidden_elision_two`).
+//! two paths that the Leaker does not know (`::core::str::Lines`, `::core::time::Duration`) it
+//! cannot, and the item is rejected (`forced:hidden_elision_two`).
 //! With a path in the output whose type the Leaker does not know (`::core::time::Duration`), the
 //! copy assumes that it hides no lifetime (`Assumption::NoLifetimes`): the item is rejected, and
 //! accept mode vouches for it (`forced:hidden_output_path`).
@@ -730,8 +731,9 @@ pub const TAG_OPTIONAL_PREDICATE: &str = "optional_predicate";
 /// hides, and the Leaker's error of `Self` is not written. Also on the other forms of
 /// [`HiddenShape`]. It explains nothing.
 pub const TAG_HIDDEN_ELISION: &str = "hidden_elision";
-/// `forced:hidden_elision_two`: the same with a second path in the inputs (`::core::time::Duration`):
-/// the copy cannot name the lifetime, so it writes the error of `Self`. A forced shape (`main.rs`)
+/// `forced:hidden_elision_two`: the same with `::core::str::Lines` for `Iter<u8>` and a second path
+/// (`::core::time::Duration`): the copy cannot tell which hides the lifetime (`Iter<u8>` surely has
+/// one, so it would be the one), so it writes the error of `Self`. A forced shape (`main.rs`)
 /// of the declaration analyzed by itself ([`hidden_elision_two()`]).
 pub const TAG_HIDDEN_ELISION_TWO: &str = "forced:hidden_elision_two";
 /// `hidden_output`: the same with the output `::core::cell::Ref<u8>`, whose lifetime the path
@@ -6872,8 +6874,7 @@ pub fn forced_in(text: &str) -> Vec<&'static str> {
 }
 
 /// The inputs of [`hidden_elision_predicate()`] with two paths.
-const HIDDEN_ELISION_TWO_INPUTS: &str =
-    "::core::slice::Iter<::core::primitive::u8>, ::core::time::Duration, Self)";
+const HIDDEN_ELISION_TWO_INPUTS: &str = "::core::str::Lines, ::core::time::Duration, Self)";
 
 /// The output of [`HiddenShape::OutputPath`].
 const HIDDEN_OUTPUT_PATH: &str = "(&::core::primitive::u8, ::core::time::Duration)";
@@ -7156,8 +7157,8 @@ fn hidden_elision_predicate(param: &str, shape: HiddenShape) -> String {
     match shape {
         HiddenShape::One => format!("{}: ::core::ops::Fn({}, Self) -> &{}", param, iter, u8),
         HiddenShape::Two => format!(
-            "{}: ::core::ops::Fn({}, ::core::time::Duration, Self) -> &{}",
-            param, iter, u8
+            "{}: ::core::ops::Fn(::core::str::Lines, ::core::time::Duration, Self) -> &{}",
+            param, u8
         ),
         HiddenShape::Output => format!(
             "{}: ::core::ops::Fn({}, Self) -> ::core::cell::Ref<{}>",

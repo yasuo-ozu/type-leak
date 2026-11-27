@@ -20501,14 +20501,14 @@ fn f133_a_path_in_the_output_that_a_rule_vouches_for_hides_no_lifetime() {
         )))
     );
     assert_eq!(vouched, [public]);
-    // In the inputs, the path that the Leaker's rule vouches for hides none: `Iter<u8>` does.
+    // In the inputs, the path that the Leaker's rule vouches for hides none: `Lines` does.
     let input: ItemStruct = parse_quote!(
         pub struct S<'a, T>(pub T, pub &'a u8)
         where
-            T: Fn(::p::Wrap<u8>, ::core::slice::Iter<u8>, Self) -> &u8;
+            T: Fn(::p::Wrap<u8>, ::core::str::Lines, Self) -> &u8;
     );
     let (copy, _, reported, _) = copied_under(std().or_if(vouch), &input, None);
-    let named = "T : for < '__tl_h0 > Fn (:: p :: Wrap < u8 > , :: core :: slice :: Iter < '__tl_h0 , u8 > , :: p :: S < 'a , T >) -> & '__tl_h0 u8";
+    let named = "T : for < '__tl_h0 > Fn (:: p :: Wrap < u8 > , :: core :: str :: Lines < '__tl_h0 > , :: p :: S < 'a , T >) -> & '__tl_h0 u8";
     assert_eq!((&copy[..], reported), (named, 0));
     let (copy, _, reported, _) = copied_under(std(), &input, None);
     assert_eq!(reported, 1, "{}", copy);
@@ -20555,5 +20555,250 @@ fn f133_a_path_in_the_output_that_a_rule_vouches_for_hides_no_lifetime() {
     for list in ["no_lifetimes []", "no_lifetimes [a < b >]"] {
         let tokens = format!("\"{}\" {} ()", common::format_tag(), list);
         assert!(parse_str::<Referrer>(&tokens).is_err(), "{}", tokens);
+    }
+}
+
+/// Fix 1 and projections (owner, 2026-11-25): `T::A` and `<Q as Tr>::A` in the inputs hide no
+/// lifetime of their own (a GAT's lifetime cannot be elided, E0107), as in the output, nor do the
+/// paths in `Q` and in the arguments where crate A builds the item: rustc counts what they hide,
+/// but the output cannot take it (E0582), and a second one is E0106. So the copy names the
+/// lifetime that the one other path hides, and `Fn(T::A, Self) -> &u8` is no error (E0106 in
+/// crate A), nor `Fn(<Iter<u8> as Tr>::A, Self) -> &u8` (E0582).
+#[test]
+fn fix1_a_projection_in_the_inputs_hides_no_lifetime_of_its_own() {
+    let rule = || {
+        Rules::new()
+            .primitive()
+            .prelude()
+            .std_crates()
+            .external_crates()
+    };
+    let named: [(WherePredicate, WherePredicate); 4] = [
+        (
+            parse_quote!(T: Fn(U::A, ::core::slice::Iter<u8>, Self) -> &u8),
+            parse_quote!(T: for<'__tl_h0> Fn(U::A, ::core::slice::Iter<'__tl_h0, u8>, ::p::S<'a, T>) -> &'__tl_h0 u8),
+        ),
+        (
+            parse_quote!(T: Fn(<U as ::p::Tr>::A, ::core::slice::Iter<u8>, Self) -> &u8),
+            parse_quote!(T: for<'__tl_h0> Fn(<U as ::p::Tr>::A, ::core::slice::Iter<'__tl_h0, u8>, ::p::S<'a, T>) -> &'__tl_h0 u8),
+        ),
+        // A GAT with arguments; a generic as the argument of the trait.
+        (
+            parse_quote!(T: Fn(U::C<u8>, ::core::slice::Iter<u8>, Self) -> &u8),
+            parse_quote!(T: for<'__tl_h0> Fn(U::C<u8>, ::core::slice::Iter<'__tl_h0, u8>, ::p::S<'a, T>) -> &'__tl_h0 u8),
+        ),
+        (
+            parse_quote!(T: Fn(<u8 as ::p::Tr2<U>>::A, ::core::slice::Iter<u8>, Self) -> &u8),
+            parse_quote!(T: for<'__tl_h0> Fn(<u8 as ::p::Tr2<U>>::A, ::core::slice::Iter<'__tl_h0, u8>, ::p::S<'a, T>) -> &'__tl_h0 u8),
+        ),
+    ];
+    let item = |predicate: &WherePredicate| -> ItemStruct {
+        parse_quote!(pub struct S<'a, T, U>(pub T, pub &'a u8, pub U) where #predicate;)
+    };
+    for (predicate, expected) in &named {
+        let (copy, errors, reported, _) = copied_under(rule(), &item(predicate), None);
+        assert_eq!(
+            (copy, errors, reported),
+            (s(expected), vec!["Self []".to_string()], 0),
+            "{}",
+            s(predicate)
+        );
+    }
+    // The help names that path too.
+    let mut leaker = Leaker::with_rule(rule());
+    leaker.intern_struct(&item(&named[0].0));
+    let referrer = leaker.into_referrer();
+    let help = &referrer.errors()[0].help.as_ref().unwrap().1;
+    assert_eq!(
+        help,
+        "name the lifetime that `::core::slice::Iter<u8>` hides: \
+         `for<'r> Fn(U::A, ::core::slice::Iter<'r, u8>, Self) -> &'r u8`"
+    );
+    // A path in `Q` or in an argument is no candidate: `::p::Bar` is the one.
+    for projection in [
+        quote!(<::p::Wrap<u8> as ::p::Tr>::A),
+        quote!(<u8 as ::p::Tr2<::p::Wrap<u8>>>::A),
+        quote!(U::C<::p::Wrap<u8>>),
+    ] {
+        let predicate: WherePredicate = parse_quote!(T: Fn(#projection, ::p::Bar, Self) -> &u8);
+        let expected: WherePredicate = parse_quote!(
+            T: for<'__tl_h0> Fn(#projection, ::p::Bar<'__tl_h0>, ::p::S<'a, T>) -> &'__tl_h0 u8
+        );
+        let (copy, _, reported, _) = copied_under(rule(), &item(&predicate), None);
+        assert_eq!((copy, reported), (s(&expected), 0));
+    }
+    // No other path: the inputs have no lifetime that the output can take.
+    for inputs in [
+        quote!(U::A, Self),
+        quote!(<::core::slice::Iter<u8> as ::p::Tr>::A, Self),
+        quote!(U::C<::core::slice::Iter<u8>>, Self),
+    ] {
+        let alone: WherePredicate = parse_quote!(T: Fn(#inputs) -> &u8);
+        let (_, errors, reported, _) = copied_under(rule(), &item(&alone), None);
+        assert_eq!((errors.len(), reported), (0, 0), "{}", inputs);
+    }
+}
+
+/// Fix 1 and projections in the output: the paths in `Q` and in the arguments of a projection may
+/// hide the lifetime that the output takes (`-> <Iter<u8> as Tr>::A`), as a path there does
+/// (F133). Before, the scan stopped at the projection: no error, the copy with a host was E0106 in
+/// crate B, and the impl of crate A wrote `S<'a, T>` for `Self` there for a `pub` struct (E0106 in
+/// crate A, rustc stable and 1.56).
+#[test]
+fn fix1_the_paths_in_a_projection_of_the_output_may_hide_its_lifetime() {
+    let rule = || {
+        Rules::new()
+            .primitive()
+            .prelude()
+            .std_crates()
+            .external_crates()
+    };
+    let rows: [(WherePredicate, WherePredicate, &[&str], usize); 3] = [
+        (
+            parse_quote!(T: Fn(&u8, Self) -> <::core::slice::Iter<u8> as ::p::Tr>::A),
+            parse_quote!(T: for<'__tl_h0> Fn(&'__tl_h0 u8, ::p::S<'a, T>) -> <::core::slice::Iter<'__tl_h0, u8> as ::p::Tr>::A),
+            &["Self []"],
+            0,
+        ),
+        (
+            parse_quote!(T: Fn(&u8, Self) -> U::C<::core::slice::Iter<u8>>),
+            parse_quote!(T: for<'__tl_h0> Fn(&'__tl_h0 u8, ::p::S<'a, T>) -> U::C<::core::slice::Iter<'__tl_h0, u8>>),
+            &["Self []"],
+            0,
+        ),
+        // A path that may have no lifetime: the error assumes it.
+        (
+            parse_quote!(T: Fn(&u8, Self) -> <::p::Wrap<u8> as ::p::Tr>::A),
+            parse_quote!(T: Fn(&u8, ::p::S<'a, T>) -> <::p::Wrap<u8> as ::p::Tr>::A),
+            &["Self [\":: p :: Wrap\"]"],
+            1,
+        ),
+    ];
+    for (predicate, expected, errors, reported) in &rows {
+        let item: ItemStruct =
+            parse_quote!(pub struct S<'a, T, U>(pub T, pub &'a u8, pub U) where #predicate;);
+        let (copy, got, n, _) = copied_under(rule(), &item, None);
+        assert_eq!(
+            (copy, got, n),
+            (
+                s(expected),
+                errors.iter().map(|e| e.to_string()).collect(),
+                *reported
+            )
+        );
+    }
+    // The impls of crate A keep `Self` there.
+    let item: ItemStruct = parse_quote!(
+        pub struct S<'a, T>(pub T, pub &'a u8, pub Rel<Self>)
+        where
+            T: Fn(&u8, Self) -> <::core::slice::Iter<u8> as ::p::Tr>::A;
+    );
+    let (_, _, _, selves) = copied_under(rule(), &item, None);
+    let kept = format!(
+        "{:?}",
+        Some(std::mem::discriminant(&SelfRequirement::Type(
+            parse_quote!(u8)
+        )))
+    );
+    assert_eq!(selves, [kept]);
+}
+
+/// Fix 1 and entries (owner, 2026-11-25): a path that the copy replaces by an entry hides no
+/// lifetime, as the impl of crate A writes its type alone (E0106 there if it hid one). So the copy
+/// names the lifetime that the one path that it writes as written hides. With none left, the
+/// inputs had no lifetime to give (E0106 in crate A): the error does not count either.
+#[test]
+fn fix1_a_path_that_the_copy_leaks_hides_no_lifetime() {
+    let rule = || {
+        Rules::new()
+            .primitive()
+            .prelude()
+            .std_crates()
+            .external_crates()
+    };
+    let item = |inputs: proc_macro2::TokenStream| -> ItemStruct {
+        parse_quote!(pub struct S<'a, T>(pub T, pub &'a u8) where T: Fn(#inputs) -> &u8;)
+    };
+    // The inputs, and whether `finish()` reports the error.
+    let rows: [(proc_macro2::TokenStream, usize); 5] = [
+        (quote!(Rel<u8>, ::p::Bar, Self), 0),
+        // Two paths are left.
+        (quote!(Rel<u8>, ::p::Wrap<u8>, ::p::Bar, Self), 1),
+        (quote!(::p::Wrap<Rel<u8>>, ::p::Bar, Self), 1),
+        // None is left.
+        (quote!(Rel<u8>, Self), 0),
+        (quote!(Rel<::core::slice::Iter<u8>>, Self), 0),
+    ];
+    for (n, (inputs, reported)) in rows.iter().enumerate() {
+        let (copy, errors, got, _) = copied_under(rule(), &item(inputs.clone()), None);
+        let errors = (errors, got);
+        assert_eq!(errors, (vec!["Self []".to_string()], *reported), "{}", copy);
+        // Only the first is named.
+        assert_eq!(copy.contains("for < '__tl_h0 >"), n == 0, "{}", copy);
+    }
+    let (copy, _, _, _) = copied_under(rule(), &item(rows[0].0.clone()), None);
+    assert!(
+        copy.ends_with(", :: p :: Bar < '__tl_h0 > , :: p :: S < 'a , T >) -> & '__tl_h0 u8"),
+        "{}",
+        copy
+    );
+}
+
+/// Fix 1 and std types (owner, 2026-11-25): a std type of one lifetime parameter written without
+/// it (`Iter<u8>`) has the one lifetime of the inputs where crate A builds the item, so the other
+/// paths hide none. The Leaker and the copy agree: the help names it, the error assumes what the
+/// output needs (`Assumption::NoLifetimes`), and the copy names it. Two such types: the item is
+/// E0106 in crate A, and the copy gives up, as next to what the scan cannot tell.
+#[test]
+fn fix1_a_std_type_of_one_lifetime_is_the_path_that_hides_it() {
+    let rule = || {
+        Rules::new()
+            .primitive()
+            .prelude()
+            .std_crates()
+            .external_crates()
+    };
+    let item = |inputs: proc_macro2::TokenStream, output: proc_macro2::TokenStream| {
+        let item: ItemStruct =
+            parse_quote!(pub struct S<'a, T>(pub T, pub &'a u8) where T: Fn(#inputs) -> #output;);
+        item
+    };
+    let one = quote!(::core::slice::Iter<u8>, ::p::Bar, Self);
+    let (copy, errors, reported, _) = copied_under(rule(), &item(one.clone(), quote!(&u8)), None);
+    let named = "T : for < '__tl_h0 > Fn (:: core :: slice :: Iter < '__tl_h0 , u8 > , :: p :: Bar , :: p :: S < 'a , T >) -> & '__tl_h0 u8";
+    assert_eq!(
+        (&copy[..], errors, reported),
+        (named, vec!["Self []".to_string()], 0)
+    );
+    let mut leaker = Leaker::with_rule(rule());
+    leaker.intern_struct(&item(one.clone(), quote!(&u8)));
+    let referrer = leaker.into_referrer();
+    let help = &referrer.errors()[0].help.as_ref().unwrap().1;
+    assert_eq!(
+        help,
+        "name the lifetime that `::core::slice::Iter<u8>` hides: \
+         `for<'r> Fn(::core::slice::Iter<'r, u8>, ::p::Bar, Self) -> &'r u8`"
+    );
+    // A path in the output: the error assumes it, and a rule may vouch for it.
+    let output = item(one, quote!((&u8, ::p::Out<u8>)));
+    let (_, errors, reported, _) = copied_under(rule(), &output, None);
+    assert_eq!(
+        (errors, reported),
+        (vec!["Self [\":: p :: Out\"]".to_string()], 1)
+    );
+    let vouch: fn(&Assumption) -> bool = |a| *a == Assumption::NoLifetimes(parse_quote!(::p::Out));
+    let (_, errors, reported, _) = copied_under(rule(), &output, Some(vouch));
+    assert_eq!((errors.len(), reported), (0, 0));
+    // Two such types, or what the scan cannot tell: the copy gives up.
+    for inputs in [
+        quote!(::core::slice::Iter<u8>, ::core::str::Chars, ::p::Bar, Self),
+        quote!(
+            ::core::slice::Iter<u8>,
+            ::std::boxed::Box<dyn ::p::Tr>,
+            Self
+        ),
+    ] {
+        let (copy, errors, reported, _) = copied_under(rule(), &item(inputs, quote!(&u8)), None);
+        assert_eq!((errors.len(), reported), (1, 1), "{}", copy);
     }
 }

@@ -757,8 +757,9 @@ fn hidden_elision(inputs: TokenStream) -> (Analyzed, ItemStruct) {
 
 /// F128: the `Self` of a bound whose output takes the lifetime that a path hides is an error
 /// without assumptions, which no rule drops. The copy writes it only where the visitor writes a
-/// host there and cannot name that lifetime (E0106): it names it where one path alone may hide it.
-/// With `Self` kept, or the bound cut, the copy is right. Without a visitor, the error counts.
+/// host there and cannot name that lifetime (E0106): it names it where one path alone may hide it,
+/// besides those that it leaks (`::p::Bar` here). With `Self` kept, or the bound cut, the copy is
+/// right. Without a visitor, the error counts.
 #[test]
 fn the_error_of_a_self_that_breaks_a_hidden_elision_counts_where_the_host_is_written_unnamed() {
     let host: Type = parse_quote!(::p::S<'a, T>);
@@ -782,8 +783,17 @@ fn the_error_of_a_self_that_breaks_a_hidden_elision_counts_where_the_host_is_wri
         referrer.finish().map_or_else(|errors| errors.len(), |()| 0)
     };
     let one = quote!(::core::slice::Iter<u8>, Self);
-    let two = quote!(::core::slice::Iter<u8>, ::p::Bar, Self);
-    for (inputs, named) in [(one, true), (two, false)] {
+    let two = quote!(::core::str::Lines, ::core::time::Duration, Self);
+    // `Iter<u8>` has a lifetime: `::p::Bar` hides none.
+    let std = quote!(::core::slice::Iter<u8>, ::p::Bar, Self);
+    let leaked = quote!(::core::str::Lines, ::p::Bar, Self);
+    // Whether the copy names it, without and with `assume()` (which writes `::p::Bar` as written).
+    for (inputs, named, named_vouched) in [
+        (one, true, true),
+        (two, false, false),
+        (std, true, true),
+        (leaked, true, false),
+    ] {
         let (analyzed, item) = hidden_elision(inputs.clone());
         let mut cut = item.clone();
         cut.generics.where_clause = None;
@@ -793,7 +803,13 @@ fn the_error_of_a_self_that_breaks_a_hidden_elision_counts_where_the_host_is_wri
             ("keep `Self`", None, false, &item, 0),
             ("host", Some(&host), false, &item, unnamed),
             ("keep `Self`, vouch all", None, true, &item, 0),
-            ("host, vouch all", Some(&host), true, &item, unnamed),
+            (
+                "host, vouch all",
+                Some(&host),
+                true,
+                &item,
+                usize::from(!named_vouched),
+            ),
             (
                 "host `S<'static, T>`",
                 Some(&host_static),
@@ -857,17 +873,14 @@ fn the_self_in_a_type_that_cannot_be_leaked_whole_is_reported_apart() {
         ),
         (
             parse_quote!(
-                pub struct S<'a, const N: Idx>(
-                    &'a u8,
-                    fn(::core::slice::Iter<u8>, Rel, Self) -> &u8,
-                );
+                pub struct S<'a, const N: Idx>(&'a u8, fn(::core::str::Lines, Rel, Self) -> &u8);
             ),
             &[
                 (Reason::ConstWithoutSlot, "Idx", 1),
                 (Reason::ElidedLifetime, "Self", 0),
                 (
                     Reason::ConstWithoutSlot,
-                    "fn (:: core :: slice :: Iter < u8 > , Rel , Self) -> & u8",
+                    "fn (:: core :: str :: Lines , Rel , Self) -> & u8",
                     1,
                 ),
                 (Reason::ConstWithoutSlot, "Idx", 1),
@@ -940,7 +953,15 @@ fn the_error_of_a_self_that_breaks_a_hidden_elision_tells_how_to_name_the_lifeti
         "name the lifetime that `::core::slice::Iter<u8>` hides: \
          `for<'r> Fn(::core::slice::Iter<'r, u8>, Self) -> &'r u8`"
     );
+    // `Iter<u8>` beside another path: it is the one with a lifetime.
     let (analyzed, _) = hidden_elision(quote!(::core::slice::Iter<u8>, ::p::Bar, Self));
+    let help = &analyzed.errors[0].help.as_ref().unwrap().1;
+    assert!(
+        help.starts_with("name the lifetime that `::core::slice::Iter<u8>` hides"),
+        "{}",
+        help
+    );
+    let (analyzed, _) = hidden_elision(quote!(::core::str::Lines, ::p::Bar, Self));
     let error = &analyzed.errors[0];
     assert_eq!(error.message, headline);
     let help = &error.help.as_ref().unwrap().1;
@@ -1297,7 +1318,8 @@ fn finish_on_a_clone_does_not_finish_the_visited_referrer() {
 /// name.
 #[test]
 fn an_error_without_assumptions_arms_the_drop_guard() {
-    let (analyzed, item) = hidden_elision(quote!(::core::slice::Iter<u8>, ::p::Bar, Self));
+    let (analyzed, item) =
+        hidden_elision(quote!(::core::slice::Iter<u8>, ::core::str::Chars, Self));
     let visit = |referrer: &Referrer| {
         let mut copy = Item::Struct(item.clone());
         referrer

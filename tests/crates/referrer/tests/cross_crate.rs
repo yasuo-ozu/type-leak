@@ -2755,6 +2755,30 @@ fn the_host_for_self_names_a_signature_whose_output_paths_hide_no_lifetime() {
     ));
 }
 
+/// Fix 1: a projection or an entry beside the path that hides the lifetime, and a projection in the
+/// output: no error is written, and the copy builds.
+#[test]
+fn the_host_for_self_names_a_lifetime_beside_a_projection_or_an_entry() {
+    use type_leak_test_leaker::*;
+    assert_eq!(__tl_errors_9300!(), "");
+    assert!(matches!(
+        reported(9300, __tl_report_9300!()),
+        Reported::Accepted { .. }
+    ));
+}
+
+/// Fix 1: a path in a projection, and a path beside a std type of one lifetime parameter, hide
+/// none: no error is written, and the copy builds.
+#[test]
+fn the_host_for_self_names_the_one_path_that_can_hide_the_lifetime() {
+    use type_leak_test_leaker::*;
+    assert_eq!(__tl_errors_9301!(), "");
+    assert!(matches!(
+        reported(9301, __tl_report_9301!()),
+        Reported::Accepted { .. }
+    ));
+}
+
 /// F134: a bound in a `for<..>` predicate: the copy builds.
 #[test]
 fn the_host_for_self_names_a_lifetime_in_the_binder_of_the_predicate() {

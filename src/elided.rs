@@ -5,14 +5,15 @@
 //! macro for an entry (whose host and arguments the visits here see as types): with the host
 //! `::p::S<'a>`, `fn(&Self) -> &u8` becomes `for<'e> fn(&'e ::p::S<'a>) -> &'e u8`. A signature
 //! is named where its inputs show their one lifetime, as the Leaker expects
-//! ([`AnalyzeVisitor::self_elision_broken()`]), and, for the host, where one path alone may hide
-//! it ([`hiding_input()`], [`output_paths()`]). See [Elided lifetimes](crate::Leaker#elided-lifetimes).
+//! ([`AnalyzeVisitor::self_elision_broken()`]), and, for the host, where one path that the copy
+//! writes as written may hide it ([`hiding_input()`], [`output_paths()`]). See
+//! [Elided lifetimes](crate::Leaker#elided-lifetimes).
 
 #[cfg(doc)]
 use crate::analyze::AnalyzeVisitor;
 use crate::context::{Context, Scope};
 use crate::error::{Key, Syntax};
-use crate::repeater::{visit_call, visit_call_mut};
+use crate::repeater::{is_call, visit_call, visit_call_mut};
 use crate::util::{
     binder_declares, binder_lifetimes, has_lifetime, ident_name, is_bare_self, is_std_crate_path,
     lifetime_name, names_in, primitive_index, same_lifetime, tidy, token_names, tokens_text,
@@ -262,8 +263,9 @@ struct Naming {
 
 /// What gives the output its lifetime in the inputs of a signature.
 enum Given {
-    /// The one path that may hide it ([`hiding_input()`]).
-    Path(Path),
+    /// The paths that may hide it ([`hiding_input()`]): the copy names the one that it writes as
+    /// written.
+    Paths(Vec<Path>),
     /// The one lifetime that the inputs name, or the name that the copy gave their one elided
     /// lifetime ([`name_elided()`]).
     Named(Lifetime),
@@ -321,7 +323,7 @@ fn hidden_naming(
     let input = match (elision.hidden, elision.kept, named) {
         (true, ..) => match hiding_input(&inputs, scopes, known) {
             Hiding::Nothing => return None,
-            Hiding::One(path) => Given::Path(path),
+            Hiding::Paths(paths) => Given::Paths(paths),
             Hiding::Unsure => {
                 hidden.broken = true;
                 return Some(hidden);
@@ -375,26 +377,27 @@ fn name_hidden(sig: &mut impl FnSig, naming: Naming, scopes: &[Scope]) -> bool {
         ReturnType::Type(_, output) => &mut **output,
         ReturnType::Default => return false,
     };
-    // Each path is still there, as many times as it was.
-    let input_path = match &naming.input {
-        Given::Path(path) => Some((path.clone(), 1)),
-        _ => None,
-    };
-    let unchanged = input_path
-        .iter()
-        .all(|(path, n)| count_paths(&mut inputs, path) == *n)
-        && (naming.output.iter()).all(|(path, n)| count_paths(&mut [&mut *output], path) == *n);
-    if !unchanged {
+    // Each path in the output is still there, as many times as it was.
+    if !(naming.output.iter()).all(|(path, n)| count_paths(&mut [&mut *output], path) == *n) {
         return false;
     }
+    let hider = match &naming.input {
+        Given::Paths(paths) => match &left_as_written(paths, &mut inputs)[..] {
+            // Entries replaced them all: the inputs had no lifetime to give (E0106 in crate A).
+            [] => return true,
+            [(path, 1)] => Some(path.clone()),
+            _ => return false,
+        },
+        _ => None,
+    };
     let name = match naming.input {
         Given::Named(name) => name,
-        given => {
+        _ => {
             let name = visitor_lifetime("'__tl_h", scopes, &taken, binder.as_ref());
             bind(binder, &name);
-            match given {
-                Given::Path(path) => name_paths(&mut inputs, &path, &name),
-                _ => inputs
+            match hider {
+                Some(path) => name_paths(&mut inputs, &path, &name),
+                None => inputs
                     .iter_mut()
                     .for_each(|input| Name(&name).visit_type_mut(input)),
             }
@@ -422,7 +425,11 @@ fn hidden_example(
         hiding_input(inputs, scopes, known),
         output_paths(output, scopes, known),
     ) {
-        (Hiding::One(hider), OutputPaths { named, unsure }) if unsure.is_empty() => (hider, named),
+        (Hiding::Paths(mut hiders), OutputPaths { named, unsure })
+            if hiders.len() == 1 && unsure.is_empty() =>
+        {
+            (hiders.remove(0), named)
+        }
         _ => return None,
     };
     let mut inputs: Vec<Type> = inputs.iter().map(|&input| input.clone()).collect();
@@ -461,26 +468,32 @@ fn hidden_example(
 enum Hiding {
     /// Nothing: the inputs have no lifetime to give (E0106 in the original).
     Nothing,
-    /// One path.
-    One(Path),
-    /// More than one path, or what the copy cannot name.
+    /// The paths that may hide it.
+    Paths(Vec<Path>),
+    /// What the copy cannot name.
     Unsure,
 }
 
-/// Returns what in `inputs` may hide a lifetime. `Unsure` if more than one path may, or the inputs
-/// hold something else that may hide one (`T::A`, a qualified path, `impl Trait`, a trait object
-/// other than `dyn Fn(..)`, a macro). No lifetime hides in a primitive, a generic of `scopes`,
-/// `Self`, a function pointer or `Fn(..)` (their own), nor the absolute std types of
-/// [`NO_LIFETIME`]; a relative `Vec` may be a type of the user's.
+/// Returns what in `inputs` may hide a lifetime, where crate A builds the item: the inputs then
+/// have one lifetime, and not in a projection (E0582). `Unsure` if they hold something else than a
+/// path that may hide one (`impl Trait`, a trait object other than `dyn Fn(..)`, a macro). No
+/// lifetime hides in a primitive, a generic of `scopes`, `Self`, a projection (`T::A`, `<Q as
+/// Tr>::A`) or what is in it, a function pointer or `Fn(..)` (their own), nor the absolute std
+/// types of [`NO_LIFETIME`]; a relative `Vec` may be a type of the user's. A std type of
+/// [`ONE_LIFETIME`] has one: if it is the only such path, the others hide none.
 fn hiding_input(inputs: &[&Type], scopes: &[Scope], known: &mut impl Lifetimeless) -> Hiding {
-    let mut scan = Hiders::new(scopes, known);
+    let mut scan = Hiders::new(scopes, known, false);
     for input in inputs {
         scan.ty(input);
     }
-    match (scan.sure, &scan.found[..]) {
-        (true, []) => Hiding::Nothing,
-        (true, [path]) => Hiding::One(path.clone()),
-        _ => Hiding::Unsure,
+    let one: Vec<&Path> = (scan.found.iter())
+        .filter(|path| has_one_lifetime(path))
+        .collect();
+    match (scan.sure, scan.found.is_empty(), &one[..]) {
+        (false, ..) => Hiding::Unsure,
+        (true, true, _) => Hiding::Nothing,
+        (true, false, [one]) => Hiding::Paths(vec![(*one).clone()]),
+        (true, false, _) => Hiding::Paths(scan.found),
     }
 }
 
@@ -500,7 +513,7 @@ fn output_paths(
     scopes: &[Scope],
     known: &mut impl Lifetimeless,
 ) -> OutputPaths {
-    let mut scan = Hiders::new(scopes, known);
+    let mut scan = Hiders::new(scopes, known, true);
     if let ReturnType::Type(_, output) = output {
         scan.ty(output);
     }
@@ -577,21 +590,28 @@ struct Hiders<'a, K> {
     found: Vec<Path>,
     /// Nothing else may hide one.
     sure: bool,
+    /// The walk is of an output, whose lifetime may be in a projection.
+    output: bool,
 }
 
 impl<'a, K: Lifetimeless> Hiders<'a, K> {
-    fn new(scopes: &'a [Scope], known: &'a mut K) -> Self {
+    fn new(scopes: &'a [Scope], known: &'a mut K, output: bool) -> Self {
         Self {
             scopes,
             known,
             found: Vec::new(),
             sure: true,
+            output,
         }
     }
 
     fn ty(&mut self, ty: &Type) {
         match ty {
             Type::Path(TypePath { qself: None, path }) => self.path(path),
+            Type::Path(TypePath {
+                qself: Some(qself),
+                path,
+            }) => self.projection(qself, path),
             Type::Array(TypeArray { elem, .. })
             | Type::Group(TypeGroup { elem, .. })
             | Type::Paren(TypeParen { elem, .. })
@@ -601,6 +621,8 @@ impl<'a, K: Lifetimeless> Hiders<'a, K> {
             Type::Tuple(tuple) => tuple.elems.iter().for_each(|elem| self.ty(elem)),
             Type::BareFn(_) | Type::Never(_) => (),
             Type::TraitObject(object) if object.bounds.iter().all(is_signature_bound) => (),
+            // A call of the projection macro is a projection.
+            Type::Macro(TypeMacro { mac }) if is_call(mac) => (),
             _ => self.sure = false,
         }
     }
@@ -611,8 +633,14 @@ impl<'a, K: Lifetimeless> Hiders<'a, K> {
         if path.leading_colon.is_none()
             && (first == "Self" || self.scopes.iter().any(|scope| scope.declares_type(&first)))
         {
-            // `Self::A` and `T::A` may hide one.
-            self.sure &= alone;
+            // `T` and `T::A` hide none: a lifetime of a GAT cannot be elided (E0107).
+            let arguments: Vec<_> = path.segments.iter().map(|seg| &seg.arguments).collect();
+            match arguments[..] {
+                [PathArguments::None] => (),
+                [PathArguments::None, arguments] if self.output => self.arguments(arguments),
+                [PathArguments::None, _] => (),
+                _ => self.sure = false,
+            }
             return;
         }
         if path.leading_colon.is_none() && alone && primitive_index(&first).is_some() {
@@ -633,19 +661,48 @@ impl<'a, K: Lifetimeless> Hiders<'a, K> {
         {
             self.found.push(path.clone());
         }
-        let last = path.segments.len() - 1;
-        for (n, seg) in path.segments.iter().enumerate() {
-            match &seg.arguments {
-                PathArguments::None => (),
-                PathArguments::AngleBracketed(args) if n == last => {
-                    for arg in &args.args {
-                        match arg {
-                            GenericArgument::Type(ty) => self.ty(ty),
-                            GenericArgument::Const(_) | GenericArgument::Lifetime(_) => (),
-                            _ => self.sure = false,
-                        }
-                    }
-                }
+        self.segments(&path.segments.iter().collect::<Vec<_>>());
+    }
+
+    /// `<Q as Tr>::A` or `<Q>::A`: it hides none itself, as `T::A`. In an output, the paths in `Q`
+    /// and in the arguments may (rustc counts what they hide), not the trait.
+    fn projection(&mut self, qself: &QSelf, path: &Path) {
+        let segments: Vec<&PathSegment> = path.segments.iter().collect();
+        let (trait_path, rest) = segments.split_at(qself.position.min(segments.len()));
+        match rest {
+            [name] if self.output => {
+                self.ty(&qself.ty);
+                self.segments(trait_path);
+                self.arguments(&name.arguments);
+            }
+            [_] => (),
+            _ => self.sure = false,
+        }
+    }
+
+    /// The arguments of a path with `segments`: only its last name may have some.
+    fn segments(&mut self, segments: &[&PathSegment]) {
+        for (n, seg) in segments.iter().enumerate() {
+            if n + 1 == segments.len() {
+                self.arguments(&seg.arguments);
+            } else {
+                self.sure &= seg.arguments.is_none();
+            }
+        }
+    }
+
+    fn arguments(&mut self, arguments: &PathArguments) {
+        let args = match arguments {
+            PathArguments::AngleBracketed(args) => &args.args,
+            _ => {
+                self.sure &= arguments.is_none();
+                return;
+            }
+        };
+        for arg in args {
+            match arg {
+                GenericArgument::Type(ty) => self.ty(ty),
+                GenericArgument::Const(_) | GenericArgument::Lifetime(_) => (),
                 _ => self.sure = false,
             }
         }
@@ -697,6 +754,22 @@ fn count_paths(types: &mut [&mut Type], hider: &Path) -> usize {
     };
     types.iter_mut().for_each(|ty| find.visit_type_mut(ty));
     find.count
+}
+
+/// The paths of `hiders` (without arguments) that `inputs` have as written, each with how many
+/// times. An entry that replaced one hides no lifetime: crate A's impl writes its type alone, where
+/// an elided lifetime is E0106.
+fn left_as_written(hiders: &[Path], inputs: &mut [&mut Type]) -> Vec<(Path, usize)> {
+    let mut left: Vec<(Path, usize)> = Vec::new();
+    for hider in hiders.iter().map(without_arguments) {
+        if !left.iter().any(|(known, _)| *known == hider) {
+            let n = count_paths(inputs, &hider);
+            if n > 0 {
+                left.push((hider, n));
+            }
+        }
+    }
+    left
 }
 
 /// Writes `lifetime` as the first argument of the paths `hider` of [`count_paths()`].
@@ -940,8 +1013,9 @@ impl Elision {
         if self.hidden {
             match hiding_input(inputs, scopes, known) {
                 Hiding::Nothing => self.lifetimeless = true,
-                Hiding::Unsure => self.unsure.clear(),
-                Hiding::One(_) => (),
+                Hiding::Paths(paths) if paths.len() == 1 => (),
+                // The copy may give up in the inputs, whatever a rule vouches for the output.
+                _ => self.unsure.clear(),
             }
             self.example = hidden_example(head, inputs, output, scopes, known);
         }

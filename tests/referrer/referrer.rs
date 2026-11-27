@@ -715,8 +715,7 @@ fn test_visitor_with_self_names_the_elided_lifetime() {
         ),
     );
     // Else the signature is left as it is: `finish()` reports the error of the Leaker.
-    let sig: Signature =
-        parse_quote!(fn f(&self, x: fn(::core::slice::Iter<u8>, Bar, Self) -> &u8));
+    let sig: Signature = parse_quote!(fn f(&self, x: fn(::core::str::Lines, Bar, Self) -> &u8));
     assert_eq!(
         rewrite_with_self(&tr, host.clone(), sig.clone()),
         quote!(#sig).to_string().replace("Self", "Host < 'h >")
@@ -748,7 +747,7 @@ fn the_visitor_names_the_lifetime_that_one_path_alone_may_hide() {
         let _ = referrer.finish();
         s(&copy.generics.where_clause.unwrap().predicates)
     };
-    let named: [(WherePredicate, WherePredicate); 10] = [
+    let named: [(WherePredicate, WherePredicate); 11] = [
         (
             parse_quote!(T: Fn(::core::slice::Iter<u8>, Self) -> &u8),
             parse_quote!(T: for<'__tl_h0> Fn(::core::slice::Iter<'__tl_h0, u8>, ::p::S<'a, T, U>) -> &'__tl_h0 u8),
@@ -788,6 +787,11 @@ fn the_visitor_names_the_lifetime_that_one_path_alone_may_hide() {
             parse_quote!(for<'x> T: Fn(::core::slice::Iter<u8>, Self, fn(&'x u8)) -> &u8),
             parse_quote!(for<'x, '__tl_h0> T: Fn(::core::slice::Iter<'__tl_h0, u8>, ::p::S<'a, T, U>, fn(&'x u8)) -> &'__tl_h0 u8),
         ),
+        // A std type of one lifetime parameter has it: `::p::Bar` hides none.
+        (
+            parse_quote!(T: Fn(::core::slice::Iter<u8>, ::p::Bar, Self) -> &u8),
+            parse_quote!(T: for<'__tl_h0> Fn(::core::slice::Iter<'__tl_h0, u8>, ::p::Bar, ::p::S<'a, T, U>) -> &'__tl_h0 u8),
+        ),
         // A const argument; a path under a pointer and a slice.
         (
             parse_quote!(T: Fn(::p::Arr<3>, Self) -> &u8),
@@ -801,9 +805,21 @@ fn the_visitor_names_the_lifetime_that_one_path_alone_may_hide() {
     for (predicate, expected) in named {
         assert_eq!(copy(predicate), s(&expected));
     }
-    let left: [WherePredicate; 6] = [
-        // Two paths may hide it.
-        parse_quote!(T: Fn(::core::slice::Iter<u8>, ::p::Bar, Self) -> &u8),
+    // A call of the projection macro is a projection: it hides none (the copy leaks it).
+    let call = copy(parse_quote!(
+        T: Fn(::p::r_proj!(0 0 0 0 () 1 ()), ::core::slice::Iter<u8>, Self) -> &u8
+    ));
+    let named =
+        ", :: core :: slice :: Iter < '__tl_h0 , u8 > , :: p :: S < 'a , T , U >) -> & '__tl_h0 u8";
+    assert!(
+        call.starts_with("T : for < '__tl_h0 >") && call.ends_with(named),
+        "{}",
+        call
+    );
+    let left: [WherePredicate; 9] = [
+        // Two paths may hide it, or one path twice.
+        parse_quote!(T: Fn(::p::Bar, ::p::Wrap<u8>, Self) -> &u8),
+        parse_quote!(T: Fn(::core::slice::Iter<u8>, ::core::slice::Iter<u16>, Self) -> &u8),
         // None may: the item is E0106 by itself.
         parse_quote!(T: Fn(u8, Self) -> &u8),
         // `Self` in a signature of its own.
@@ -811,6 +827,9 @@ fn the_visitor_names_the_lifetime_that_one_path_alone_may_hide() {
         // What the copy cannot tell: a binding, arguments before the last name.
         parse_quote!(T: Fn(::p::Foo<Item = u8>, Self) -> &u8),
         parse_quote!(T: Fn(::p::m::Foo::<u8>::Bar, Self) -> &u8),
+        // A longer projection.
+        parse_quote!(T: Fn(U::A::B, ::core::slice::Iter<u8>, Self) -> &u8),
+        parse_quote!(T: Fn(<U as ::p::Tr>::A::B, ::core::slice::Iter<u8>, Self) -> &u8),
         // So may a trait object.
         parse_quote!(T: Fn(::core::slice::Iter<u8>, ::std::boxed::Box<dyn ::p::Tr>, Self) -> &u8),
     ];
