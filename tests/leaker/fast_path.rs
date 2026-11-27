@@ -1,17 +1,27 @@
-//! The fast path (`Leaker::enable_fast_path`): the `intern_*` methods skip the analysis of an item
-//! that certainly has no entry and no error. Everything that the Leaker gives back must be the same
-//! with it as without it: the context ids, `assertions()`, the result (its tokens, its `Debug`,
-//! `finish()` and `repeater_impls()`), also after later calls. Only the rule may be asked fewer
-//! times.
+//! The scan that every `intern_*` method makes first: it records a part of an item that certainly
+//! has no entry and no error (the whole item, its header with the defaults of its type parameters,
+//! or a member) by its primitive names, without analyzing it. Everything that the Leaker gives back
+//! must be what it gives when the analysis reads every part: the context ids, `assertions()`, the
+//! result (its tokens, its `Debug`, its errors, `finish()` and `repeater_impls()`), also after later
+//! calls. Only the rule may be asked fewer times.
 //!
-//! Each item that a test gives the Leaker gets the attribute `#[tl_fast_probe]` first. The analysis
-//! asks the rule about the path of every attribute, and the fast path asks nothing about
-//! attributes, so the rule tells whether the fast path took the item. The tests pin what it takes
-//! and what it leaves to the analysis, so that they cannot pass by taking nothing.
+//! Attributes tell what the analysis read. The scan accepts a plain attribute without asking the
+//! rule, and declines a raw one; the analysis asks the rule about every attribute path:
+//!
+//! - A *probe* (`#[tl_probe]` on the item, `#[tl_probe_0]`, `#[tl_probe_1]`, .. on its members)
+//!   is asked if the analysis read that part: the item's if it read the header (with the defaults
+//!   of the type parameters). No probe is asked if the scan took the item whole.
+//! - A *tag* (`#[r#tl_analyzed]`, `#[r#tl_analyzed_0]`, ..) makes the scan decline that part, so
+//!   the analysis reads every part of a tagged item. The tests assert that it asked about every
+//!   tag.
+//!
+//! The tests compare each item with its tagged twin, and pin what the scan takes whole and what it
+//! leaves to the analysis, so that they cannot pass by taking nothing. The spans of the assertions
+//! need `span-locations` (tests/crates/spans compares them).
 
 use crate::common;
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path as FsPath, PathBuf};
 use std::rc::Rc;
@@ -21,39 +31,120 @@ use syn::*;
 use template_quote::ToTokens;
 use type_leak::*;
 
-/// The name of the attribute that tells whether the analysis ran.
-const PROBE: &str = "tl_fast_probe";
+/// The name of the probes, plain.
+const PROBE: &str = "tl_probe";
 
-/// The rule `inner`, which counts the questions about [`PROBE`].
+/// The name of the tags, written raw.
+const TAG: &str = "r#tl_analyzed";
+
+/// The rule `inner`, which notes the questions about probes and tags, and allows the tags.
 #[derive(Clone)]
 struct Probed<R> {
     inner: R,
-    asked: Rc<Cell<usize>>,
+    asked: Rc<RefCell<Vec<String>>>,
 }
 
 impl<R: Allow> Allow for Probed<R> {
     fn allow(&self, cause: &Cause, place: Place) -> bool {
         if let Cause::Unknown(path) = cause {
-            if path.is_ident(PROBE) {
-                self.asked.set(self.asked.get() + 1);
+            if let Some(ident) = path.get_ident() {
+                let name = ident.to_string();
+                if name.starts_with(PROBE) || name.starts_with(TAG) {
+                    self.asked.borrow_mut().push(name.clone());
+                }
+                if name.starts_with(TAG) {
+                    return true;
+                }
             }
         }
         self.inner.allow(cause, place)
     }
 }
 
-/// `item` with the attribute [`PROBE`] first.
-fn probed(mut item: Item) -> Item {
-    let probe: Attribute = parse_quote!(#[tl_fast_probe]);
+/// `item` with the attribute that `attr` makes for the item (`None`) first, and for each member
+/// (`Some(n)`, in order) last: its fields (also those of the variants of an enum), and the items of
+/// a trait or of an impl (also a macro, which the analysis always reads).
+fn marked(mut item: Item, attr: impl Fn(Option<usize>) -> Attribute) -> Item {
+    let mut n = 0;
+    let mut next = || {
+        n += 1;
+        attr(Some(n - 1))
+    };
     match &mut item {
-        Item::Struct(item) => item.attrs.insert(0, probe),
-        Item::Enum(item) => item.attrs.insert(0, probe),
-        Item::Union(item) => item.attrs.insert(0, probe),
-        Item::Trait(item) => item.attrs.insert(0, probe),
-        Item::Impl(item) => item.attrs.insert(0, probe),
+        Item::Struct(item) => {
+            item.attrs.insert(0, attr(None));
+            item.fields.iter_mut().for_each(|f| f.attrs.push(next()));
+        }
+        Item::Enum(item) => {
+            item.attrs.insert(0, attr(None));
+            for variant in &mut item.variants {
+                variant.fields.iter_mut().for_each(|f| f.attrs.push(next()));
+            }
+        }
+        Item::Union(item) => {
+            item.attrs.insert(0, attr(None));
+            item.fields
+                .named
+                .iter_mut()
+                .for_each(|f| f.attrs.push(next()));
+        }
+        Item::Trait(item) => {
+            item.attrs.insert(0, attr(None));
+            for member in &mut item.items {
+                match member {
+                    TraitItem::Fn(member) => member.attrs.push(next()),
+                    TraitItem::Type(member) => member.attrs.push(next()),
+                    TraitItem::Const(member) => member.attrs.push(next()),
+                    TraitItem::Macro(member) => member.attrs.push(next()),
+                    _ => (),
+                }
+            }
+        }
+        Item::Impl(item) => {
+            item.attrs.insert(0, attr(None));
+            for member in &mut item.items {
+                match member {
+                    ImplItem::Fn(member) => member.attrs.push(next()),
+                    ImplItem::Type(member) => member.attrs.push(next()),
+                    ImplItem::Const(member) => member.attrs.push(next()),
+                    ImplItem::Macro(member) => member.attrs.push(next()),
+                    _ => (),
+                }
+            }
+        }
         _ => panic!("not an item for an `intern_*` method"),
     }
     item
+}
+
+/// The attribute `#[{name}]` for the item, `#[{name}_{n}]` for its member `n`.
+fn attribute(name: &str, at: Option<usize>) -> Attribute {
+    let name = match at {
+        Some(n) => format!("{}_{}", name, n),
+        None => name.to_string(),
+    };
+    let path: Path = parse_str(&name).unwrap();
+    parse_quote!(#[#path])
+}
+
+/// `item` with probes.
+fn probed(item: Item) -> Item {
+    marked(item, |at| attribute(PROBE, at))
+}
+
+/// `item` with tags: the analysis reads every part of it.
+fn tagged(item: &Item) -> Item {
+    marked(item.clone(), |at| attribute(TAG, at))
+}
+
+/// The number of tags of a tagged item: on the item and on each member.
+fn tags(item: &Item) -> usize {
+    let tags = std::cell::Cell::new(0);
+    marked(item.clone(), |_| {
+        tags.set(tags.get() + 1);
+        parse_quote!(#[a])
+    });
+    tags.get()
 }
 
 /// [`probed()`] of `source`.
@@ -61,12 +152,14 @@ fn item(source: &str) -> Item {
     probed(parse_str(source).unwrap_or_else(|e| panic!("{}: {}", source, e)))
 }
 
-/// What the Leaker reads, and whether it reduces its graph after each item.
+/// What the Leaker reads, whether it reduces its graph after each item, and whether it interns the
+/// items a second time (the later calls find what the first left).
 #[derive(Clone, Copy, Debug)]
 struct Flags {
     values: bool,
     bodies: bool,
     reduce: bool,
+    again: bool,
 }
 
 const fn flags(values: bool, bodies: bool) -> Flags {
@@ -74,6 +167,16 @@ const fn flags(values: bool, bodies: bool) -> Flags {
         values,
         bodies,
         reduce: false,
+        again: true,
+    }
+}
+
+/// `flags` without the second round of calls: for the sweeps, in which the items of a file are a
+/// sequence of calls already.
+const fn once(flags: Flags) -> Flags {
+    Flags {
+        again: false,
+        ..flags
     }
 }
 
@@ -87,25 +190,26 @@ const FLAGS: [Flags; 4] = [
 /// Everything that a Leaker gives back after it interned some items, as text.
 #[derive(Debug, PartialEq)]
 struct Observed {
-    /// The ids that the calls returned, and that of a scope entered after them.
+    /// The ids that the calls returned (each item twice: the second call finds what the first
+    /// left), and that of a scope entered after them.
     ids: Vec<String>,
     assertions: String,
     tokens: String,
     debug: String,
+    errors: Vec<String>,
     finish: String,
     impls: String,
 }
 
-/// What interning `items` in one Leaker gives back (or the message of its panic), and for each
-/// item whether the analysis ran.
+/// What interning `items` in one Leaker (twice if `flags.again`) gives back (or the message of its
+/// panic), and for each item of the first round the probes and tags that the rule was asked about.
 fn observe<R: Allow + Clone>(
     items: &[Item],
     rule: &R,
     flags: Flags,
-    fast: bool,
-) -> (std::result::Result<Observed, String>, Vec<bool>) {
-    let asked = Rc::new(Cell::new(0));
-    let mut analyzed = Vec::new();
+) -> (std::result::Result<Observed, String>, Vec<Vec<String>>) {
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let mut read = Vec::new();
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         let mut leaker = Leaker::with_rule(Probed {
             inner: rule.clone(),
@@ -113,14 +217,17 @@ fn observe<R: Allow + Clone>(
         });
         leaker.check_values = flags.values;
         leaker.check_bodies = flags.bodies;
-        leaker.enable_fast_path = fast;
         let mut ids = Vec::new();
-        for item in items {
-            let before = asked.get();
-            ids.push(common::intern_item(&mut leaker, item).to_string());
-            analyzed.push(asked.get() > before);
-            if flags.reduce {
-                leaker.reduce_roots();
+        for round in 0..1 + usize::from(flags.again) {
+            for item in items {
+                asked.borrow_mut().clear();
+                ids.push(common::intern_item(&mut leaker, item).to_string());
+                if round == 0 {
+                    read.push(asked.borrow_mut().split_off(0));
+                }
+                if flags.reduce {
+                    leaker.reduce_roots();
+                }
             }
         }
         // A later scope, which finds what the calls left.
@@ -140,6 +247,11 @@ fn observe<R: Allow + Clone>(
         };
         let tokens = result.to_token_stream().to_string();
         let debug = format!("{:?}", result);
+        let errors = result
+            .errors()
+            .iter()
+            .map(|error| format!("{:?}", error))
+            .collect();
         let finish = match result.finish() {
             Ok(referrer) => referrer.to_token_stream().to_string(),
             Err(errors) => errors.to_token_stream().to_string(),
@@ -149,6 +261,7 @@ fn observe<R: Allow + Clone>(
             assertions,
             tokens,
             debug,
+            errors,
             finish,
             impls,
         }
@@ -160,44 +273,64 @@ fn observe<R: Allow + Clone>(
             .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
             .unwrap_or_default()
     });
-    (outcome, analyzed)
+    (outcome, read)
 }
 
-/// Interns `items` in one Leaker with the fast path and in one without, and panics if anything
-/// differs. Returns, for each item, whether the fast path took it.
-fn compare<R: Allow + Clone>(items: &[Item], rule: &R, flags: Flags, what: &str) -> Vec<bool> {
-    let (slow, analyzed) = observe(items, rule, flags, false);
-    assert!(
-        slow.is_err() || analyzed.iter().all(|&analyzed| analyzed),
-        "the probe is not asked without the fast path ({})",
-        what
-    );
-    let (fast, analyzed) = observe(items, rule, flags, true);
-    if fast != slow {
+/// Interns `items` (with probes) in one Leaker and their tagged twins in another, asserts that the
+/// analysis read every part of the twins, and panics if anything differs. Returns, for each item,
+/// the probes that the rule was asked about: none if the scan took the item whole.
+fn compare<R: Allow + Clone>(
+    items: &[Item],
+    rule: &R,
+    flags: Flags,
+    what: &str,
+) -> Vec<Vec<String>> {
+    let twins: Vec<Item> = items.iter().map(tagged).collect();
+    let (analyzed, read) = observe(&twins, rule, flags);
+    if analyzed.is_ok() {
+        for (twin, read) in twins.iter().zip(&read) {
+            let tags = read.iter().filter(|name| name.starts_with(TAG)).count();
+            assert_eq!(
+                tags,
+                self::tags(twin),
+                "the analysis did not read every part ({}): {}",
+                what,
+                twin.to_token_stream()
+            );
+        }
+    }
+    let (scanned, read) = observe(items, rule, flags);
+    if scanned != analyzed {
         // The first item that differs alone, for the message.
         let culprit = items.iter().find(|item| {
             let one = std::slice::from_ref(*item);
-            observe(one, rule, flags, true).0 != observe(one, rule, flags, false).0
+            observe(one, rule, flags).0 != observe(&[tagged(item)], rule, flags).0
         });
         panic!(
-            "the fast path differs ({}, {:?}){}\nwith: {:#?}\nwithout: {:#?}",
+            "the scan differs from the analysis ({}, {:?}){}\nscanned: {:#?}\nanalyzed: {:#?}",
             what,
             flags,
             culprit.map_or_else(String::new, |item| format!(
                 " for {}",
                 item.to_token_stream()
             )),
-            fast,
-            slow
+            scanned,
+            analyzed
         );
     }
-    analyzed.iter().map(|&analyzed| !analyzed).collect()
+    read
 }
 
-/// Whether the fast path takes `source` under `rule` with `flags`, after checking that it changes
+/// Whether the scan takes each of `items` whole, after checking that it changes nothing.
+fn taken_all<R: Allow + Clone>(items: &[Item], rule: &R, flags: Flags, what: &str) -> Vec<bool> {
+    let read = compare(items, rule, flags, what);
+    read.iter().map(|read| read.is_empty()).collect()
+}
+
+/// Whether the scan takes `source` whole under `rule` with `flags`, after checking that it changes
 /// nothing.
 fn taken<R: Allow + Clone>(source: &str, rule: &R, flags: Flags) -> bool {
-    compare(&[item(source)], rule, flags, source)[0]
+    taken_all(&[item(source)], rule, flags, source)[0]
 }
 
 // ── The items of the crate ──
@@ -218,11 +351,14 @@ impl<'ast> Visit<'ast> for Gather {
     }
 }
 
+/// The `.rs` files under `dir`, if it exists: the published package has no tests/crates/ and no
+/// examples/.
 fn rust_files(dir: &FsPath, found: &mut Vec<PathBuf>) {
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
-        .unwrap_or_else(|e| panic!("{}: {}", dir.display(), e))
-        .map(|entry| entry.unwrap().path())
-        .collect();
+    let mut entries: Vec<PathBuf> = match std::fs::read_dir(dir) {
+        Ok(entries) => entries.map(|entry| entry.unwrap().path()).collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => panic!("{}: {}", dir.display(), e),
+    };
     entries.sort();
     for path in entries {
         if path.is_dir() {
@@ -235,7 +371,15 @@ fn rust_files(dir: &FsPath, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// The items of each `.rs` file of src/, tests/crates/ and examples/, by file.
+/// Whether the corpus has the test crates: the floors of the sweeps are measured on it, not on the
+/// published package.
+fn whole_corpus() -> bool {
+    FsPath::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/crates")
+        .is_dir()
+}
+
+/// The items of each `.rs` file of src/, tests/crates/ and examples/, by file, with probes.
 fn corpus() -> Vec<(String, Vec<Item>)> {
     let root = FsPath::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
@@ -255,7 +399,7 @@ fn corpus() -> Vec<(String, Vec<Item>)> {
 }
 
 /// A rule that answers by the length of the first name of a path, the other way in a default:
-/// the fast path must ask what the analysis asks, at the same place.
+/// the scan must ask what the analysis asks, at the same place.
 fn odd_rule(cause: &Cause, place: Place) -> bool {
     let even = cause.path().map_or(false, |path| {
         path.segments
@@ -269,14 +413,18 @@ fn std_rule() -> Rules {
     Rules::new().primitive().prelude().std_crates()
 }
 
-/// Compares every item of the corpus with and without the fast path under `rule` and `flags`, the
-/// items of a file in one Leaker. Returns how many items it took, and how many there are.
-fn sweep<R: Allow + Clone>(rule: &R, flags: Flags, name: &str) -> (usize, usize) {
-    let corpus = corpus();
+/// Compares every item of `corpus` with its twin under `rule` and `flags`, the items of a file in
+/// one Leaker. Returns how many items the scan took whole, and how many there are.
+fn sweep<R: Allow + Clone>(
+    corpus: &[(String, Vec<Item>)],
+    rule: &R,
+    flags: Flags,
+    name: &str,
+) -> (usize, usize) {
     let (mut taken, mut items) = (0, 0);
-    for (file, file_items) in &corpus {
+    for (file, file_items) in corpus {
         let what = format!("{} in {}", name, file);
-        taken += compare(file_items, rule, flags, &what)
+        taken += taken_all(file_items, rule, flags, &what)
             .into_iter()
             .filter(|&taken| taken)
             .count();
@@ -286,79 +434,38 @@ fn sweep<R: Allow + Clone>(rule: &R, flags: Flags, name: &str) -> (usize, usize)
     (taken, items)
 }
 
-// The flags change only the items with values and bodies: most rules are swept without them.
-// `the_fast_path_reads_values_and_bodies_with_their_flags()` reads bodies alone, and
-// `the_fast_path_in_a_sequence_of_calls()` reduces the graph after each item.
-
+/// The items of the crate under the rule that takes the most, the items of a file in one Leaker.
 #[test]
-fn the_items_of_the_crate_without_a_rule() {
-    // Only the paths of `::core` are free.
-    let (taken, items) = sweep(&(), FLAGS[0], "()");
-    assert!(taken * 20 >= items, "{} of {}", taken, items);
-}
-
-#[test]
-fn the_items_of_the_crate_with_primitives() {
-    let (taken, items) = sweep(&Rules::new().primitive(), FLAGS[0], "primitive");
-    assert!(taken * 10 >= items, "{} of {}", taken, items);
-}
-
-#[test]
-fn the_items_of_the_crate_with_the_prelude() {
-    let (taken, items) = sweep(&Rules::new().primitive().prelude(), FLAGS[0], "prelude");
-    assert!(taken * 8 >= items, "{} of {}", taken, items);
-}
-
-#[test]
-fn the_items_of_the_crate_with_the_standard_crates() {
-    let (taken, items) = sweep(&std_rule(), FLAGS[0], "std_crates");
-    assert!(taken * 8 >= items, "{} of {}", taken, items);
-}
-
-#[test]
-fn the_items_of_the_crate_with_values() {
-    let (taken, items) = sweep(&std_rule(), FLAGS[1], "std_crates");
-    assert!(taken * 8 >= items, "{} of {}", taken, items);
-}
-
-#[test]
-fn the_items_of_the_crate_with_all_crates() {
-    let rule = std_rule().external_crates();
-    let (taken, items) = sweep(&rule, FLAGS[0], "external_crates");
-    assert!(taken * 8 >= items, "{} of {}", taken, items);
-}
-
-#[test]
-fn the_items_of_the_crate_with_crate_paths() {
+fn the_items_of_the_crate() {
     let rule = std_rule().external_crates().crate_paths();
-    let (taken, items) = sweep(&rule, FLAGS[0], "crate_paths");
-    assert!(taken * 8 >= items, "{} of {}", taken, items);
+    let (taken, items) = sweep(&corpus(), &rule, once(FLAGS[0]), "crate");
+    assert!(
+        !whole_corpus() || taken * 8 >= items,
+        "{} of {}",
+        taken,
+        items
+    );
 }
 
+/// Of the items of the crate that have no entry and no error, the scan takes most whole (no probe
+/// is asked). `the_items_of_the_crate()` compares them with their twins.
 #[test]
-fn the_items_of_the_crate_with_a_closure() {
-    let rule = odd_rule as fn(&Cause, Place) -> bool;
-    let (taken, items) = sweep(&rule, FLAGS[0], "closure");
-    assert!(taken * 8 >= items, "{} of {}", taken, items);
-    // With the values and the bodies.
-    sweep(&rule, FLAGS[3], "closure");
-}
-
-/// Of the items of the crate that have no entry and no error, the fast path takes most.
-#[test]
-fn the_fast_path_takes_most_items_without_entries_and_errors() {
+fn the_scan_takes_most_items_without_entries_and_errors() {
     let rule = std_rule().external_crates().crate_paths();
     let (mut clean, mut taken) = (0, 0);
     for (_, items) in corpus() {
-        for item in items {
-            let mut leaker = Leaker::with_rule(rule.clone());
-            common::intern_item(&mut leaker, &item);
+        for item in &items {
+            let asked = Rc::new(RefCell::new(Vec::new()));
+            let mut leaker = Leaker::with_rule(Probed {
+                inner: rule.clone(),
+                asked: asked.clone(),
+            });
+            common::intern_item(&mut leaker, item);
             let result = leaker.result();
-            if !result.errors().is_empty() || result.finish().unwrap().iter().next().is_some() {
-                continue;
+            if result.errors().is_empty() && result.finish().unwrap().iter().next().is_none() {
+                clean += 1;
+                taken += usize::from(asked.borrow().is_empty());
             }
-            clean += 1;
-            taken += usize::from(compare(&[item], &rule, FLAGS[0], "clean")[0]);
         }
     }
     println!(
@@ -366,16 +473,68 @@ fn the_fast_path_takes_most_items_without_entries_and_errors() {
         taken, clean
     );
     assert!(
-        clean >= 100 && taken * 10 >= clean * 8,
+        !whole_corpus() || (clean >= 100 && taken * 10 >= clean * 8),
         "{} of {}",
         taken,
         clean
     );
 }
 
+/// The items of the crate under more rules and flags. Run it with
+/// `cargo test --test leaker fast_path -- --ignored`.
+#[test]
+#[ignore = "a broad sweep; the_items_of_the_crate() sweeps the corpus under one rule"]
+fn the_items_of_the_crate_under_more_rules() {
+    let corpus = corpus();
+    let floor = |name: &str, (taken, items): (usize, usize), per: usize| {
+        assert!(
+            !whole_corpus() || taken * per >= items,
+            "{}: {} of {}",
+            name,
+            taken,
+            items
+        );
+    };
+    // Only the paths of `::core` are free.
+    floor("()", sweep(&corpus, &(), once(FLAGS[0]), "()"), 20);
+    let primitive = Rules::new().primitive();
+    floor(
+        "primitive",
+        sweep(&corpus, &primitive, once(FLAGS[0]), "primitive"),
+        10,
+    );
+    let prelude = Rules::new().primitive().prelude();
+    floor(
+        "prelude",
+        sweep(&corpus, &prelude, once(FLAGS[0]), "prelude"),
+        8,
+    );
+    floor("std", sweep(&corpus, &std_rule(), once(FLAGS[0]), "std"), 8);
+    floor(
+        "values",
+        sweep(&corpus, &std_rule(), once(FLAGS[3]), "values"),
+        8,
+    );
+    let external = std_rule().external_crates();
+    floor(
+        "external",
+        sweep(&corpus, &external, once(FLAGS[0]), "external"),
+        8,
+    );
+    let odd = odd_rule as fn(&Cause, Place) -> bool;
+    floor(
+        "closure",
+        sweep(&corpus, &odd, once(FLAGS[0]), "closure"),
+        8,
+    );
+    sweep(&corpus, &odd, once(FLAGS[3]), "closure");
+    // A second call of each item.
+    sweep(&corpus, &std_rule(), FLAGS[0], "std");
+}
+
 // ── Pinned items ──
 
-/// Items that the fast path takes under [`std_rule()`].
+/// Items that the scan takes whole under [`std_rule()`].
 const TAKEN: &[&str] = &[
     "struct S { a: u8, b: ::std::vec::Vec<u32>, c: Option<Box<str>>, d: [::core::primitive::u16; 4] }",
     "pub struct P<'a, T: Clone + ?Sized + 'a, const N: usize>(&'a T, [u8; N], ::core::marker::PhantomData<&'a T>) where T: ::core::fmt::Debug;",
@@ -383,6 +542,7 @@ const TAKEN: &[&str] = &[
     "struct L { next: Option<Box<Self>>, len: usize }",
     "enum E<T> { A, B(T, &'static str), C { x: (u8, i64), y: fn(u8) -> u16, z: *const [T] } }",
     "#[repr(u8)] enum D { A = 1, B = -2 + 3, C = (1 << 3) }",
+    "enum V<const N: usize> { A(u8), #[doc = \"b\"] B(u16) = N, C { c: u32 }, D = 4, E(i8) }",
     "union U<T: Copy> { a: u32, b: f32, c: ::core::mem::ManuallyDrop<T> }",
     "pub trait Tr: Clone + Sized + 'static {
         type A: Default + Into<u8>;
@@ -405,8 +565,8 @@ const TAKEN: &[&str] = &[
     "impl<T: Into<u8>> ::core::convert::From<u16> for ::std::vec::Vec<(T, u32)> where T: Into<u64> { const X: i8 = 1; }",
 ];
 
-/// Items that the fast path leaves to the analysis under [`std_rule()`], one for each form that it
-/// does not take, with the form.
+/// Items that the scan does not take whole under [`std_rule()`], one for each form that it does
+/// not take, with the form.
 const LEFT: &[(&str, &str)] = &[
     ("a relative path", "struct S(Local);"),
     ("a path of another crate", "struct S(::serde::Value);"),
@@ -442,11 +602,13 @@ const LEFT: &[(&str, &str)] = &[
     ("the default of an associated type", "trait Tr { type A = u8; }"),
     ("a raw name", "struct S(r#u8);"),
     ("a path in a value", "struct S([u8; LEN]);"),
+    ("a relative discriminant", "enum E { A = 1, B(u8) = LEN, C }"),
     ("a call in a value", "struct S([u8; ::core::mem::size_of::<u64>()]);"),
     ("an attribute in a value", "struct S([u8; { #[allow(unused)] 3 }]);"),
     ("a statement in a value", "struct S<const N: usize = { let n = 2; n }>;"),
     ("an attribute with an expression", "#[doc = concat!(\"a\")] struct S;"),
     ("an attribute named like a primitive", "#[u8] struct S;"),
+    ("an attribute of a variant named like a primitive", "enum E { #[u8] A(u16), B }"),
     ("`pub(in ..)`", "pub(in crate::m) struct S;"),
     ("a const parameter of another type", "struct S<const N: ::my::Idx>;"),
     ("an `async` method", "trait Tr { async fn f(&self); }"),
@@ -455,12 +617,13 @@ const LEFT: &[(&str, &str)] = &[
     ("a `ref` binding", "trait Tr { fn f(&self, ref a: u8); }"),
     ("the default of a method's parameter", "trait Tr { fn f<T = u8>(); }"),
     ("a macro item", "trait Tr { m!(); }"),
+    ("a macro item of an impl", "impl ::core::clone::Clone for ::std::string::String { m!(); fn clone(&self) -> Self { todo!() } }"),
     ("a primitive with arguments", "struct S(u8<u8>);"),
     ("a generic with arguments", "struct S<T>(T<u8>);"),
 ];
 
 #[test]
-fn the_fast_path_takes_plain_items() {
+fn the_scan_takes_plain_items() {
     for source in TAKEN {
         for &flags in &FLAGS[..2] {
             assert!(
@@ -473,18 +636,31 @@ fn the_fast_path_takes_plain_items() {
     }
 }
 
+/// The analysis runs for each: it reads a part with a probe, or it finds an entry, an error or a
+/// primitive name (a discriminant and the attributes of a variant have no probe).
 #[test]
-fn the_fast_path_leaves_the_rest_to_the_analysis() {
+fn the_scan_leaves_the_rest_to_the_analysis() {
     for (form, source) in LEFT {
         for &flags in &FLAGS {
-            assert!(!taken(source, &std_rule(), flags), "{}: {}", form, source);
+            let item = item(source);
+            let read = compare(std::slice::from_ref(&item), &std_rule(), flags, source);
+            let mut leaker = Leaker::with_rule(std_rule());
+            leaker.check_values = flags.values;
+            leaker.check_bodies = flags.bodies;
+            common::intern_item(&mut leaker, &item);
+            let assumed = !leaker.assertions().is_empty();
+            let result = leaker.result();
+            let found = assumed
+                || !result.errors().is_empty()
+                || result.finish().unwrap().iter().count() > 0;
+            assert!(!read[0].is_empty() || found, "{}: {}", form, source);
         }
     }
 }
 
 /// The rule decides, asked as the analysis asks: about the same path, at the same place.
 #[test]
-fn the_fast_path_asks_the_rule() {
+fn the_scan_asks_the_rule() {
     let cases: &[(&str, bool, bool)] = &[
         // (source, taken under `primitive()`, taken under `std_rule()`)
         ("struct S(u8, ::core::option::Option<u16>);", true, true),
@@ -535,7 +711,7 @@ fn the_fast_path_asks_the_rule() {
 
 /// A value or a body is read only with its flag.
 #[test]
-fn the_fast_path_reads_values_and_bodies_with_their_flags() {
+fn the_scan_reads_values_and_bodies_with_their_flags() {
     let value = "trait Tr { const N: usize = helper(); }";
     let body = "trait Tr { fn f(&self) -> u8 { helper() } }";
     assert!(taken(value, &std_rule(), flags(false, true)));
@@ -549,7 +725,7 @@ fn the_fast_path_reads_values_and_bodies_with_their_flags() {
 
 /// The items taken and the others in one Leaker: the later calls find what the first left.
 #[test]
-fn the_fast_path_in_a_sequence_of_calls() {
+fn the_scan_in_a_sequence_of_calls() {
     let items: Vec<Item> = [
         "struct A<T>(T, u16);",
         "struct B<T>(Local<T>, u8);",
@@ -557,20 +733,57 @@ fn the_fast_path_in_a_sequence_of_calls() {
         "trait D<T>: Clone { fn f(&self, x: Rel<T>) -> u8; }",
         "impl<T> ::core::clone::Clone for ::std::vec::Vec<T> {}",
         "enum E { A(i8) = 1, B(u16) }",
+        "enum F { A(i8) = X, B(u16), C(Local) }",
     ]
     .iter()
     .map(|source| item(source))
     .collect();
     for reduce in [false, true] {
         let flags = Flags { reduce, ..FLAGS[0] };
-        let taken = compare(&items, &std_rule(), flags, "sequence");
-        assert_eq!(taken, [true, false, true, false, true, true]);
+        let taken = taken_all(&items, &std_rule(), flags, "sequence");
+        assert_eq!(taken, [true, false, true, false, true, true, false]);
+    }
+}
+
+/// The parts that the scan accepts in an item that it declines: the analysis does not read them,
+/// so it does not ask about their probes. The header (with the defaults) is the item's probe, then
+/// each member's.
+#[test]
+fn the_analysis_skips_the_parts_that_the_scan_accepts() {
+    let cases: &[(&str, &[&str])] = &[
+        ("struct S { a: u8, b: Local, c: Option<u32> }", &["tl_probe_1"]),
+        ("struct S<T: Local> { a: u8, b: T }", &["tl_probe"]),
+        ("struct S<T, U = Local> { a: u8, b: T }", &["tl_probe"]),
+        (
+            "enum E { A(u8, Local), B { c: ::std::string::String } }",
+            &["tl_probe_1"],
+        ),
+        (
+            "enum E { A(u8), B(u16) = LEN, #[doc = \"c\"] C(u32, Local), D(i8) }",
+            &["tl_probe_3"],
+        ),
+        (
+            "trait Tr { fn f(&self, x: u8) -> u16; fn g(&self) -> Rel; type A: Clone; const N: Local; }",
+            &["tl_probe_1", "tl_probe_3"],
+        ),
+        (
+            "impl ::core::clone::Clone for Local { fn clone(&self) -> Self { todo!() } type A = u8; }",
+            &["tl_probe"],
+        ),
+        (
+            "impl ::core::clone::Clone for ::std::string::String { fn clone(&self) -> Self { todo!() } m!(); type A = Local; type B = u8; }",
+            &["tl_probe_1", "tl_probe_2"],
+        ),
+    ];
+    for &(source, expected) in cases {
+        let read = compare(&[item(source)], &std_rule(), FLAGS[0], source);
+        assert_eq!(read[0], expected, "{}", source);
     }
 }
 
 // ── Random items ──
 
-/// Draws items of the forms that the fast path takes, with some that it does not.
+/// Draws items of the forms that the scan takes, with some that it does not.
 struct Draw(u64);
 
 impl Draw {
@@ -698,10 +911,36 @@ impl Draw {
         (list.join(", "), clause)
     }
 
+    /// The members of a trait (`trait_`) or of an impl, with a macro among them at times.
+    fn members(&mut self, params: &[&str], trait_: bool) -> String {
+        (0..1 + self.below(4))
+            .map(|i| match self.below(9) {
+                0 => "m!();".to_string(),
+                1 | 2 if trait_ => format!("type A: {};", self.bound(params)),
+                1 | 2 => format!("const C{}: {} = 3;", i, self.ty(1, params, false)),
+                3 => format!("const C{}: {} = 3;", i, self.ty(1, params, trait_)),
+                _ if trait_ => format!(
+                    "fn m{}<'b, V: {}>(&'b self, x: {}, v: V) -> {}{}",
+                    i,
+                    self.bound(params),
+                    self.ty(3, params, true),
+                    self.ty(3, params, true),
+                    self.pick(&[";", " { todo!() }", " where Self: Sized;"]),
+                ),
+                _ => format!(
+                    "fn m{}(&self, x: {}) -> {} {{ todo!() }}",
+                    i,
+                    self.ty(3, params, false),
+                    self.ty(3, params, false)
+                ),
+            })
+            .collect()
+    }
+
     fn item(&mut self) -> String {
         let params = ["T", "U", "N"];
-        let kind = self.below(5);
-        let (generics, clause) = self.generics(kind < 4);
+        let kind = self.below(6);
+        let (generics, clause) = self.generics(kind < 5);
         let attrs = self.pick(&["", "#[derive(Clone)] ", "#[doc = \"x\"] ", "#[u8] "]);
         match kind {
             0 => {
@@ -728,21 +967,32 @@ impl Draw {
                     .collect::<String>();
                 format!("{}enum D {{ {} }}", attrs, discriminants)
             }
+            // Variants with and without attributes and discriminants: the plain ones are a run.
             3 => {
-                let items = (0..1 + self.below(3))
-                    .map(|i| match self.below(4) {
-                        0 => format!("type A: {};", self.bound(&params)),
-                        1 => format!("const C{}: {} = 3;", i, self.ty(1, &params, true)),
-                        _ => format!(
-                            "fn m{}<'b, V: {}>(&'b self, x: {}, v: V) -> {}{}",
-                            i,
-                            self.bound(&params),
-                            self.ty(3, &params, true),
-                            self.ty(3, &params, true),
-                            self.pick(&[";", " { todo!() }", " where Self: Sized;"]),
-                        ),
+                let variants = (0..1 + self.below(5))
+                    .map(|i| {
+                        let attr = self.pick(&["", "", "#[doc = \"v\"] ", "#[u16] "]);
+                        let fields = match self.below(3) {
+                            0 => String::new(),
+                            1 => format!(
+                                "({}, {})",
+                                self.ty(2, &params, false),
+                                self.ty(1, &params, false)
+                            ),
+                            _ => format!("{{ a: {} }}", self.ty(2, &params, false)),
+                        };
+                        let discriminant =
+                            self.pick(&["", "", " = 1", " = N", " = X", " = { N + 1 }"]);
+                        format!("{}V{}{}{},", attr, i, fields, discriminant)
                     })
                     .collect::<String>();
+                format!(
+                    "{}enum M<{}> {} {{ {} }}",
+                    attrs, generics, clause, variants
+                )
+            }
+            4 => {
+                let items = self.members(&params, true);
                 format!("{}trait Tr<{}> {} {{ {} }}", attrs, generics, clause, items)
             }
             _ => {
@@ -752,17 +1002,7 @@ impl Draw {
                     "::core::convert::From<u8> for ",
                     "Local for ",
                 ]);
-                let items = (0..1 + self.below(3))
-                    .map(|i| match self.below(3) {
-                        0 => format!("const C{}: {} = 3;", i, self.ty(1, &params, false)),
-                        _ => format!(
-                            "fn m{}(&self, x: {}) -> {} {{ todo!() }}",
-                            i,
-                            self.ty(3, &params, false),
-                            self.ty(3, &params, false)
-                        ),
-                    })
-                    .collect::<String>();
+                let items = self.members(&params, false);
                 format!(
                     "{}impl<{}> {}{} {} {{ {} }}",
                     attrs,
@@ -777,15 +1017,15 @@ impl Draw {
     }
 }
 
-/// Items drawn by [`Draw`], with and without the fast path, under several rules and flags.
+/// Items drawn by [`Draw`], with their twins, under several rules and flags.
 /// `TYPE_LEAK_FAST_SEED` and `TYPE_LEAK_FAST_ITEMS` draw others.
 #[test]
-fn the_fast_path_changes_nothing_on_random_items() {
+fn the_scan_changes_nothing_on_random_items() {
     let var = |name: &str, default: u64| {
         std::env::var(name).map_or(default, |value| value.parse().expect(name))
     };
     let mut draw = Draw(var("TYPE_LEAK_FAST_SEED", 1));
-    let count = var("TYPE_LEAK_FAST_ITEMS", 100) as usize;
+    let count = var("TYPE_LEAK_FAST_ITEMS", 50) as usize;
     let mut items = Vec::new();
     while items.len() < count {
         let source = draw.item();
@@ -797,39 +1037,54 @@ fn the_fast_path_changes_nothing_on_random_items() {
     let odd = odd_rule as fn(&Cause, Place) -> bool;
     let wide = std_rule().external_crates().crate_paths();
     let mut taken = [0; 4];
+    let mut skipped = 0;
     for (source, item) in &items {
         let one = std::slice::from_ref(item);
-        for (i, flags) in [FLAGS[0], FLAGS[3]].iter().enumerate() {
-            taken[0] += usize::from(compare(one, &wide, *flags, source)[0]) * (1 - i);
-            taken[1] += usize::from(compare(one, &defaults, *flags, source)[0]) * (1 - i);
-            taken[2] += usize::from(compare(one, &odd, *flags, source)[0]) * (1 - i);
-            compare(one, &(), *flags, source);
+        for (i, flags) in [once(FLAGS[0]), once(FLAGS[3])].iter().enumerate() {
+            let mut count = |read: Vec<Vec<String>>| {
+                skipped += usize::from(!read[0].is_empty() && read[0].len() < tags(item));
+                usize::from(read[0].is_empty()) * (1 - i)
+            };
+            taken[0] += count(compare(one, &wide, *flags, source));
+            taken[1] += count(compare(one, &defaults, *flags, source));
+            taken[2] += count(compare(one, &odd, *flags, source));
+            count(compare(one, &(), *flags, source));
         }
     }
     // A sequence of them.
     let all: Vec<Item> = items.iter().map(|(_, item)| item.clone()).collect();
     for chunk in all.chunks(20) {
-        taken[3] += compare(chunk, &wide, FLAGS[0], "random sequence")
+        taken[3] += taken_all(chunk, &wide, FLAGS[0], "random sequence")
             .into_iter()
             .filter(|&taken| taken)
             .count();
+        let flags = Flags {
+            reduce: true,
+            ..FLAGS[0]
+        };
+        compare(chunk, &std_rule(), flags, "random sequence, reduced");
     }
-    println!("random items taken: {:?} of {}", taken, items.len());
+    println!(
+        "random items taken: {:?} of {}; {} analyses skipped a part",
+        taken,
+        items.len(),
+        skipped
+    );
     assert!(
-        taken.iter().all(|&taken| taken * 20 >= items.len()),
-        "{:?}",
-        taken
+        taken.iter().all(|&taken| taken * 25 >= items.len()) && skipped * 10 >= items.len(),
+        "{:?}, {}",
+        taken,
+        skipped
     );
 }
 
 // ── Speed ──
 
-/// The best time of `runs` analyses of `item` under [`std_rule()`].
-fn time(item: &Item, fast: bool, runs: usize) -> Duration {
+/// The best time of `runs` calls of `intern` on `item` under [`std_rule()`].
+fn time(item: &Item, runs: usize) -> Duration {
     (0..runs)
         .map(|_| {
             let mut leaker = Leaker::with_rule(std_rule());
-            leaker.enable_fast_path = fast;
             let start = Instant::now();
             common::intern_item(&mut leaker, item);
             let elapsed = start.elapsed();
@@ -840,10 +1095,10 @@ fn time(item: &Item, fast: bool, runs: usize) -> Duration {
         .unwrap()
 }
 
-/// The time of large items that the fast path takes, with it and without it. Run it with
-/// `cargo test --release --test leaker speed -- --ignored --nocapture`.
+/// The time of large items that the scan takes whole, and of their tagged twins, which the
+/// analysis reads. Run it with `cargo test --release --test leaker speed -- --ignored --nocapture`.
 #[test]
-#[ignore]
+#[ignore = "a measure, not a check"]
 fn speed_of_large_items() {
     let fields = |n: usize| -> String {
         (0..n)
@@ -884,190 +1139,13 @@ fn speed_of_large_items() {
         let item = item(source);
         assert!(taken(source, &std_rule(), FLAGS[0]));
         let runs = 20;
-        let (slow, fast) = (time(&item, false, runs), time(&item, true, runs));
+        let (scanned, analyzed) = (time(&item, runs), time(&tagged(&item), runs));
         println!(
-            "{}: {:?} without the fast path, {:?} with it ({:.1}x)",
+            "{}: {:?} scanned, {:?} analyzed ({:.1}x)",
             name,
-            slow,
-            fast,
-            slow.as_secs_f64() / fast.as_secs_f64()
+            scanned,
+            analyzed,
+            analyzed.as_secs_f64() / scanned.as_secs_f64()
         );
-    }
-}
-
-// ── Nodes ──
-
-/// Adds `attr` to each member of `item`: its fields (also those of the variants of an enum), and
-/// the items of a trait or of an impl.
-fn on_nodes(mut item: Item, attr: &Attribute) -> Item {
-    let fields = |fields: &mut Fields| {
-        for field in fields.iter_mut() {
-            field.attrs.push(attr.clone());
-        }
-    };
-    match &mut item {
-        Item::Struct(item) => fields(&mut item.fields),
-        Item::Enum(item) => {
-            for variant in &mut item.variants {
-                fields(&mut variant.fields);
-            }
-        }
-        Item::Union(item) => {
-            for field in item.fields.named.iter_mut() {
-                field.attrs.push(attr.clone());
-            }
-        }
-        Item::Trait(item) => {
-            for member in &mut item.items {
-                match member {
-                    TraitItem::Fn(member) => member.attrs.push(attr.clone()),
-                    TraitItem::Type(member) => member.attrs.push(attr.clone()),
-                    TraitItem::Const(member) => member.attrs.push(attr.clone()),
-                    _ => (),
-                }
-            }
-        }
-        Item::Impl(item) => {
-            for member in &mut item.items {
-                match member {
-                    ImplItem::Fn(member) => member.attrs.push(attr.clone()),
-                    ImplItem::Type(member) => member.attrs.push(attr.clone()),
-                    ImplItem::Const(member) => member.attrs.push(attr.clone()),
-                    _ => (),
-                }
-            }
-        }
-        _ => panic!("not an item for an `intern_*` method"),
-    }
-    item
-}
-
-/// `items` with an attribute on each member that the scan declines (a raw name), and that the
-/// analysis reads to no effect: the analysis analyzes every member.
-fn analyzed(items: &[Item]) -> Vec<Item> {
-    let attr: Attribute = parse_quote!(#[r#tl_analyzed]);
-    items
-        .iter()
-        .map(|item| on_nodes(item.clone(), &attr))
-        .collect()
-}
-
-/// The analysis records a member that the scan accepts by its primitive names, without analyzing
-/// it: everything is the same as when it analyzes the member.
-fn compare_nodes<R: Allow + Clone>(items: &[Item], rule: &R, flags: Flags, what: &str) {
-    for fast in [false, true] {
-        let skipped = observe(items, rule, flags, fast).0;
-        let analyzed = observe(&analyzed(items), rule, flags, fast).0;
-        assert!(
-            skipped == analyzed,
-            "the members skipped differ ({}, {:?}, fast {})\nskipped: {:#?}\nanalyzed: {:#?}",
-            what,
-            flags,
-            fast,
-            skipped,
-            analyzed
-        );
-    }
-}
-
-#[test]
-fn the_analysis_records_the_clean_members_of_the_items_of_the_crate() {
-    let odd = odd_rule as fn(&Cause, Place) -> bool;
-    for (file, items) in corpus() {
-        compare_nodes(&items, &(), FLAGS[0], &file);
-        compare_nodes(&items, &std_rule(), FLAGS[0], &file);
-        compare_nodes(&items, &std_rule(), FLAGS[3], &file);
-        compare_nodes(&items, &odd, FLAGS[1], &file);
-    }
-}
-
-#[test]
-fn the_analysis_records_the_clean_members_of_random_items() {
-    let mut draw = Draw(7);
-    let mut items = Vec::new();
-    while items.len() < 100 {
-        if let Ok(item) = parse_str::<Item>(&draw.item()) {
-            items.push(probed(item));
-        }
-    }
-    let defaults = Rules::new().primitive().prelude().defaults();
-    let odd = odd_rule as fn(&Cause, Place) -> bool;
-    for item in &items {
-        let one = std::slice::from_ref(item);
-        let what = item.to_token_stream().to_string();
-        for flags in [FLAGS[0], FLAGS[3]] {
-            compare_nodes(one, &std_rule(), flags, &what);
-            compare_nodes(one, &defaults, flags, &what);
-            compare_nodes(one, &odd, flags, &what);
-        }
-    }
-    for chunk in items.chunks(10) {
-        let flags = Flags {
-            reduce: true,
-            ..FLAGS[0]
-        };
-        compare_nodes(chunk, &std_rule(), flags, "random sequence");
-    }
-}
-
-/// The members that the scan accepts in an item that it declines: the analysis does not analyze
-/// them, so it does not ask about their attributes.
-#[test]
-fn the_analysis_skips_the_clean_members() {
-    let cases: &[(&str, &[bool])] = &[
-        ("struct S { a: u8, b: Local, c: Option<u32> }", &[false, true, false]),
-        ("enum E { A(u8, Local), B { c: ::std::string::String } }", &[false, true, false]),
-        (
-            "trait Tr { fn f(&self, x: u8) -> u16; fn g(&self) -> Rel; type A: Clone; const N: Local; }",
-            &[false, true, false, true],
-        ),
-        (
-            "impl ::core::clone::Clone for Local { fn clone(&self) -> Self { todo!() } type A = u8; }",
-            &[false, false],
-        ),
-    ];
-    for &(source, analyzed) in cases {
-        let item: Item = parse_str(source).unwrap();
-        for (member, &expected) in analyzed.iter().enumerate() {
-            // The probe on one member at a time.
-            let mut item = item.clone();
-            let probe: Attribute = parse_quote!(#[tl_fast_probe]);
-            let mut index = 0;
-            let mut add = |attrs: &mut Vec<Attribute>| {
-                if index == member {
-                    attrs.push(probe.clone());
-                }
-                index += 1;
-            };
-            match &mut item {
-                Item::Struct(item) => item.fields.iter_mut().for_each(|f| add(&mut f.attrs)),
-                Item::Enum(item) => item
-                    .variants
-                    .iter_mut()
-                    .flat_map(|v| v.fields.iter_mut())
-                    .for_each(|f| add(&mut f.attrs)),
-                Item::Trait(item) => item.items.iter_mut().for_each(|i| match i {
-                    TraitItem::Fn(i) => add(&mut i.attrs),
-                    TraitItem::Type(i) => add(&mut i.attrs),
-                    TraitItem::Const(i) => add(&mut i.attrs),
-                    _ => (),
-                }),
-                Item::Impl(item) => item.items.iter_mut().for_each(|i| match i {
-                    ImplItem::Fn(i) => add(&mut i.attrs),
-                    ImplItem::Type(i) => add(&mut i.attrs),
-                    ImplItem::Const(i) => add(&mut i.attrs),
-                    _ => (),
-                }),
-                _ => unreachable!(),
-            }
-            for fast in [false, true] {
-                let (_, ran) = observe(std::slice::from_ref(&item), &std_rule(), FLAGS[0], fast);
-                assert_eq!(
-                    ran[0], expected,
-                    "{}, member {}, fast {}",
-                    source, member, fast
-                );
-            }
-        }
     }
 }

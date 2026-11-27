@@ -248,8 +248,10 @@ fn known_kind(name: &str) -> Option<Known> {
 /// The kind in [`KNOWN_NAMES`] of the name that `path` starts with, if it is relative and the name
 /// is there: the option that allows that kind allows the path.
 pub(crate) fn known_head(path: &Path) -> Option<Known> {
-    match path.segments.first() {
-        Some(seg) if path.leading_colon.is_none() => known_kind(&ident_name(&seg.ident)),
+    match path.segments.pairs().next() {
+        Some(seg) if path.leading_colon.is_none() => {
+            known_kind(unraw_name(IdentText::of(&seg.value().ident).as_str()))
+        }
         _ => None,
     }
 }
@@ -259,8 +261,8 @@ const STD_CRATES: &[&str] = &["std", "core", "alloc"];
 
 /// Returns `true` if `path` starts with `std`, `core` or `alloc`, relative or absolute.
 pub(crate) fn is_std_crate_path(path: &Path) -> bool {
-    path.segments.first().map_or(false, |seg| {
-        STD_CRATES.contains(&ident_name(&seg.ident).as_str())
+    path.segments.pairs().next().map_or(false, |seg| {
+        STD_CRATES.contains(&unraw_name(IdentText::of(&seg.value().ident).as_str()))
     })
 }
 
@@ -406,7 +408,8 @@ pub(crate) fn ident_name(ident: &Ident) -> String {
     text
 }
 
-/// The text of an identifier, as `to_string()` makes it, kept inline if it is short.
+/// The text of an identifier as `Display` writes it, kept inline if it is short: a name without an
+/// allocation.
 pub(crate) enum IdentText {
     Inline { len: u8, bytes: [u8; 22] },
     Heap(String),
@@ -424,22 +427,15 @@ impl IdentText {
         text
     }
 
-    fn bytes(&self) -> &[u8] {
+    /// The text. Each call checks that the bytes are UTF-8: keep what it returns.
+    pub(crate) fn as_str(&self) -> &str {
         match self {
-            IdentText::Inline { len, bytes } => &bytes[..usize::from(*len)],
-            IdentText::Heap(text) => text.as_bytes(),
+            // Whole `str`s are written to it, so the bytes are UTF-8.
+            IdentText::Inline { len, bytes } => {
+                std::str::from_utf8(&bytes[..usize::from(*len)]).unwrap_or_default()
+            }
+            IdentText::Heap(text) => text,
         }
-    }
-
-    /// The bytes of the name without `r#`.
-    fn name_bytes(&self) -> &[u8] {
-        let bytes = self.bytes();
-        bytes.strip_prefix(b"r#").unwrap_or(bytes)
-    }
-
-    /// Returns `true` if both are one name, each written raw or not ([`same_name()`]).
-    pub(crate) fn same_name(&self, other: &Self) -> bool {
-        self.name_bytes() == other.name_bytes()
     }
 }
 
@@ -454,7 +450,7 @@ impl fmt::Write for IdentText {
                         *len += s.len() as u8;
                     }
                     None => {
-                        let mut text = String::from(&**self);
+                        let mut text = self.as_str().to_string();
                         text.push_str(s);
                         *self = IdentText::Heap(text);
                     }
@@ -466,16 +462,48 @@ impl fmt::Write for IdentText {
     }
 }
 
-impl Deref for IdentText {
-    type Target = str;
+/// `name` without `r#`.
+pub(crate) fn unraw_name(name: &str) -> &str {
+    name.strip_prefix("r#").unwrap_or(name)
+}
 
-    fn deref(&self) -> &str {
-        match self {
-            // Whole `str`s are written to it, so the bytes are UTF-8.
-            IdentText::Inline { .. } => std::str::from_utf8(self.bytes()).unwrap_or_default(),
-            IdentText::Heap(text) => text,
+/// The number of primitive names in [`KNOWN_NAMES`].
+const PRIMITIVE_COUNT: usize = {
+    let (mut count, mut at) = (0, 0);
+    while at < KNOWN_NAMES.len() {
+        if let Known::Primitive = KNOWN_NAMES[at].2 {
+            count += 1;
         }
+        at += 1;
     }
+    count
+};
+
+/// The primitive names of [`KNOWN_NAMES`], in its order.
+const PRIMITIVES: [&str; PRIMITIVE_COUNT] = {
+    let (mut names, mut count, mut at) = ([""; PRIMITIVE_COUNT], 0, 0);
+    while at < KNOWN_NAMES.len() {
+        if let Known::Primitive = KNOWN_NAMES[at].2 {
+            names[count] = KNOWN_NAMES[at].0;
+            count += 1;
+        }
+        at += 1;
+    }
+    names
+};
+
+/// The index of `name` (without `r#`) among the primitive names of [`KNOWN_NAMES`], if it is one.
+/// A set of primitive names is a `u64` with the bit of each index ([`first()`]).
+pub(crate) fn primitive_index(name: &str) -> Option<usize> {
+    PRIMITIVES.iter().position(|known| *known == name)
+}
+
+/// Returns `true` if the bit `index` is not in `seen` yet, and adds it.
+pub(crate) fn first(seen: &mut u64, index: usize) -> bool {
+    let bit = 1 << index;
+    let first = *seen & bit == 0;
+    *seen |= bit;
+    first
 }
 
 /// Returns `true` if `ident` is `name`, written raw (`r#Sized`) or not.
@@ -881,6 +909,11 @@ pub(crate) fn is_whole_reference(ty: &Type) -> bool {
 /// Returns `items` sorted by the text of their tokens ([`tokens_text()`]), the first of equal ones
 /// kept: the order that makes bounds, predicates and lifetimes independent of how they were written.
 pub(crate) fn sorted_by_tokens<T: ToTokens>(items: impl IntoIterator<Item = T>) -> Vec<T> {
+    let items: Vec<T> = items.into_iter().collect();
+    // One item or none is sorted and distinct: no text is needed.
+    if items.len() < 2 {
+        return items;
+    }
     let mut items: Vec<(String, T)> = items
         .into_iter()
         .map(|item| (tokens_text(&item), item))

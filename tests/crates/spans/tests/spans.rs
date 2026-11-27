@@ -620,3 +620,109 @@ fn the_syn_error_starts_at_the_first_token_of_the_cause_and_ends_at_the_last() {
         0,
     );
 }
+
+/// `item` with a raw attribute on it and on each member: the scan of the Leaker declines each part,
+/// so the analysis reads them all.
+fn tagged(mut item: Item) -> Item {
+    let mut n = 0;
+    let mut tag = |member: bool| -> Attribute {
+        let name = if member {
+            n += 1;
+            format!("r#tl_analyzed_{}", n - 1)
+        } else {
+            "r#tl_analyzed".to_string()
+        };
+        let path: Path = parse_str(&name).unwrap();
+        parse_quote!(#[#path])
+    };
+    match &mut item {
+        Item::Struct(i) => {
+            i.attrs.insert(0, tag(false));
+            i.fields.iter_mut().for_each(|f| f.attrs.push(tag(true)));
+        }
+        Item::Enum(i) => {
+            i.attrs.insert(0, tag(false));
+            for variant in &mut i.variants {
+                variant
+                    .fields
+                    .iter_mut()
+                    .for_each(|f| f.attrs.push(tag(true)));
+            }
+        }
+        Item::Trait(i) => {
+            i.attrs.insert(0, tag(false));
+            for member in &mut i.items {
+                if let TraitItem::Fn(m) = member {
+                    m.attrs.push(tag(true));
+                }
+            }
+        }
+        Item::Impl(i) => {
+            i.attrs.insert(0, tag(false));
+            for member in &mut i.items {
+                match member {
+                    ImplItem::Const(m) => m.attrs.push(tag(true)),
+                    ImplItem::Type(m) => m.attrs.push(tag(true)),
+                    _ => (),
+                }
+            }
+        }
+        _ => panic!("not an item of these tests"),
+    }
+    item
+}
+
+/// The assertions with their spans after `item` is interned.
+fn assertions(item: &Item) -> String {
+    let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude().std_crates());
+    match item {
+        Item::Struct(i) => leaker.intern_struct(i),
+        Item::Enum(i) => leaker.intern_enum(i),
+        Item::Trait(i) => leaker.intern_trait(i),
+        Item::Impl(i) => leaker.intern_impl(i),
+        _ => panic!("not an item of these tests"),
+    };
+    format!("{:?}", leaker.assertions())
+}
+
+/// Each assertion is at the first mention of its name, whether the scan of the Leaker records the
+/// part with the name (the whole item, its header, a member) or the analysis reads it: the same as
+/// when the analysis reads every part.
+#[test]
+fn the_assertions_are_at_the_first_mention_whether_the_scan_or_the_analysis_reads_it() {
+    let sources = [
+        // Taken whole: the header, the fields, then the defaults.
+        "struct S<T = u16, const N: u8 = 1>(\n    u32,\n    [u64; N],\n    T,\n    u8,\n    u32,\n);",
+        // A field declined between others.
+        "struct S {\n    a: u8,\n    b: Local<u16>,\n    c: u16,\n    d: u8,\n}",
+        // The header taken, a method declined.
+        "trait Tr<T: Into<u8>>: Into<u64> where T: Into<u32> {\n    fn f(&self, x: u8) -> Rel;\n    fn g(&self, y: u64) -> u32;\n}",
+        // A discriminant declined, then fields.
+        "enum E<T = i8> {\n    A(i8),\n    B(u16) = X,\n    C(i8, u16),\n    D { d: Local, e: u32 },\n}",
+        // The header declined, the members taken.
+        "impl<T: Into<u8>> ::core::convert::From<u16> for Wrap<(T, u32)> where T: Into<u64> {\n    const X: i8 = 1;\n    type A = u8;\n}",
+    ];
+    for source in sources {
+        let item: Item = parse_str(source).unwrap();
+        let scanned = assertions(&item);
+        assert!(scanned.contains("bytes("), "{}", scanned);
+        assert_eq!(scanned, assertions(&tagged(item)), "{}", source);
+    }
+    // The first `u8` of the second item is in its first field.
+    let source = sources[1];
+    let item: ItemStruct = parse_str(source).unwrap();
+    let mut leaker = Leaker::with_rule(Rules::new().primitive());
+    leaker.intern_struct(&item);
+    let flat = |tree: proc_macro2::TokenTree| match tree {
+        proc_macro2::TokenTree::Group(group) => group.stream().into_iter().collect(),
+        other => vec![other],
+    };
+    let u8_ident = leaker
+        .assertions()
+        .into_iter()
+        .flat_map(flat)
+        .flat_map(flat)
+        .find(|tree| matches!(tree, proc_macro2::TokenTree::Ident(ident) if ident == "u8"))
+        .expect("an assertion of `u8`");
+    assert_span_at(u8_ident.span(), source, "u8", 0);
+}

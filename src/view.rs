@@ -150,6 +150,14 @@ impl<A: Allow> View<'_, '_, A> {
         self.visitor.walk_item_union(item)
     }
 
+    pub(crate) fn walk_item_enum(&mut self, item: &ItemEnum) {
+        self.visitor.walk_item_enum(item)
+    }
+
+    pub(crate) fn walk_item_trait(&mut self, item: &ItemTrait) {
+        self.visitor.walk_item_trait(item)
+    }
+
     /// Analyzes a nested item (a struct, a trait, an impl, a function, ..).
     ///
     /// Its generics are local, and the generics around stay in scope. To make the generics of an

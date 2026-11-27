@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::quote;
-use type_leak::{Context, ContextId, EntryId, Leaker, Referrer, Rules};
+use type_leak::{Context, ContextId, EntryId, Leaker, Referrer, Rules, SelfRequirement};
 
 /// Leaks the types of the traits (one call each).
 fn leak_traits(traits: &[ItemTrait]) -> Referrer {
@@ -1125,4 +1125,52 @@ fn test_binder_in_type() {
             }
         })
     );
+}
+
+/// The `Self` of a struct or a trait is its name with its parameters as arguments, as syn parses
+/// it from tokens: a const parameter is a type argument, and a raw name stays raw.
+#[test]
+fn the_self_of_an_item_is_its_name_with_its_parameters() {
+    let cases = [
+        ("S", "S"),
+        ("S<T>", "S<T>"),
+        ("S<'a, T: 'a, const N: usize, U = u8>", "S<'a, T, N, U>"),
+        ("r#S<r#T, const r#N: u8>", "r#S<r#T, r#N>"),
+    ];
+    for (head, expected) in cases {
+        let expected_path: Path = parse_str(expected).unwrap();
+        let self_of = |source: String, is_trait: bool| {
+            let mut leaker = Leaker::new();
+            if is_trait {
+                leaker.intern_trait(&parse_str(&source).unwrap());
+            } else {
+                leaker.intern_struct(&parse_str(&source).unwrap());
+            }
+            let referrer = leaker.result().finish().unwrap();
+            let found = referrer
+                .iter()
+                .find_map(|(_, _, context)| context.self_ty.clone());
+            found
+        };
+        // Compared as syntax, not by the text that `==` of a requirement falls back to.
+        match self_of(format!("struct {}(Rel<Self>);", head), false) {
+            Some(SelfRequirement::Type(Type::Path(TypePath { qself: None, path }))) => {
+                assert!(path == expected_path, "{}: {}", head, quote!(#path));
+                assert_eq!(
+                    quote!(#path).to_string(),
+                    quote!(#expected_path).to_string()
+                );
+            }
+            other => panic!("{}: {:?}", head, other),
+        }
+        match self_of(
+            format!("trait {} {{ fn f(&self) -> Rel<Self>; }}", head),
+            true,
+        ) {
+            Some(SelfRequirement::Bound(path)) => {
+                assert!(path == expected_path, "{}: {}", head, quote!(#path));
+            }
+            other => panic!("{}: {:?}", head, other),
+        }
+    }
 }

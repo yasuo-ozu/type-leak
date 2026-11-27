@@ -8,15 +8,16 @@ use crate::context::{Context, ContextId, Contexts, Gat};
 use crate::error::ErrorItem;
 #[cfg(doc)]
 use crate::error::Reason;
-use crate::fastpath::{Fast, Members};
+use crate::fastpath::{Fast, Members, Scanned};
 use crate::graph::{NodeKey, TypeGraph, TypeKey};
 use crate::referrer::Referrer;
-use crate::result::{filter, Allow, Answers, LeakerResult};
-use crate::util::{ident_name, IdentText};
+use crate::result::{Allow, Answers, LeakerResult};
+use crate::util::{first, ident_name, primitive_index, same_name, unraw_name, IdentText};
 use crate::view::View;
 use proc_macro2::TokenStream;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+use std::rc::Rc;
 use syn::*;
 use template_quote::{quote, quote_spanned};
 
@@ -32,9 +33,6 @@ use template_quote::{quote, quote_spanned};
 ///
 /// Use one Leaker for the items of one module. Its Repeater impls go to one place, and every
 /// relative path that it saw must resolve there.
-///
-/// [`Leaker::enable_fast_path`] makes the `intern_*` methods faster on the items that have no
-/// entry and no error.
 ///
 /// ```
 /// # use {syn::*, type_leak::*};
@@ -199,16 +197,6 @@ pub struct Leaker<A = ()> {
     /// );
     /// ```
     pub check_bodies: bool,
-    /// Skips the analysis of an item that certainly has no entry and no error, if `true` (default
-    /// `false`). Set it before the calls that it should affect.
-    ///
-    /// The `intern_*` methods then read the item with a quick scan first. If the scan is sure that
-    /// the analysis would find no entry and no error, the Leaker records what the analysis would
-    /// record, and does not analyze the item. Else the analysis runs. The results are the same
-    /// either way, but the rule may be asked fewer times and in another order: it should be pure
-    /// (a counter in a `Cell` sees the difference). Only the items with no entry and no error get
-    /// faster, such as items whose paths are all absolute or allowed.
-    pub enable_fast_path: bool,
     /// What the Leaker leaves as written instead of leaking it, and the errors it does not
     /// record.
     allow: A,
@@ -221,6 +209,8 @@ pub struct Leaker<A = ()> {
     top_levels: BTreeSet<ContextId>,
     /// The primitive names that the copy writes as they are.
     assumed_primitives: Vec<Ident>,
+    /// The [`primitive_index()`] of each of `assumed_primitives`, as bits ([`first()`]).
+    assumed: u64,
     /// The parts copied as written.
     parts: PartList,
     /// The errors of the outermost calls, in the order found.
@@ -250,12 +240,12 @@ impl<A: Allow> Leaker<A> {
         Self {
             check_values: false,
             check_bodies: false,
-            enable_fast_path: false,
             allow: rule,
             types: TypeGraph::default(),
             contexts: Contexts::default(),
             top_levels: BTreeSet::new(),
             assumed_primitives: Vec::new(),
+            assumed: 0,
             parts: PartList::default(),
             errors: Vec::new(),
             found: 0,
@@ -301,9 +291,7 @@ impl<A: Allow> Leaker<A> {
     /// Analyzes an enum like [`intern_struct()`](Leaker::intern_struct).
     pub fn intern_enum(&mut self, item: &ItemEnum) -> ContextId {
         let spec = ScopeSpec::of_type(&item.ident, &item.generics);
-        self.intern_spec(spec, Fast::Enum(item), |view| {
-            syn::visit::visit_item_enum(view, item)
-        })
+        self.intern_spec(spec, Fast::Enum(item), |view| view.walk_item_enum(item))
     }
 
     /// Analyzes a union like [`intern_struct()`](Leaker::intern_struct).
@@ -348,13 +336,11 @@ impl<A: Allow> Leaker<A> {
         // the context of an entry that names them.
         let gats = Gat::of_items(&item.items);
         let spec = ScopeSpec::of_trait(&item.ident, &item.generics, gats);
-        self.intern_spec(spec, Fast::Trait(item), |view| {
-            syn::visit::visit_item_trait(view, item)
-        })
+        self.intern_spec(spec, Fast::Trait(item), |view| view.walk_item_trait(item))
     }
 
-    /// Analyzes a whole item in the scope `spec` with `walk`, or records what the [fast
-    /// path](Leaker::enable_fast_path) finds in it (`fast`) if it is sure that is all.
+    /// Records the whole item `fast` in the scope `spec` by what the scan finds in it if it is sure
+    /// that is all, else analyzes it with `walk`, which records the parts that the scan accepted.
     fn intern_spec(
         &mut self,
         spec: ScopeSpec,
@@ -364,21 +350,17 @@ impl<A: Allow> Leaker<A> {
         // The scan and the analysis share the answers of the rule.
         let mut answers = Answers::default();
         let (values, bodies) = (self.check_values, self.check_bodies);
-        let members = if self.enable_fast_path {
-            match fast.scan(&self.allow, &mut answers, values, bodies) {
-                Ok(primitives) => {
-                    let finished = Finished {
-                        effects: primitives.into_iter().map(Effect::Primitive).collect(),
-                        top_levels: Vec::new(),
-                        not_optional: Vec::new(),
-                    };
-                    return self.record(&spec, finished);
-                }
-                // The analysis takes the nodes that the scan accepted.
-                Err(members) => members,
+        let members = match fast.scan(&self.allow, &mut answers, values, bodies) {
+            Scanned::Clean(primitives) => {
+                let finished = Finished {
+                    effects: primitives.into_iter().map(Effect::Primitive).collect(),
+                    top_levels: Vec::new(),
+                    not_optional: Vec::new(),
+                };
+                return self.record(&spec, finished);
             }
-        } else {
-            fast.members(values, bodies)
+            Scanned::Partial(members) => Some(members),
+            Scanned::Unscanned => None,
         };
         self.analyze(spec, &mut answers, members, walk).0
     }
@@ -570,9 +552,11 @@ impl<A: Allow> Leaker<A> {
         members: Option<Members>,
         f: impl FnOnce(&mut View<'_, '_, A>) -> R,
     ) -> (ContextId, R) {
-        let root = spec.declared_generics();
+        // The scope is shared with what the visitor keeps of it.
+        let spec = Rc::new(spec);
         let (values, bodies) = (self.check_values, self.check_bodies);
-        let mut visitor = AnalyzeVisitor::new(&mut self.allow, answers, &root, values, bodies);
+        let generics = spec.generics();
+        let mut visitor = AnalyzeVisitor::new(&mut self.allow, answers, generics, values, bodies);
         visitor.set_members(members);
         let mark = self.contexts.len();
         // The visitor owns the table of contexts while it analyzes, so the swap is the only step
@@ -587,7 +571,7 @@ impl<A: Allow> Leaker<A> {
             let found = errors.len();
             // The errors that the rule accepts are dropped here, as `LeakerResult` drops
             // them later. It is user code too: if it panics, nothing is recorded.
-            filter(visitor.rule(), &mut errors);
+            visitor.filter(&mut errors);
             (finished, errors, found, result)
         }));
         visitor.swap_contexts(&mut self.contexts);
@@ -617,28 +601,46 @@ impl<A: Allow> Leaker<A> {
             top_levels,
             not_optional,
         } = finished;
-        drop_optional(&mut effects, &not_optional.into_iter().collect());
+        // Primitive names add no type, part or context: they are only assumed.
+        let primitives_only = effects
+            .iter()
+            .all(|effect| matches!(effect, Effect::Primitive(_)));
         let mut analysis = Analysis::default();
-        analysis.apply(&mut self.contexts, &effects, None);
-        // The names are made once, without an allocation: a call records a primitive name for
-        // each mention.
-        let mut names: Vec<IdentText> = self.assumed_primitives.iter().map(IdentText::of).collect();
-        for ident in analysis.primitives {
-            let text = IdentText::of(ident);
-            if !names.iter().any(|known| known.same_name(&text)) {
-                names.push(text);
+        if !primitives_only {
+            drop_optional(&mut effects, &not_optional.into_iter().collect());
+            analysis.apply(&mut self.contexts, &effects, None);
+        }
+        let primitives = effects.iter().filter_map(|effect| match effect {
+            Effect::Primitive(ident) => Some(ident),
+            _ => None,
+        });
+        let primitives: Vec<&Ident> = if primitives_only {
+            primitives.collect()
+        } else {
+            std::mem::take(&mut analysis.primitives)
+        };
+        for ident in primitives {
+            let new = match primitive_index(unraw_name(IdentText::of(ident).as_str())) {
+                Some(index) => first(&mut self.assumed, index),
+                // Each is a primitive name (`primitive_head()`, the type of a const parameter).
+                None => !(self.assumed_primitives.iter()).any(|known| same_name(known, ident)),
+            };
+            if new {
                 self.assumed_primitives.push(ident.clone());
             }
         }
-        for part in analysis.parts.into_vec() {
-            self.parts.push_once(part);
+        if !primitives_only {
+            for part in analysis.parts.into_vec() {
+                self.parts.push_once(part);
+            }
+            self.types.merge(analysis.types);
         }
-        self.types.merge(analysis.types);
         // `Self` is part of the top-level context only if an entry names it, or has a bound
         // rewritten for it (see `Context::of()`).
         let scope_self = spec
             .declared_self()
-            .filter(|declared| names_self(&effects, declared));
+            .filter(|declared| names_self(&effects, declared))
+            .cloned();
         let context = spec.top_level(scope_self, spec.declared_gats());
         let top_level = self.contexts.intern(context);
         self.top_levels.insert(top_level);

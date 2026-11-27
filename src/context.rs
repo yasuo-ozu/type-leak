@@ -16,7 +16,7 @@ use proc_macro2::{Literal, TokenStream};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use syn::fold::Fold;
 use syn::parse::{Parse, ParseStream};
-use syn::punctuated::Punctuated;
+use syn::punctuated::{Pair, Punctuated};
 use syn::visit::Visit;
 use syn::*;
 use template_quote::{quote, ToTokens};
@@ -289,13 +289,14 @@ pub enum SelfRequirement {
 
 impl SelfRequirement {
     pub(crate) fn of_trait(ident: &Ident, generics: &Generics) -> Self {
-        let args = generics_as_args(generics);
-        Self::Bound(parse2(quote!(#ident #args)).unwrap())
+        Self::Bound(path_with_params(ident, generics))
     }
 
     pub(crate) fn of_item(ident: &Ident, generics: &Generics) -> Self {
-        let args = generics_as_args(generics);
-        Self::Type(parse2(quote!(#ident #args)).unwrap())
+        Self::Type(Type::Path(TypePath {
+            qself: None,
+            path: path_with_params(ident, generics),
+        }))
     }
 
     fn names(&self, names: &mut HashSet<String>) {
@@ -642,25 +643,40 @@ fn gat_requirements(
     }
 }
 
-fn generics_as_args(generics: &Generics) -> TokenStream {
+/// The path `ident<..>` that passes the parameters of `generics` on by their names, as syn parses
+/// it from tokens: a const parameter is a type argument (a bare name in angle brackets parses as
+/// one), and the brackets and commas are at the call site.
+fn path_with_params(ident: &Ident, generics: &Generics) -> Path {
+    let mut path = Path::from(ident.clone());
     if generics.params.is_empty() {
-        return TokenStream::new();
+        return path;
     }
-    let args: Vec<GenericArgument> = generics.params.iter().map(param_as_arg).collect();
-    quote!(<#(#args),*>)
-}
-
-/// The argument that passes `param` on by its own name.
-fn param_as_arg(param: &GenericParam) -> GenericArgument {
-    match param {
-        GenericParam::Lifetime(LifetimeParam { lifetime, .. }) => {
-            GenericArgument::Lifetime(lifetime.clone())
+    let span = proc_macro2::Span::call_site();
+    let mut args = Punctuated::new();
+    for param in generics.params.pairs().map(Pair::into_value) {
+        if !args.is_empty() {
+            args.push_punct(Token![,](span));
         }
-        GenericParam::Type(TypeParam { ident, .. }) => GenericArgument::Type(parse_quote!(#ident)),
-        GenericParam::Const(ConstParam { ident, .. }) => {
-            GenericArgument::Const(parse_quote!(#ident))
-        }
+        args.push_value(match param {
+            GenericParam::Lifetime(LifetimeParam { lifetime, .. }) => {
+                GenericArgument::Lifetime(lifetime.clone())
+            }
+            GenericParam::Type(TypeParam { ident, .. })
+            | GenericParam::Const(ConstParam { ident, .. }) => {
+                GenericArgument::Type(Type::Path(TypePath {
+                    qself: None,
+                    path: Path::from(ident.clone()),
+                }))
+            }
+        });
     }
+    path.segments[0].arguments = PathArguments::AngleBracketed(AngleBracketedGenericArguments {
+        colon2_token: None,
+        lt_token: Token![<](span),
+        args,
+        gt_token: Token![>](span),
+    });
+    path
 }
 
 /// What an entry needs from the place where it is written: the generics that it uses, and what
@@ -1190,14 +1206,27 @@ impl Parse for ContextId {
 /// except by [`Contexts::truncate()`] for a failed scope.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Contexts {
-    /// The id of each context by its text, which `==` and `Hash` of a context compare: made once
-    /// for each lookup.
+    /// The id of each context from the first to `keyed` by its text, which `==` and `Hash` of a
+    /// context compare: made once for each lookup.
     ids: HashMap<String, ContextId>,
     list: Vec<Context>,
+    /// The number of contexts in `ids`. Only the first context of an empty table waits for its
+    /// text: a lookup makes it ([`Contexts::intern()`] of another context, [`Contexts::find()`]).
+    keyed: usize,
 }
 
 impl Contexts {
     pub(crate) fn intern(&mut self, context: Context) -> ContextId {
+        // A table without contexts has none to compare with.
+        if self.list.is_empty() {
+            self.list.push(context);
+            return ContextId(0);
+        }
+        while self.keyed < self.list.len() {
+            let text = self.list[self.keyed].render();
+            self.ids.insert(text, ContextId(self.keyed));
+            self.keyed += 1;
+        }
         let text = context.render();
         if let Some(id) = self.ids.get(&text) {
             return *id;
@@ -1205,12 +1234,18 @@ impl Contexts {
         let id = ContextId(self.list.len());
         self.ids.insert(text, id);
         self.list.push(context);
+        self.keyed = self.list.len();
         id
     }
 
     /// The id of `context`, if it is interned.
     pub(crate) fn find(&self, context: &Context) -> Option<ContextId> {
-        self.ids.get(&context.render()).copied()
+        let text = context.render();
+        self.ids.get(&text).copied().or_else(|| {
+            (self.keyed..self.list.len())
+                .find(|&at| self.list[at].render() == text)
+                .map(ContextId)
+        })
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -1223,9 +1258,13 @@ impl Contexts {
 
     /// Removes the contexts numbered `len` or more (for a failed scope).
     pub(crate) fn truncate(&mut self, len: usize) {
-        for context in self.list.drain(len..) {
-            self.ids.remove(&context.render());
+        let keyed = self.keyed;
+        for (at, context) in self.list.drain(len..).enumerate() {
+            if len + at < keyed {
+                self.ids.remove(&context.render());
+            }
         }
+        self.keyed = keyed.min(len);
     }
 }
 

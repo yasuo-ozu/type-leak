@@ -13,11 +13,11 @@ use crate::context::{
 };
 use crate::elided::Elision;
 use crate::error::{report, Cause, ErrorItem, Reason, SELF_HELP, SELF_NOTE};
-use crate::fastpath::{Members, Node};
+use crate::fastpath::{each_field, Members, Node};
 #[cfg(doc)]
 use crate::leaker::Leaker;
 use crate::repeater::is_const_param_ty;
-use crate::result::{Allow, Answers, Place};
+use crate::result::{filter, Allow, Answers, Place};
 use crate::unstable::{
     bindings, equated_generics, hidden_projection, predicate_projection, Instability, Projections,
     Unstable, Why,
@@ -40,7 +40,7 @@ use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use syn::parse::ParseStream;
 use syn::parse::Parser;
-use syn::punctuated::Punctuated;
+use syn::punctuated::{Pair, Punctuated};
 use syn::visit::Visit;
 use syn::*;
 use template_quote::quote;
@@ -305,8 +305,9 @@ impl ScopeSpec {
         }
     }
 
-    pub(crate) fn declared_generics(&self) -> Generics {
-        self.generics.clone()
+    /// The generics that the scope declares.
+    pub(crate) fn generics(&self) -> &Generics {
+        &self.generics
     }
 
     /// The generic associated types of the trait that the scope declares, if it sees them.
@@ -317,10 +318,8 @@ impl ScopeSpec {
     }
 
     /// What `Self` is in the scope, if it declares it.
-    pub(crate) fn declared_self(&self) -> Option<SelfRequirement> {
-        self.declares
-            .as_ref()
-            .map(|declared| declared.requirement.clone())
+    pub(crate) fn declared_self(&self) -> Option<&SelfRequirement> {
+        self.declares.as_ref().map(|declared| &declared.requirement)
     }
 
     /// The top-level context of the scope, with `scope_self` for `Self` and its `gats`.
@@ -588,10 +587,10 @@ struct AloneDefaults {
     item_depth: usize,
     /// The parameters of the scope's generics that have a default.
     idents: Vec<Ident>,
-    /// What the scope declares (`Self` and its generics), if it is the scope of an item: the item
-    /// that is nested in the scope with the same generics and `Self` is the item itself, visited
-    /// again (see `AnalyzeVisitor::visit_item_trait()`).
-    declared: Option<(SelfRequirement, Generics)>,
+    /// The scope, if it declares `Self` (the scope of an item): the item that is nested in it with
+    /// the same generics and `Self` is the item itself, visited again (see
+    /// `AnalyzeVisitor::visit_item_trait()`).
+    declared: Option<Rc<ScopeSpec>>,
 }
 
 /// What [`AnalyzeVisitor::check()`] and the probe of a binder put back as they found it: the frame
@@ -638,7 +637,7 @@ pub(crate) struct Finished {
 
 /// The visitor that analyzes items and types for the Leaker and its views.
 pub(crate) struct AnalyzeVisitor<'a, A> {
-    /// The Leaker's rule, asked at every check. A throwaway visitor borrows it again.
+    /// The Leaker's rule, asked through `answers`. A throwaway visitor borrows it again.
     rule: &'a mut A,
     /// The answers of the rule in this call of the Leaker. A throwaway visitor borrows them again.
     answers: &'a mut Answers,
@@ -682,7 +681,7 @@ pub(crate) struct AnalyzeVisitor<'a, A> {
     /// Where the walk is in the type, signature or value being visited.
     position: Position,
     /// What the scan knows of the item that the Leaker interns, to record its nodes that are
-    /// certainly clean without analyzing them (see [`AnalyzeVisitor::clean_node()`]).
+    /// certainly clean without analyzing them (see [`AnalyzeVisitor::walk_members()`]).
     members: Option<Members>,
 }
 
@@ -782,9 +781,14 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         std::mem::swap(&mut self.records.contexts, other);
     }
 
-    /// Returns the Leaker's rule, for the check that follows the analysis.
-    pub(crate) fn rule(&self) -> &A {
-        &*self.rule
+    /// Drops the `errors` that the rule accepts ([`filter()`]), asked through the answers of the
+    /// call.
+    pub(crate) fn filter(&mut self, errors: &mut Vec<ErrorItem>) {
+        let (rule, answers) = (&*self.rule, &mut *self.answers);
+        filter(
+            &mut |cause, place| answers.allow_as_written(rule, cause, place),
+            errors,
+        );
     }
 
     /// Runs `f` on a throwaway visitor with the generics `generics`, which asks the rule `rule` at
@@ -1127,7 +1131,11 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         let generics = &spec.generics;
         let declares_self = spec.declares.is_some();
         let mut effects = std::mem::take(&mut self.frame.effects);
-        for (index, _, default) in defaulted(generics) {
+        // Defaults that the scan accepted give only their primitive names.
+        let clean = self.members.as_mut().and_then(Members::take_defaults);
+        let analyzed = clean.is_none();
+        effects.extend(clean.into_iter().flatten().map(Effect::Primitive));
+        for (index, _, default) in defaulted(generics).filter(|_| analyzed) {
             let root = without_defaults(generics, index);
             let (mut found, self_errors) = Self::analyze_default(
                 &mut *self.rule,
@@ -1168,7 +1176,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Starts the outermost scope.
-    pub(crate) fn start(&mut self, spec: &ScopeSpec) {
+    pub(crate) fn start(&mut self, spec: &Rc<ScopeSpec>) {
         self.enter_scope(spec, true);
     }
 
@@ -1187,13 +1195,13 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         }
     }
 
-    fn enter_scope(&mut self, spec: &ScopeSpec, root: bool) -> ScopeMark {
+    fn enter_scope(&mut self, spec: &Rc<ScopeSpec>, root: bool) -> ScopeMark {
         let mark = self.mark();
         let ScopeSpec {
             generics,
             declares,
             trait_path,
-        } = spec;
+        } = &**spec;
         if let Some(declared) = declares {
             self.self_scope.ty = Some(declared.requirement.clone());
             self.self_scope.written = declared.written;
@@ -1221,8 +1229,10 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                     .map(|cause| SelfMention::new(cause, place)),
             );
         }
-        // Checked like the root of a trait bound, before what the closure visits.
-        if let Some(path) = trait_path.as_deref() {
+        // Checked like the root of a trait bound, before what the closure visits. The scan of a
+        // header that it accepted asked the same.
+        let header_clean = root && self.members.as_ref().map_or(false, Members::has_header);
+        if let Some(path) = trait_path.as_deref().filter(|_| !header_clean) {
             self.check_bound_path(path, Cause::Trait(path.clone()));
         }
         self.item_depth = self.item_depth.max(1);
@@ -1232,9 +1242,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             idents: defaulted(generics)
                 .map(|(_, ident, _)| ident.clone())
                 .collect(),
-            declared: declares
-                .as_ref()
-                .map(|declared| (declared.requirement.clone(), generics.clone())),
+            declared: declares.as_ref().map(|_| spec.clone()),
         };
         self.alone_defaults.push(alone);
         mark
@@ -2590,24 +2598,34 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// apart: the copy writes it as a type, and `Self` stands for it in the rest of the impl, so
     /// no entry in it can depend on `Self` (see [`AnalyzeVisitor::cut_self_cycles()`]).
     pub(crate) fn walk_item_impl(&mut self, i: &ItemImpl) {
-        for attr in &i.attrs {
-            self.visit_attribute(attr);
+        // A header that the scan accepted gives only primitive names: its self type has no entry
+        // to cut or to block.
+        let clean = self.clean_header();
+        if !clean {
+            for attr in &i.attrs {
+                self.visit_attribute(attr);
+            }
         }
         let outer = self.self_type_walk.replace(false);
         let trait_ = i.trait_.as_ref().map(|(_, path, _)| self.impl_trait(path));
         let outer_trait = std::mem::replace(&mut self.self_scope.trait_, trait_);
-        self.visit_generics(&i.generics);
-        if let Some((_, path, _)) = &i.trait_ {
-            let cause = Cause::Trait(path.clone());
-            self.visit_path_of(path, &cause, &cause);
-        }
-        let start = self.frame.effects.len();
-        self.visit_type(&i.self_ty);
-        let end = self.cut_self_cycles(start, &i.generics);
+        let (start, end) = if clean {
+            let at = self.frame.effects.len();
+            (at, at)
+        } else {
+            self.visit_generics(&i.generics);
+            if let Some((_, path, _)) = &i.trait_ {
+                let cause = Cause::Trait(path.clone());
+                self.visit_path_of(path, &cause, &cause);
+            }
+            let start = self.frame.effects.len();
+            self.visit_type(&i.self_ty);
+            (start, self.cut_self_cycles(start, &i.generics))
+        };
         let inherent = std::mem::replace(&mut self.inherent_impl, i.trait_.is_none());
-        for item in &i.items {
-            self.visit_impl_item(item);
-        }
+        self.walk_members(i.items.iter(), Node::of_impl_item, |visitor, item| {
+            visitor.visit_impl_item(item)
+        });
         self.inherent_impl = inherent;
         if self.self_type_walk == Some(true) {
             self.block_unstable_self_types(start, end);
@@ -2768,11 +2786,11 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         generics: &Generics,
     ) -> Option<Vec<Ident>> {
         let alone = self.alone_defaults.last()?;
-        let (declared_self, declared) = alone.declared.as_ref()?;
+        let spec = alone.declared.as_deref()?;
         (alone.scopes == self.scopes.len()
             && alone.item_depth == self.item_depth
-            && declared_self == self_ty
-            && declared == generics)
+            && spec.declared_self() == Some(self_ty)
+            && spec.generics == *generics)
             .then(|| alone.idents.clone())
     }
 
@@ -3437,6 +3455,7 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
         spec: ScopeSpec,
         f: impl FnOnce(&mut View<'_, '_, A>) -> R,
     ) -> (ContextId, R) {
+        let spec = Rc::new(spec);
         let mark = self.enter_scope(&spec, false);
         // The closure may panic and the scope around may catch it: leave the scope as if it failed.
         match catch_unwind(AssertUnwindSafe(|| f(&mut View::new(self)))) {
@@ -3789,65 +3808,153 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
         }
     }
 
-    /// Records `node`, a member of the item that the Leaker interns, by its primitive names if the
-    /// scan is sure that its analysis finds nothing else ([`Members::clean()`]); else returns
-    /// `false`, and the walk analyzes it.
-    fn clean_node(&mut self, node: Node<'_>) -> bool {
-        // Only directly in the scope of the item, not in a type, a method, a nested item, a
-        // predicate or a default. There a clean node depends only on itself, the generics of the
-        // item and `Self` (no `Self` requirement of its own, elision, binder, cycle check or
-        // candidate for an entry), and its analysis records only its primitive names, as effects:
-        // no cause, impossible cause, entry, error, part, context or `Self` without meaning.
-        let in_scope = self.item_depth == 1
+    /// Visits each of `items` by `visit`, or records it by its primitive names if `node` makes a
+    /// node of it and the scan is sure that its analysis finds nothing else
+    /// ([`Members::clean_run()`]). Only directly in the scope of the item that the Leaker interns
+    /// ([`AnalyzeVisitor::member_scope()`]): the visit of a member leaves the walk there, so this is
+    /// checked once.
+    fn walk_members<'n, T: 'n>(
+        &mut self,
+        mut items: impl Iterator<Item = &'n T>,
+        node: impl Fn(&'n T) -> Option<Node<'n>>,
+        mut visit: impl FnMut(&mut Self, &'n T),
+    ) {
+        let in_scope = self.members.is_some() && self.member_scope();
+        loop {
+            let next = match &mut self.members {
+                Some(members) if in_scope => {
+                    // The effects of the recorded nodes stay in the frame of the item, in order,
+                    // so a name that an earlier one gave stays first.
+                    let effects = &mut self.frame.effects;
+                    members.clean_run(
+                        &*self.rule,
+                        &mut *self.answers,
+                        &mut items,
+                        &node,
+                        |ident| effects.push(Effect::Primitive(ident)),
+                    )
+                }
+                _ => items.next(),
+            };
+            match next {
+                Some(item) => visit(self, item),
+                None => return,
+            }
+            debug_assert!(!in_scope || self.member_scope());
+        }
+    }
+
+    /// Returns `true` directly in the scope of the item that the Leaker interns: not in a type, a
+    /// method, a nested item, a predicate or a default. There a member that the scan accepts
+    /// depends only on itself, the generics of the item and `Self` (no `Self` requirement of its
+    /// own, elision, binder, cycle check or candidate for an entry), and its analysis records only
+    /// its primitive names, as effects: no cause, impossible cause, entry, error, part, context or
+    /// `Self` without meaning.
+    fn member_scope(&self) -> bool {
+        self.item_depth == 1
             && self.scopes.len() == 1
             && self.position.type_depth == 0
             && self.position.env_depth == 0
             && self.position.in_default.is_none()
             && self.signatures.is_empty()
-            && self.binders.is_empty();
-        let members = match &mut self.members {
-            Some(members) if in_scope => members,
-            _ => return false,
-        };
-        // The effects of the recorded nodes stay in the frame of the item, in order, so a name
-        // that an earlier one gave stays first: `Members::clean()` leaves it out.
-        let effects = &mut self.frame.effects;
-        members.clean(&*self.rule, &mut *self.answers, node, |ident| {
-            effects.push(Effect::Primitive(ident))
-        })
+            && self.binders.is_empty()
     }
 
-    /// Visits each of `fields`, or records it as [`AnalyzeVisitor::clean_node()`] does.
-    fn walk_fields<'f>(&mut self, fields: impl IntoIterator<Item = &'f Field>) {
-        for field in fields {
-            if !self.clean_node(Node::Field(field)) {
-                self.visit_field(field);
+    /// Records the header of the item that the Leaker interns (what its walk visits before the
+    /// members) by its primitive names if the scan accepted it, and returns `true`; else returns
+    /// `false`, and the walk analyzes it. Only the walk of that item gets it, not that of an impl
+    /// nested in it.
+    fn clean_header(&mut self) -> bool {
+        if !self.member_scope() {
+            return false;
+        }
+        match self.members.as_mut().and_then(Members::take_header) {
+            Some(primitives) => {
+                let primitives = primitives.into_iter().map(Effect::Primitive);
+                self.frame.effects.extend(primitives);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Visits each of `fields`, or records it as [`AnalyzeVisitor::walk_members()`] does.
+    fn walk_fields<'f>(&mut self, fields: impl Iterator<Item = &'f Field>) {
+        self.walk_members(
+            fields,
+            |field| Some(Node::Field(field)),
+            |visitor, field| visitor.visit_field(field),
+        );
+    }
+
+    // The walks of the items that the Leaker interns call the methods of the visitor in the order
+    // of syn's `visit_item_*()`, record the header that the scan accepted (`clean_header()`), and
+    // give the visitor the members through `walk_members()`.
+
+    /// The header of a struct, an enum or a union, as `clean_header()` reads it.
+    fn walk_adt_header(
+        &mut self,
+        attrs: &[Attribute],
+        vis: &Visibility,
+        ident: &Ident,
+        generics: &Generics,
+    ) {
+        if !self.clean_header() {
+            for attr in attrs {
+                self.visit_attribute(attr);
+            }
+            self.visit_visibility(vis);
+            self.visit_ident(ident);
+            self.visit_generics(generics);
+        }
+    }
+
+    pub(crate) fn walk_item_struct(&mut self, i: &ItemStruct) {
+        self.walk_adt_header(&i.attrs, &i.vis, &i.ident, &i.generics);
+        self.walk_fields(each_field(&i.fields));
+    }
+
+    pub(crate) fn walk_item_union(&mut self, i: &ItemUnion) {
+        self.walk_adt_header(&i.attrs, &i.vis, &i.ident, &i.generics);
+        self.walk_fields(i.fields.named.pairs().map(Pair::into_value));
+    }
+
+    /// The fields of a run of variants without attributes and discriminant are one run of members:
+    /// `visit_variant()` of such a variant visits only its fields.
+    pub(crate) fn walk_item_enum(&mut self, i: &ItemEnum) {
+        self.walk_adt_header(&i.attrs, &i.vis, &i.ident, &i.generics);
+        let plain = |variant: &&Variant| variant.attrs.is_empty() && variant.discriminant.is_none();
+        let mut variants = i.variants.pairs().map(Pair::into_value).peekable();
+        while let Some(variant) = variants.next() {
+            if plain(&variant) {
+                let mut run = std::iter::once(variant)
+                    .chain(std::iter::from_fn(|| variants.next_if(plain)))
+                    .flat_map(|variant| each_field(&variant.fields));
+                self.walk_fields(&mut run);
+            } else {
+                self.visit_variant(variant);
             }
         }
     }
 
-    /// Walks `i` as `syn::visit::visit_item_struct()` does, with its fields as
-    /// [`AnalyzeVisitor::walk_fields()`] walks them.
-    pub(crate) fn walk_item_struct(&mut self, i: &ItemStruct) {
-        for attr in &i.attrs {
-            self.visit_attribute(attr);
+    pub(crate) fn walk_item_trait(&mut self, i: &ItemTrait) {
+        if !self.clean_header() {
+            for attr in &i.attrs {
+                self.visit_attribute(attr);
+            }
+            self.visit_visibility(&i.vis);
+            if let Some(restriction) = &i.restriction {
+                self.visit_impl_restriction(restriction);
+            }
+            self.visit_ident(&i.ident);
+            self.visit_generics(&i.generics);
+            for bound in i.supertraits.pairs().map(Pair::into_value) {
+                self.visit_type_param_bound(bound);
+            }
         }
-        self.visit_visibility(&i.vis);
-        self.visit_ident(&i.ident);
-        self.visit_generics(&i.generics);
-        self.walk_fields(&i.fields);
-    }
-
-    /// Walks `i` as `syn::visit::visit_item_union()` does, with its fields as
-    /// [`AnalyzeVisitor::walk_fields()`] walks them.
-    pub(crate) fn walk_item_union(&mut self, i: &ItemUnion) {
-        for attr in &i.attrs {
-            self.visit_attribute(attr);
-        }
-        self.visit_visibility(&i.vis);
-        self.visit_ident(&i.ident);
-        self.visit_generics(&i.generics);
-        self.walk_fields(&i.fields.named);
+        self.walk_members(i.items.iter(), Node::of_trait_item, |visitor, item| {
+            visitor.visit_trait_item(item)
+        });
     }
 
     /// Visits a struct, an enum or a union `ident` with `generics` by `f`: its `Self` is its type.
@@ -3894,9 +4001,6 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
     }
 
     fn visit_trait_item_fn(&mut self, i: &TraitItemFn) {
-        if self.clean_node(Node::TraitFn(i)) {
-            return;
-        }
         for attr in &i.attrs {
             self.visit_attribute(attr);
         }
@@ -3916,9 +4020,6 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
     }
 
     fn visit_trait_item_type(&mut self, i: &TraitItemType) {
-        if self.clean_node(Node::TraitType(i)) {
-            return;
-        }
         self.with_local_generics(&i.generics, |visitor| {
             syn::visit::visit_trait_item_type(visitor, i)
         });
@@ -3952,9 +4053,6 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
     }
 
     fn visit_trait_item_const(&mut self, i: &TraitItemConst) {
-        if self.clean_node(Node::TraitConst(i)) {
-            return;
-        }
         self.with_local_generics(&i.generics, |visitor| {
             for attr in &i.attrs {
                 visitor.visit_attribute(attr);
@@ -3968,9 +4066,6 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
     }
 
     fn visit_impl_item_fn(&mut self, i: &ImplItemFn) {
-        if self.clean_node(Node::ImplFn(i)) {
-            return;
-        }
         self.visit_head(&i.attrs, &i.vis);
         self.method_signature(&i.sig, |visitor| {
             visitor.check_body(&i.sig, &i.block, false)
@@ -3978,18 +4073,12 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
     }
 
     fn visit_impl_item_type(&mut self, i: &ImplItemType) {
-        if self.clean_node(Node::ImplType(i)) {
-            return;
-        }
         self.with_local_generics(&i.generics, |visitor| {
             syn::visit::visit_impl_item_type(visitor, i)
         });
     }
 
     fn visit_impl_item_const(&mut self, i: &ImplItemConst) {
-        if self.clean_node(Node::ImplConst(i)) {
-            return;
-        }
         self.with_local_generics(&i.generics, |visitor| {
             visitor.visit_head(&i.attrs, &i.vis);
             visitor.visit_generics(&i.generics);
@@ -4367,7 +4456,7 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
             self.visit_attribute(attr);
         }
         self.visit_ident(&i.ident);
-        self.walk_fields(&i.fields);
+        self.walk_fields(each_field(&i.fields));
         if let Some((_, expr)) = &i.discriminant {
             self.read_expr(format!("the discriminant of `{}`", i.ident), expr);
         }

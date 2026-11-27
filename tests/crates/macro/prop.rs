@@ -136,10 +136,11 @@ pub(crate) struct Args {
     /// How the item is analyzed within its `scope` (`Via`): by other calls of the same API. The copy
     /// and the checks are those of the scope.
     via: String,
-    /// `TYPE_LEAK_PROP_FAST`: the macro also analyzes the item with `Leaker::enable_fast_path` and
-    /// compares everything it can see with the analysis without it ([`fast_check()`]). Only for an
-    /// item analyzed by its `intern_*` method (no `scope`, no `via`). Not written to the Referrer's
-    /// macro: the copy is that of the analysis without the fast path.
+    /// `TYPE_LEAK_PROP_FAST`: the macro also analyzes the item with a raw attribute on it and on each
+    /// member, which makes the scan of the Leaker decline every part, and compares everything it
+    /// can see with the analysis of the item as written ([`fast_check()`]). Only for an item
+    /// analyzed by its `intern_*` method (no `scope`, no `via`). Not written to the Referrer's
+    /// macro: the copy is that of the item as written.
     fast: bool,
 }
 
@@ -408,12 +409,11 @@ fn analyze_with(
     args: &Args,
     rule: Option<Rule>,
 ) -> (LeakerResult, ContextId, TokenStream) {
-    let (result, context, assertions, _) = analyze_config(item, args, config_of(args, rule), false);
-    (result, context, assertions)
+    analyze_config(item, args, config_of(args, rule))
 }
 
 /// The rule of the Leaker for `args`, and for `rule` if `allow_stages` gives one. It is made anew
-/// for each Leaker ([`fast_check()`] has a second one), and it is pure.
+/// for each Leaker ([`fast_check()`] has others), and it is pure.
 fn config_of(args: &Args, rule: Option<Rule>) -> impl Allow {
     let mut config = Rules::new().or_if(crate::starts_with(args.allow.clone()));
     if args.primitive {
@@ -440,19 +440,15 @@ fn config_of(args: &Args, rule: Option<Rule>) -> impl Allow {
     })
 }
 
-/// [`analyze()`] with the whole `config`, and `Leaker::enable_fast_path` as `fast` says. The last
-/// of the result is what [`fast_accepted()`] says of a Leaker with the fast path (always `None`
-/// without it).
+/// [`analyze()`] with the whole `config`.
 fn analyze_config<A: Allow>(
     item: &Item,
     args: &Args,
     config: A,
-    fast: bool,
-) -> (LeakerResult, ContextId, TokenStream, Option<bool>) {
+) -> (LeakerResult, ContextId, TokenStream) {
     let mut leaker = Leaker::with_rule(config);
     leaker.check_values = args.values;
     leaker.check_bodies = args.values;
-    leaker.enable_fast_path = fast;
     let scope = args.scope.as_str();
     CHECKED.with(|checked| checked.borrow_mut().clear());
     let context = match (args.via.as_str(), scope, item) {
@@ -557,7 +553,6 @@ fn analyze_config<A: Allow>(
         (via, scope, _) => panic!("test macro: `via = {:?}` with the scope {:?}", via, scope),
     };
     let assertions = leaker.assertions();
-    let accepted = if fast { fast_accepted(&leaker) } else { None };
     let mut result = leaker.result();
     if args.nested_self_entries {
         // The risk of an entry for any type that names `Self`: the error stays otherwise.
@@ -581,7 +576,7 @@ fn analyze_config<A: Allow>(
             result = result.ignore(risk);
         }
     }
-    (result, context, assertions, accepted)
+    (result, context, assertions)
 }
 
 /// The analysis of `item` through its scope by the calls that name them: `intern_*`,
@@ -4708,7 +4703,7 @@ pub(crate) fn leak(attr: TokenStream, item: TokenStream, mode: Mode) -> Result<T
     let (result, context, assertions) = analyze(&original, &args);
     // The results of `View::check()` (`via = "check"`), which the copy must agree with.
     let checked = CHECKED.with(|checked| checked.take());
-    // `TYPE_LEAK_PROP_FAST`: the same analysis with the fast path gives what the plain one gives.
+    // `TYPE_LEAK_PROP_FAST`: the analysis of every part gives what the scan and the analysis give.
     if args.fast && args.scope.is_empty() && args.via.is_empty() {
         fast_check(&original, &args, (&result, context, &assertions));
     }
@@ -4953,7 +4948,7 @@ fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
 }
 
 /// `f`, or the text of the panic that it ended with: a panic of a call is part of what a caller
-/// sees, and one that only the fast path has is a difference.
+/// sees, and one that only the scanned item or its twin has is a difference.
 fn guarded<T>(f: impl FnOnce() -> T) -> std::result::Result<T, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|p| panic_text(&*p))
 }
@@ -5129,11 +5124,10 @@ impl Seen {
 /// What a second call on the same Leaker gives: the item given again (the results of any later call
 /// must be the same, so the Leaker has to keep what the first one found in the same way). The
 /// contexts of both calls, the assertions and the result as tokens.
-fn later_call(item: &Item, args: &Args, fast: bool) -> Vec<(&'static str, String)> {
-    let mut leaker = Leaker::with_rule(config_of(args, None));
+fn later_call<A: Allow>(item: &Item, args: &Args, rule: A) -> Vec<(&'static str, String)> {
+    let mut leaker = Leaker::with_rule(rule);
     leaker.check_values = args.values;
     leaker.check_bodies = args.values;
-    leaker.enable_fast_path = fast;
     let first = analyze_scope(&mut leaker, item, args);
     let second = analyze_scope(&mut leaker, item, args);
     let assertions = leaker.assertions();
@@ -5155,13 +5149,110 @@ fn later_call(item: &Item, args: &Args, fast: bool) -> Vec<(&'static str, String
     ]
 }
 
-/// HOOK, not wired yet: whether the fast path took the item. `Leaker` does not say (the field
-/// `enable_fast_path` is all it has), so this returns `None`. When the Leaker tells, return
-/// `Some(it did)` here: [`fast_check()`] counts it (`TLCOUNT fast_accepted <id> <0 or 1>`) and the
-/// summary of the harness says how many items the fast path took. It is called on the Leaker of the
-/// analysis with the fast path, before `result()`.
-fn fast_accepted<A: Allow>(_leaker: &Leaker<A>) -> Option<bool> {
-    None
+/// The name of the probes ([`marked()`]): plain, so the scan of the Leaker accepts them without
+/// asking the rule, and the analysis asks about each that it reads.
+const PROBE: &str = "tl_probe";
+
+/// The name of the tags ([`marked()`]): raw, so the scan declines each part that has one, and the
+/// analysis reads it and asks about the tag.
+const TAG: &str = "r#tl_analyzed";
+
+/// `item` with the attribute `#[{name}]` first, and `#[{name}_{n}]` last on its member `n`: its
+/// fields (also those of the variants of an enum), and the items of a trait or of an impl.
+fn marked(item: &Item, name: &str) -> (Item, usize) {
+    let mut item = item.clone();
+    let mut n = 0;
+    let mut attr = |member: bool| -> Attribute {
+        let text = if member {
+            n += 1;
+            format!("{}_{}", name, n - 1)
+        } else {
+            name.to_string()
+        };
+        let path: Path = parse_str(&text).unwrap();
+        parse_quote!(#[#path])
+    };
+    match &mut item {
+        Item::Struct(i) => {
+            i.attrs.insert(0, attr(false));
+            i.fields.iter_mut().for_each(|f| f.attrs.push(attr(true)));
+        }
+        Item::Enum(i) => {
+            i.attrs.insert(0, attr(false));
+            for variant in &mut i.variants {
+                variant
+                    .fields
+                    .iter_mut()
+                    .for_each(|f| f.attrs.push(attr(true)));
+            }
+        }
+        Item::Union(i) => {
+            i.attrs.insert(0, attr(false));
+            i.fields
+                .named
+                .iter_mut()
+                .for_each(|f| f.attrs.push(attr(true)));
+        }
+        Item::Trait(i) => {
+            i.attrs.insert(0, attr(false));
+            for member in &mut i.items {
+                match member {
+                    TraitItem::Fn(m) => m.attrs.push(attr(true)),
+                    TraitItem::Type(m) => m.attrs.push(attr(true)),
+                    TraitItem::Const(m) => m.attrs.push(attr(true)),
+                    TraitItem::Macro(m) => m.attrs.push(attr(true)),
+                    _ => (),
+                }
+            }
+        }
+        Item::Impl(i) => {
+            i.attrs.insert(0, attr(false));
+            for member in &mut i.items {
+                match member {
+                    ImplItem::Fn(m) => m.attrs.push(attr(true)),
+                    ImplItem::Type(m) => m.attrs.push(attr(true)),
+                    ImplItem::Const(m) => m.attrs.push(attr(true)),
+                    ImplItem::Macro(m) => m.attrs.push(attr(true)),
+                    _ => (),
+                }
+            }
+        }
+        _ => (),
+    }
+    (item, n + 1)
+}
+
+/// The rule `inner`, which notes the questions about the probes and the tags, and allows the tags.
+struct Watched<R> {
+    inner: R,
+    asked: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+}
+
+impl<R: Allow> Allow for Watched<R> {
+    fn allow(&self, cause: &Cause, place: Place) -> bool {
+        if let Cause::Unknown(path) = cause {
+            if let Some(ident) = path.get_ident() {
+                let name = ident.to_string();
+                if name.starts_with(PROBE) || name.starts_with(TAG) {
+                    self.asked.borrow_mut().push(name.clone());
+                }
+                if name.starts_with(TAG) {
+                    return true;
+                }
+            }
+        }
+        self.inner.allow(cause, place)
+    }
+}
+
+/// The rule of the Leaker for `args`, watched, and what it was asked.
+fn watched(args: &Args) -> (impl Allow, std::rc::Rc<std::cell::RefCell<Vec<String>>>) {
+    let asked = std::rc::Rc::default();
+    let rule = Watched {
+        inner: config_of(args, None),
+        asked: std::rc::Rc::clone(&asked),
+    };
+    (rule, asked)
 }
 
 /// The text of a value that a failure shows: not more than `limit` characters.
@@ -5173,37 +5264,72 @@ fn clipped(text: &str, limit: usize) -> String {
     }
 }
 
-/// Analyzes `item` again with `Leaker::enable_fast_path` on a fresh Leaker, and panics with `FAST
-/// PATH DIFFERS` (the item and both outputs) if anything that a caller can see differs from `slow`,
-/// the analysis without it: [`Seen`], and what a second call on the same Leaker gives
-/// ([`later_call()`]). A panic of the analysis with the fast path is a difference too. It counts the
-/// item (`TLCOUNT fast_compared`) and, when the Leaker tells, the items that the fast path took
-/// ([`fast_accepted()`]).
+/// Analyzes `item` with probes (`#[tl_probe]` on it, `#[tl_probe_0]`.. on its members) and its
+/// tagged twin (`#[r#tl_analyzed]`, `#[r#tl_analyzed_0]`..), each on a fresh Leaker whose rule
+/// allows the tags, and panics with `FAST PATH DIFFERS` (the item and both outputs) if the analysis
+/// did not read every part of the twin, or if anything that a caller can see differs between them
+/// or from `slow`, the macro's analysis of the item as written: [`Seen`], and what a second call on
+/// the same Leaker gives ([`later_call()`]). A panic of either is a difference too. It counts the
+/// item (`TLCOUNT fast_compared`) and whether the scan took it whole, without the analysis (`TLCOUNT
+/// fast_accepted`, no probe asked).
 fn fast_check(item: &Item, args: &Args, slow: (&LeakerResult, ContextId, &TokenStream)) {
-    let fast = guarded(|| analyze_config(item, args, config_of(args, None), true));
-    let (result, context, assertions, accepted) = match fast {
-        Ok(fast) => fast,
+    let (probed, _) = marked(item, PROBE);
+    let (twin, tags) = marked(&probed, TAG);
+    let run = |item: &Item| {
+        let (rule, asked) = watched(args);
+        let seen = guarded(|| analyze_config(item, args, rule));
+        let asked = asked.take();
+        (seen, asked)
+    };
+    let (scanned, read) = run(&probed);
+    let (scanned, context, assertions) = match scanned {
+        Ok(scanned) => scanned,
         Err(panic) => fast_differs(item, args, "the analysis (it panicked)", "no panic", &panic),
     };
-    let (before, after) = (
+    let (analyzed, asked) = run(&twin);
+    let (analyzed, twin_context, twin_assertions) = match analyzed {
+        Ok(analyzed) => analyzed,
+        Err(panic) => fast_differs(
+            item,
+            args,
+            "the analysis of the twin (it panicked)",
+            "no panic",
+            &panic,
+        ),
+    };
+    let tags_asked = asked.iter().filter(|name| name.starts_with(TAG)).count();
+    if tags_asked != tags {
+        let read = format!("{} of {} parts read: {:?}", tags_asked, tags, asked);
+        fast_differs(
+            item,
+            args,
+            "the parts that the analysis read",
+            "every part",
+            &read,
+        );
+    }
+    let seen = [
         Seen::of(args, slow.0, slow.1, slow.2),
-        Seen::of(args, &result, context, &assertions),
-    );
-    if let Some(name) = before.differs(&after) {
-        let text = |seen: &Seen| {
-            seen.parts
-                .iter()
-                .find(|(part, _)| *part == name)
-                .map_or_else(
-                    || format!("{} errors", seen.errors.len()),
-                    |(_, text)| text.clone(),
-                )
-        };
-        fast_differs(item, args, name, &text(&before), &text(&after));
+        Seen::of(args, &scanned, context, &assertions),
+        Seen::of(args, &analyzed, twin_context, &twin_assertions),
+    ];
+    for other in &seen[1..] {
+        if let Some(name) = seen[0].differs(other) {
+            let text = |seen: &Seen| {
+                seen.parts
+                    .iter()
+                    .find(|(part, _)| *part == name)
+                    .map_or_else(
+                        || format!("{} errors", seen.errors.len()),
+                        |(_, text)| text.clone(),
+                    )
+            };
+            fast_differs(item, args, name, &text(&seen[0]), &text(other));
+        }
     }
     let (before, after) = (
-        guarded(|| later_call(item, args, false)),
-        guarded(|| later_call(item, args, true)),
+        guarded(|| later_call(&probed, args, watched(args).0)),
+        guarded(|| later_call(&twin, args, watched(args).0)),
     );
     match (before, after) {
         (Ok(before), Ok(after)) => {
@@ -5216,30 +5342,30 @@ fn fast_check(item: &Item, args: &Args, slow: (&LeakerResult, ContextId, &TokenS
         (Ok(_), Err(panic)) => fast_differs(
             item,
             args,
-            "a second call (it panicked)",
+            "a second call of the twin (it panicked)",
             "no panic",
             &panic,
         ),
-        // A second call that panics without the fast path says nothing about the fast path.
+        // A second call that panics as written says nothing about the scan.
         (Err(_), _) => (),
     }
     counted("fast_compared", args.id, 1);
-    if let Some(accepted) = accepted {
-        counted("fast_accepted", args.id, usize::from(accepted));
-    }
+    let taken = !read.iter().any(|name| name.starts_with(PROBE));
+    counted("fast_accepted", args.id, usize::from(taken));
 }
 
-/// The panic of [`fast_check()`]: the item and both outputs of the part `what` that differs. The
-/// harness reads the tag (`FAST PATH DIFFERS`).
-fn fast_differs(item: &Item, args: &Args, what: &str, without: &str, with: &str) -> ! {
+/// The panic of [`fast_check()`]: the item and both outputs of the part `what` that differs (the
+/// item as written, scanned, then its twin, analyzed). The harness reads the tag (`FAST PATH
+/// DIFFERS`).
+fn fast_differs(item: &Item, args: &Args, what: &str, scanned: &str, analyzed: &str) -> ! {
     panic!(
-        "FAST PATH DIFFERS: item {} ({}), {} differs\n  item: {}\n  without the fast path: {}\n  with the fast path: {}",
+        "FAST PATH DIFFERS: item {} ({}), {} differs\n  item: {}\n  scanned: {}\n  analyzed: {}",
         args.id,
         kind_name(item),
         what,
         quote!(#item),
-        clipped(without, 6000),
-        clipped(with, 6000)
+        clipped(scanned, 6000),
+        clipped(analyzed, 6000)
     )
 }
 
@@ -6548,9 +6674,8 @@ mod tests {
         );
     }
 
-    /// `TYPE_LEAK_PROP_FAST`: the check passes while the analysis with `enable_fast_path` is the one
-    /// without it, sees a difference in any part of what a caller sees, and panics with the tag that
-    /// the harness reads.
+    /// `TYPE_LEAK_PROP_FAST`: the check passes while the scan and the analysis agree, sees a
+    /// difference in any part of what a caller sees, and panics with the tag that the harness reads.
     #[test]
     fn the_fast_path_check_compares_what_a_caller_sees() {
         let args: Args = parse_quote!(id = 3, prelude = false, allow = "::std", fast = true);
@@ -6579,7 +6704,7 @@ mod tests {
             panic
         );
         assert!(
-            panic.contains("without the fast path: A") && panic.contains("with the fast path: B"),
+            panic.contains("scanned: A") && panic.contains("analyzed: B"),
             "{}",
             panic
         );
@@ -6588,7 +6713,13 @@ mod tests {
         assert_eq!(guarded(|| 1), Ok(1));
         assert_eq!(guarded(|| panic!("x {}", 1)).unwrap_err(), "x 1");
         assert_eq!(guarded(|| panic!("y")).unwrap_err(), "y");
-        // No hook: the fast path does not say whether it took an item.
-        assert_eq!(fast_accepted(&Leaker::new()), None);
+        // The probes and the tags: one on the item, one on each member.
+        let (twin, tags) = marked(&item, TAG);
+        assert_eq!(tags, 4);
+        assert_eq!(
+            quote!(#twin).to_string(),
+            "# [r#tl_analyzed] pub struct S < T > (# [r#tl_analyzed_0] :: std :: vec :: Vec < T > , \
+             # [r#tl_analyzed_1] u8 , # [r#tl_analyzed_2] Rel < T >) ;"
+        );
     }
 }

@@ -18,6 +18,7 @@ use proc_macro2::{Span, TokenStream};
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
 use syn::parse::{Parse, ParseStream};
+use syn::punctuated::Pair;
 use syn::*;
 use template_quote::{quote, ToTokens};
 
@@ -56,9 +57,16 @@ pub struct Place {
 ///   macro, a path that an attribute names).
 ///
 /// It does not ask about a path that starts with `Self`, a generic in scope, or a name that a
-/// block declares. It does not leak an allowed path. In one call, the Leaker may ask the rule each
-/// question (the kind of the cause, the path and the place) only once, so the rule should be pure.
-/// If the rule panics, the call to the Leaker is rolled back and panics.
+/// block declares. It does not leak an allowed path.
+///
+/// A question about a path is the kind of the cause, the names of the path as written (`r#` and a
+/// leading `::` count; generic arguments, the attributes of an expression path and spans do not)
+/// and the place. When its outermost call returns, the Leaker also asks about the paths and causes
+/// of its errors (below): a cause with generic arguments or without a path is a question by its
+/// kind, its tokens and the place. The answer may depend only on the question: in one call, the
+/// Leaker asks each question at most once, and gives its other occurrences the same answer. So the
+/// rule should be pure. A call may leave out a question whose answer cannot change the result. If
+/// the rule panics, the call to the Leaker is rolled back and panics.
 ///
 /// [`LeakerResult::allow()`](crate::LeakerResult::allow) asks the rule at the
 /// [`place`](ErrorItem::place) of each error. It drops an error with [`paths`](ErrorItem::paths)
@@ -245,7 +253,7 @@ impl<A> Rules<A> {
 
     /// Returns `true` if a built-in path rule allows the bare `path`.
     fn allows_path(&self, path: &Path) -> bool {
-        path.segments.iter().all(|seg| seg.arguments.is_none())
+        path.segments.pairs().all(|seg| seg.value().arguments.is_none())
             // The name that the path starts with is looked up once, for both options.
             && (((self.primitive || self.prelude)
                 && match known_head(path) {
@@ -273,49 +281,116 @@ fn is_crate_path(path: &Path) -> bool {
     path.leading_colon.is_none()
         && path
             .segments
-            .first()
-            .map_or(false, |seg| seg.ident == "crate")
+            .pairs()
+            .next()
+            .map_or(false, |seg| seg.value().ident == "crate")
+}
+
+/// The kind of a cause with a path, which is part of a question to the rule ([`Answers`]).
+#[derive(Clone, Copy)]
+enum PathKind {
+    Type,
+    Trait,
+    Expr,
+    Macro,
+    Unknown,
+}
+
+impl PathKind {
+    /// The kind of `cause`, if it is one with a path.
+    fn of(cause: &Cause) -> Option<Self> {
+        match cause {
+            Cause::Type(_) => Some(PathKind::Type),
+            Cause::Trait(_) => Some(PathKind::Trait),
+            Cause::Expr(_) => Some(PathKind::Expr),
+            Cause::Macro(_) => Some(PathKind::Macro),
+            Cause::Unknown(_) => Some(PathKind::Unknown),
+            Cause::Lifetime(_) | Cause::Unreadable(_) => None,
+        }
+    }
+}
+
+/// The number of [`PathKind`]s.
+const PATH_KINDS: usize = 5;
+
+/// The number of [`Place`]s.
+const PLACES: usize = 4;
+
+/// The slot in [`Answers::paths`] of the questions about a path of `kind` at `place`.
+fn slot(kind: PathKind, place: Place) -> usize {
+    // A field that `Place` gains must be part of the slot.
+    let Place {
+        in_value,
+        in_default,
+    } = place;
+    kind as usize * PLACES + usize::from(in_value) * 2 + usize::from(in_default)
 }
 
 /// The answers of the rule during one call of the [`Leaker`], so that it is asked each question
-/// once: by the kind of the cause, the place, and the path without its generic arguments as text.
+/// (see [`Allow`]) at most once.
 #[derive(Default)]
 pub(crate) struct Answers {
-    /// By the kind of the cause and the place (see [`Answers::answer()`]), then by the text.
-    known: [HashMap<String, bool, BuildHasherDefault<Fnv>>; 20],
+    /// The answers about paths, by the kind of the cause and the place ([`slot()`]), then by the
+    /// names of the path as written: its leading `::` and the `Display` of each name, joined by
+    /// `::`.
+    paths: [HashMap<String, bool, BuildHasherDefault<Fnv>>; PATH_KINDS * PLACES],
+    /// The answers about the other causes ([`Answers::allow_as_written()`]), by the place and the
+    /// kind and tokens of the cause.
+    others: HashMap<(Place, String), bool>,
     /// The text of the path being looked up.
     text: String,
 }
 
 impl Answers {
-    /// Returns `true` if `rule` allows `cause` at `place`. A cause with a path is asked without the
-    /// generic arguments of the path ([`Cause::bare()`]), once for each text of the path.
+    /// Returns `true` if `rule` allows `cause` at `place`. The rule is asked about the path of the
+    /// cause without its generic arguments ([`Cause::bare()`]), as the analysis asks.
     pub(crate) fn allow<A: Allow + ?Sized>(
         &mut self,
         rule: &A,
         cause: &Cause,
         place: Place,
     ) -> bool {
-        let kind = match cause {
-            Cause::Type(_) => 0,
-            Cause::Trait(_) => 1,
-            Cause::Expr(_) => 2,
-            Cause::Macro(_) => 3,
-            Cause::Unknown(_) => 4,
-            _ => return rule.allow(cause, place),
-        };
-        let path = match cause.path() {
-            Some(path) => path,
-            None => return rule.allow(cause, place),
-        };
-        self.answer(kind, path, None, place, || {
-            // Most causes are their own bare form: those are asked as they are, without a copy.
-            if cause.is_bare() {
-                rule.allow(cause, place)
-            } else {
-                rule.allow(&cause.bare(), place)
+        match (PathKind::of(cause), cause.path()) {
+            (Some(kind), Some(path)) => self.answer(kind, path, None, place, || {
+                // Most causes are their own bare form: those are asked as they are, without a
+                // copy.
+                if cause.is_bare() {
+                    rule.allow(cause, place)
+                } else {
+                    rule.allow(&cause.bare(), place)
+                }
+            }),
+            _ => self.allow_as_written(rule, cause, place),
+        }
+    }
+
+    /// Like [`Answers::allow()`], with the rule asked about `cause` as it is: the cause or a path of
+    /// an error, which [`filter()`] asks about. A cause with generic arguments (or an expression
+    /// path with attributes) is a question of its own, by its tokens.
+    pub(crate) fn allow_as_written<A: Allow + ?Sized>(
+        &mut self,
+        rule: &A,
+        cause: &Cause,
+        place: Place,
+    ) -> bool {
+        let ask = || rule.allow(cause, place);
+        match (PathKind::of(cause), cause.path()) {
+            (Some(kind), Some(path)) if cause.is_bare() => {
+                self.answer(kind, path, None, place, ask)
             }
-        })
+            _ => {
+                let key = (
+                    place,
+                    format!("{} {}", cause.kind(), cause.to_token_stream()),
+                );
+                if let Some(&allowed) = self.others.get(&key) {
+                    return allowed;
+                }
+                let allowed = ask();
+                self.others.insert(key, allowed);
+                allowed
+            }
+        }
     }
 
     /// Like [`Answers::allow()`] for the path of a trait (`trait_`) or of a type, which is made a
@@ -328,7 +403,12 @@ impl Answers {
         first: &str,
         place: Place,
     ) -> bool {
-        self.answer(usize::from(trait_), path, Some(first), place, || {
+        let kind = if trait_ {
+            PathKind::Trait
+        } else {
+            PathKind::Type
+        };
+        self.answer(kind, path, Some(first), place, || {
             let bare = without_arguments(path);
             let cause = if trait_ {
                 Cause::Trait(bare)
@@ -342,23 +422,23 @@ impl Answers {
         })
     }
 
-    /// The answer about `path`, a path of a cause of the `kind` (0 to 4), at `place`: the known one,
-    /// or what `ask` returns. `first` is the text of its first name, if known.
+    /// The answer about `path`, a path of a cause of the `kind`, at `place`: the known one, or what
+    /// `ask` returns. `first` is the text of its first name, if known.
     fn answer(
         &mut self,
-        kind: usize,
+        kind: PathKind,
         path: &Path,
         first: Option<&str>,
         place: Place,
         ask: impl FnOnce() -> bool,
     ) -> bool {
         use std::fmt::Write;
-        let Answers { known, text } = self;
+        let Answers { paths, text, .. } = self;
         let text = match first {
             Some(first) if path.leading_colon.is_none() && path.segments.len() == 1 => first,
             _ => {
                 text.clear();
-                for (index, seg) in path.segments.iter().enumerate() {
+                for (index, seg) in path.segments.pairs().map(Pair::into_value).enumerate() {
                     if index > 0 || path.leading_colon.is_some() {
                         text.push_str("::");
                     }
@@ -372,8 +452,7 @@ impl Answers {
                 text.as_str()
             }
         };
-        let slot = kind * 4 + usize::from(place.in_value) * 2 + usize::from(place.in_default);
-        let known = &mut known[slot];
+        let known = &mut paths[slot(kind, place)];
         if let Some(&allowed) = known.get(text) {
             return allowed;
         }
@@ -404,38 +483,42 @@ impl Hasher for Fnv {
     }
 }
 
-/// Returns `true` if `rule` allows `path`, one of [`ErrorItem::paths`], at `place`. A path that
-/// starts with `Self` is not allowed, and the rule is not asked about it. (The error of a `Self`
+/// Returns `true` if `ask` allows `path`, one of [`ErrorItem::paths`], at `place`. A path that
+/// starts with `Self` is not allowed, and `ask` is not asked about it. (The error of a `Self`
 /// without meaning has no paths: `accepts()` asks its cause.)
-fn allows_listed_path<A: Allow + ?Sized>(rule: &A, path: &Cause, place: Place) -> bool {
-    path.path().map_or(false, |p| self_head(p).is_none()) && rule.allow(path, place)
+fn allows_listed_path(
+    ask: &mut impl FnMut(&Cause, Place) -> bool,
+    path: &Cause,
+    place: Place,
+) -> bool {
+    path.path().map_or(false, |p| self_head(p).is_none()) && ask(path, place)
 }
 
-/// Returns `true` if `rule` accepts `error`: if it has relative paths ([`ErrorItem::paths`]), it
-/// allows each; else it allows the cause. If only some paths are allowed, the error stays without
-/// them ([`filter()`]).
-fn accepts<A: Allow + ?Sized>(rule: &A, error: &ErrorItem) -> bool {
+/// Returns `true` if `ask` (a rule) accepts `error`: if it has relative paths
+/// ([`ErrorItem::paths`]), it allows each; else it allows the cause. If only some paths are
+/// allowed, the error stays without them ([`filter()`]).
+fn accepts(ask: &mut impl FnMut(&Cause, Place) -> bool, error: &ErrorItem) -> bool {
     let place = error.place;
     if error.paths.is_empty() {
-        rule.allow(&error.cause, place)
+        ask(&error.cause, place)
     } else {
         error
             .paths
             .iter()
-            .all(|path| allows_listed_path(rule, path, place))
+            .all(|path| allows_listed_path(ask, path, place))
     }
 }
 
-/// Drops the errors that `rule` accepts. An error that stays loses the paths that the rule allows,
-/// so that rules given one after the other add up as they do in one set (also in the serialized
-/// error, which carries its paths), and the errors inside its part that are dropped.
-pub(crate) fn filter<A: Allow + ?Sized>(rule: &A, errors: &mut Vec<ErrorItem>) {
-    errors.retain(|error| !accepts(rule, error));
+/// Drops the errors that `ask` (a rule) accepts. An error that stays loses the paths that the rule
+/// allows, so that rules given one after the other add up as they do in one set (also in the
+/// serialized error, which carries its paths), and the errors inside its part that are dropped.
+pub(crate) fn filter(ask: &mut impl FnMut(&Cause, Place) -> bool, errors: &mut Vec<ErrorItem>) {
+    errors.retain(|error| !accepts(ask, error));
     for error in errors.iter_mut() {
         let place = error.place;
         error
             .paths
-            .retain(|path| !allows_listed_path(rule, path, place));
+            .retain(|path| !allows_listed_path(ask, path, place));
     }
     forget_dropped(errors);
 }
@@ -607,7 +690,10 @@ impl LeakerResult {
     ///
     /// To have the copy write the whole part as written, use [`ignore()`](LeakerResult::ignore).
     pub fn allow(mut self, rule: impl Allow) -> Self {
-        filter(&rule, &mut self.errors);
+        filter(
+            &mut |cause, place| rule.allow(cause, place),
+            &mut self.errors,
+        );
         self
     }
 
