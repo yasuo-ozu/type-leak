@@ -14,7 +14,7 @@ use crate::fastpath::vouched_entry;
 use crate::graph::TypeKey;
 #[cfg(doc)]
 use crate::repeater::repeater_definition;
-use crate::repeater::{check_repeater_path, is_call, located_at, Projection, RepeaterImpl};
+use crate::repeater::{is_call, located_at, Projection, RepeaterImpl};
 use crate::util::{
     bound_cause, declared_names, generic_param_name, has_lifetime, ident_name,
     parenthesize_bounded, parenthesize_leading_qualified_path, path_type, same_name, tidy,
@@ -185,13 +185,11 @@ pub(crate) fn add_lifetimeless(known: &mut Vec<Path>, paths: Vec<Path>) {
 }
 
 /// Returns `true` for the error of a `Self` in a signature whose output takes the lifetime that a
-/// path hides (syntax `Self`, only [`Assumption::NoLifetimes`] assumptions, not `BoundCycle`). The
-/// copy is wrong only where the host adds a lifetime that the visitor cannot name, or names it
-/// assuming that a path hides none.
+/// path hides (syntax `Self`, only [`Assumption::NoLifetimes`], not `BoundCycle`). The copy is
+/// wrong only if the host adds a lifetime that the visitor cannot name, or names it on that guess.
 fn written_by_host(error: &ErrorItem) -> bool {
     let mut tokens = error.syntax.clone().into_iter();
-    (error.assumptions.iter())
-        .all(|assumption| matches!(assumption, crate::Assumption::NoLifetimes(_)))
+    (error.assumptions.iter()).all(|assumption| matches!(assumption, Assumption::NoLifetimes(_)))
         && error.reason != crate::Reason::BoundCycle
         && matches!((tokens.next(), tokens.next()), (Some(TokenTree::Ident(ident)), None) if ident == "Self")
 }
@@ -1062,8 +1060,7 @@ impl Referrer {
         projection: &'r Projection,
         pending: Option<Rc<Pending>>,
     ) -> Visitor<'r> {
-        projection.check_entries(!self.is_empty());
-        check_repeater_path(&projection.path);
+        projection.check(!self.is_empty());
         let found = self.context(context);
         Visitor {
             referrer: self,
@@ -1149,8 +1146,7 @@ impl Referrer {
         given: impl IntoIterator<Item = &'a GenericArgument>,
         projection: &Projection,
     ) -> std::result::Result<Substitute, EncodeError> {
-        projection.check_entries(!self.is_empty());
-        check_repeater_path(&projection.path);
+        projection.check(!self.is_empty());
         let found = self.context(context);
         let declared = found.declared.clone().unwrap_or_else(|| {
             panic!(
@@ -1254,10 +1250,8 @@ impl Referrer {
 
     /// Whether `ty` is copied whole ([`PartItem::whole`]), if it is a part: one with its tokens, in
     /// a predicate and in the self type of an impl as `at` says, with its context in `scopes`, and
-    /// with an `active` anchor ([`Referrer::anchors()`]) if it has one.
-    ///
-    /// A part cut from the self type of an impl (`self_type`) matches there only: the same tokens
-    /// and context elsewhere are an entry. It matches the self type of any impl with that header.
+    /// an `active` anchor ([`Referrer::anchors()`]) if any. A part cut from an impl's self type
+    /// (`self_type`) matches there only, in any impl with that header.
     fn part_of(
         &self,
         cause: &Syntax,
@@ -1473,8 +1467,7 @@ impl Referrer {
     /// ```
     #[must_use]
     pub fn repeater_impls(&self, projection: &Projection) -> Vec<RepeaterImpl> {
-        projection.check_entries(!self.is_empty());
-        check_repeater_path(&projection.path);
+        projection.check(!self.is_empty());
         (self.iter())
             .map(|(id, ty, context)| projection.impl_of(id, ty, context))
             .collect()
@@ -2082,10 +2075,9 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
         let mut visitor = self.clone();
         visitor.state.item_depth += 1;
         visitor.state.place.in_self_type = false;
-        // Only an item nested in the visited syntax that declares `Self` has one of its own: the
-        // Leaker keeps the `Self` around for a function, a type alias or a trait alias. The layer
-        // of the item is the Leaker's: entries that name its `Self` exist
-        // (`AnalyzeVisitor::with_item()`).
+        // Only a nested item that declares `Self` has one of its own: the Leaker keeps the `Self`
+        // around for a function or an alias. The layer of the item is the Leaker's: entries that
+        // name its `Self` exist (`AnalyzeVisitor::with_item()`).
         let mut own_trait = false;
         if self.state.item_depth > 0 {
             if let Some(nested) = declares {
@@ -2488,7 +2480,7 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
 //                   [Self : 'a + 'b ;]
 //                   [type G < 'b > where Self : 'b ; ..]
 //     errors      = @ [ { error } .. ]          (only if there is an error)
-//     error       = ( SYNTAX ) Reason "message" notes [help] [assumptions [..]]
+//     error       = ( SYNTAX ) Reason "message" notes [( tokens ) "help"] [assumptions [..]]
 //
 // - The groups hold the entries that are left, in the order of their indices: a group is a run of
 //   the entries of one context. A context is declared by its first group; its other groups have no

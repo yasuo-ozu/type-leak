@@ -247,12 +247,12 @@ pub enum SelfRequirement {
     /// | `impl<T> ::a::W<T> { .. }` | `::a::W<T>`, as written |
     ///
     /// ```ignore
-    /// // In crate a: the entry `Rel<Self>` of a struct.
-    /// pub struct S { a: Rel<Self> }
+    /// // In crate a: the entry `Rel<Self>` of a struct that is not `pub`.
+    /// struct S { a: Rel<Self> }
     /// impl __repeater::Repeater9<(), KEY> for S { type Type = Rel<Self>; }
     ///
     /// // In crate b: `Self` is the copy's own type, so the host is `a`'s `S` by its path.
-    /// pub struct S { a: ::a::__repeater_proj!(3 0 5 4 (::a::S) KEY ()) }
+    /// struct S { a: ::a::__repeater_proj!(3 0 5 4 (::a::S) KEY ()) }
     /// ```
     ///
     /// The impl is for this type. In crate B, `Self` is the copy's own type, so the copy must write the
@@ -339,9 +339,8 @@ impl SelfRequirement {
     }
 
     /// The requirement of the struct, enum or union `ident` that an `intern_*` method analyzes:
-    /// [`SelfRequirement::Public`] with the inferred outlives bounds where it can be one (see there),
-    /// else [`SelfRequirement::Type`]. `known` are the paths known to hide no lifetime
-    /// ([`self_breaks_elision()`]).
+    /// [`SelfRequirement::Public`] where it can be one, else [`SelfRequirement::Type`]. `known` are
+    /// the paths known to hide no lifetime ([`self_breaks_elision()`]).
     pub(crate) fn of_analyzed_item<'a>(
         vis: &Visibility,
         ident: &Ident,
@@ -775,10 +774,9 @@ pub struct Context {
     /// for the entry `Wrap<S<T>>` of `struct S<T: Fn(T::Item) + Iterator<Item = u8>>`), so that the scope
     /// that declares it records it in its `self_ty`. Not part of the identity, not kept in tokens.
     substituted: Option<SelfRequirement>,
-    /// The outlives bounds that rustc infers for the type of a [`SelfRequirement::Public`] from its
-    /// fields (`T: 'a` for a field `&'a T`), sorted: the impl of an entry does not have the type in its
-    /// header to imply them, so the arguments of the Repeater carry them. Empty for another `self_ty`.
-    /// Set by the Leaker from the item: not part of the identity, but kept in tokens.
+    /// The outlives bounds that rustc infers for a [`SelfRequirement::Public`] type from its fields
+    /// (`T: 'a` for a field `&'a T`), sorted: the impl has no type in its header to imply them, so
+    /// the arguments of the Repeater carry them. Not part of the identity, but kept in tokens.
     pub(crate) implied: Vec<WherePredicate>,
 }
 
@@ -873,11 +871,9 @@ impl Context {
         rendered
     }
 
-    /// Returns the context of `ty` in `scopes` (outermost first), where `Self` is `self_req`, or `None`
-    /// if a bound that it needs names the `Self` of another scope: only Rust that rustc refuses does
-    /// (a nested item that uses a generic of the item around, E0401, or a default of a method's
-    /// parameter, `invalid_type_param_default`). With `nested_type`, `self_req` is a nested struct, enum
-    /// or union, and `ty` may be for any type.
+    /// Returns the context of `ty` in `scopes` (outermost first), where `Self` is `self_req`, or
+    /// `None` if a bound it needs names another scope's `Self` (Rust that rustc refuses: E0401, or
+    /// a method parameter's default). `nested_type`: `self_req` is a nested ADT; `ty` any type.
     pub(crate) fn of(
         ty: &Type,
         scopes: &[Scope],
@@ -1325,10 +1321,9 @@ impl<'a> Gather<'a> {
         }
     }
 
-    /// Takes the generic `name`, the parameter `pos` of `scopes[ix]`, and the where predicates
-    /// that belong to it, of that scope and of the scopes inside it, and puts the names they write
-    /// on `work`. Returns `true` if they mention `Self`, `None` if one mentions the `Self` of
-    /// another scope (see [`Context::of()`]).
+    /// Takes the generic `name`, the parameter `pos` of `scopes[ix]`, and the where predicates that
+    /// belong to it, in that scope and those inside it, and puts the names they write on `work`.
+    /// Returns `true` if they mention `Self`, `None` if one mentions another scope's `Self`.
     fn take(&mut self, ix: usize, pos: usize, name: &str) -> Option<bool> {
         let scopes = self.scopes;
         let mut param = scopes[ix].params[pos].clone();
@@ -1373,9 +1368,8 @@ impl<'a> Gather<'a> {
                     None => continue,
                 };
                 let names = names_in(predicate);
-                // A predicate on a generic is a bound of it, as `canonicalize()` makes it: it is in the context
-                // of what uses that generic, not of what its arguments name (`T: Iterator<Item = Rel<'a>>` is no
-                // more in the context of `Rel<'a>` than the inline bound is, which the Referrer sees). Any other
+                // A predicate on a generic is a bound of it, as `canonicalize()` makes it: it is in
+                // the context of what uses that generic, not of what its arguments name. Any other
                 // predicate belongs to each generic it names.
                 let bounded = bounded_generic(predicate)
                     .and_then(|bounded| declared_at(scopes, at, &bounded));
@@ -2124,12 +2118,11 @@ fn add_implied_outlives(
     }
 }
 
-/// The outlives bounds that rustc infers (RFC 2093) for the struct, enum or union with `generics`
-/// whose `Self` is `self_req` from the types of its fields `fields`, as the sorted where predicates
-/// `T: 'a` and `'b: 'a`, without those that `generics` write. Each reference `&'a X` in a field makes
-/// what `X` mentions outlive `'a`, as [`implied_outlives()`] finds it (`Self` is each parameter).
-/// `None` if more may be inferred than the Leaker sees ([`hides_outlives()`]).
-pub(crate) fn inferred_outlives<'a>(
+/// The outlives bounds that rustc infers for the ADT with `generics` (`Self` is `self_req`) from
+/// its field types `fields`: each `&'a X` makes what `X` mentions outlive `'a`
+/// ([`implied_outlives()`]). Sorted where predicates not in `generics`. `None` if
+/// [`hides_outlives()`].
+fn inferred_outlives<'a>(
     generics: &Generics,
     self_req: &SelfRequirement,
     fields: impl IntoIterator<Item = &'a Type>,
@@ -2271,10 +2264,9 @@ fn written_outlives(generics: &Generics) -> Vec<(String, Lifetime)> {
     written
 }
 
-/// Returns `true` if `ty`, a field type of an item with the lifetime parameters `lifetimes` and the
-/// parameters `params`, may make rustc infer outlives bounds that the Leaker does not see (see
-/// [`inferred_outlives()`]): a path with an argument in `lifetimes`, an associated type of a
-/// parameter or of `Self` (`T::A`, `<X as Tr>::A`), or a type macro.
+/// Returns `true` if the field type `ty` of an item with the lifetimes `lifetimes` and parameters
+/// `params` may make rustc infer outlives bounds that [`inferred_outlives()`] does not see: a path
+/// with an argument in `lifetimes`, an associated type (`T::A`, `<X as Tr>::A`), or a type macro.
 fn hides_outlives(ty: &Type, lifetimes: &[Lifetime], params: &[GenericParam]) -> bool {
     struct Hidden<'a> {
         lifetimes: &'a [Lifetime],

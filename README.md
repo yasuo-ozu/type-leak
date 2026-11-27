@@ -196,10 +196,12 @@ See [errors and recovery] and the [limitations] in the docs of the `Leaker`.
 # In real macros
 
 Crate A's macro cannot see the input of crate B's macro. So it usually exports a `macro_rules!` for
-crate B to call. That macro adds the Referrer, the `ContextId`, the Leaker's id and the path of the
-Repeater module (`$crate::__repeater`) to the input (`ToTokens` and `Parse` write and read them),
-and calls crate B's proc macro. Both macros must use the same version of `type-leak`.
-[`examples/two-macros`] is a complete, tested setup.
+crate B to call. That macro adds the Referrer, the `ContextId` and the Repeater module's path with
+the Leaker's id, and calls crate B's proc macro. `ToTokens` and `Parse` carry the Referrer and the
+`ContextId`. The path and the id are `PATH ID`, as a [`Projection`] writes them. A proc macro cannot
+write `$crate`, and `crate::..` would name crate B there, so crate A's proc macro writes
+`$crate::__repeater ID` by hand, and crate B reads it with `Parse`. Both macros must use the same
+version of `type-leak`. [`examples/two-macros`] is a complete, tested setup.
 
 The macro of crate A:
 
@@ -212,11 +214,12 @@ The macro of crate A:
 The macro of crate B parses the Referrer, may call [`assume()`], cuts what it does not copy (a
 default body), visits the rest, and ends with [`finish()`]`?`.
 
-An entry that names `Self` (`Wrap<Self>`) needs the type that `Self` is in crate A. For a `pub`
-struct, enum or union, crate A's impl names that type itself, and the copy needs nothing
-([`SelfRequirement::Public`]). For other items (a private struct, an impl), crate B's macro must give
-that type with its path (`::a::MyType`) to [`Visitor::with_self()`]. Crate A's macro can add the path
-to the input.
+An entry that names the `Self` of a struct, enum, union or impl (`Wrap<Self>`) needs the type that
+`Self` is in crate A. For a `pub` struct, enum or union, crate A's impl names that type itself, and
+the copy needs nothing ([`SelfRequirement::Public`]). For other items (a private struct, an impl),
+crate B's macro must give that type with its path (`::a::MyType`) to [`Visitor::with_self()`].
+Crate A's macro can add the path to the input. A trait's `Self` is the copy's own `Self`: nothing to
+give.
 
 # Learn more
 

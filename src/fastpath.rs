@@ -235,10 +235,8 @@ impl<'a> Fast<'a> {
 }
 
 /// Scans the type `ty` of an entry whose context has the generics `generics`, and returns the
-/// primitive names in it (the first of each), if it is sure that a copy may write the type as it is:
-/// it has no `Self`, holds only the kinds of type and value that [`Scan`] accepts (the names of
-/// `generics` are the generics in scope), and `rule` vouches for each path in it that the Leaker asks
-/// about. It returns `None` when it is not sure: the entry stays.
+/// primitive names in it (the first of each) if a copy surely may write it as it is: no `Self`,
+/// only what [`Scan`] accepts, and `rule` vouches for each path. `None` if unsure: the entry stays.
 pub(crate) fn vouched_entry<A: Allow>(
     rule: &A,
     answers: &mut Answers,
@@ -359,13 +357,9 @@ impl Members {
         self.defaults.take()
     }
 
-    /// Takes from `items` the nodes that the scan is sure of, one after the other, and gives `record` the
-    /// primitive names that their analysis records, in its order (not a name that the header or an
-    /// earlier recorded node gave: [`Members::recorded`]). Returns the first other item (one that `node`
-    /// makes no node of, or that the scan declines), or `None` at the end.
-    ///
-    /// The analysis gives it the members of the item in the order of its walk, where it is directly in
-    /// the scope of the item: there a node depends only on itself, the generics of the item and `Self`.
+    /// Takes from `items` the nodes the scan is sure of, in order, and gives `record` the primitive
+    /// names their analysis records (not ones already [`Members::recorded`]). Returns the first
+    /// other item or `None`. Only directly in the item's scope, so a node stands alone.
     pub(crate) fn clean_run<'n, T: 'n, A: Allow>(
         &mut self,
         rule: &A,
@@ -433,8 +427,7 @@ enum Kind {
     Type,
     Trait,
     Impl,
-    /// A type that is an entry of a Referrer: it has no `Self`, and the rule is asked at every
-    /// place.
+    /// A type that is an entry of a Referrer: it has no `Self`.
     Entry,
 }
 
@@ -512,8 +505,7 @@ struct Scan<'a, 's, A> {
     /// In the arguments of a trait path of a bound or of an impl, where `Self` and `T::A` are left
     /// to the analysis.
     in_bound: bool,
-    /// In the default of a type parameter, which the analysis reads alone at the end, at a place
-    /// in a default.
+    /// In the default of a type parameter, which the analysis reads alone at the end.
     in_default: bool,
     /// The [`primitive_index()`] of each name that `found` has, or that is recorded already, as
     /// bits.
@@ -618,7 +610,7 @@ impl<'a, 's, A: Allow> Scan<'a, 's, A> {
     }
 
     /// Scans the defaults of the type parameters of the item's `generics`, as the analysis reads
-    /// them: each alone, at the end, with the parameters before it, at a place in a default.
+    /// them: each alone, at the end, with the parameters before it.
     fn defaults(&mut self, generics: &'a Generics) -> Option<()> {
         for (index, param) in each(&generics.params).enumerate() {
             if let GenericParam::Type(TypeParam {
@@ -866,7 +858,7 @@ impl<'a, 's, A: Allow> Scan<'a, 's, A> {
                 ensure(f.lifetimes.is_none() && f.variadic.is_none())?;
                 ensure(!output_is_elided(&f.output))?;
                 // A path in the output may hide the lifetime that the host for `Self` breaks.
-                ensure(!inputs_name_self(f.inputs.iter().map(|arg| &arg.ty)))?;
+                ensure(!inputs_name_self(each(&f.inputs).map(|arg| &arg.ty)))?;
                 for arg in each(&f.inputs) {
                     ensure(arg.attrs.is_empty())?;
                     self.ty(&arg.ty)?;

@@ -140,8 +140,8 @@ use syn::*;
 ///
 /// While rustc checks the bounds of an item, it does not replace a path through the Repeater by
 /// its type: see [`Reason::BoundCycle`] for the cases that are errors and the limits that are not.
-/// [`Leaker::enter_impl()`] does not walk the self type: a `Self` there that has such a bound is an
-/// error that assumes nothing, which only a change of the item clears.
+/// [`Leaker::enter_impl()`] walks and cuts the self type at its end if a predicate that `f` visited
+/// names `Self`; one that `f` does not visit does not count.
 ///
 /// ## Bare identifiers and consts
 ///
@@ -411,8 +411,9 @@ impl<A: Allow> Leaker<A> {
     }
 
     /// Analyzes parts of an impl with `generics` for `self_ty`, like
-    /// [`enter_type()`](Leaker::enter_type). `Self` is `self_ty`. If a predicate names `Self`, it
-    /// analyzes `self_ty` too at the end, as [`intern_impl()`](Leaker::intern_impl) does.
+    /// [`enter_type()`](Leaker::enter_type). `Self` is `self_ty`. If a predicate that `f` visits
+    /// names `Self`, it analyzes `self_ty` too at the end, as
+    /// [`intern_impl()`](Leaker::intern_impl) does.
     ///
     /// `trait_` is the trait of the impl, or `None` for an inherent impl, whose methods are not
     /// compared with a trait's ([Method lifetimes](Leaker#method-lifetimes)). This call checks the
@@ -530,9 +531,8 @@ impl<A: Allow> Leaker<A> {
     }
 
     /// Analyzes the outermost scope `spec` with `f`, asking the rule through `answers`. `members`:
-    /// what the scan knows of the item that an `intern_*` method is given. With `proved`, the bare
-    /// names known to be types: if the analysis proves a name after the rule denied it, it records
-    /// nothing, sets `proved` to all the proved names, and returns `None`.
+    /// what the scan knows of the interned item. With `proved` (bare names known to be types): if
+    /// the analysis proves a name the rule denied, it records nothing, sets `proved`, gives `None`.
     fn analyze<R>(
         &mut self,
         spec: &Rc<ScopeSpec>,

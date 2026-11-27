@@ -5,11 +5,11 @@ use crate::elided::{fold_bare_fn, fold_bound, merge_binders, FreshLifetimes, Sit
 use crate::referrer::BoundRecording;
 use crate::repeater::{fold_call, slot_const, Slots};
 use crate::util::{
-    after_head, has_lifetime_bound, is_named, lifetime_name, parenthesize_bounded,
+    after_head, has_lifetime_bound, is_named, lifetime_name, names_in, parenthesize_bounded,
     parenthesize_leading_qualified_path, parenthesize_pointee, predicates_of, projection,
     projection_head, qself_of, same_lifetime, same_name, unwrap_type_group, ReplaceSelf, Sorted,
 };
-use proc_macro2::{Span, TokenStream, TokenTree};
+use proc_macro2::{Span, TokenStream};
 use std::collections::HashMap;
 use syn::ext::IdentExt;
 use syn::fold::Fold;
@@ -99,16 +99,9 @@ impl From<EncodeError> for syn::Error {
 }
 
 /// The elements of `ARGS` for an entry of `context`, whose generics are `generics` (with `Self` as
-/// the impl writes it), and `self_ty` for `Self`, in order:
-///
-/// - each parameter: `'a` is `&'a ()`, `T` is `T` (`*const T` if `T: ?Sized`, as a tuple needs
-///   `Sized` elements), a const is in its slot (`slot_const()`);
-/// - each bound `T: 'a` is `&'a T`, and `'b: 'a` is `&'a &'b ()`;
-/// - each `Self: 'a` is `&'a self_ty` (`public_self_tuple()` for a `pub` item's own `Self`);
-/// - then `encode_implied()`.
-///
-/// Fails with `UnboundedTraitObject` if `self_ty` is a trait object without the lifetime bound that
-/// `Self: 'a` needs, and with `UnsupportedConstType` for a const whose type has no slot.
+/// the impl writes it), and `self_ty` for `Self`: see [`Projection::of()`](crate::Projection::of).
+/// Fails with `UnboundedTraitObject` if `Self: 'a` needs a lifetime bound that `self_ty` lacks, and
+/// with `UnsupportedConstType` for a const whose type has no slot.
 pub(crate) fn encode_entry_args(
     generics: &Generics,
     context: &Context,
@@ -240,9 +233,8 @@ pub(crate) fn encode_self_outlives(
 }
 
 /// What stands for `Self` in `&'a Self` (`Context::self_outlives`) for an entry of a `pub` item's own
-/// `Self` (`SelfRequirement::Public`) whose call has no host: the tuple of the lifetime and type
-/// arguments of `item` (`&'l ()` for `'l`, `T` or `*const T`). `item: 'a` holds when each argument
-/// outlives `'a`, so `&'a (..)` requires and implies what `&'a item` does without naming it.
+/// `Self` (`SelfRequirement::Public`): the tuple of the lifetime and type arguments of `item` (`&'l
+/// ()` for `'l`, `T` or `*const T`). `&'a (..)` requires and implies what `&'a item` does.
 fn public_self_tuple(item: &Type, params: &[&GenericParam]) -> Type {
     let mut elems = Vec::new();
     let arguments = match unwrap_type_group(item) {
@@ -283,9 +275,8 @@ fn public_self_tuple(item: &Type, params: &[&GenericParam]) -> Type {
 }
 
 /// The elements for the outlives bounds `implied` that rustc infers for the type of a `pub` item
-/// (`Context::implied`), after the others: `&'a T` for `T: 'a`, `&'a &'b ()` for `'b: 'a`, unless
-/// the bounds of `params` have it already. The impl is for `()`, so these elements, not its header,
-/// imply them.
+/// (`Context::implied`): `&'a T` for `T: 'a`, `&'a &'b ()` for `'b: 'a`, unless the bounds of
+/// `params` have it already. The impl is for `()`, so its header does not imply them.
 fn encode_implied(implied: &[WherePredicate], params: &[&GenericParam]) -> Vec<Type> {
     // Whether the parameter that `named` finds has the bound `lifetime` written.
     fn written(
@@ -414,9 +405,9 @@ pub(crate) fn defaulted_params<'g, 'a>(
 }
 
 /// Completes the arguments `given` for `generics` as declared (their leaked defaults are written
-/// already), as a [`Substitute`]: rules and errors in
+/// already), as a [`Substitute`]: see
 /// [`Referrer::complete_args()`](crate::Referrer::complete_args). `recording` records each bound
-/// that the copy writes for `T::A` (`<V as Bound>::A`), here and in the [`Substitute`].
+/// that the copy writes for `T::A`, here and in the [`Substitute`].
 pub(crate) fn complete_params<'a>(
     generics: &Generics,
     given: impl IntoIterator<Item = &'a GenericArgument>,
@@ -1272,7 +1263,7 @@ impl<F: FnMut(&Ident, Kind) -> Option<GenericArgument>> SiteFold<'_, F> {
 
     /// The tokens of a macro, or of a type `syn` does not parse, with `Self` replaced.
     fn tokens(&mut self, tokens: TokenStream) -> TokenStream {
-        if !mentions_self(&tokens) {
+        if !names_in(&tokens).contains("Self") {
             return tokens;
         }
         match self.type_for(&Ident::new("Self", Span::call_site())) {
@@ -1346,14 +1337,6 @@ fn parenthesize_new_leading_block(expr: &mut Expr, had_block: bool) {
             expr: Box::new(inner),
         });
     }
-}
-
-fn mentions_self(tokens: &TokenStream) -> bool {
-    tokens.clone().into_iter().any(|tree| match tree {
-        TokenTree::Ident(ident) => ident == "Self",
-        TokenTree::Group(group) => mentions_self(&group.stream()),
-        _ => false,
-    })
 }
 
 impl<F: FnMut(&Ident, Kind) -> Option<GenericArgument>> syn::fold::Fold for SiteFold<'_, F> {

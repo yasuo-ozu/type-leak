@@ -164,8 +164,9 @@ fn macro_name(module: &Ident) -> Ident {
 /// [`Referrer::complete_args()`]. Both must use the same `id` and a `path` that names the same
 /// module, as each crate names it. The `path` must have no arguments: the methods panic otherwise.
 ///
-/// A `Projection` is also [`ToTokens`] and [`Parse`], to carry it from crate A to crate B. The path is
-/// written as it is: a `macro_rules!` of crate A writes it with `$crate`.
+/// A `Projection` is also [`ToTokens`] and [`Parse`]: `PATH ID`. A `macro_rules!` of crate A cannot
+/// use `ToTokens` (a proc macro cannot write `$crate`, and `crate::..` would name crate B there):
+/// it writes `$crate::__repeater ID` by hand, and crate B reads it with `Parse`.
 ///
 /// ```
 /// # use type_leak::*;
@@ -277,14 +278,15 @@ impl Projection {
         }
     }
 
-    // Panics if this is `Projection::unused()` and `has_entries`: the Referrer needs the
-    // projection of crate A. The methods of the Referrer call it before anything else.
-    pub(crate) fn check_entries(&self, has_entries: bool) {
+    // Panics if this is `Projection::unused()` and `has_entries` (the Referrer needs the projection
+    // of crate A), or if the path names the module with arguments. The Referrer's methods call it.
+    pub(crate) fn check(&self, has_entries: bool) {
         if self.unused && has_entries {
             panic!(
                 "the Referrer has entries: pass the Projection of crate A, not Projection::unused()"
             );
         }
+        check_repeater_path(&self.path);
     }
 
     // Panics if this is `Projection::unused()`: it has no Repeater to write an entry with.
@@ -461,10 +463,11 @@ impl Parse for Projection {
         }
         let path: Path = input.parse()?;
         let id: LitInt = input.parse()?;
-        if !matches!(id.suffix(), "" | "u64") {
-            return Err(Error::new(id.span(), "the id is a `u64`"));
-        }
-        Projection::try_new(path, id.base10_parse()?)
+        let value = match id.base10_parse() {
+            Ok(value) if matches!(id.suffix(), "" | "u64") => value,
+            _ => return Err(Error::new(id.span(), "the id is a `u64`")),
+        };
+        Projection::try_new(path, value)
     }
 }
 
@@ -573,11 +576,6 @@ fn module_check(path: &Path) -> ItemConst {
         .expect("a path has a name")
         .ident
         .span();
-    // An empty `<>` on the module is no argument (rustc refuses it on a module).
-    let mut path = path.clone();
-    if let Some(last) = path.segments.last_mut() {
-        last.arguments = PathArguments::None;
-    }
     parse2(quote_spanned! {at =>
         const _: () = {
             #[allow(dead_code)]
@@ -607,9 +605,8 @@ fn dollar_crate_path(path: &Path) -> String {
 }
 
 /// The projection macro of the module at `path`: an arm for each pattern of the digits
-/// ([`digit_patterns()`]), in order, then an arm for the const slot of each primitive type. A digit
-/// arm matches the fixed digits, the tail of the `DIGITS` digits, then `HOST`, `KEY` and `ARGS`,
-/// each one token tree; it starts with a digit, a const arm with `@`, so a call fits only one kind.
+/// ([`digit_patterns()`]), then one for the const slot of each primitive type. A digit arm matches
+/// the digits, then `HOST`, `KEY` and `ARGS` as token trees; a const arm starts with `@`.
 fn projection_macro(path: &Path) -> ItemMacro {
     let module = dollar_crate_path(path);
     let mut arms = String::new();
@@ -696,7 +693,7 @@ fn projection_path(module: &Path) -> Result<()> {
 }
 
 /// Panics unless `module` names the Repeater module without arguments (`projection_path()`).
-pub(crate) fn check_repeater_path(module: &Path) {
+fn check_repeater_path(module: &Path) {
     if let Err(error) = projection_path(module) {
         panic!("{}", error);
     }
@@ -769,10 +766,9 @@ pub(crate) fn slot_const(
     })
 }
 
-/// A call of the projection macro, as [`Projection::of()`] writes it, in parts. Every visit of the
-/// library that looks into the types of a copy sees a call through it ([`visit_call()`],
-/// [`visit_call_mut()`], [`fold_call()`]), as it saw the type the call expands to: the host, then
-/// the arguments; the digits, the `KEY` and the path are not types.
+/// A call of the projection macro, as [`Projection::of()`] writes it, in parts. A visit of a copy
+/// sees through it ([`visit_call()`], [`visit_call_mut()`], [`fold_call()`]): the host, then the
+/// arguments; the digits, the `KEY` and the path are not types.
 enum Call {
     /// `D0 D1 D2 D3 HOST KEY (ARGS,)`: an entry. The host is a type, written as one token tree
     /// (`()`, `Self`, an identifier, else in parentheses); the arguments one parenthesized tuple.
@@ -902,15 +898,12 @@ impl Call {
 
 /// Gives the call `call` the location of the type `original` that it replaces, so that an error of
 /// rustc in the copy points at `original` (on rustc 1.94 and newer). Each token keeps its own name
-/// resolution (`Span::located_at()`): `T`, `'a`, `Self` and `$crate` mean what they meant. The macro
-/// path takes the location of the first token of `original` and the closing delimiter that of the
-/// last one, so the call spans the type (rustc takes that as the span of a call of a macro of another
-/// crate); the tokens inside take the span of all of it (on stable Rust, the first token only). A
-/// `call` that is not a macro is returned as it is.
-///
-/// The spans of `call` and of `original` are of one kind: `proc-macro2` decides once for the process
-/// whether it is inside a proc macro, so `Span::located_at()` never meets a compiler span and a
-/// fallback one (the case where it panics).
+/// resolution (`Span::located_at()`): `T`, `'a`, `Self` and `$crate` mean what they meant. The
+/// macro path takes the first token's location and the closing delimiter the last one's, so the
+/// call spans the type; the tokens inside take the span of all of it (on stable Rust, the first
+/// token only). A `call` that is not a macro is returned as it is. The spans of `call` and
+/// `original` are of one kind (`proc-macro2` decides once whether it is inside a proc macro), so
+/// `located_at()` cannot panic.
 pub(crate) fn located_at(call: Type, original: &Type) -> Type {
     let mut mac = match call {
         Type::Macro(TypeMacro { mac }) => mac,
@@ -1132,10 +1125,8 @@ impl From<RepeaterImpl> for ItemImpl {
 }
 
 /// The item `type Type = #ty;` of a Repeater impl, with `type`, `Type`, `=` and `;` at the place of
-/// `ty`, so that an error of rustc at the item (E0446 for a type less visible than the impl, a bound
-/// that the type does not meet) points at `ty`. Each token keeps its own name resolution
-/// (`Span::located_at()`); the spans of `ty` and of the new tokens are of one kind (see
-/// [`located_at()`]).
+/// `ty`, so that an error of rustc at the item (E0446, an unmet bound) points at `ty`. It is
+/// located as [`located_at()`] does.
 fn located_type_item(ty: Type) -> ImplItemType {
     let place = ty.span();
     let mut item: ImplItemType = parse_quote!(type Type = #ty;);
@@ -1157,9 +1148,9 @@ impl Projection {
         context: &Context,
     ) -> RepeaterImpl {
         // The type the impl is for, `Self` as the impl writes it, and the parameter to declare with
-        // its bound. An entry whose call has the host `()` (`Projection::of()` decides it by the
-        // same test) has an impl for `()` and no parameter. For an entry of a `pub` item's own
-        // `Self` the impl writes the item's type for `Self`.
+        // its bound. An entry whose call has the host `()` (`Projection::of()` decides it the same
+        // way) has an impl for `()` and no parameter; `Self` is then the item's type if it is
+        // `pub`.
         let (self_ty, self_in_impl, param): (Type, Type, Option<(Ident, Option<&Path>)>) =
             match context.self_ty.as_ref() {
                 requirement if !context.needs_host() => {
@@ -1219,11 +1210,10 @@ impl Projection {
         });
         let mut declared = without_encoded_bounds(&generics);
         if let Some((ident, bound)) = param {
-            // The `Self` of a struct, an enum or a union is a `Sized` type, and the bounds may need
-            // it (`(Self, u8)`, `Vec<Self>`), so the parameter of `SelfRequirement::Any` is
-            // `Sized` where they do. Else it is `?Sized`: rustc before 1.70 cannot prove `S<T>:
-            // Sized` for the copy of a struct whose last field is the path through this impl, if
-            // the impl needs `__S: Sized` (E0275: the type needs the impl, which needs the type).
+            // The parameter of `SelfRequirement::Any` is `Sized` where the bounds need it
+            // (`(Self, u8)`, `Vec<Self>`). Else it is `?Sized`: rustc before 1.70 cannot prove
+            // `S<T>: Sized` for a struct whose last field goes through an impl that needs
+            // `__S: Sized` (E0275).
             let sized = matches!(context.self_ty, Some(SelfRequirement::Any))
                 && needs_sized(&declared, &ty, &ident);
             let declaration = match (bound, sized) {
@@ -1262,9 +1252,8 @@ impl Projection {
 }
 
 /// The parameter that stands for `Self` in the impl of an entry of the type `ty` and the context
-/// `context`: `ident`, unless the type, the generics of the context, its bound or the start of the
-/// path `repeater` (of the module) use that name (E0403, or taken for that generic), else the first
-/// of `ident0`, `ident1`, .. that they do not.
+/// `context`: `ident`, unless the type, the generics, the bound or the start of the module path
+/// `repeater` use that name (E0403), else the first of `ident0`, `ident1`, .. that they do not.
 fn self_param(ty: &Type, context: &Context, ident: &Ident, repeater: &Path) -> Ident {
     let generics = &context.generics;
     let where_clause = &generics.where_clause;

@@ -37,7 +37,7 @@ impl TypeKey {
 
     /// The tokens as a string, without `r#` ([`tokens_text()`]): what the key compares, hashes and
     /// orders.
-    pub(crate) fn tokens(&self) -> &str {
+    fn tokens(&self) -> &str {
         &self.text
     }
 
@@ -114,7 +114,6 @@ type CompositionGraph =
 pub(crate) struct TypeGraph {
     /// An edge goes from a type to each internable type it is composed of.
     graph: CompositionGraph,
-    nodes: HashSet<NodeKey>,
     /// The types that appear as roots, not as components of another type.
     roots: HashSet<NodeKey>,
     /// The required types: they depend on the context, so each must be an entry or inside one. The
@@ -149,9 +148,8 @@ impl TypeGraph {
             context,
             ty: TypeKey::new(ty),
         };
-        if self.nodes.insert(key.clone()) {
-            self.graph.insert_node(key.clone()).ok().unwrap();
-        }
+        // A key that is there already is refused: nothing to do.
+        let _ = self.graph.insert_node(key.clone());
         match parent {
             Some(parent) => self.add_edge(parent.clone(), key.clone()),
             None => {
@@ -181,7 +179,6 @@ impl TypeGraph {
             .map(|key| (key, true))
             .chain(optional.into_iter().map(|key| (key, false)))
         {
-            graph.nodes.insert(key.clone());
             graph.graph.insert_node(key.clone()).ok().unwrap();
             graph.roots.insert(key.clone());
             if is_required {
@@ -198,7 +195,7 @@ impl TypeGraph {
     pub(crate) fn is_reduced(&self) -> bool {
         self.required_candidates.is_empty()
             && self.optional_candidates.is_empty()
-            && self.nodes.len() == self.kept.len()
+            && self.graph.len_node() == self.kept.len()
     }
 
     /// Returns the kept entries: the required ones, then the optional ones, each sorted by context
@@ -214,7 +211,7 @@ impl TypeGraph {
     }
 
     fn keys(&self) -> impl Iterator<Item = &NodeKey> {
-        self.nodes.iter()
+        self.graph.nodes()
     }
 
     fn children(&self, key: &NodeKey) -> Vec<NodeKey> {
@@ -223,9 +220,7 @@ impl TypeGraph {
 
     pub(crate) fn merge(&mut self, other: TypeGraph) {
         for key in other.keys() {
-            if self.nodes.insert(key.clone()) {
-                self.graph.insert_node(key.clone()).ok().unwrap();
-            }
+            let _ = self.graph.insert_node(key.clone());
         }
         // The edges come in no fixed order: `reduce()` sorts the types, and its cut is unique.
         for from in other.keys() {

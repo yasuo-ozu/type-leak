@@ -117,12 +117,13 @@ struct Must {
     path: Option<Syntax>,
     /// What to write instead, if the error of the cause is to say more than the absolute path.
     help: Option<String>,
+    /// The note, help and unsure output paths of a bare `Self`, reported apart (`split_hosted()`).
     hosted: Option<(String, String, Vec<Path>)>,
 }
 
 /// The causes that stop a type from being leaked whole, in order of appearance, each with its
-/// [`Obstacle`]. A const parameter without a slot is one too, soft
-/// ([`AnalyzeVisitor::own_context()`]).
+/// [`Obstacle`]. A const parameter without a slot is no cause here:
+/// [`AnalyzeVisitor::own_context()`] adds it to the conflict.
 #[derive(Default)]
 struct Impossibles {
     causes: Vec<Impossible>,
@@ -413,11 +414,9 @@ struct SelfScope {
     ty: Option<SelfRequirement>,
     /// `ty` is the self type of an impl, which the copy writes (see [`DeclaredSelf`]).
     written: bool,
-    /// `ty` is the `Self` of a struct, an enum or a union nested in the analyzed syntax
-    /// (`View::visit_item()`, not a scope's own item): the copy's own type, not the Leaker's. A
-    /// type with a bound that names it is an entry for any type ([`SelfRequirement::Any`]); an
-    /// absolute type that names it is no optional entry; a parameter default cannot name it
-    /// (E0735, `Position::in_nested_default`).
+    /// `ty` is the `Self` of a struct, an enum or a union nested in the analyzed syntax: the copy's
+    /// own type. A type with a bound that names it is an entry for any type
+    /// ([`SelfRequirement::Any`]); an absolute one that names it is no optional entry.
     nested: bool,
     /// The trait that the impl declaring `Self` implements, if any: what a `Self::A` is written
     /// through ([`AssocSelf`]).
@@ -588,8 +587,8 @@ pub(crate) struct AnalyzeVisitor<'a, A> {
     /// For each scope entered, innermost last, the defaults that it analyzes alone.
     alone_defaults: Vec<AloneDefaults>,
     self_scope: SelfScope,
-    /// Set during [`AnalyzeVisitor::walk_item_impl()`]: the first bare `Self` found in a predicate
-    /// of the impl, if any, so the walk calls [`AnalyzeVisitor::block_unstable_self_types()`].
+    /// Set during [`AnalyzeVisitor::walk_item_impl()`] and in an `enter_impl()` scope: the first
+    /// bare `Self` found in a predicate of the impl, if any, so its self type is walked and cut.
     self_type_walk: Option<Option<Syntax>>,
     musts: Vec<Must>,
     impossibles: Impossibles,
@@ -726,15 +725,16 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Runs `f` on a throwaway visitor with the generics `generics` and the same rule, answers and
-    /// proved names.
+    /// proved names. `values` and `bodies` say what it reads ([`Mode`]).
     fn throwaway<'b, R>(
         rule: &'b mut A,
         answers: &'b mut Answers,
         proved: &[String],
         generics: &Generics,
+        (values, bodies): (bool, bool),
         f: impl FnOnce(&mut AnalyzeVisitor<'b, A>) -> R,
     ) -> R {
-        let mut visitor = AnalyzeVisitor::new(rule, answers, generics, false, false);
+        let mut visitor = AnalyzeVisitor::new(rule, answers, generics, values, bodies);
         visitor.records.proved = proved.to_vec();
         f(&mut visitor)
     }
@@ -748,35 +748,33 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         generics: &Generics,
         declared: DefaultSelf,
     ) -> (Vec<Effect>, Vec<(SlotParam, Checked)>) {
-        let Mode {
-            check_values,
-            check_bodies,
-            ..
-        } = self.mode;
-        let proved = self.records.proved.clone();
-        let mut visitor = AnalyzeVisitor::new(
+        let mode = (self.mode.check_values, self.mode.check_bodies);
+        let (effects, records) = Self::throwaway(
             &mut *self.rule,
             &mut *self.answers,
+            &self.records.proved,
             generics,
-            check_values,
-            check_bodies,
+            mode,
+            |visitor| {
+                // Inside the scope, as after `enter_scope()`: an item in the default is nested.
+                visitor.item_depth = 1;
+                visitor.position.in_default = Some(declared);
+                visitor.visit_type(ty);
+                let effects = std::mem::take(&mut visitor.frame.effects);
+                (effects, std::mem::take(&mut visitor.records))
+            },
         );
-        visitor.records.proved = proved;
-        // Inside the scope, as after `enter_scope()`: an item in the default is nested.
-        visitor.item_depth = 1;
-        visitor.position.in_default = Some(declared);
-        visitor.visit_type(ty);
         let Records {
             slot_errors,
             proved,
             denied,
             ..
-        } = visitor.records;
+        } = records;
         self.records.proved = proved;
         for name in denied {
             push_once(&mut self.records.denied, name);
         }
-        (visitor.frame.effects, slot_errors)
+        (effects, slot_errors)
     }
 
     fn causes(&self, must_start: usize, impossible_start: usize, depth: usize) -> Checked {
@@ -1255,10 +1253,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.scopes[at] = scope;
     }
 
-    /// Records `cause`, a mention of `Self`, as a soft cause if `Self` has no meaning here: also in
-    /// the default of a parameter of a scope that declares nothing, or of a struct, an enum, a
-    /// union or an impl (E0735). A type that holds it is no entry and is copied as written, with no
-    /// error unless something else keeps it from being leaked whole: rustc reports the `Self`.
+    /// Records `cause`, a mention of `Self`, as a soft cause if `Self` has no meaning here (also in
+    /// the default of a parameter of an ADT or impl, E0735, or of a scope that declares nothing). A
+    /// type that holds it is no entry and is copied as written: rustc reports the `Self`.
     fn check_self_has_meaning(&mut self, cause: Syntax) {
         let unwritable = self.position.in_default == Some(DefaultSelf::Type);
         if self.position.type_depth > 0 && (unwritable || !self.self_has_meaning()) {
@@ -1275,10 +1272,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         )
     }
 
-    /// Returns the first mention of a `Self` without meaning in the bounds of the generics of
-    /// `context`: the impl of the Repeater would read it as its implementor, so a type with this
-    /// context is not leaked. In the default of a parameter of a nested item the context has no
-    /// `Self` ([`AnalyzeVisitor::context_of()`]), so one there is another item's.
+    /// Returns the first `Self` without meaning in the bounds of the generics of `context`: the
+    /// Repeater's impl would read it as its implementor, so a type with this context is not leaked.
+    /// In a nested item's default the context has no `Self` ([`AnalyzeVisitor::context_of()`]).
     fn unmeant_self_in(&self, context: &Context) -> Option<Syntax> {
         let nested_default = self.position.in_nested_default && self.position.in_default.is_some();
         if self.self_has_meaning() && !nested_default {
@@ -2018,10 +2014,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Returns the conflict if `ty`, leaked whole in `context`, would make a cycle in the copy: it
-    /// is in a predicate of the item and a bound of its generics is unstable (see
-    /// [`crate::unstable`]), it names `Self` in a predicate of the trait that declares it, or it is
-    /// in a where predicate that names the `Self` of an item with generics
-    /// ([`AnalyzeVisitor::self_predicate()`]).
+    /// is in a predicate and a bound of its generics is unstable ([`crate::unstable`]), it names
+    /// `Self` in a predicate of its trait, or [`AnalyzeVisitor::self_predicate()`] finds it.
     fn env_cycle(&mut self, ty: &Type, context: &Context) -> Option<Checked> {
         match self.env_unstable_bound(context, false) {
             Some(unstable) => {
@@ -2147,9 +2141,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Returns the where predicate that holds `ty` and names `Self`, if `ty` is in a predicate of
-    /// the item (or of a method) and its context is for the item's own `Self` and has a type or
-    /// const generic: the copy can state it only through the Repeater, which rustc cannot use to
-    /// prove it (E0277). A redundant predicate is an error too: the Leaker cannot tell.
+    /// the item (or a method) and its context is for the item's own `Self` and has a type or const
+    /// generic: the copy can state it only through the Repeater (E0277), even a redundant one.
     fn self_predicate(&self, ty: &Type, context: &Context) -> Option<WherePredicate> {
         let generic = |param: &GenericParam| !matches!(param, GenericParam::Lifetime(_));
         if !self.checks_env()
@@ -2185,6 +2178,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             &mut *self.answers,
             &self.records.proved,
             &context.generics,
+            (false, false),
             |probe| {
                 probe.mode.check_env = false;
                 probe.self_scope.ty = context.self_ty.clone();
@@ -2477,10 +2471,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.frame.effects.push(Effect::Error(Box::new(conflict)));
     }
 
-    /// Handles the bare identifiers that may be consts and that the rule does not vouch to be
-    /// types, among the effects from `start` on: the arguments of a path of a trait (`trait_`),
-    /// which is then copied whole, or of a value, whose identifiers are then not leaked. The error
-    /// lists the relative paths that the copy writes as written.
+    /// Handles the bare identifiers that may be consts and are not vouched to be types, among the
+    /// effects from `start` on: in a trait path's arguments (`trait_`; the path is copied whole) or
+    /// a value's (not leaked). The error lists the relative paths the copy writes as written.
     fn bare_arguments(&mut self, start: usize, trait_: Option<(Syntax, &Path)>) {
         let idents = ambiguous_types(&self.frame.effects[start..], true);
         if idents.is_empty() {
@@ -2568,10 +2561,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.self_type_walk = outer;
     }
 
-    /// At the end of the scope of an impl entered with `enter_impl()` whose predicates name a bare
-    /// `Self`: walks and cuts its self type as [`AnalyzeVisitor::walk_item_impl()`] does. An entry
-    /// in it with unstable bounds is an error at the self type only, with its paths; one whose
-    /// context names `Self` is none.
+    /// At the end of an `enter_impl()` scope whose predicates name a bare `Self`: walks and cuts
+    /// the self type as [`AnalyzeVisitor::walk_item_impl()`] does. An entry in it with unstable
+    /// bounds is an error at the self type only; one whose context names `Self` gives none.
     fn walk_self_type(&mut self, spec: &ScopeSpec) {
         if let (Some(Some(mention)), Some(SelfRequirement::Type(self_ty))) =
             (self.self_type_walk.take(), spec.declared_self())
@@ -2584,9 +2576,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Called after the walk of an impl whose predicates name a bare `Self` (`mention` is the
-    /// first), with `start..end` the effects of its self type. rustc normalizes `Self` there, so a
-    /// type there with unstable bounds would be a cycle: a required one is an error, copied as
-    /// written ([`cut_conflicts()`]); another is no entry, its parts are.
+    /// first); `start..end` are the effects of its self type. rustc normalizes `Self` there, so a
+    /// type with unstable bounds is a cycle: a required one is an error ([`cut_conflicts()`]),
+    /// another is no entry.
     fn block_unstable_self_types(&mut self, start: usize, end: usize, mention: Syntax) {
         let self_ty = (self.self_scope.ty.as_ref()).and_then(|ty| ty.item_type().cloned());
         let mut not_optional = Vec::new();
@@ -2969,8 +2961,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Reports the lifetimes of the signature just visited that only types leaked whole hold in the
     /// inputs (E0195). A culprit is copied by its own path, so the next ones inside it are reported
-    /// too ([`unconstraining_types()`]), unless it holds a bare identifier that may be a const:
-    /// then it is copied whole.
+    /// too ([`unconstraining_types()`]); one with a bare identifier that may be a const is whole.
     fn check_leaked_lifetimes(&mut self, sig: &Signature) {
         let (leaked, start, risky) = match self.signatures.last_mut() {
             Some(walk) if !walk.leaked.is_empty() || !walk.risky.is_empty() => (
@@ -3191,7 +3182,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     fn is_not_a_cause(&mut self, object: &TypeTraitObject, in_scope: &Generics) -> bool {
         let ty = Type::TraitObject(object.clone());
         let (rule, answers, proved) = (&mut *self.rule, &mut *self.answers, &self.records.proved);
-        let result = Self::throwaway(rule, answers, proved, in_scope, |visitor| {
+        let result = Self::throwaway(rule, answers, proved, in_scope, (false, false), |visitor| {
             visitor.found(&ty)
         });
         // The Referrer may replace an external trait object, with the reference holding it.
@@ -3641,8 +3632,7 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
 
     /// Visits each of `items` by `visit`, or records it by its primitive names if `node` makes a
     /// node of it and the scan is sure that its analysis finds nothing else. Only directly in the
-    /// scope of the item that the Leaker interns ([`AnalyzeVisitor::member_scope()`]): a visit of a
-    /// member leaves it, so it is checked once.
+    /// scope of the interned item ([`AnalyzeVisitor::member_scope()`]); a member's visit leaves it.
     fn walk_members<'n, T: 'n>(
         &mut self,
         mut items: impl Iterator<Item = &'n T>,
@@ -3687,10 +3677,9 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
             && self.binders.is_empty()
     }
 
-    /// Records the header of the item that the Leaker interns (what its walk visits before the
-    /// members) by its primitive names if the scan accepted it, and returns `true`; else returns
-    /// `false` and the walk analyzes it. Only the walk of that item gets it, not an impl nested in
-    /// it.
+    /// Records the header of the interned item (what its walk visits before the members) by its
+    /// primitive names if the scan accepted it, and returns `true`; else returns `false` and the
+    /// walk analyzes it. Only that item's own walk gets it, not an impl nested in it.
     fn clean_header(&mut self) -> bool {
         if !self.member_scope() {
             return false;
@@ -3846,8 +3835,10 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
 
     fn visit_foreign_item_fn(&mut self, i: &ForeignItemFn) {
         self.visit_head(&i.attrs, &i.vis);
-        self.with_arguments_of(&i.sig, |visitor| {
-            syn::visit::visit_signature(visitor, &i.sig)
+        self.scoped(|visitor| {
+            visitor.with_arguments_of(&i.sig, |visitor| {
+                syn::visit::visit_signature(visitor, &i.sig)
+            })
         });
     }
 
@@ -4491,9 +4482,6 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
         if self.position.type_depth == 0 && !self.is_local(&i.path, &asked) {
             // Values starting with a generic in scope or `Self` do not depend on the context.
             let is_self = i.qself.is_none() && plain_self_head(&i.path).is_some();
-            if is_self {
-                self.check_self_has_meaning(Syntax::of_expr_path(i));
-            }
             if !((i.qself.is_none() && self.starts_with_generic(&i.path))
                 || is_self
                 || asked.path().map_or(false, |path| self.is_free_path(path)))
@@ -4670,8 +4658,8 @@ impl AssocSelf {
 
 /// The types to report for a method lifetime that the copy would leave unconstrained: while every
 /// way in `anchors` (types by address, from an input down to an occurrence) meets a type that
-/// `leaked` tells (`Some(whole)`), the next such type on each way. A culprit is copied by its own
-/// path only, unless it is `whole`: then its way keeps the lifetime.
+/// `leaked` tells (`Some(whole)`), the next such type on each way. A `whole` one keeps the
+/// lifetime.
 fn unconstraining_types(
     anchors: &[Vec<usize>],
     leaked: impl Fn(usize) -> Option<bool>,
@@ -4700,9 +4688,8 @@ fn unconstraining_types(
 }
 
 /// Cuts the entries in the self type of an impl for which `conflict` gives an error. A required
-/// entry, or a reference with a required part, is that error, copied as written (whole if it holds
-/// a bare identifier that may be a const) at the self type only (`Part::self_type`); any other is
-/// no entry, and its optional keys go to `not_optional`.
+/// entry, or a reference with a required part, is that error, copied as written at the self type
+/// only (`Part::self_type`; whole with a bare identifier); any other is no entry.
 fn cut_conflicts(
     effects: Vec<Effect>,
     not_optional: &mut Vec<(Context, String)>,
@@ -4761,8 +4748,8 @@ fn cut_conflicts(
 
 /// Adds to `found` the contexts of the types in `effects` that may be entries of the copy
 /// ([`AnalyzeVisitor::self_type_entries()`]): not one that `declared` cuts or `blocked` refuses,
-/// and not the parts of a required entry. A required type that is cut or refused is an error,
-/// copied as written ([`cut_conflicts()`]), and the types in it are entries, unless it is whole.
+/// and not the parts of a required entry. A required one that is cut or refused is an error
+/// ([`cut_conflicts()`]); the types in it are entries unless it is whole.
 fn entry_contexts(
     effects: &[Effect],
     declared: Option<&Generics>,
@@ -5493,14 +5480,9 @@ fn bare_ident(ty: &Type) -> Option<&Path> {
 }
 
 // The check of values and bodies (`Leaker::check_values`, `Leaker::check_bodies`; enum
-// discriminants and const parameter defaults always). The copy writes a value as it is, so a
-// relative path in it is an error. The walk follows the scopes of a body: bindings, block items,
-// `use`s and generics are local, and `Self` is the scope's or that of a block item. A type in a
-// type position (cast, `let`, closure, turbofish, qualified self type) is leaked as any type of
-// the item, unless it names what the value declares or is in a macro or a block item. What the
-// walk cannot read (macro arguments that are no expressions, `macro_rules!`, a glob `use`,
-// unparsed syntax) is rejected. In a type (an array length) the visitor reads the value of a
-// nested item with the type, knowing the names that the blocks there declare (`Position::locals`).
+// discriminants and const parameter defaults always): the copy writes a value as it is, so a
+// relative path in it is an error unless it names a binding, block item or generic in scope. A type
+// in a type position is leaked as any type of the item; what the walk cannot read is rejected.
 
 impl<'r, A: Allow> AnalyzeVisitor<'r, A> {
     /// Checks the value `expr` of the const or static `name`, if values are read. `default`: it is
@@ -5516,8 +5498,7 @@ impl<'r, A: Allow> AnalyzeVisitor<'r, A> {
     }
 
     /// Reads `expr` as a value, whether values are read or not: an enum discriminant or a const
-    /// parameter default. `what` says where it is, as the notes do. `in_value` is not set: it marks
-    /// only the values and bodies that `check_values` and `check_bodies` read.
+    /// parameter default. `what` says where it is, as the notes do.
     fn read_expr(&mut self, what: String, expr: &Expr) {
         if self.position.type_depth > 0 {
             return self.visit_expr(expr);
@@ -5545,8 +5526,8 @@ impl<'r, A: Allow> AnalyzeVisitor<'r, A> {
         });
     }
 
-    /// Reads the `kind` of `name` ("value", "body") with `walk`: what it finds is in a value, and
-    /// in the default of a trait item if `default`.
+    /// Reads the `kind` of `name` ("value", "body") with `walk`; `default` names a trait item's
+    /// default in the notes.
     fn read_value(
         &mut self,
         kind: &str,
@@ -5863,9 +5844,6 @@ struct ValueWalk<'a, 'r, A> {
     /// a type that names something the value declares.
     reads: usize,
     declared_name: Option<String>,
-    /// Greater than 0 inside a struct, an enum, a union, a trait or an impl that a block declares,
-    /// where `Self` is the item's own.
-    self_items: usize,
 }
 
 impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
@@ -5879,7 +5857,6 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
             },
             reads: 0,
             declared_name: None,
-            self_items: 0,
         }
     }
 
@@ -5899,13 +5876,10 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
         if path.leading_colon.is_none() && path.get_ident().map_or(false, |ident| ident == "self") {
             return true;
         }
-        if self_head(path).is_some() {
-            if self.self_items == 0 {
-                self.visitor.check_self_has_meaning(Syntax::expr_path(path));
-            }
-            return true;
-        }
-        if self.is_local(path) || self.visitor.starts_with_generic(path) {
+        if self_head(path).is_some()
+            || self.is_local(path)
+            || self.visitor.starts_with_generic(path)
+        {
             return true;
         }
         if !self.visitor.is_free_path(path) {
@@ -6267,11 +6241,6 @@ impl<'ast, A: Allow> Visit<'ast> for ValueWalk<'_, '_, A> {
         };
         // The item sees the generics of its own too.
         self.reads += 1;
-        let has_self = matches!(
-            i,
-            Item::Struct(_) | Item::Enum(_) | Item::Union(_) | Item::Trait(_) | Item::Impl(_)
-        );
-        self.self_items += usize::from(has_self);
         self.in_item(|walk| match i {
             Item::Use(item) => {
                 visit_attributes(walk, &item.attrs);
@@ -6293,7 +6262,6 @@ impl<'ast, A: Allow> Visit<'ast> for ValueWalk<'_, '_, A> {
             Item::Verbatim(tokens) => walk.cannot_read(tokens.clone(), "syn does not parse it"),
             _ => syn::visit::visit_item(walk, i),
         });
-        self.self_items -= usize::from(has_self);
         self.reads -= 1;
         self.names.restore(hidden);
     }
@@ -6617,8 +6585,9 @@ impl FormatString {
     }
 }
 
-/// The macros of the standard library: the crate to name for one (see `macro_help()`), and where
-/// its format string is (see `format_string()`; `Any` for one that formats nothing of its own).
+/// The macros of the standard library: the crate to name for one (`macro_help()`), and where its
+/// format string is (`format_string()`). `cfg!`, `stringify!` and `matches!` are read apart
+/// (`read_macro_tokens()`): their `Any` shows only for a `matches!` that does not parse.
 const STD_MACROS: &[(&str, &str, FormatString)] = &[
     ("assert", "core", FormatString::At(1)),
     ("assert_eq", "core", FormatString::At(2)),

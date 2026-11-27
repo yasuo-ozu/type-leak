@@ -10,7 +10,7 @@
 //!    |  analyzes the trait with type-leak         |  asks `repo` for the Referrer
 //!    |  emits the Repeater impls                  v
 //!    |  emits macro_rules! __tl_Repo  ----->  repo::__tl_Repo! { .. }
-//!    v                                            |  adds `$crate::Repeater`, the id, the
+//!    v                                            |  adds `$crate::__repeater`, the id, the
 //!  (the trait, as written)                        |  Referrer and the top-level ContextId
 //!                                                 v
 //!                                              repo_macros::__forward_finish! { .. }

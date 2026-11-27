@@ -329,12 +329,12 @@ fn a_path_that_is_not_a_module_of_crate_a_is_refused_by_the_definition() {
         assert!(found.contains(message), "{}: {}", s(&path), found);
     }
     // An empty `<>` is no argument, as for `Projection::try_new()`: the module is written, and its
-    // check names the path without it.
+    // check names the path as given (rustc accepts `<>` on a module).
     let empty: Path = parse_str("crate::detail::__repeater<>").unwrap();
     let module = repeater_definition(&empty).unwrap();
     assert_eq!(module.ident, "__repeater");
     let check = module.content.unwrap().1.pop().unwrap();
-    assert!(s(&check).contains("crate :: detail :: __repeater :: Repeater0"));
+    assert!(s(&check).contains("crate :: detail :: __repeater < > :: Repeater0"));
     assert!(Projection::try_new(empty, 7).is_ok());
 }
 
@@ -397,7 +397,7 @@ fn a_projection_is_written_and_read_back_with_other_tokens_after_it() {
 /// text), no id, an id that is no `u64`, and a group that is not `()`.
 #[test]
 fn a_projection_that_cannot_be_read_is_an_error() {
-    let rows: [(TokenStream, &str); 7] = [
+    let rows: [(TokenStream, &str); 8] = [
         (
             quote!(crate::__repeater<u8> 7u64),
             "the path of the Repeater module has no arguments: `crate::__repeater<u8>`",
@@ -405,7 +405,11 @@ fn a_projection_that_cannot_be_read_is_an_error() {
         (quote!(crate::__repeater), "expected integer literal"),
         (quote!(crate::__repeater 7u8), "the id is a `u64`"),
         (quote!(crate::__repeater 7.5), "expected integer literal"),
-        (quote!(crate::__repeater 18446744073709551616), "too large"),
+        (
+            quote!(crate::__repeater 18446744073709551616),
+            "the id is a `u64`",
+        ),
+        (quote!(crate::__repeater - 1), "the id is a `u64`"),
         (quote!((7)), "expected `()`"),
         (quote!(7u64), "expected identifier"),
     ];

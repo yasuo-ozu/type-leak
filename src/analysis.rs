@@ -122,7 +122,7 @@ pub(crate) struct Checked {
     /// which is reported apart ([`split_hosted()`](crate::error::split_hosted)).
     pub(crate) hosted: Option<(String, String, Vec<Path>)>,
     /// The paths in the output of a signature whose elision the host for `Self` breaks: the copy
-    /// assumes that they hide no lifetime ([`Assumption::NoLifetimes`](crate::Assumption)).
+    /// assumes that they hide no lifetime ([`Assumption::NoLifetimes`]).
     pub(crate) lifetimeless: Vec<Path>,
     /// The const parameters without a slot that keep the type from being an entry
     /// ([`Reason::ConstWithoutSlot`]): each gets an error of its own too.
@@ -209,7 +209,7 @@ impl Part {
         }
     }
 
-    pub(crate) fn item(&self, contexts: &mut Contexts) -> PartItem {
+    fn item(&self, contexts: &mut Contexts) -> PartItem {
         PartItem {
             part: self.cause.clone(),
             whole: self.whole,
@@ -798,10 +798,9 @@ impl PendingType {
         (self.context.clone(), tokens_text(ty))
     }
 
-    /// The part that the Referrer leaves as written if the type is copied so instead of leaked: a
-    /// reference is copied whole, as its parts cannot stand for it ([`is_whole_reference()`]), and
-    /// so is a type in a predicate, a type that holds one that depends on it, and one that the
-    /// caller says is `whole`.
+    /// The part that the Referrer leaves as written if the type is copied so, not leaked. It is
+    /// whole for a reference ([`is_whole_reference()`]), a type in a predicate, a type that holds
+    /// one that depends on it, and one that the caller says is `whole`.
     pub(crate) fn part(&self, whole: bool) -> Part {
         let whole = whole || self.is_whole();
         let mut primitives = Vec::new();

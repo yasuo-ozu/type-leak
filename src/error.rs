@@ -82,6 +82,10 @@ impl Syntax {
         Syntax::Type(syn::parse_quote!(Self))
     }
 
+    fn canonical(&self) -> Vec<TokenText> {
+        TokenText::of(self.to_token_stream())
+    }
+
     /// As messages show it: as written, but a macro by its path (`two`, not `two !`).
     pub(crate) fn shown(&self) -> TokenStream {
         match self {
@@ -196,7 +200,7 @@ pub(crate) enum TokenText {
 }
 
 impl TokenText {
-    pub(crate) fn of(stream: TokenStream) -> Vec<TokenText> {
+    fn of(stream: TokenStream) -> Vec<TokenText> {
         let mut tokens = Vec::new();
         TokenText::collect(stream, &mut tokens);
         tokens
@@ -225,12 +229,6 @@ impl TokenText {
                 TokenTree::Literal(literal) => tokens.push(TokenText::Literal(literal.to_string())),
             }
         }
-    }
-}
-
-impl Syntax {
-    fn canonical(&self) -> Vec<TokenText> {
-        TokenText::of(self.to_token_stream())
     }
 }
 
@@ -358,7 +356,7 @@ impl Assumption {
         }
     }
 
-    pub(crate) fn word(&self) -> &'static str {
+    fn word(&self) -> &'static str {
         match self {
             Assumption::Resolves(_) => "resolves",
             Assumption::IsType(_) => "is_type",
@@ -654,10 +652,6 @@ impl<A: Allow> Allow for Rules<A> {
     }
 }
 
-fn other_key(assumption: &Assumption) -> String {
-    format!("{} {}", assumption.word(), assumption.to_token_stream())
-}
-
 /// The rule, asked through a call's answers, for the paths that may hide a lifetime
 /// ([`Answers::no_lifetimes()`]).
 pub(crate) struct Asked<'a, A: ?Sized> {
@@ -680,15 +674,15 @@ fn is_crate_path(path: &Path) -> bool {
             .map_or(false, |seg| seg.value().ident == "crate")
 }
 
-/// The answers of the rule during one call of the [`Leaker`]: each question ([`Allow`]) is asked
-/// once.
+/// The answers of the rule during one call of the [`Leaker`] or of [`Referrer::assume()`]: each
+/// question ([`Allow`]) is asked once.
 #[derive(Default)]
 pub(crate) struct Answers {
     /// The answers for [`Assumption::Resolves`] of a path without generic arguments, by the path's text
     /// as written (a leading `::`, the names joined by `::`).
     paths: HashMap<String, bool, BuildHasherDefault<Fnv>>,
-    /// The answers for the other assumptions, by word and tokens.
-    others: HashMap<String, bool>,
+    /// The answers for the other assumptions.
+    others: HashMap<Assumption, bool>,
     text: String,
     /// The paths that the rule vouched to have no lifetime parameter ([`Answers::no_lifetimes()`]), for
     /// the Referrer.
@@ -723,12 +717,11 @@ impl Answers {
                 self.answer(path, None, ask)
             }
             _ => {
-                let key = other_key(assumption);
-                if let Some(&allowed) = self.others.get(&key) {
+                if let Some(&allowed) = self.others.get(assumption) {
                     return allowed;
                 }
                 let allowed = ask();
-                self.others.insert(key, allowed);
+                self.others.insert(assumption.clone(), allowed);
                 allowed
             }
         }
@@ -742,7 +735,7 @@ impl Answers {
     /// keeps it for the Referrer the first time.
     pub(crate) fn no_lifetimes<A: Allow + ?Sized>(&mut self, rule: &A, path: &Path) -> bool {
         let assumption = Assumption::NoLifetimes(path.clone());
-        let asked = self.others.contains_key(&other_key(&assumption));
+        let asked = self.others.contains_key(&assumption);
         let vouched = self.allow_assumption(rule, &assumption);
         if vouched && !asked {
             self.lifetimeless.push(path.clone());
@@ -950,13 +943,13 @@ pub enum Reason {
     /// The type of a const parameter is not a primitive type (`type Size = usize;`), and the Repeater
     /// passes a const only by its primitive type. The declaration has this error if the path of the type
     /// is relative, and so has each type that uses the parameter, as it is not interned: its path is
-    /// written as written, and the types in its arguments are leaked on their own (`Rel<N, Local>`
-    /// leaks `Local`). The parameter has one more, whose syntax is its type; it assumes that the type
-    /// resolves, and a rule that vouches for that path drops it.
+    /// written as written, and the types in its arguments are leaked on their own
+    /// (`Rel<N, Local<u8>>` leaks `Local<u8>`). The parameter has one more, whose syntax is its
+    /// type; it assumes that the type resolves, and a rule that vouches for that path drops it.
     ///
     /// ```ignore
-    /// trait Tr<const N: Size> { fn f(&self) -> Rel<N, Local>; }
-    /// // `Size` at the declaration, `Rel<N, Local>` (Resolves(Rel)), and `Size` for `N`
+    /// trait Tr<const N: Size> { fn f(&self) -> Rel<N, Local<u8>>; }
+    /// // `Size` at the declaration, `Rel<N, Local<u8>>` (Resolves(Rel)), and `Size` for `N`
     /// ```
     ///
     /// Write the primitive type (`const N: usize`).
@@ -1392,9 +1385,8 @@ pub(crate) const SELF_ELISION_HEADLINE: &str =
     "the type written for `Self` adds a lifetime, so the output's elided lifetime is ambiguous";
 
 /// The errors of `conflict`. A type that holds a `Self` whose host breaks an elision, and cannot be
-/// leaked whole for an obstacle of its own ([`Checked::hosted`]), gives two: the error of `Self`
-/// (it assumes only [`Assumption::NoLifetimes`]; `Referrer::finish()` counts it where a host breaks
-/// the signature) and, if the copy writes a relative path in the type, the type's own.
+/// leaked whole ([`Checked::hosted`]), gives two: the error of `Self` (it assumes only
+/// [`Assumption::NoLifetimes`]) and, if the copy writes a relative path in the type, its own.
 pub(crate) fn split_hosted(conflict: &Checked) -> Vec<Checked> {
     let (note, help, lifetimeless) = match &conflict.hosted {
         Some(hosted) => hosted.clone(),
@@ -1478,7 +1470,7 @@ pub(crate) fn report(conflict: &Checked) -> Option<ErrorItem> {
     // `NoLifetimes`); `Referrer::finish()` tells it by its syntax and reason.
     debug_assert!(
         !assumptions.is_empty() || reason != Reason::BoundCycle,
-        "an error without assumptions that is not F128's: {}",
+        "a BoundCycle error without assumptions: {}",
         tidy(&tokens)
     );
     Some(ErrorItem {

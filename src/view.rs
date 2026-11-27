@@ -20,9 +20,11 @@ use syn::*;
 /// The walk declares nothing: walk only the item that the scope is for. In
 /// [`Leaker::enter_type()`](crate::Leaker::enter_type), `visit_item_struct` is
 /// [`Leaker::intern_struct()`](crate::Leaker::intern_struct), but a field proves no bare name
-/// ([Bare identifiers and consts](crate::Leaker#bare-identifiers-and-consts)). For an impl use
-/// [`Leaker::intern_impl()`](crate::Leaker::intern_impl): `visit_item_impl` in `enter_impl()` does
-/// not report the entries of the self type when a bound of the impl names `Self`. Also:
+/// ([Bare identifiers and consts](crate::Leaker#bare-identifiers-and-consts)). In
+/// [`Leaker::enter_impl()`](crate::Leaker::enter_impl), the `Visit::visit_item_impl` method of the
+/// view gives the result of [`Leaker::intern_impl()`](crate::Leaker::intern_impl). The free
+/// `syn::visit::visit_item_impl(view, ..)` visits the self type twice: it adds an entry for it if a
+/// bound of the impl names `Self`. Also:
 ///
 /// - `visit_signature` analyzes the signature in a scope of its own generics. It reports a method
 ///   lifetime that the copy leaves unconstrained (E0195; [Method
