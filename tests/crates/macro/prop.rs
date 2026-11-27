@@ -5638,9 +5638,9 @@ fn count_copy(
     let copy = rewrite(&plain, context, original, args, &dummy, false);
     if args.cut {
         // [`cut_written()`] made this copy, checked it and compared it with the whole copy.
-        let _ = plain.clone().finish();
+        let _ = plain.finish();
     } else {
-        finished_copy(&plain, copy.as_ref().ok().map(|r| &r.item), None)?;
+        finished_copy(plain, copy.as_ref().ok().map(|r| &r.item), None)?;
     }
     let report = match copy {
         Ok(rewritten) => {
@@ -6120,7 +6120,8 @@ impl Parse for ApplyInput {
 }
 
 /// The errors that `finish()` reports for `referrer` after the copy of its item, which is the final
-/// copy `copy` (`None`: the copy failed to be made, and the errors are those of the Referrer).
+/// copy `copy` (`None`: the copy failed to be made, and the errors are those of the Referrer). It
+/// takes the Referrer that visited the copy: a clone would not finish it.
 ///
 /// - A whole copy (`whole` is `None`) reports each error, or `FINISH DIFFERS` (a hook of the visitor
 ///   missed an assumption that the copy writes).
@@ -6132,12 +6133,12 @@ impl Parse for ApplyInput {
 /// `copy` finds is among those that `finish()` reported. Returns the errors that `finish()`
 /// reported.
 fn finished_copy(
-    referrer: &Referrer,
+    referrer: Referrer,
     copy: Option<&Item>,
     whole: Option<&[ErrorItem]>,
 ) -> Result<Vec<ErrorItem>> {
     let errors = referrer.errors().to_vec();
-    let written = match referrer.clone().finish() {
+    let written = match referrer.finish() {
         Ok(()) => Vec::new(),
         Err(errors) => errors.into_vec(),
     };
@@ -6201,8 +6202,7 @@ fn finished_copy(
 }
 
 /// The errors that `finish()` reports after the whole copy of `whole` (`TYPE_LEAK_PROP_CUT`), made
-/// on a Referrer of its own: a clone shares what a visitor records, so the whole copy and the cut
-/// copy do not use the same one.
+/// on a Referrer read back from the tokens of `result`.
 fn whole_reported(
     result: &Referrer,
     context: ContextId,
@@ -6213,7 +6213,7 @@ fn whole_reported(
 ) -> Result<(Vec<ErrorItem>, Option<Item>)> {
     let fresh: Referrer = parse2(result.to_token_stream())?;
     let copy = rewrite(&fresh, context, whole, args, path, dyn_host).ok();
-    let reported = finished_copy(&fresh, copy.as_ref().map(|r| &r.item), None)?;
+    let reported = finished_copy(fresh, copy.as_ref().map(|r| &r.item), None)?;
     Ok((reported, copy.map(|r| r.item)))
 }
 
@@ -6238,7 +6238,7 @@ fn cut_written(
     let fresh: Referrer = parse2(result.to_token_stream())?;
     let copy = rewrite(&fresh, context, &subject, args, &dummy, false);
     let made = copy.as_ref().ok().map(|rewritten| &rewritten.item);
-    let reported = finished_copy(&fresh, made, Some(&whole_errors))?;
+    let reported = finished_copy(fresh, made, Some(&whole_errors))?;
     let (id, errors) = (args.id, result.errors());
     counted("cut_items", id, 1);
     counted("cut_errors", id, errors.len());
@@ -6329,13 +6329,19 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
         };
     }
     // The copy is made with the Referrer that keeps its errors (its copy is that of the recovered
-    // one): it is a whole copy, so `finish()` reports each error ([`finished_copy()`]).
+    // one): it is a whole copy, so `finish()` reports each error ([`finished_copy()`]). A clone
+    // visits it, which `finished_copy()` finishes: `result` stays unvisited.
     let _ = crate::recovered(result.clone());
-    let rewritten = rewrite(&result, context, &item, &args, &path, dyn_host);
+    let whole = if args.cut {
+        Some(whole_reported(&result, context, &whole_item, &args, &path, dyn_host)?.0)
+    } else {
+        None
+    };
+    let visited = result.clone();
+    let rewritten = rewrite(&visited, context, &item, &args, &path, dyn_host);
     let made = rewritten.as_ref().ok().map(|r| &r.item);
+    let written = finished_copy(visited, made, whole.as_deref())?;
     let errors = if args.cut {
-        let (whole, _) = whole_reported(&result, context, &whole_item, &args, &path, dyn_host)?;
-        let written = finished_copy(&result, made, Some(&whole))?;
         // The Leaker's macro routed the item by the same copy: the crate where the Leaker's names
         // resolve takes it if the cut copy writes an error, and the macro assumes what it writes.
         if made.is_some() && written.is_empty() == args.accepted {
@@ -6354,7 +6360,7 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
         }
         Vec::new()
     } else {
-        finished_copy(&result, made, None)?
+        written
     };
     let rewritten = rewritten?;
     let id = args.id;
@@ -6989,19 +6995,19 @@ mod tests {
             (referrer, Item::Trait(copy))
         };
         let (referrer, copy) = visit(&item);
-        assert_eq!(finished_copy(&referrer, Some(&copy), None).unwrap(), all);
+        assert_eq!(finished_copy(referrer, Some(&copy), None).unwrap(), all);
         // The copy that failed to be made has the errors of the Referrer.
         let (referrer, _) = visit(&item);
-        assert_eq!(finished_copy(&referrer, None, None).unwrap(), all);
+        assert_eq!(finished_copy(referrer, None, None).unwrap(), all);
         let Item::Trait(cut) = crate::cut::cut_item(&Item::Trait(item)) else {
             unreachable!()
         };
         let (referrer, copy) = visit(&cut);
-        let reported = finished_copy(&referrer, Some(&copy), Some(&all)).unwrap();
+        let reported = finished_copy(referrer, Some(&copy), Some(&all)).unwrap();
         assert_eq!(reported, &all[1..]);
         // A whole copy that reported the other error only: the cut copy reports one it does not.
         let (referrer, copy) = visit(&cut);
-        let error = finished_copy(&referrer, Some(&copy), Some(&all[..1])).unwrap_err();
+        let error = finished_copy(referrer, Some(&copy), Some(&all[..1])).unwrap_err();
         assert!(error.to_string().starts_with("FINISH DIFFERS"), "{}", error);
         // A Referrer that no visitor of the copy wrote to (a copy of another item) is the oracle's:
         // `finish()` reports every error, so none is missed.
@@ -7010,7 +7016,7 @@ mod tests {
             struct Unrelated;
         );
         assert_eq!(
-            finished_copy(&referrer, Some(&other), Some(&all)).unwrap(),
+            finished_copy(referrer, Some(&other), Some(&all)).unwrap(),
             all
         );
     }

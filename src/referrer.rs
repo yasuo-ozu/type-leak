@@ -67,7 +67,6 @@ use template_quote::{quote, quote_spanned, ToTokens};
 /// let tokens = referrer.to_token_stream();
 /// assert_eq!(parse2::<Referrer>(tokens).unwrap(), referrer);
 /// ```
-#[derive(Clone)]
 pub struct Referrer {
     /// The type of each entry and the id of its context (a key of `contexts`), by index. `None`: the
     /// entry is removed ([`Referrer::assume()`]), and keeps its index.
@@ -91,9 +90,27 @@ pub struct Referrer {
     /// that the Leaker met, and those in the entries that [`Referrer::assume()`] removed, the first
     /// of each name. Not serialized, not compared, not printed.
     primitives: Vec<Ident>,
-    /// What the visitors of this Referrer and of its clones recorded, shared by the clones. Not
-    /// serialized, not compared, not printed.
+    /// What the visitors of this Referrer recorded. Not serialized, not compared, not printed. An
+    /// `Rc` for the `Weak` of [`BoundRecording`].
     record: Rc<RefCell<Record>>,
+}
+
+/// A clone has its own record of what visitors wrote, copied from this one; finish each Referrer
+/// you visit with.
+impl Clone for Referrer {
+    fn clone(&self) -> Self {
+        Self {
+            entries: self.entries.clone(),
+            contexts: self.contexts.clone(),
+            by_tokens: self.by_tokens.clone(),
+            parts: self.parts.clone(),
+            parts_by_cause: self.parts_by_cause.clone(),
+            parts_by_anchor: self.parts_by_anchor.clone(),
+            errors: self.errors.clone(),
+            primitives: self.primitives.clone(),
+            record: Rc::new(RefCell::new(self.record.borrow().clone())),
+        }
+    }
 }
 
 /// Prints the entries, the contexts, the parts and the errors, not what the visitors recorded.
@@ -111,21 +128,16 @@ impl std::fmt::Debug for Referrer {
     }
 }
 
-/// Panics if a visitor of the Referrer, or of a clone, recorded that the copy writes a remaining
-/// error, and nobody called [`Referrer::finish()`] after that: the copy may rely on a path that no
-/// rule vouched for. Only the last clone checks, and not while the thread panics.
+/// Panics if a visitor of the Referrer recorded that the copy writes a remaining error, and
+/// [`Referrer::finish()`] was not called: the copy may rely on a path that no rule vouched for. Not
+/// while the thread panics.
 impl Drop for Referrer {
     fn drop(&mut self) {
-        if std::thread::panicking() || Rc::strong_count(&self.record) > 1 {
-            return;
-        }
         let record = self.record.borrow();
-        if record.visited.is_none() {
+        if std::thread::panicking() || !record.visited {
             return;
         }
-        // A `finish()` covers what was recorded before it, not a later visit.
-        let since = record.finished.unwrap_or(0);
-        if let Some(error) = (self.errors.iter()).find(|error| record.wrote_since(error, since)) {
+        if let Some(error) = (self.errors.iter()).find(|error| record.wrote(error)) {
             panic!(
                 "type-leak: the copy writes `{}`, which no rule vouched for, and \
                  `Referrer::finish()` was not called: call it after visiting and emit its errors",
@@ -135,52 +147,32 @@ impl Drop for Referrer {
     }
 }
 
-/// What the visitors of a Referrer and of its clones record ([`Referrer::finish()`]). A clock
-/// dates each visitor made and each key met, so that the drop guard tells what a `finish()` saw.
-#[derive(Default)]
+/// What the visitors of a Referrer record ([`Referrer::finish()`]). Each visitor looks for the
+/// keys of the errors that remain when it is made, and errors only go or lose assumptions after
+/// that ([`Referrer::assume()`]), so every key of a remaining error was looked for.
+#[derive(Clone, Default)]
 struct Record {
-    /// The number of events so far: visitors made and keys met.
-    clock: u64,
-    /// When the last visitor of [`Referrer::visitor()`] was made, if one was. That of
-    /// `complete_args()` does not count.
-    visited: Option<u64>,
-    /// The keys that the visitors look for: those of the assumptions of the remaining errors of
-    /// their Referrers, when each was made ([`Assumption::key()`](crate::Assumption)).
-    watched: HashSet<Key>,
+    /// A visitor of [`Referrer::visitor()`] was made. That of `complete_args()` does not count.
+    visited: bool,
     /// The keys of the assumptions of the remaining errors that a visit met where it left the
-    /// syntax as written, each with when it was last met.
-    seen: HashMap<Key, u64>,
-    /// When [`Referrer::finish()`] was last called, on the Referrer or a clone.
-    finished: Option<u64>,
-    /// When a visitor last wrote the host for `Self` where it breaks an elision that it cannot name
+    /// syntax as written ([`Assumption::key()`](crate::Assumption)).
+    seen: HashSet<Key>,
+    /// A visitor wrote the host for `Self` where it breaks an elision that it cannot name
     /// ([`after_fold()`]): what writes the errors of [`written_by_host()`].
-    host_broke: Option<u64>,
+    host_broke: bool,
 }
 
 impl Record {
-    /// Advances the clock, and returns the time of the new event.
-    fn tick(&mut self) -> u64 {
-        self.clock += 1;
-        self.clock
-    }
-
-    /// Returns `true` if the copy counts as writing `error` through what happened after the time
-    /// `since` (`0`: ever): a visit met one of its assumptions, or a visitor was made and the error
-    /// has no assumption, or one that no visitor looked for (a clone visited after `assume()`
-    /// dropped it).
-    fn wrote_since(&self, error: &ErrorItem, since: u64) -> bool {
-        let visited = self.visited.map_or(false, |at| at > since);
+    /// Returns `true` if the copy counts as writing `error`: a visit met one of its assumptions, or
+    /// a visitor was made and the error has none.
+    fn wrote(&self, error: &ErrorItem) -> bool {
         if written_by_host(error) {
-            return self.host_broke.map_or(false, |at| at > since);
+            return self.host_broke;
         }
         if error.assumptions.is_empty() {
-            return visited;
+            return self.visited;
         }
-        error.assumptions.iter().any(|assumption| {
-            let key = assumption.key();
-            self.seen.get(&key).map_or(false, |&at| at > since)
-                || (visited && !self.watched.contains(&key))
-        })
+        (error.assumptions.iter()).any(|assumption| self.seen.contains(&assumption.key()))
     }
 }
 
@@ -281,9 +273,7 @@ impl<'a> Recorder<'a> {
 
     fn insert(&self, pending: &Pending, key: Key) {
         if pending.keys.contains(&key) {
-            let mut record = self.record.borrow_mut();
-            let at = record.tick();
-            record.seen.insert(key, at);
+            self.record.borrow_mut().seen.insert(key);
         }
     }
 
@@ -302,8 +292,7 @@ impl<'a> Recorder<'a> {
     /// The host written for `Self` where it breaks an elision that the visitor cannot name.
     fn host_broke(&self) {
         if self.pending.map_or(false, |pending| pending.by_host) {
-            let mut record = self.record.borrow_mut();
-            record.host_broke = Some(record.tick());
+            self.record.borrow_mut().host_broke = true;
         }
     }
 
@@ -960,9 +949,8 @@ impl Referrer {
 
     /// Returns `Ok` if the copy writes no remaining error, else those errors, in the order found.
     ///
-    /// An error counts as written if a [`Visitor`] of this Referrer or of a clone left one of its
-    /// [`assumptions`](ErrorItem::assumptions) as written, if no visitor looked for one of them (a
-    /// clone visited after `assume()` dropped the error), or if it has none. The error of `Self`
+    /// An error counts as written if a [`Visitor`] of this Referrer left one of its
+    /// [`assumptions`](ErrorItem::assumptions) as written, or if it has none. The error of `Self`
     /// alone in a signature whose output takes the lifetime that a path hides
     /// (`T: Fn(Iter<u8>, Self) -> &u8`) counts only if a visitor wrote a host there and could not
     /// name that lifetime. If no visitor was made, every remaining error counts: in crate A, it
@@ -971,14 +959,13 @@ impl Referrer {
     /// turns them into one [`syn::Error`] that holds them all.
     ///
     /// Call it last: after visiting, after the [`Substitute`] of
-    /// [`complete_args()`](Referrer::complete_args) wrote the impl. It takes the Referrer; a
-    /// clone's `finish()` covers what the visitors of all clones recorded until then. Syntax that a
-    /// macro writes without a visitor is not checked, nor the host that
-    /// [`substitute_args()`](crate::substitute_args) writes for `Self`: such a macro reports
-    /// [`errors()`](Referrer::errors) itself.
+    /// [`complete_args()`](Referrer::complete_args) wrote the impl. It covers the visitors of this
+    /// Referrer only: a clone has its own record. Syntax that a macro writes without a visitor is
+    /// not checked, nor the host that [`substitute_args()`](crate::substitute_args) writes for
+    /// `Self`: such a macro reports [`errors()`](Referrer::errors) itself.
     ///
-    /// If a visitor recorded a remaining error and `finish()` is not called after it, dropping the
-    /// last clone panics. A macro that gives up after visiting calls `let _ = referrer.finish();`.
+    /// If a visitor recorded a remaining error and `finish()` is not called, dropping the Referrer
+    /// panics. A macro that gives up after visiting calls `let _ = referrer.finish();`.
     ///
     /// ```
     /// # use {syn::*, type_leak::*};
@@ -1009,18 +996,11 @@ impl Referrer {
     /// assert_eq!(referrer.finish().unwrap_err().len(), 1);
     /// ```
     pub fn finish(mut self) -> std::result::Result<(), ReferrerError> {
-        let errors = std::mem::take(&mut self.errors);
-        let mut record = self.record.borrow_mut();
-        let written: Vec<ErrorItem> = if record.visited.is_some() {
-            errors
-                .into_iter()
-                .filter(|error| record.wrote_since(error, 0))
-                .collect()
-        } else {
-            errors
-        };
-        record.finished = Some(record.clock);
-        drop(record);
+        let mut written = std::mem::take(&mut self.errors);
+        let record = self.record.borrow();
+        if record.visited {
+            written.retain(|error| record.wrote(error));
+        }
         if written.is_empty() {
             Ok(())
         } else {
@@ -1092,8 +1072,7 @@ impl Referrer {
     /// points at the macro invocation.
     ///
     /// The visitor records the [`assumptions`](ErrorItem::assumptions) of the errors that the copy
-    /// writes as written, for [`finish()`](Referrer::finish), which you call after visiting. The
-    /// visitors of a Referrer and of its clones share the record.
+    /// writes as written, for [`finish()`](Referrer::finish), which you call after visiting.
     ///
     /// For an impl at a use site, visit the copy first. Then write the arguments of the impl with
     /// the [`Substitute`] that [`complete_args()`](Referrer::complete_args) returns.
@@ -1135,14 +1114,8 @@ impl Referrer {
     /// });
     /// ```
     pub fn visitor<'r>(&'r self, context: ContextId, projection: &'r Projection) -> Visitor<'r> {
-        let pending = Pending::of(&self.errors);
-        let visitor = self.visitor_with(context, projection, pending.clone());
-        let mut record = self.record.borrow_mut();
-        record.visited = Some(record.tick());
-        if let Some(pending) = pending {
-            record.watched.extend(pending.keys.iter().cloned());
-        }
-        drop(record);
+        let visitor = self.visitor_with(context, projection, Pending::of(&self.errors));
+        self.record.borrow_mut().visited = true;
         visitor
     }
 

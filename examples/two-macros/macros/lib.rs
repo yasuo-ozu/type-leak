@@ -47,7 +47,7 @@
 //!   shadowed there. Give a rule to `Leaker::with_rule()` instead if you can: it finds more.
 //! - The errors. Crate A reads the default bodies too (`check_bodies`) and refuses none: they go
 //!   on, inside the Referrer. Crate B cuts the bodies (the impl it writes calls the wrapped type)
-//!   and ends with `Referrer::finish()?`, which reports only the errors that its copy writes: those
+//!   and ends with `Referrer::finish()`, which reports only the errors that its copy writes: those
 //!   in the signatures. The cost: the author of a trait sees its errors only when a crate forwards
 //!   it (`cargo check -p app --features bad`).
 
@@ -251,6 +251,9 @@ fn forward_impl(finish: Finish) -> syn::Result<TokenStream2> {
     };
 
     let mut items: Vec<ImplItem> = vec![];
+    // A method without `&self` or `&mut self` is an error, but the loop goes on: after a visit, the
+    // Referrer must reach `finish()` below, or dropping it panics.
+    let mut errors: Vec<syn::Error> = vec![];
     // The impl has the signatures of the trait and a body of its own for each method. The default
     // bodies of the trait are cut: they are not copied, so they are not visited, and an error about
     // one is not reported.
@@ -281,10 +284,9 @@ fn forward_impl(finish: Finish) -> syn::Result<TokenStream2> {
                     }
                     Some(r) if r.reference.is_some() => quote!(&self.0),
                     _ => {
-                        return Err(syn::Error::new_spanned(
-                            &sig,
-                            "expected `&self` or `&mut self`",
-                        ))
+                        let message = "expected `&self` or `&mut self`";
+                        errors.push(syn::Error::new_spanned(&sig, message));
+                        continue;
                     }
                 };
                 let call = &sig.ident;
@@ -300,8 +302,13 @@ fn forward_impl(finish: Finish) -> syn::Result<TokenStream2> {
         }
     }
     // 4. Report the errors that the copy writes: those that the visitor met in the signatures. An
-    //    error in a default body is not among them. `?` makes one `syn::Error` of the rest.
-    referrer.finish()?;
+    //    error in a default body is not among them. All the errors become one `syn::Error`.
+    errors.extend(referrer.finish().err().map(syn::Error::from));
+    let mut errors = errors.into_iter();
+    if let Some(mut error) = errors.next() {
+        error.extend(errors);
+        return Err(error);
+    }
     Ok(quote! {
         #wrapper
         impl #impl_generics #trait_path for #name where #inner: #trait_path {

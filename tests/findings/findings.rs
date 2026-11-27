@@ -5655,7 +5655,7 @@ fn nested_copy_recovering<A: Allow>(
 }
 
 /// The copy of `nested_copy_recovering()`, with the calls of the closure of `with_nested_self()`;
-/// with `hooked` false the visitor has none.
+/// with `hooked` false the visitor has none. The Referrer is not the one visited, which is finished.
 fn nested_run<A: Allow>(
     mut leaker: Leaker<A>,
     nest: Nest,
@@ -5672,11 +5672,12 @@ fn nested_run<A: Allow>(
     } else {
         result.clean()
     };
+    let visited = referrer.clone();
     let (mut visitor, calls): (Box<dyn VisitMut + '_>, NestedCalls) = if hooked {
-        let (visitor, calls) = nested_visitor(&referrer, context);
+        let (visitor, calls) = nested_visitor(&visited, context);
         (Box::new(visitor), calls)
     } else {
-        let visitor = common::visitor(&referrer, context, common::placeholder);
+        let visitor = common::visitor(&visited, context, common::placeholder);
         (Box::new(visitor), NestedCalls::default())
     };
     let copy = match nest {
@@ -5704,7 +5705,7 @@ fn nested_run<A: Allow>(
         }
     };
     drop(visitor);
-    let _ = referrer.clone().finish();
+    let _ = visited.finish();
     let calls = calls.take();
     (copy, referrer, calls)
 }
@@ -8897,18 +8898,19 @@ fn f48_leak(items: &[Item]) -> (Referrer, Vec<ContextId>, Vec<Reason>) {
     (result.kept(), contexts, reasons)
 }
 
-/// The copies of `items`, each with the entries replaced by `P<ix>`.
+/// The copies of `items`, each with the entries replaced by `P<ix>`, made by a clone of `referrer`.
 fn f48_copies(referrer: &Referrer, contexts: &[ContextId], items: &[Item]) -> Vec<String> {
+    let referrer = referrer.clone();
     let copies = items
         .iter()
         .zip(contexts)
         .map(|(item, context)| {
             let mut copy = item.clone();
-            common::visitor(referrer, *context, common::placeholder).visit_item_mut(&mut copy);
+            common::visitor(&referrer, *context, common::placeholder).visit_item_mut(&mut copy);
             s(&copy)
         })
         .collect();
-    let _ = referrer.clone().finish();
+    let _ = referrer.finish();
     copies
 }
 

@@ -1041,7 +1041,7 @@ fn visit_whole(referrer: &Referrer, analyzed: &Analyzed, item: &ItemTrait) {
         .visit_item_trait_mut(&mut copy);
 }
 
-/// The drop guard panics if a visitor recorded a remaining error and no clone called `finish()`;
+/// The drop guard panics if a visitor recorded a remaining error and the Referrer was not finished;
 /// its message names `finish()`.
 #[test]
 fn a_visited_referrer_that_writes_an_error_panics_if_not_finished() {
@@ -1058,19 +1058,14 @@ fn a_visited_referrer_that_writes_an_error_panics_if_not_finished() {
     );
 }
 
-/// The drop guard does not fire: without a visitor; after `finish()` on a clone; when `assume()`
-/// after the visit vouched for what it recorded; when the copy writes no error; for a clone dropped
-/// while another lives; for a Referrer read back from tokens, which records apart.
+/// The drop guard does not fire: without a visitor; when `assume()` after the visit vouched for
+/// what it recorded; when the copy writes no error; for a clone made before the visit, which records
+/// nothing of it; for a Referrer read back from tokens, which records apart.
 #[test]
 fn the_drop_guard_stays_quiet_when_nothing_is_left_unreported() {
     let (analyzed, item) = body_error();
     // No visitor.
     drop(analyzed.referrer());
-    // `finish()` on a clone.
-    let referrer = analyzed.referrer();
-    visit_whole(&referrer, &analyzed, &item);
-    assert_eq!(referrer.clone().finish().unwrap_err().len(), 1);
-    drop(referrer);
     // `assume()` after the visit.
     let referrer = analyzed.referrer();
     visit_whole(&referrer, &analyzed, &item);
@@ -1086,7 +1081,7 @@ fn the_drop_guard_stays_quiet_when_nothing_is_left_unreported() {
         .visitor(analyzed.context, common::test_projection())
         .visit_item_trait_mut(&mut copy);
     drop(referrer);
-    // A clone dropped while the visited Referrer lives, which is finished after.
+    // A clone made before the visit, dropped unfinished; the visited Referrer is finished.
     let referrer = analyzed.referrer();
     let clone = referrer.clone();
     visit_whole(&referrer, &analyzed, &item);
@@ -1212,50 +1207,62 @@ fn vouches_rel(assumption: &Assumption) -> bool {
     *assumption == Assumption::Resolves(parse_quote!(rel::f))
 }
 
-/// Clones that `assume()` gave other errors share what their visitors recorded, and an error that
-/// no visitor looked for counts as written: a clone visited after `assume()` dropped `rel::f`
-/// does not look for it, so the clone that kept it reports it.
+/// A clone has its own record: its `finish()` reports what its own visitors wrote, and what the
+/// visitors of the Referrer wrote before the clone was made.
 #[test]
-fn an_error_that_no_visitor_looked_for_counts_as_written() {
+fn a_clone_has_its_own_record() {
     let (analyzed, item) = two_body_errors();
     let cut: ItemTrait = parse_quote!(
         trait Tr {
             fn f(&self);
         }
     );
-    // B, with more assumptions, visits the whole copy; A, which kept `rel::f`, finishes.
+    // B, which `assume()` gave fewer errors, visits the whole copy; A has no visitor.
     let a = analyzed.referrer();
     let b = a.clone().assume(vouches_rel);
     visit_whole(&b, &analyzed, &item);
-    drop(b);
+    assert_eq!(syntax_texts(&b.finish().unwrap_err()), ["other :: g"]);
     assert_eq!(
         syntax_texts(&a.finish().unwrap_err()),
         ["rel :: f", "other :: g"]
     );
-    // A, with more assumptions, visits a copy without the body; B, which kept `rel::f`, finishes:
-    // `other::g` was looked for and not met, `rel::f` was not looked for.
-    let b = analyzed.referrer();
-    let a = b.clone().assume(vouches_rel);
+    // A visits a copy without the body; B, a clone made then, visits the whole copy.
+    let a = analyzed.referrer();
     visit_whole(&a, &analyzed, &cut);
-    drop(a);
-    assert_eq!(syntax_texts(&b.finish().unwrap_err()), ["rel :: f"]);
-    // The same visit by B itself looks for both, and meets neither.
-    let b = analyzed.referrer();
-    visit_whole(&b, &analyzed, &cut);
-    assert!(b.finish().is_ok());
+    let b = a.clone();
+    visit_whole(&b, &analyzed, &item);
+    assert!(a.finish().is_ok());
+    assert_eq!(b.finish().unwrap_err().len(), 2);
+    // A clone made after a visit that writes the errors has them too.
+    let a = analyzed.referrer();
+    visit_whole(&a, &analyzed, &item);
+    let b = a.clone();
+    assert_eq!(b.finish().unwrap_err().len(), 2);
+    assert_eq!(a.finish().unwrap_err().len(), 2);
 }
 
-/// A `finish()` covers what the visitors recorded before it, not a later visit: a gate
-/// `referrer.clone().finish()` before the visit leaves the drop guard armed for what the visit
-/// writes, and a `finish()` after the visit disarms it.
+/// The drop guard of a visited Referrer is not hidden by a clone that `assume()` emptied and that
+/// is dropped last.
 #[test]
-fn a_finish_covers_what_was_recorded_before_it() {
+fn a_clone_without_errors_does_not_hide_a_forgotten_finish() {
     let (analyzed, item) = body_error();
-    let cut: ItemTrait = parse_quote!(
-        trait Tr {
-            fn f(&self);
-        }
-    );
+    let message = common::panic_message(|| {
+        let r1 = analyzed.referrer();
+        let r2 = r1.clone().assume(|_: &Assumption| true);
+        assert!(r2.errors().is_empty());
+        visit_whole(&r1, &analyzed, &item);
+        drop(r1);
+        drop(r2);
+    });
+    assert!(message.contains("Referrer::finish()"), "{}", message);
+}
+
+/// `finish()` on a clone finishes the clone only: a gate `referrer.clone().finish()` before or
+/// after the visit leaves the drop guard of the visited Referrer armed, and so does a clone made
+/// after the visit, which is dropped unfinished. Its own `finish()` disarms it.
+#[test]
+fn finish_on_a_clone_does_not_finish_the_visited_referrer() {
+    let (analyzed, item) = body_error();
     // A gate before the visit, then a visit that writes `rel::f`, and no `finish()` after.
     let message = common::panic_message(|| {
         let referrer = analyzed.referrer();
@@ -1268,26 +1275,28 @@ fn a_finish_covers_what_was_recorded_before_it() {
     assert!(referrer.clone().finish().is_err());
     visit_whole(&referrer, &analyzed, &item);
     assert_eq!(referrer.finish().unwrap_err().len(), 1);
-    // A visit after the last `finish()` that writes nothing.
-    let referrer = analyzed.referrer();
-    visit_whole(&referrer, &analyzed, &item);
-    assert!(referrer.clone().finish().is_err());
-    visit_whole(&referrer, &analyzed, &cut);
-    drop(referrer);
-    // A visit after the last `finish()` that writes `rel::f` again.
+    // A gate after the visit.
     let message = common::panic_message(|| {
         let referrer = analyzed.referrer();
         visit_whole(&referrer, &analyzed, &item);
         assert!(referrer.clone().finish().is_err());
+    });
+    assert!(message.contains("Referrer::finish()"), "{}", message);
+    // A clone made after the visit, dropped unfinished.
+    let message = common::panic_message(|| {
+        let referrer = analyzed.referrer();
         visit_whole(&referrer, &analyzed, &item);
+        let clone = referrer.clone();
+        assert!(referrer.finish().is_err());
+        drop(clone);
     });
     assert!(message.contains("Referrer::finish()"), "{}", message);
 }
 
-/// An error without assumptions counts as written by a visit after the last `finish()` too: here
-/// F128's, whose host the visitor cannot name.
+/// An error without assumptions arms the drop guard too: here F128's, whose host the visitor cannot
+/// name.
 #[test]
-fn an_error_without_assumptions_is_written_by_a_visit_after_finish() {
+fn an_error_without_assumptions_arms_the_drop_guard() {
     let (analyzed, item) = hidden_elision(quote!(::core::slice::Iter<u8>, ::p::Bar, Self));
     let visit = |referrer: &Referrer| {
         let mut copy = Item::Struct(item.clone());
@@ -1299,14 +1308,13 @@ fn an_error_without_assumptions_is_written_by_a_visit_after_finish() {
     };
     let message = common::panic_message(|| {
         let referrer = analyzed.referrer();
-        let _ = referrer.clone().finish();
         visit(&referrer);
+        let _ = referrer.clone().finish();
     });
     assert!(message.contains("Referrer::finish()"), "{}", message);
     // Finished after the visit, or never visited: quiet.
     let referrer = analyzed.referrer();
     visit(&referrer);
-    let _ = referrer.clone().finish();
-    drop(referrer);
+    assert_eq!(referrer.finish().unwrap_err().len(), 1);
     drop(analyzed.referrer());
 }
