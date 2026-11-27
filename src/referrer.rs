@@ -2509,10 +2509,10 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
 // - `Self pub = Type` is the `Self` of a `pub` struct, enum or union (`SelfRequirement::Public`).
 //   Its `where` clause holds the outlives bounds that rustc infers for the type
 //   (`Context::implied`), as `T: 'a` and `'b: 'a`, sorted.
-// - The `KIND ( CAUSE )` of a part is the kind of its syntax (`type`, `trait`, `expr`, `macro`,
-//   `lifetime`, `unknown`, `unreadable`) and the syntax. Its `id` is that of its context, and after
-//   `in ( Type )` that of the context of its anchor. A bracket cannot start a group, so `parts`
-//   needs no marker. The count lets other tokens follow the Referrer.
+// - The `KIND ( CAUSE )` of a part is the kind of its syntax (`type`, `trait` or `unreadable`) and
+//   the syntax. Its `id` is that of its context, and after `in ( Type )` that of the context of its
+//   anchor. A bracket cannot start a group, so `parts` needs no marker. The count lets other tokens
+//   follow the Referrer.
 // - A part is written only if a lookup may need it (`PartItem::needed()`): a signature made it, or
 //   an entry has the tokens of its type, or of a type in it if it is whole.
 // - `self_type` is a part cut from the self type of an impl: the visitor leaves it as written only
@@ -2617,59 +2617,43 @@ fn read_errors(input: parse::ParseStream) -> Result<Vec<ErrorItem>> {
 /// Reads `removed [ N , .. ]` if it follows: the indices of the removed entries, each with its
 /// span, in strictly rising order.
 fn read_removed(input: parse::ParseStream) -> Result<Vec<(Span, usize)>> {
-    let mut removed: Vec<(Span, usize)> = Vec::new();
-    if !peek_word(input, "removed") {
-        return Ok(removed);
+    fn index(input: parse::ParseStream) -> Result<(Span, usize)> {
+        Ok((input.span(), input.parse::<EntryId>()?.index()))
     }
-    input.parse::<Ident>()?;
-    if !input.peek(token::Bracket) {
-        return Err(input.error("expected `[` after `removed`"));
+    if !read_word(input, "removed")? {
+        return Ok(Vec::new());
     }
     let list;
     bracketed!(list in input);
-    if list.is_empty() {
+    let removed: Vec<_> = Punctuated::<_, Token![,]>::parse_terminated_with(&list, index)?
+        .into_iter()
+        .collect();
+    if removed.is_empty() {
         return Err(Error::new(
             list.span(),
             "expected the index of a removed entry in `removed [ .. ]`",
         ));
     }
-    while !list.is_empty() {
-        let span = list.span();
-        let ix = list.parse::<EntryId>()?.index();
-        if let Some(&(_, last)) = removed.last() {
-            if ix == last {
-                return Err(Error::new(
-                    span,
-                    format!("the entry {} is removed twice", ix),
-                ));
-            }
-            if ix < last {
-                return Err(Error::new(
-                    span,
-                    format!(
-                        "the removed entries are not in order: {} comes after {}",
-                        ix, last
-                    ),
-                ));
-            }
+    for pair in removed.windows(2) {
+        let ((_, last), (span, ix)) = (pair[0], pair[1]);
+        if ix <= last {
+            return Err(Error::new(
+                span,
+                format!(
+                    "the removed entries are not in order: {} comes after {}",
+                    ix, last
+                ),
+            ));
         }
-        removed.push((span, ix));
-        if !list.is_empty() {
-            list.parse::<Token![,]>()?;
-        }
-    }
-    if peek_word(input, "removed") {
-        return Err(input.error("`removed` is written twice: list every removed entry in one"));
     }
     Ok(removed)
 }
 
 /// Reads `no_lifetimes [ PATH , .. ]` if it follows: paths without arguments, not empty.
 fn read_lifetimeless(input: parse::ParseStream) -> Result<Vec<Path>> {
-    if !peek_word(input, "no_lifetimes") {
+    if !read_word(input, "no_lifetimes")? {
         return Ok(Vec::new());
     }
-    input.parse::<Ident>()?;
     let list;
     bracketed!(list in input);
     let paths = Punctuated::<Path, Token![,]>::parse_terminated_with(&list, Path::parse_mod_style)?;
@@ -2682,12 +2666,13 @@ fn read_lifetimeless(input: parse::ParseStream) -> Result<Vec<Path>> {
     Ok(paths.into_iter().collect())
 }
 
-/// Returns `true` if the next token is the identifier `word`.
-fn peek_word(input: parse::ParseStream, word: &str) -> bool {
-    input
-        .cursor()
-        .ident()
-        .map_or(false, |(ident, _)| ident == word)
+/// Reads the identifier `word` if it is next, and returns whether it was.
+fn read_word(input: parse::ParseStream, word: &str) -> Result<bool> {
+    let found = (input.cursor().ident()).map_or(false, |(ident, _)| ident == word);
+    if found {
+        input.call(Ident::parse_any)?;
+    }
+    Ok(found)
 }
 
 /// Reads the format tag, and fails if it is not the one of this version.
@@ -2755,7 +2740,7 @@ fn read_declaration(input: parse::ParseStream, context: ContextId) -> Result<Con
     // the context, so a declaration has one of the two forms.
     let declared_span = input.span();
     let mut declared = None;
-    if peek_word(input, "declared") {
+    if read_word(input, "declared")? {
         if has_generics {
             return Err(Error::new(
                 declared_span,
@@ -2766,7 +2751,6 @@ fn read_declaration(input: parse::ParseStream, context: ContextId) -> Result<Con
                 ),
             ));
         }
-        input.parse::<Ident>()?;
         if !input.peek(Token![<]) {
             return Err(input.error("expected `<` after `declared`"));
         }
@@ -2922,52 +2906,32 @@ impl Parse for PartItem {
         parenthesized!(cause in input);
         let part = Syntax::parse(&kind, &cause)?;
         let context = input.parse()?;
+        // The words, each at most once and in this order.
+        let whole = read_word(input, "whole")?;
         let mut mark = None;
-        let (mut whole, mut in_predicate, mut self_type) = (false, false, false);
-        // `whole`, `sig (..)`, `predicate` and `self_type`, in this order: what the words so far
-        // allow is next.
-        let mut stage = 0;
-        while stage < 4 && input.peek(Ident) {
-            // After `predicate` only `self_type` may come, and the caller reads what follows.
-            if stage == 3 && input.fork().parse::<Ident>()? != "self_type" {
-                break;
-            }
-            let word: Ident = input.parse()?;
-            match (word.to_string().as_str(), stage) {
-                ("whole", 0) => {
-                    whole = true;
-                    stage = 1;
-                }
-                ("sig", 0 | 1) => {
-                    let content;
-                    parenthesized!(content in input);
-                    mark = Some(content.parse()?);
-                    stage = 2;
-                }
-                ("predicate", 0..=2) => {
-                    in_predicate = true;
-                    stage = 3;
-                }
-                ("self_type", 0..=3) => {
-                    self_type = true;
-                    stage = 4;
-                }
-                _ => {
-                    let expected = match stage {
-                        0 => "expected `whole`, `sig`, `predicate`, `self_type`, `in` or `,`",
-                        1 => "expected `sig`, `predicate`, `self_type`, `in` or `,`",
-                        _ => "expected `predicate`, `self_type`, `in` or `,`",
-                    };
-                    return Err(Error::new(word.span(), expected));
-                }
-            }
+        if read_word(input, "sig")? {
+            let content;
+            parenthesized!(content in input);
+            mark = Some(content.parse()?);
         }
+        let in_predicate = read_word(input, "predicate")?;
+        let self_type = read_word(input, "self_type")?;
         // The anchor: the type that owns the cause of the conflict, in its context.
         let mut within = None;
         if input.parse::<Option<Token![in]>>()?.is_some() {
             let anchor;
             parenthesized!(anchor in input);
             within = Some((anchor.parse()?, input.parse()?));
+        }
+        if let Some(word) = input.parse::<Option<Ident>>()? {
+            return Err(Error::new(
+                word.span(),
+                format!(
+                    "unexpected `{}`: the words of a part are `whole`, `sig (..)`, `predicate`, \
+                     `self_type` and `in (..)`, each at most once and in this order",
+                    word
+                ),
+            ));
         }
         // A type whose head alone conflicts is no part: no entry has its tokens and context.
         if !whole && mark.is_none() && !self_type && within.is_none() {

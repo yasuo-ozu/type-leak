@@ -3089,6 +3089,8 @@ fn the_parts_are_checked_when_they_are_read() {
         ("[part type (R) 0] (Rel)", "expected parentheses"),
         ("[what (R) 0] (Rel)", "unknown kind `what`"),
         ("[nope (R) 0] (Rel)", "unknown kind `nope`"),
+        // A part is a type, a trait or unreadable syntax, never an expression.
+        ("[expr (f::<T>) 0 whole] (Rel)", "unknown kind `expr`"),
         ("[type (R R) 0] (Rel)", "unexpected token in the cause"),
         (
             "[type (R) 3 whole] (Rel)",

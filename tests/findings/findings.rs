@@ -8201,7 +8201,7 @@ fn f43_a_part_always_has_a_context() {
             "trait (RelTr<T>) 1 whole predicate",
             "type (R<T>) 1 whole in (Wrap<R<T>>) 1",
             "type (R<T>) 0 in (Wrap<R<T>>) 1",
-            "expr (f::<T>) 1 whole, type (R) 1 whole, type (R<T>) 0 whole predicate",
+            "type (R) 1 whole, type (R<T>) 0 whole predicate",
         ],
         "< T >",
     );
@@ -8212,7 +8212,8 @@ fn f43_a_part_always_has_a_context() {
             ("type (R) unwritable whole", "expected integer literal"),
             (
                 "type (R) 1 nope",
-                "expected `whole`, `sig`, `predicate`, `self_type`, `in` or `,`",
+                "unexpected `nope`: the words of a part are `whole`, `sig (..)`, `predicate`, \
+                 `self_type` and `in (..)`, each at most once and in this order",
             ),
             ("type (R) 1 in (&R)", "expected integer literal"),
             (
@@ -8776,23 +8777,11 @@ fn f48_a_mark_is_serialized_and_read_back() {
             ("type (R) 0 sig ('x,)", "expected lifetime"),
             ("type (R) 0 sig ('x, 'x)", "the lifetime is written twice"),
             ("type (R) 0 sig ('x 'y)", "expected `,`"),
-            (
-                "type (R) 0 sig ('x) sig ('x)",
-                "expected `predicate`, `self_type`, `in` or `,`",
-            ),
-            ("type (R) 0 whole predicate sig ('x)", "expected `,`"),
-            (
-                "type (R) 0 nope",
-                "expected `whole`, `sig`, `predicate`, `self_type`, `in` or `,`",
-            ),
-            (
-                "type (R) 0 whole nope",
-                "expected `sig`, `predicate`, `self_type`, `in` or `,`",
-            ),
-            (
-                "type (R) 0 sig ('x) whole",
-                "expected `predicate`, `self_type`, `in` or `,`",
-            ),
+            ("type (R) 0 sig ('x) sig ('x)", "unexpected `sig`"),
+            ("type (R) 0 whole predicate sig ('x)", "unexpected `sig`"),
+            ("type (R) 0 nope", "unexpected `nope`"),
+            ("type (R) 0 whole nope", "unexpected `nope`"),
+            ("type (R) 0 sig ('x) whole", "unexpected `whole`"),
         ],
         generics,
     );
@@ -20112,12 +20101,15 @@ fn f127_a_part_cut_from_the_self_type_is_serialized_and_read_back() {
     );
     assert_parts_refused(
         &[
-            ("type (R) 1 self_type self_type", "expected `,`"),
-            ("type (R) 1 self_type whole", "expected `,`"),
-            ("type (R) 1 self_type sig ('x)", "expected `,`"),
-            ("type (R) 1 self_type predicate", "expected `,`"),
-            ("type (R) 1 predicate self_type self_type", "expected `,`"),
-            ("type (R) 1 self_type nope", "expected `,`"),
+            ("type (R) 1 self_type self_type", "unexpected `self_type`"),
+            ("type (R) 1 self_type whole", "unexpected `whole`"),
+            ("type (R) 1 self_type sig ('x)", "unexpected `sig`"),
+            ("type (R) 1 self_type predicate", "unexpected `predicate`"),
+            (
+                "type (R) 1 predicate self_type self_type",
+                "unexpected `self_type`",
+            ),
+            ("type (R) 1 self_type nope", "unexpected `nope`"),
         ],
         generics,
     );

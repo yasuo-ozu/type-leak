@@ -122,6 +122,7 @@ impl Syntax {
         }
     }
 
+    /// Reads the syntax of a part: only the kinds a part has (`type`, `trait`, `unreadable`).
     pub(crate) fn parse(kind: &Ident, input: ParseStream) -> syn::Result<Self> {
         let cause = match kind.to_string().as_str() {
             "type" => Syntax::Type(input.parse()?),
@@ -140,24 +141,6 @@ impl Syntax {
                 }
                 Syntax::Trait(path)
             }
-            "expr" => {
-                // A path (also `Rel<u8>` from a pattern), else any expression.
-                let tokens: TokenStream = input.parse()?;
-                match syn::parse2::<ExprPath>(tokens.clone()) {
-                    Ok(path) => Syntax::Expr(Expr::Path(path)),
-                    Err(_) => match syn::parse2::<Path>(tokens.clone()) {
-                        Ok(path) => Syntax::expr_path(&path),
-                        Err(_) => Syntax::Expr(syn::parse2(tokens)?),
-                    },
-                }
-            }
-            "macro" => {
-                let path = input.parse()?;
-                input.parse::<Token![!]>()?;
-                Syntax::Macro(path)
-            }
-            "lifetime" => Syntax::Lifetime(input.parse()?),
-            "unknown" => Syntax::Unknown(input.parse()?),
             "unreadable" => Syntax::Unreadable(input.parse()?),
             other => {
                 return Err(syn::Error::new(
