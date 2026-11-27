@@ -974,6 +974,11 @@ fn located_tokens(tokens: TokenStream, place: Span) -> TokenStream {
         .collect()
 }
 
+/// Returns `true` if `mac` is a call of a projection macro (see `Call::parse()`).
+pub(crate) fn is_call(mac: &Macro) -> bool {
+    Call::parse(mac).is_some()
+}
+
 /// Visits the types of the call `mac` (the host, then the arguments, or the value of a const) and
 /// returns `true`; `false` if `mac` is no call.
 pub(crate) fn visit_call<V>(mac: &Macro, visitor: &mut V) -> bool

@@ -5536,16 +5536,11 @@ fn count_copy(
     let impls = repeater_impls(result, referrer, args.repeater_id())?;
     let positions = collect_positions(original, None, args);
     let dummy: Path = parse_quote!(::__dummy);
-    // The result is read back from its tokens, as the Referrer's macro gets it.
+    // The result is read back from its tokens, as the Referrer's macro gets it, with its errors:
+    // the whole copy reports each ([`finished_copy()`]).
     let plain: Referrer = parse2(result.to_token_stream())?;
-    let copy = rewrite(
-        &crate::recovered(plain),
-        context,
-        original,
-        args,
-        &dummy,
-        false,
-    );
+    let copy = rewrite(&plain, context, original, args, &dummy, false);
+    finished_copy(&plain, copy.is_ok())?;
     let report = match copy {
         Ok(rewritten) => {
             let host = host_arg(&rewritten, args, &dummy);
@@ -6007,6 +6002,34 @@ impl Parse for ApplyInput {
     }
 }
 
+/// The errors that `finish()` reports for `referrer` after a whole copy of its item: each of its
+/// errors, or `FINISH DIFFERS` (a hook of the visitor missed an assumption that the copy writes).
+/// `whole`: the copy was made to its end; if not, the errors are those of the Referrer.
+fn finished_copy(referrer: &Referrer, whole: bool) -> Result<Vec<ErrorItem>> {
+    let errors = referrer.errors().to_vec();
+    let written = match referrer.clone().finish() {
+        Ok(()) => Vec::new(),
+        Err(errors) => errors.into_vec(),
+    };
+    if !whole || written == errors {
+        return Ok(errors);
+    }
+    let missed: Vec<String> = errors
+        .iter()
+        .filter(|error| !written.contains(error))
+        .map(|error| error.syntax.to_string())
+        .collect();
+    Err(Error::new(
+        Span::call_site(),
+        format!(
+            "FINISH DIFFERS: the whole copy reports {} of the {} errors; not: {}",
+            written.len(),
+            errors.len(),
+            missed.join(" ; ")
+        ),
+    ))
+}
+
 /// `__prop_apply!`: the Referrer's side.
 ///
 /// An item that the Leaker accepted only by `allow()` of the assumptions of its errors
@@ -6019,8 +6042,8 @@ impl Parse for ApplyInput {
 /// has none of them: the copy of an ordinary item that kept such a path would not compile there.
 ///
 /// The errors of the result (`#[prop_leak_result]`) that `allow(..)` of the invocation does not drop
-/// are reported here, in the Referrer's crate, and the copy is made with the recovered Referrer
-/// either way.
+/// are reported here, in the Referrer's crate, as `finish()` reports them after the copy, which is
+/// that of the recovered Referrer either way.
 pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
     let ApplyInput {
         mut result,
@@ -6048,15 +6071,12 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
             AllowArg::Every => crate::allow_every_cause(result),
         };
     }
-    let errors = result.errors().to_vec();
-    let rewritten = rewrite(
-        &crate::recovered(result.clone()),
-        context,
-        &item,
-        &args,
-        &path,
-        dyn_host,
-    )?;
+    // The copy is made with the Referrer that keeps its errors (its copy is that of the recovered
+    // one): it is a whole copy, so `finish()` reports each error ([`finished_copy()`]).
+    let _ = crate::recovered(result.clone());
+    let rewritten = rewrite(&result, context, &item, &args, &path, dyn_host);
+    let errors = finished_copy(&result, rewritten.is_ok())?;
+    let rewritten = rewritten?;
     let id = args.id;
 
     // The checks call the witnesses by the path of the module of the item, in the Leaker's crate,

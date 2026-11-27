@@ -6406,57 +6406,87 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
 
     /// Checks the arguments of `mac`. `allowed`: the rule allowed its relative path.
     fn macro_tokens(&mut self, mac: &Macro, allowed: bool) {
-        let path = &mac.path;
-        let tokens = &mac.tokens;
-        // These name no item in their arguments (`cfg!(unix)`, `stringify!(a b)`).
-        if is_std_macro(path, &["cfg", "stringify"], allowed) {
-            return;
-        }
-        if is_std_macro(path, &["matches"], allowed) {
-            if let Ok((expr, pat, guard)) = parse_matches.parse2(tokens.clone()) {
-                self.visit_expr(&expr);
-                self.scoped(|walk| {
-                    walk.visit_pat(&pat);
-                    if let Some(guard) = &guard {
-                        walk.visit_expr(guard);
-                    }
-                });
-                return;
-            }
-        }
-        match macro_exprs(tokens) {
-            Some(args) => self.macro_arguments(&args, format_string(path, allowed)),
-            None => self.cannot_read(
-                quote!(#path ! (#tokens)),
-                "the arguments of the macro are not expressions",
-            ),
+        read_macro_tokens(mac, allowed, self)
+    }
+}
+
+/// What the arguments of a macro call hold, as [`read_macro_tokens()`] reads them.
+pub(crate) trait MacroArguments {
+    /// An argument, or the value of `name = value`, as an expression.
+    fn expr(&mut self, expr: &Expr);
+    /// The arguments of `matches!(expr, pat if guard)`: the bindings of `pat` are those of `guard`.
+    fn matches(&mut self, expr: &Expr, pat: &Pat, guard: Option<&Expr>);
+    /// A name that a format string captures from the scope (`x` of `"{x}"`).
+    fn captured(&mut self, name: &Ident);
+    /// The call `path ! (tokens)`, whose arguments are not expressions.
+    fn unreadable(&mut self, call: TokenStream);
+}
+
+/// Reads the arguments of `mac` as the analysis does in a value, and gives what they hold to
+/// `read`. `allowed`: the rule allowed the relative path of `mac` (`std::cfg!` is then the
+/// library's). The arguments of `cfg!` and `stringify!` name nothing.
+pub(crate) fn read_macro_tokens(mac: &Macro, allowed: bool, read: &mut impl MacroArguments) {
+    let path = &mac.path;
+    let tokens = &mac.tokens;
+    // These name no item in their arguments (`cfg!(unix)`, `stringify!(a b)`).
+    if is_std_macro(path, &["cfg", "stringify"], allowed) {
+        return;
+    }
+    if is_std_macro(path, &["matches"], allowed) {
+        if let Ok((expr, pat, guard)) = parse_matches.parse2(tokens.clone()) {
+            return read.matches(&expr, &pat, guard.as_ref());
         }
     }
-
-    /// Checks the arguments of a macro. A name in `name = value` is the name of an argument, which
-    /// a format string captures as `{name}`, as it captures a variable that is in scope.
-    /// `format` says which string literal is a format string.
-    fn macro_arguments(&mut self, args: &[Expr], format: FormatString) {
-        let named: Vec<String> = args.iter().filter_map(argument_name).collect();
-        for (at, arg) in args.iter().enumerate() {
-            match arg {
-                Expr::Assign(assign) if argument_name(arg).is_some() => {
-                    self.visit_expr(&assign.right)
-                }
-                Expr::Lit(ExprLit {
-                    lit: Lit::Str(literal),
-                    ..
-                }) if format.is_at(at) => {
-                    for name in captured_names(&literal.value()) {
-                        if named.contains(&name) {
-                            continue;
-                        }
-                        self.check_name(&Ident::new(&name, literal.span()));
+    let args = match macro_exprs(tokens) {
+        Some(args) => args,
+        None => return read.unreadable(quote!(#path ! (#tokens))),
+    };
+    // A name in `name = value` is the name of an argument, which a format string captures as
+    // `{name}`, as it captures a variable that is in scope.
+    let format = format_string(path, allowed);
+    let named: Vec<String> = args.iter().filter_map(argument_name).collect();
+    for (at, arg) in args.iter().enumerate() {
+        match arg {
+            Expr::Assign(assign) if argument_name(arg).is_some() => read.expr(&assign.right),
+            Expr::Lit(ExprLit {
+                lit: Lit::Str(literal),
+                ..
+            }) if format.is_at(at) => {
+                for name in captured_names(&literal.value()) {
+                    if named.contains(&name) {
+                        continue;
                     }
+                    read.captured(&Ident::new(&name, literal.span()));
                 }
-                _ => self.visit_expr(arg),
             }
+            _ => read.expr(arg),
         }
+    }
+}
+
+/// A value reads the arguments of a macro as expressions of its own: a type in them is read, not
+/// leaked (the visitor does not rewrite the tokens of a macro).
+impl<A: Allow> MacroArguments for ValueWalk<'_, '_, A> {
+    fn expr(&mut self, expr: &Expr) {
+        self.visit_expr(expr)
+    }
+
+    fn matches(&mut self, expr: &Expr, pat: &Pat, guard: Option<&Expr>) {
+        self.visit_expr(expr);
+        self.scoped(|walk| {
+            walk.visit_pat(pat);
+            if let Some(guard) = guard {
+                walk.visit_expr(guard);
+            }
+        });
+    }
+
+    fn captured(&mut self, name: &Ident) {
+        self.check_name(name)
+    }
+
+    fn unreadable(&mut self, call: TokenStream) {
+        self.cannot_read(call, "the arguments of the macro are not expressions")
     }
 }
 
@@ -6811,7 +6841,7 @@ impl<'ast, A: Allow> Visit<'ast> for Scan<'_, '_, '_, A> {
 /// Returns `true` if the name of `i` is a binding, not a path to a constant, a unit struct or a
 /// variant. Those are written with a capital letter (the lint `non_snake_case` makes a binding with
 /// one a warning), and a `ref` or `mut` name or one with `@` is a binding for certain.
-fn is_binding(i: &PatIdent) -> bool {
+pub(crate) fn is_binding(i: &PatIdent) -> bool {
     let capital = ident_name(&i.ident)
         .chars()
         .next()
@@ -6851,7 +6881,7 @@ fn bindings_of(pat: &Pat) -> Vec<Ident> {
 }
 
 /// The first names of the paths of the `use` tree `tree`, in order: `a` and `b` of `{a::X, b::*}`.
-fn use_tree_roots(tree: &UseTree) -> Vec<&Ident> {
+pub(crate) fn use_tree_roots(tree: &UseTree) -> Vec<&Ident> {
     match tree {
         UseTree::Path(p) => vec![&p.ident],
         UseTree::Name(n) => vec![&n.ident],
@@ -6861,7 +6891,7 @@ fn use_tree_roots(tree: &UseTree) -> Vec<&Ident> {
     }
 }
 
-fn has_glob(tree: &UseTree) -> bool {
+pub(crate) fn has_glob(tree: &UseTree) -> bool {
     match tree {
         UseTree::Path(p) => has_glob(&p.tree),
         UseTree::Glob(_) => true,
@@ -6909,8 +6939,8 @@ const PRELUDE_DERIVES: &[(&str, &str)] = &[
 
 /// A path that an attribute makes the analysis read, as a relative path of unknown kind.
 #[derive(Clone)]
-struct AttributePath {
-    path: Path,
+pub(crate) struct AttributePath {
+    pub(crate) path: Path,
     /// What to write instead of the path, where it is a derive of the prelude.
     help: Option<String>,
 }
@@ -6933,7 +6963,7 @@ fn attributes_in(expr: &Expr) -> HashMap<usize, Vec<AttributePath>> {
 
 /// The paths that the analysis reads for the attribute `meta`: those that [`builtin_attribute()`]
 /// gives, else its own path.
-fn attribute_paths(meta: &Meta) -> Vec<AttributePath> {
+pub(crate) fn attribute_paths(meta: &Meta) -> Vec<AttributePath> {
     builtin_attribute(meta).unwrap_or_else(|| {
         vec![AttributePath {
             path: meta.path().clone(),

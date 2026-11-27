@@ -150,8 +150,8 @@ Some parts cannot be leaked. `MyType<'_>` is one: its path depends on where it i
 elided lifetime cannot be leaked. The Leaker records an error for it and goes on, and the copy
 writes that part as written. Each error has a help that says what to write instead.
 
-The Referrer carries the errors ([`errors()`]). [`finish()`] is `Err` while an error remains. So
-your macro either:
+The Referrer carries the errors ([`errors()`]). [`finish()`] is `Err` while an error remains that
+the copy writes (any error, if no copy was visited). So your macro either:
 
 - reports the errors, with `finish()?` (one `syn::Error` for all of them) or with
   [`ErrorItem::emit()`] for each error; or

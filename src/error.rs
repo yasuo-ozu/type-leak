@@ -215,8 +215,8 @@ impl ToTokens for Syntax {
 
 /// A token of a cause without its span and its spacing, an identifier without `r#`: what two causes
 /// are compared by.
-#[derive(PartialEq, Eq, Hash)]
-enum TokenText {
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum TokenText {
     /// The start of a group, with its opening delimiter.
     Open(char),
     /// The end of the group.
@@ -228,7 +228,7 @@ enum TokenText {
 
 impl TokenText {
     /// The tokens of `stream`.
-    fn of(stream: TokenStream) -> Vec<TokenText> {
+    pub(crate) fn of(stream: TokenStream) -> Vec<TokenText> {
         let mut tokens = Vec::new();
         TokenText::collect(stream, &mut tokens);
         tokens
@@ -293,6 +293,41 @@ impl Hash for Syntax {
     }
 }
 
+/// What an assumption is looked up by in what the visitor of a Referrer writes as written
+/// ([`Assumption::key()`]): a path by its names, other syntax by its tokens.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Key {
+    /// The names of a path without its arguments, without `r#`, joined by `::`, with a leading
+    /// `::` if it has one (`::p::W`, `Rel`).
+    Path(String),
+    /// Tokens, as [`TokenText`] compares them.
+    Tokens(Vec<TokenText>),
+}
+
+impl Key {
+    /// The key of `path`, whatever its arguments.
+    pub(crate) fn of_path(path: &Path) -> Key {
+        let mut text = String::new();
+        for (index, seg) in path.segments.iter().enumerate() {
+            if index > 0 || path.leading_colon.is_some() {
+                text.push_str("::");
+            }
+            text.push_str(&ident_name(&seg.ident));
+        }
+        Key::Path(text)
+    }
+
+    /// The key of the path of the one name `ident`.
+    pub(crate) fn of_name(ident: &Ident) -> Key {
+        Key::Path(ident_name(ident))
+    }
+
+    /// The key of `tokens`.
+    pub(crate) fn of_tokens(tokens: TokenStream) -> Key {
+        Key::Tokens(TokenText::of(tokens))
+    }
+}
+
 /// What the copy assumes where crate B writes it; a rule ([`Allow`](crate::Allow)) vouches for it.
 ///
 /// An [`ErrorItem`] lists the assumptions of the syntax that the copy writes as written
@@ -348,6 +383,16 @@ impl Assumption {
                     .zip(path.segments.iter())
                     .all(|(prefix_seg, seg)| same_name(&prefix_seg.ident, &seg.ident))
         })
+    }
+
+    /// What the visitor of a Referrer records where the copy writes the assumption: the names of
+    /// a path, or the tokens of a projection or of other syntax.
+    pub(crate) fn key(&self) -> Key {
+        match self {
+            Assumption::Resolves(path) | Assumption::IsType(path) => Key::of_path(path),
+            Assumption::ProjectionResolves(ty) => Key::of_tokens(ty.to_token_stream()),
+            Assumption::SameTokens(tokens) => Key::of_tokens(tokens.clone()),
+        }
     }
 
     /// The word of the variant in the serialized form of an [`ErrorItem`].

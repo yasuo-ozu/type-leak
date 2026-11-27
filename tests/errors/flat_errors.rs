@@ -677,7 +677,11 @@ fn slot_outcome<A: Allow>(mut leaker: Leaker<A>, item: &Item) -> SlotOutcome {
     })
     .visit_item_mut(&mut copy);
     let entries = common::type_texts(&referrer);
-    (shape(result.errors()), entries, s(&copy), impls)
+    let errors = shape(result.errors());
+    // No visitor looked for the errors of `result`, which its visited clone vouched for: they
+    // count as written, so `result` is finished (or dropping it panics).
+    let _ = result.finish();
+    (errors, entries, s(&copy), impls)
 }
 
 /// A type that would be an entry, but whose context has a const without a slot, is written as

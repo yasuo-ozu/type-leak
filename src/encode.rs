@@ -1,6 +1,7 @@
 //! Encoding generic parameters and arguments into types, and the arguments of a use site.
 
 use crate::elided::{fold_bare_fn, fold_bound, FreshLifetimes, Site};
+use crate::referrer::BoundRecording;
 use crate::repeater::{fold_call, slot_const, Slots};
 use crate::util::{
     after_head, has_lifetime_bound, is_named, lifetime_name, parenthesize_bounded,
@@ -423,14 +424,33 @@ pub(crate) fn with_trailing_comma(elems: Vec<Type>) -> Punctuated<Type, Token![,
     elems
 }
 
+/// The type and const parameters of `generics` that take their default for the arguments `given`
+/// in [`complete_params()`]: those after the ones that the arguments give.
+pub(crate) fn defaulted_params<'g, 'a>(
+    generics: &'g Generics,
+    given: impl IntoIterator<Item = &'a GenericArgument>,
+) -> Vec<&'g GenericParam> {
+    let others = given
+        .into_iter()
+        .filter(|arg| matches!(arg, GenericArgument::Type(_) | GenericArgument::Const(_)))
+        .count();
+    (generics.params.iter())
+        .filter(|param| !matches!(param, GenericParam::Lifetime(_)))
+        .skip(others)
+        .collect()
+}
+
 /// Completes the arguments `given` for the generics as declared `generics`, whose leaked defaults
 /// are written already, as a [`Substitute`]: see
 /// [`Referrer::complete_args()`](crate::Referrer::complete_args) for the rules and the errors.
+/// `recording` records each bound that the copy writes for `T::A` (`<V as Bound>::A`), here and
+/// in the [`Substitute`].
 pub(crate) fn complete_params<'a>(
     generics: &Generics,
     given: impl IntoIterator<Item = &'a GenericArgument>,
+    recording: Option<BoundRecording>,
 ) -> std::result::Result<Substitute, EncodeError> {
-    let mut substitute = ParamFold::new(generics);
+    let mut substitute = ParamFold::new(generics, recording);
     let mut lifetime_args = Vec::new();
     let mut other_args = Vec::new();
     for arg in given {
@@ -491,7 +511,18 @@ pub(crate) fn complete_params<'a>(
         lifetimes: Sorted(lifetimes),
         others: Sorted(others),
         bounds: Sorted(substitute.bounds),
+        recording: substitute.recording,
     })
+}
+
+/// Records `bound`, the bound of the parameter `T` of `T::A`, if `value`, the argument of `T`, is
+/// not one identifier: [`projected()`] writes `<value as bound>::A` then.
+fn record_bound(recording: Option<&BoundRecording>, value: &Type, bound: Option<&Path>) {
+    if let (Some(recording), Some(bound)) = (recording, bound) {
+        if type_name(value).is_none() {
+            recording.used(bound);
+        }
+    }
 }
 
 /// The value that `arg` gives to a const parameter: a const argument, or a bare identifier, which
@@ -704,11 +735,13 @@ struct ParamFold {
     /// The lifetimes that the copy of a signature binds, if the arguments add lifetimes to its
     /// inputs.
     names: FreshLifetimes,
+    /// What records the bounds that the defaults write ([`complete_params()`]).
+    recording: Option<BoundRecording>,
 }
 
 impl ParamFold {
     /// The fold for the parameters of `generics`, none of them completed yet.
-    fn new(generics: &Generics) -> Self {
+    fn new(generics: &Generics, recording: Option<BoundRecording>) -> Self {
         let mut names = FreshLifetimes::default();
         names.reserve(generics);
         names.reserve(&generics.where_clause);
@@ -730,6 +763,7 @@ impl ParamFold {
             consts: HashMap::new(),
             lifetimes: HashMap::new(),
             names,
+            recording,
         }
     }
 
@@ -799,6 +833,7 @@ impl syn::fold::Fold for ParamFold {
                 let name = name.clone();
                 if let Some(value) = self.types.get(&name.unraw()).cloned() {
                     let bound = self.bounds.get(&name.unraw()).cloned();
+                    record_bound(self.recording.as_ref(), &value, bound.as_ref());
                     return match projected(self, &name, value, rest, bound) {
                         Ok(projected) => projected,
                         // `ty` stays, and the error is kept.
@@ -946,8 +981,9 @@ enum Mode<'b> {
     /// does not fit is an error.
     Args,
     /// The items of an impl, for a [`Substitute`]: a lifetime and a type of one name are two
-    /// questions, `T::A` is written through the one trait bound of `T`, and nothing fails.
-    Impl(&'b HashMap<Ident, Path>),
+    /// questions, `T::A` is written through the one trait bound of `T`, and nothing fails. The
+    /// bounds, and what records the ones written ([`complete_params()`]).
+    Impl(&'b HashMap<Ident, Path>, Option<&'b BoundRecording>),
 }
 
 /// The substitution of [`substitute_args()`], with the answers of `answer`, as `mode` says.
@@ -956,7 +992,7 @@ fn substitute_in<F: FnMut(&Ident, Kind) -> Option<GenericArgument>>(
     mut args: Vec<&mut GenericArgument>,
     mode: Mode,
 ) -> std::result::Result<(), EncodeError> {
-    let mut answers = Answers::new(answer, matches!(mode, Mode::Impl(_)));
+    let mut answers = Answers::new(answer, matches!(mode, Mode::Impl(..)));
     // The first pass asks for the names; what it writes is dropped.
     let mut asking = SiteFold {
         answers: &mut answers,
@@ -1053,6 +1089,8 @@ pub struct Substitute {
     others: Sorted<HashMap<Ident, GenericArgument>>,
     /// For `trait Tr<T: Iterator<Item = u8>>`: `{ T: Iterator }`.
     bounds: Sorted<HashMap<Ident, Path>>,
+    /// What records the bounds that it writes for `T::A`, if the Referrer has errors.
+    recording: Option<BoundRecording>,
 }
 
 impl Substitute {
@@ -1066,7 +1104,8 @@ impl Substitute {
             found.get(&name.unraw()).cloned()
         };
         // It leaves what does not fit as it is, and never fails.
-        let _ = substitute_in(answer, vec![arg], Mode::Impl(&self.bounds));
+        let mode = Mode::Impl(&self.bounds, self.recording.as_ref());
+        let _ = substitute_in(answer, vec![arg], mode);
     }
 
     /// Substitutes in `expr`, which starts a statement.
@@ -1409,13 +1448,17 @@ impl<F: FnMut(&Ident, Kind) -> Option<GenericArgument>> syn::fold::Fold for Site
                 let name = name.clone();
                 if let Some(value) = self.type_for(&name) {
                     let bound = match self.mode {
-                        Mode::Impl(bounds) => bounds.get(&name.unraw()).cloned(),
+                        Mode::Impl(bounds, recording) => {
+                            let bound = bounds.get(&name.unraw()).cloned();
+                            record_bound(recording, &value, bound.as_ref());
+                            bound
+                        }
                         Mode::Args => None,
                     };
                     return match projected(self, &name, value, rest, bound) {
                         Ok(projected) => projected,
                         // A `Substitute` writes it, and leaves the failure to rustc.
-                        Err(ambiguous) if matches!(self.mode, Mode::Impl(_)) => *ambiguous,
+                        Err(ambiguous) if matches!(self.mode, Mode::Impl(..)) => *ambiguous,
                         // The bounds of `T` are not known: `ty` stays, and the error is kept.
                         Err(ambiguous) => {
                             let error = EncodeError::AmbiguousAssociatedType(ambiguous);
