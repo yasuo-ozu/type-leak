@@ -9,6 +9,8 @@ use crate::analysis::{
 };
 use crate::context::{Context, ContextId, Contexts, Enclosing, Gat, Scope, SelfRequirement};
 use crate::elided::Elision;
+#[cfg(doc)]
+use crate::error::Assumption;
 use crate::error::{report, Allow, Answers, ErrorItem, Reason, Syntax, SELF_HELP, SELF_NOTE};
 use crate::fastpath::{each_field, Members, Node};
 #[cfg(doc)]
@@ -123,11 +125,9 @@ struct Must {
 }
 
 /// The causes that stop a type from being leaked whole, in order of appearance, each with its
-/// [`Obstacle`]. Under a soft cause (an elided lifetime, a trait object that takes it, `impl Trait`,
-/// a type that `syn` does not parse, a `Self` that has no meaning) a bare identifier argument is
-/// leaked as a type; under a hard one it is an error ([`bare_conflict()`]). A const parameter
-/// without a slot in the context of the type is no cause here, and soft too
-/// ([`AnalyzeVisitor::own_context()`]).
+/// [`Obstacle`]: soft (an elided lifetime, a trait object that takes it, `impl Trait`, a type that
+/// `syn` does not parse, a `Self` that has no meaning) or hard. A const parameter without a slot in
+/// the context of the type is no cause here, and soft too ([`AnalyzeVisitor::own_context()`]).
 #[derive(Default)]
 struct Impossibles {
     /// The causes, in order of pushing.
@@ -151,7 +151,7 @@ impl Impossibles {
         self.causes.len()
     }
 
-    /// Pushes a hard cause (a bare identifier is an error under it) with the error `reason`.
+    /// Pushes a hard cause with the error `reason`.
     fn push(&mut self, cause: Syntax, reason: Reason) {
         self.push_with(cause, Obstacle::hard(reason));
     }
@@ -161,8 +161,8 @@ impl Impossibles {
         self.push_with(cause, Obstacle::soft(reason));
     }
 
-    /// Pushes a mention of `Self` that has no meaning: a soft cause, so a bare identifier beside
-    /// it is leaked as a type, as it is beside any other fault that rustc tells. It gives no error.
+    /// Pushes a mention of `Self` that has no meaning: a soft cause that gives no error, as any
+    /// other fault that rustc tells.
     fn push_unmeant(&mut self, cause: Syntax) {
         self.push_with(cause, Obstacle::rustc());
     }
@@ -197,13 +197,6 @@ impl Impossibles {
         self.causes[start..]
             .iter()
             .map(|impossible| (impossible.cause.clone(), impossible.obstacle))
-    }
-
-    /// Returns `true` if one of the causes from `start` on is hard.
-    fn any_hard_since(&self, start: usize) -> bool {
-        self.causes[start..]
-            .iter()
-            .any(|impossible| impossible.obstacle.hard)
     }
 
     /// Returns `true` if one of the causes from `start` on is a `Self` without meaning.
@@ -394,6 +387,11 @@ struct Records {
     /// left ([`AnalyzeVisitor::forget_left_slots()`]): a parameter of the same name in another
     /// method is another parameter.
     slot_seen: Vec<SlotParam>,
+    /// The bare names that the analysis read alone as a relative type, so they are types
+    /// ([`AnalyzeVisitor::is_type()`]), without `r#`.
+    proved: Vec<String>,
+    /// The bare names that the rule did not vouch to be types, asked while they were not proved.
+    denied: Vec<String>,
 }
 
 /// A const parameter, as the index of the scope that declares it and its name.
@@ -413,6 +411,10 @@ struct RecordsMark {
     slot_errors: usize,
     /// The length of `Records::slot_seen`.
     slot_seen: usize,
+    /// The length of `Records::proved`.
+    proved: usize,
+    /// The length of `Records::denied`.
+    denied: usize,
 }
 
 impl Records {
@@ -424,6 +426,8 @@ impl Records {
             env_errors: self.env_errors.len(),
             slot_errors: self.slot_errors.len(),
             slot_seen: self.slot_seen.len(),
+            proved: self.proved.len(),
+            denied: self.denied.len(),
         }
     }
 
@@ -441,6 +445,8 @@ impl Records {
         self.slot_errors.truncate(mark.slot_errors);
         // A scope left since `mark` forgot only what was recorded after it.
         self.slot_seen.truncate(mark.slot_seen);
+        self.proved.truncate(mark.proved);
+        self.denied.truncate(mark.denied);
     }
 }
 
@@ -700,8 +706,12 @@ struct LeakedType {
     named: Vec<Lifetime>,
     /// The conflict to report if the copy has nothing but such types to constrain a lifetime.
     conflict: Checked,
-    /// Its bare identifiers, if it has some: they may be consts, so it is copied whole then.
+    /// Its bare identifiers that the rule does not vouch to be types, if it has some: they may be
+    /// consts, so it is copied whole then.
     bare: Option<BareHolder>,
+    /// It is leaked whole only for bare identifiers that are types: copied by its own path, it
+    /// writes no relative path, so it is corrected without an error.
+    silent: bool,
 }
 
 impl LeakedType {
@@ -809,36 +819,58 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Runs `f` on a throwaway visitor with the generics `generics`, which asks the rule `rule`,
-    /// with the `answers` known.
+    /// with the `answers` and the `proved` names known.
     fn throwaway<'b, R>(
         rule: &'b mut A,
         answers: &'b mut Answers,
+        proved: &[String],
         generics: &Generics,
         f: impl FnOnce(&mut AnalyzeVisitor<'b, A>) -> R,
     ) -> R {
         let mut visitor = AnalyzeVisitor::new(rule, answers, generics, false, false);
+        visitor.records.proved = proved.to_vec();
         f(&mut visitor)
     }
 
     /// Analyzes the default `ty` of a type parameter, with the parameters before it as the root
-    /// generics; the values and bodies in it are read if `check_values` and `check_bodies`. Returns
-    /// the effects and the errors of the const parameters without a slot.
+    /// generics, in a visitor of its own. Returns the effects and the errors of the const
+    /// parameters without a slot.
     fn analyze_default(
-        rule: &mut A,
-        answers: &mut Answers,
+        &mut self,
         ty: &Type,
         generics: &Generics,
         declared: DefaultSelf,
-        check_values: bool,
-        check_bodies: bool,
     ) -> (Vec<Effect>, Vec<(SlotParam, Checked)>) {
-        let mut visitor = AnalyzeVisitor::new(rule, answers, generics, check_values, check_bodies);
+        let Mode {
+            check_values,
+            check_bodies,
+            ..
+        } = self.mode;
+        let proved = self.records.proved.clone();
+        let mut visitor = AnalyzeVisitor::new(
+            &mut *self.rule,
+            &mut *self.answers,
+            generics,
+            check_values,
+            check_bodies,
+        );
+        visitor.records.proved = proved;
         // Inside the scope, as the visitor that the Leaker makes is after `enter_scope()`: an item
         // in the default is nested, so its generics and its `Self` are its own.
         visitor.item_depth = 1;
         visitor.position.in_default = Some(declared);
         visitor.visit_type(ty);
-        (visitor.frame.effects, visitor.records.slot_errors)
+        let Records {
+            slot_errors,
+            proved,
+            denied,
+            ..
+        } = visitor.records;
+        self.records.proved = proved;
+        for name in denied {
+            push_once(&mut self.records.denied, name);
+        }
+        (visitor.frame.effects, slot_errors)
     }
 
     fn causes(&self, must_start: usize, impossible_start: usize, depth: usize) -> Checked {
@@ -1112,15 +1144,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         effects.extend(clean.into_iter().flatten().map(Effect::Primitive));
         for (index, _, default) in defaulted(generics).filter(|_| analyzed) {
             let root = without_defaults(generics, index);
-            let (found, slot_errors) = Self::analyze_default(
-                &mut *self.rule,
-                &mut *self.answers,
-                default,
-                &root,
-                declared,
-                self.mode.check_values,
-                self.mode.check_bodies,
-            );
+            let (found, slot_errors) = self.analyze_default(default, &root, declared);
             // The conflicts of the default come after those found so far.
             effects.extend(found);
             // The root scope of the default has the parameters of the item: each has its error
@@ -1545,14 +1569,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// Returns `true` if a bare identifier argument in `ty` may be a const, and `ty` can be leaked
     /// whole.
     fn is_ambiguous_owner(&self, ty: &Type, depth: usize, inner: &Frame) -> bool {
-        holds_bare_ident(ty, inner) && self.own_context(ty, depth, inner).is_ok()
-    }
-
-    /// Returns `true` if the type of `inner` cannot be leaked whole for a hard cause
-    /// ([`Impossibles`]), or for one that is no impossible cause (`Self` in a bound or a default).
-    fn has_hard_cause(&self, inner: &Frame) -> bool {
-        self.impossibles.len() <= inner.impossible_start
-            || self.impossibles.any_hard_since(inner.impossible_start)
+        holds_bare_ident(ty, inner, false) && self.own_context(ty, depth, inner).is_ok()
     }
 
     /// Decides the type `ty` at `depth`, whose parts were visited into `inner`: an entry leaked
@@ -1573,7 +1590,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         // identifiers too: crate A does not compile anyway.
         if let (Some(idents), Some(Err(conflict))) = (&bare, &own) {
             if !conflict.left_to_rustc() {
-                own = Some(Err(bare_conflict(conflict.clone(), ty, idents)));
+                own = Some(Err(bare_conflict(conflict.clone(), Some(ty), idents)));
             }
         }
         let bare = bare.is_some();
@@ -1589,11 +1606,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         let has_impossible = self.impossibles.len() > inner.impossible_start;
         let has_must = inner.min_depth != usize::MAX;
         let mentions_local = inner.local_scope < self.scopes.len();
-        // A conflict that holds a bare identifier, which may be a const, is copied whole, as
-        // `bare_identifiers()` makes one without a cause of its own. A const parameter without a
-        // slot is a soft cause: the identifier is leaked as a type.
-        let soft = matches!(&own, Some(Err(conflict)) if !conflict.without_slot.is_empty());
-        let holds_bare = holds_bare_ident(ty, &inner) && self.has_hard_cause(&inner) && !soft;
+        // A conflict that holds a bare identifier that may be a const is copied whole, as
+        // `bare_identifiers()` makes one without a cause of its own.
+        let holds_bare = holds_bare_ident(ty, &inner, true);
         let effects = std::mem::take(&mut inner.effects);
 
         if own.is_none() && self.checks_env() && self.self_in_predicate(ty, depth, &inner, &effects)
@@ -1721,24 +1736,26 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// A bare identifier argument may be a const, so the type holding it is leaked whole if it can
-    /// be; under a soft cause the identifier is leaked as a type ([`Impossibles`]). Returns the
-    /// identifiers if the type is a conflict for them; the type owns its causes then.
+    /// be; else the identifiers that the rule vouches to be types are leaked alone. Returns the
+    /// others if the type is a conflict for them; the type owns its causes then.
     fn bare_identifiers(
         &mut self,
         ty: &Type,
         depth: usize,
         inner: &mut Frame,
     ) -> Option<Vec<Type>> {
-        if inner.min_depth == depth || !holds_bare_ident(ty, inner) {
+        if inner.min_depth == depth || !holds_bare_ident(ty, inner, false) {
             return None;
         }
         let bare = match self.own_context(ty, depth, inner) {
             Ok(_) => None,
-            // A const parameter without a slot is a soft cause: its error is the parameter's.
-            Err(conflict) if conflict.without_slot.is_empty() && self.has_hard_cause(inner) => {
-                Some(ambiguous_types(&inner.effects))
+            Err(_) => {
+                let unproved = ambiguous_types(&inner.effects, true);
+                if unproved.is_empty() {
+                    return None;
+                }
+                Some(unproved)
             }
-            Err(_) => return None,
         };
         self.own_causes(inner.must_start, depth);
         inner.min_depth = depth;
@@ -1945,10 +1962,13 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             return self.conflict_inside(conflict, true, effects);
         }
         self.not_optional_in_bounds(&context);
+        let ambiguous = ambiguous && context.is_empty();
         let pending = PendingType {
             required: true,
             required_candidate: true,
-            ambiguous: ambiguous && context.is_empty(),
+            ambiguous,
+            is_type: ambiguous && self.is_type(ty),
+            bare_owner: inner.bare_owner,
             primitives: primitive_names(&effects),
             inside: effects,
             // A type in it is not leaked alone: its meaning depends on this one.
@@ -2322,6 +2342,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         Self::throwaway(
             &mut *self.rule,
             &mut *self.answers,
+            &self.records.proved,
             &context.generics,
             |probe| {
                 probe.mode.check_env = false;
@@ -2625,10 +2646,59 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.frame.effects.push(Effect::Error(Box::new(conflict)));
     }
 
+    /// Handles the bare identifiers that may be consts, and that the rule does not vouch to be
+    /// types, among the effects from `start` on, the arguments of a path: of a trait (`trait_`,
+    /// with the cause of its part), which is then copied whole, or of a value, whose identifiers
+    /// are then not leaked. The error lists the relative paths that the copy writes as written.
+    fn bare_arguments(&mut self, start: usize, trait_: Option<(Syntax, &Path)>) {
+        let idents = ambiguous_types(&self.frame.effects[start..], true);
+        if idents.is_empty() {
+            return;
+        }
+        let conflict = Checked::conflict(Vec::new(), Vec::new(), Reason::UnknownKind);
+        let mut conflict = bare_conflict(conflict, None, &idents);
+        let inside = self.frame.effects.split_off(start);
+        let inside = match trait_ {
+            Some((cause, path)) => {
+                conflict.part = self.bound_part(cause, path, primitive_names(&inside));
+                as_written(inside, &mut conflict.paths)
+            }
+            // A value is written as written: its other types are leaked as usual.
+            None => inside
+                .into_iter()
+                .filter(|effect| ambiguous_types(std::slice::from_ref(effect), true).is_empty())
+                .collect(),
+        };
+        self.push_error(conflict);
+        self.frame.effects.extend(inside);
+    }
+
+    /// Writes the trait path `path` of a bound or an impl as written, with its types from `start`
+    /// on: their relative paths join its error at `head`.
+    fn bound_as_written(&mut self, head: usize, start: usize, cause: Syntax, path: &Path) {
+        let inside = self.frame.effects.split_off(start);
+        let part = self.bound_part(cause, path, primitive_names(&inside));
+        let head = match &mut self.frame.effects[head] {
+            Effect::Error(head) => head,
+            _ => unreachable!("check_bound_path() pushed the error of the path"),
+        };
+        let inside = as_written(inside, &mut head.paths);
+        head.part = part;
+        self.frame.effects.extend(inside);
+    }
+
     /// Walks the parts of an impl as `syn::visit::visit_item_impl()` does, with the self type
     /// apart: the copy writes it as a type, and `Self` stands for it in the rest of the impl, so
     /// no entry in it can depend on `Self` (see [`AnalyzeVisitor::cut_self_cycles()`]).
     pub(crate) fn walk_item_impl(&mut self, i: &ItemImpl) {
+        // The error of a relative trait path is the last effect: the scope pushed it.
+        let head = (i.trait_.as_ref()).and_then(|(_, path, _)| {
+            let at = self.frame.effects.len().checked_sub(1)?;
+            let cause = Syntax::Trait(path.clone());
+            matches!(&self.frame.effects[at], Effect::Error(error)
+                if error.part.is_none() && error.must == [cause])
+            .then(|| at)
+        });
         // A header that the scan accepted gives only primitive names: its self type has no entry
         // to cut or to block.
         let clean = self.clean_header();
@@ -2645,7 +2715,14 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             self.visit_generics(&i.generics);
             if let Some((_, path, _)) = &i.trait_ {
                 let cause = Syntax::Trait(path.clone());
+                let start = self.frame.effects.len();
                 self.visit_path_of(path, &cause, &cause);
+                // Like a relative bound, a relative path copied whole has one error.
+                let unproved = !ambiguous_types(&self.frame.effects[start..], true).is_empty();
+                match head.filter(|_| unproved) {
+                    Some(head) => self.bound_as_written(head, start, cause, path),
+                    None => self.bare_arguments(start, Some((cause, path))),
+                }
             }
             let start = self.frame.effects.len();
             self.visit_type(&i.self_ty);
@@ -2761,6 +2838,41 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// Asks the rule about `path`, without its generic arguments.
     fn call_rule(&mut self, path: &Path) -> bool {
         self.answers.allow_path(&*self.rule, path, None)
+    }
+
+    /// Returns `true` if the bare name `ty` is a type: the analysis read it alone as a relative
+    /// type (`Records::proved`), else the rule vouches for it ([`Assumption::IsType`]).
+    fn is_type(&mut self, ty: &Type) -> bool {
+        bare_ident(ty).map_or(false, |path| self.is_type_name(path))
+    }
+
+    /// [`AnalyzeVisitor::is_type()`] of the bare name `path`.
+    fn is_type_name(&mut self, path: &Path) -> bool {
+        let name = ident_name(&path.segments[0].ident);
+        if self.records.proved.contains(&name) {
+            return true;
+        }
+        let vouched = self.answers.is_type(&*self.rule, path);
+        if !vouched {
+            push_once(&mut self.records.denied, name);
+        }
+        vouched
+    }
+
+    /// Returns all the proved names if one was proved after the rule did not vouch for it: the
+    /// analysis must run again, knowing them (`intern_*` do).
+    pub(crate) fn proved_late(&self) -> Option<Vec<String>> {
+        let records = &self.records;
+        let late = records
+            .denied
+            .iter()
+            .any(|name| records.proved.contains(name));
+        late.then(|| records.proved.clone())
+    }
+
+    /// Sets the bare names that are known to be types before the analysis starts.
+    pub(crate) fn set_proved(&mut self, proved: Vec<String>) {
+        self.records.proved = proved;
     }
 
     fn params(&self) -> impl Iterator<Item = &GenericParam> {
@@ -2991,19 +3103,20 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             return;
         }
         let conflict = self.conflict_causes(inner.must_start, inner.impossible_start, depth);
-        // Copied as written, a type that holds a bare identifier is whole, as a conflict of a hard
-        // cause is in `decide()`.
-        let bare = holds_bare_ident(ty, inner).then(|| {
+        // Copied as written, a type that holds a bare identifier that may be a const is whole, as
+        // a conflict is in `decide()`.
+        let bare = holds_bare_ident(ty, inner, true).then(|| {
             let mut paths = Vec::new();
             written_paths(&inner.effects, false, &mut paths);
             BareHolder {
                 ty: ty.clone(),
-                idents: ambiguous_types(&inner.effects),
+                idents: ambiguous_types(&inner.effects, true),
                 owner: inner.bare_owner,
                 paths,
             }
         });
         let leaked = LeakedType {
+            silent: inner.bare_owner && bare.is_none(),
             named,
             conflict,
             bare,
@@ -3016,7 +3129,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// Reports the lifetimes of the signature just visited that only types leaked whole hold in the
     /// inputs (E0195, see [Method lifetimes](crate::Leaker#method-lifetimes)). A culprit is copied
     /// by its own path, so the next ones inside it are reported too ([`unconstraining_types()`]),
-    /// unless it holds a bare identifier: then it is copied whole.
+    /// unless it holds a bare identifier that may be a const: then it is copied whole.
     fn check_leaked_lifetimes(&mut self, sig: &Signature) {
         let (leaked, start, risky) = match self.signatures.last_mut() {
             Some(walk) if !walk.leaked.is_empty() || !walk.risky.is_empty() => (
@@ -3040,8 +3153,10 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             block_optional(&mut self.frame.effects[from..], &kept_optional, &mut found);
             self.records.not_optional.extend(found);
         }
-        for (_, conflict) in conflicts {
-            self.push_error(conflict);
+        for (ty, conflict) in conflicts {
+            if !leaked[&ty].silent {
+                self.push_error(conflict);
+            }
         }
     }
 
@@ -3075,6 +3190,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                     named,
                     conflict,
                     bare,
+                    ..
                 } = &leaked[&ty];
                 if has_lifetime(named, lifetime) {
                     let mut conflict = conflict.clone();
@@ -3093,7 +3209,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                     };
                     unconstrained_advice(&mut conflict, lifetime, keeper);
                     if let Some(bare) = owner {
-                        conflict = bare_conflict(conflict, &bare.ty, &bare.idents);
+                        conflict = bare_conflict(conflict, Some(&bare.ty), &bare.idents);
                     }
                     // They may be consts: the type is copied whole, with the paths in it.
                     for path in bare.iter().flat_map(|bare| &bare.paths) {
@@ -3107,7 +3223,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Copies as written the types of the signature (its effects from `start`) that the reported
-    /// `conflicts` are about: whole if they hold a bare identifier, else by their own paths.
+    /// or silent `conflicts` are about: whole if they hold a bare identifier that may be a const,
+    /// else by their own paths.
     fn correct_leaked(
         &mut self,
         start: usize,
@@ -3117,7 +3234,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     ) {
         let corrected: HashSet<usize> = conflicts
             .iter()
-            .filter(|(_, conflict)| report(conflict).is_some())
+            .filter(|(ty, conflict)| leaked[ty].silent || report(conflict).is_some())
             .map(|(ty, _)| *ty)
             .collect();
         if corrected.is_empty() {
@@ -3236,7 +3353,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// undeclared name) it is `false`.
     fn is_not_a_cause(&mut self, object: &TypeTraitObject, in_scope: &Generics) -> bool {
         let ty = Type::TraitObject(object.clone());
-        let result = Self::throwaway(&mut *self.rule, &mut *self.answers, in_scope, |visitor| {
+        let (rule, answers, proved) = (&mut *self.rule, &mut *self.answers, &self.records.proved);
+        let result = Self::throwaway(rule, answers, proved, in_scope, |visitor| {
             visitor.found(&ty)
         });
         // The Referrer may replace an external trait object, with the reference holding it.
@@ -4214,6 +4332,7 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
         self.impossibles.at = self.position.type_depth;
         let enclosing = self.position.enclosing.clone();
         self.position.enclosing = enclosing.components_of(i, self.scopes.len());
+        let musts = self.musts.len();
         match i {
             Type::Macro(m) => self.type_macro(i, m),
             Type::Paren(_) | Type::Group(_) => {
@@ -4266,6 +4385,14 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
                 self.position.env_depth -= in_env;
             }
             _ => syn::visit::visit_type(self, i),
+        }
+        // A relative name alone as a type proves that the name is a type: a const is no type.
+        if let Type::Path(TypePath { qself: None, path }) = i {
+            if let (false, Some(ident), true) =
+                (ambiguous, path.get_ident(), self.musts.len() > musts)
+            {
+                push_once(&mut self.records.proved, ident_name(ident));
+            }
         }
         self.position.enclosing = enclosing;
         let inner = std::mem::replace(&mut self.frame, outer);
@@ -4399,15 +4526,9 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
             v.visit_path_of(&i.path, &cause, &cause);
         });
         if relative {
-            let inside = self.frame.effects.split_off(start + 1);
-            let part = self.bound_part(bound_cause(i), &i.path, primitive_names(&inside));
-            let head = match &mut self.frame.effects[start] {
-                Effect::Error(head) => head,
-                _ => unreachable!("check_bound_path() pushed the error of the path"),
-            };
-            let inside = as_written(inside, &mut head.paths);
-            head.part = part;
-            self.frame.effects.extend(inside);
+            self.bound_as_written(start, start + 1, bound_cause(i), &i.path);
+        } else if self.position.type_depth == 0 {
+            self.bare_arguments(start, Some((bound_cause(i), &i.path)));
         }
     }
 
@@ -4620,7 +4741,7 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
                     self.position.hints.inherits = Some(Inherits::Path(self.position.type_depth));
                 }
                 // syn parses a bare identifier that may be a const as a type (see `ambiguous_arg`).
-                self.position.hints.ambiguous_arg = is_bare_ident(ty);
+                self.position.hints.ambiguous_arg = bare_ident(ty).is_some();
             }
             let const_arg = self.position.type_depth == 0
                 && matches!(
@@ -4865,8 +4986,8 @@ fn unconstraining_types(
 
 /// Cuts the entries in the self type of an impl for which `conflict` gives an error. A required
 /// entry, or a reference with a required part, is that error, copied as written (whole if it holds
-/// a bare identifier) at the self type only (`Part::self_type`); any other is no entry, and its
-/// optional keys go to `not_optional`.
+/// a bare identifier that may be a const) at the self type only (`Part::self_type`); any other is
+/// no entry, and its optional keys go to `not_optional`.
 fn cut_conflicts(
     effects: Vec<Effect>,
     not_optional: &mut Vec<(Context, String)>,
@@ -4884,12 +5005,17 @@ fn cut_conflicts(
         if let Some(mut error) = conflict(&pending) {
             let whole_reference = is_whole_reference(&pending.ty);
             if pending.is_must() {
-                // The type is copied as written instead, whole if it holds a bare identifier (it
-                // may be a const: not leaked alone).
-                let mut part = pending.part(pending.holds_bare_ident());
+                // The type is copied as written instead, whole if it holds a bare identifier that
+                // may be a const (not leaked alone).
+                let mut part = pending.part(pending.holds_unproved());
                 // Cut only at the self type: the same type elsewhere may be an entry.
                 part.self_type = true;
                 let whole = part.whole;
+                // Leaked whole only for bare identifiers that are types, by its own path it writes
+                // no relative path: no error.
+                if !whole && pending.bare_owner {
+                    error = Checked::corrected();
+                }
                 error.part = Some(part);
                 let inner = pending.into_inner();
                 let inner = if whole {
@@ -5292,9 +5418,10 @@ fn self_elision_advice(added: &[Lifetime], elision: &Elision, owned: bool) -> Ad
 }
 
 /// Returns the conflict of `ty`, which cannot be leaked whole (`conflict`) and holds the bare
-/// identifiers `idents`, which may be consts. The advice says what a const needs. See [Bare
-/// identifiers and consts](crate::Leaker#bare-identifiers-and-consts).
-fn bare_conflict(mut conflict: Checked, ty: &Type, idents: &[Type]) -> Checked {
+/// identifiers `idents`, which may be consts; `None` for the path of a trait or a value. The advice
+/// says what a const needs. See [Bare identifiers and
+/// consts](crate::Leaker#bare-identifiers-and-consts).
+fn bare_conflict(mut conflict: Checked, ty: Option<&Type>, idents: &[Type]) -> Checked {
     let names: Vec<Syntax> = idents.iter().cloned().map(Syntax::Type).collect();
     let name = names
         .first()
@@ -5302,10 +5429,10 @@ fn bare_conflict(mut conflict: Checked, ty: &Type, idents: &[Type]) -> Checked {
         .unwrap_or_default();
     // The type itself is no cause (a default that names `Self` says so in its note), and a
     // cause that is found twice is told once.
-    let holder = Syntax::Type(ty.clone());
+    let holder = ty.map(|ty| Syntax::Type(ty.clone()));
     let mut seen: Vec<Syntax> = Vec::new();
     conflict.retain_impossible(|cause| {
-        if *cause == holder || seen.contains(cause) {
+        if holder.as_ref() == Some(cause) || seen.contains(cause) {
             return false;
         }
         seen.push(cause.clone());
@@ -5331,10 +5458,11 @@ fn bare_conflict(mut conflict: Checked, ty: &Type, idents: &[Type]) -> Checked {
         }
         None => absolute,
     });
-    conflict.headline = Some(format!(
-        "`{}` may be a const, and the type that holds it cannot be leaked as a whole",
-        name
-    ));
+    let holder = match ty {
+        Some(_) => "the type that holds it cannot be leaked as a whole",
+        None => "the copy writes the path that holds it as written",
+    };
+    conflict.headline = Some(format!("`{}` may be a const, and {}", name, holder));
     conflict.reason = Some(Reason::UnknownKind);
     // The first bare identifier is the cause, as it is the first of `must`.
     conflict.paths = paths_of_types(idents);
@@ -5628,19 +5756,21 @@ fn is_self_path(ty: &Type) -> bool {
     }
 }
 
-/// Returns `true` if a bare identifier argument in `ty` may be a const, so `ty` is to be leaked
-/// whole. Not so for a group or parentheses.
-fn holds_bare_ident(ty: &Type, inner: &Frame) -> bool {
-    !matches!(ty, Type::Group(_) | Type::Paren(_)) && !ambiguous_types(&inner.effects).is_empty()
+/// Returns `true` if a bare identifier argument in `ty` may be a const (with `unproved`, one that
+/// the rule does not vouch to be a type), so `ty` is to be leaked whole. Not so for a group or
+/// parentheses.
+fn holds_bare_ident(ty: &Type, inner: &Frame, unproved: bool) -> bool {
+    !matches!(ty, Type::Group(_) | Type::Paren(_))
+        && !ambiguous_types(&inner.effects, unproved).is_empty()
 }
 
-/// Returns `true` if `ty` is a single identifier (`SIZE`), which may be a const as a generic
+/// The path of `ty` if it is a single identifier (`SIZE`), which may be a const as a generic
 /// argument. Invisible groups (`$t:ty`) are transparent, parentheses are not.
-fn is_bare_ident(ty: &Type) -> bool {
+fn bare_ident(ty: &Type) -> Option<&Path> {
     match ty {
-        Type::Group(TypeGroup { elem, .. }) => is_bare_ident(elem),
-        Type::Path(TypePath { qself: None, path }) => path.get_ident().is_some(),
-        _ => false,
+        Type::Group(TypeGroup { elem, .. }) => bare_ident(elem),
+        Type::Path(TypePath { qself: None, path }) if path.get_ident().is_some() => Some(path),
+        _ => None,
     }
 }
 
@@ -6194,6 +6324,22 @@ impl<'ast, A: Allow> Visit<'ast> for ValueWalk<'_, '_, A> {
 
     fn visit_type_path(&mut self, i: &'ast TypePath) {
         self.qualified(i.qself.as_ref(), &i.path)
+    }
+
+    /// A bare identifier argument of a path may be a const, as in a type: the path is copied
+    /// whole unless the rule vouches that it is a type ([`AnalyzeVisitor::bare_arguments()`]).
+    fn visit_angle_bracketed_generic_arguments(&mut self, i: &'ast AngleBracketedGenericArguments) {
+        if self.reads > 0 {
+            return syn::visit::visit_angle_bracketed_generic_arguments(self, i);
+        }
+        let start = self.visitor.frame.effects.len();
+        for arg in &i.args {
+            let bare = matches!(arg, GenericArgument::Type(ty) if bare_ident(ty).is_some());
+            self.visitor.position.hints.ambiguous_arg = bare;
+            self.visit_generic_argument(arg);
+            self.visitor.position.hints.ambiguous_arg = false;
+        }
+        self.visitor.bare_arguments(start, None);
     }
 
     fn visit_macro(&mut self, i: &'ast Macro) {

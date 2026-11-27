@@ -2472,7 +2472,12 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
         let declares = Nested::of_impl(&i.self_ty);
         let mut visitor = self.enter(&mut i.attrs, &mut i.generics, Some(declares), true);
         if let Some((_, path, _)) = &mut i.trait_ {
-            visitor.visit_path_mut(path);
+            // Copied as written, with the types in it, as a bound is.
+            if visitor.is_part_bound(|| Syntax::Trait(path.clone()), path) {
+                visitor.protected(|visitor| visitor.visit_path_mut(path));
+            } else {
+                visitor.visit_path_mut(path);
+            }
         }
         // A part cut from the self type applies in it only.
         visitor.state.place.in_self_type = true;

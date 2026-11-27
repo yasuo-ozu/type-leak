@@ -205,7 +205,13 @@ fn test_check_allowed_paths_with_generic_args() {
 #[test]
 fn the_syntax_of_a_check_is_as_written() {
     let generics: Generics = parse_quote!(<T>);
-    let check = |ty: &Type| check_in(&mut Leaker::new(), ty, &generics);
+    let check = |ty: &Type| {
+        check_in(
+            &mut Leaker::with_rule(Rules::new().bare_types()),
+            ty,
+            &generics,
+        )
+    };
     // The type, `must` and `impossible` as text, and `is_own`.
     type Row = (Type, Vec<&'static str>, Vec<&'static str>, bool);
     let rows: Vec<Row> = vec![

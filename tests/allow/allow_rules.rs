@@ -195,7 +195,7 @@ fn rules_are_clone_and_debug_where_their_rule_is() {
     assert_eq!(
         format!("{:?}", rules.clone()),
         "Rules { primitive: true, prelude: false, std_crates: false, external_crates: false, \
-         crate_paths: false, custom: () }"
+         crate_paths: false, bare_types: false, custom: () }"
     );
     // A function is `Debug` and `Clone`; a closure that captures is `Clone` if its captures are.
     let _ = format!("{:?}", Rules::new().or(()));
@@ -541,10 +541,9 @@ impl Seen {
 
     /// Whether the rule was asked about a path with generic arguments.
     fn with_arguments(&self) -> bool {
-        self.asked
-            .borrow()
-            .iter()
-            .any(|assumption| assumption.path().is_some() && bare_path(assumption).is_none())
+        self.asked.borrow().iter().any(|assumption| {
+            matches!(assumption, Assumption::Resolves(_)) && bare_path(assumption).is_none()
+        })
     }
 }
 
@@ -775,8 +774,8 @@ fn the_rule_sees_a_path_without_arguments_in_both_forms() {
     for (item, prefix, values) in cases {
         let what = item.to_token_stream().to_string();
         let prefix = starts_with(parse_str(prefix).unwrap());
-        let by_exact = analyze_trait(&item, Rules::new().or_if(exact), values);
-        let by_prefix = analyze_trait(&item, Rules::new().or_if(prefix), values);
+        let by_exact = analyze_trait(&item, Rules::new().bare_types().or_if(exact), values);
+        let by_prefix = analyze_trait(&item, Rules::new().bare_types().or_if(prefix), values);
         assert!(by_exact.errors().is_empty(), "{}", what);
         assert_eq!(
             texts(by_exact.errors()),
@@ -934,15 +933,17 @@ fn the_rule_is_asked_about_each_path_as_resolves() {
                 }
             ),
             false,
-            &["resolves(QualTr)", "resolves(:: Y)"],
+            &["resolves(QualTr)", "resolves(:: Y)", "is_type(u8)"],
             &["resolves(X)", "resolves(QualTr :: X)"],
         ),
     ];
     for (name, item, values, expected, unexpected) in cases {
         let asked = asked_as(&item, values);
-        // Only paths are asked about.
+        // Only paths are asked about, and a bare name in generic arguments as a type.
         assert!(
-            asked.iter().all(|a| a.starts_with("resolves(")),
+            asked
+                .iter()
+                .all(|a| a.starts_with("resolves(") || a.starts_with("is_type(")),
             "{}: {:?}",
             name,
             asked
@@ -1659,7 +1660,7 @@ fn an_error_in_an_inner_scope_is_recovered_and_recorded_once() {
 
 /// The result of the scope in which `Self` has no meaning, with these types in it.
 fn without_self(types: &[Type]) -> Referrer {
-    let mut leaker = Leaker::new();
+    let mut leaker = Leaker::with_rule(Rules::new().bare_types());
     leaker.enter_generics(&Generics::default(), |view| {
         for ty in types {
             view.visit_type(ty);

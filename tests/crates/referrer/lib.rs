@@ -553,6 +553,11 @@ pub mod accepted {
     use type_leak_test_leaker::kinds::{Other9287, Rel9287};
     type_leak_test_leaker::__tl_prop_9287!(path = ::type_leak_test_leaker::kinds, accept);
 
+    // A bare name in the turbofish of a value is written as written (F126).
+    #[allow(unused_imports)]
+    use type_leak_test_leaker::kinds::LEN9294;
+    type_leak_test_leaker::__tl_prop_9294!(path = ::type_leak_test_leaker::kinds, accept);
+
     // A required type in the self type of an impl, whose bound names a leaked type, is written as it
     // is when a bound or where predicate names `Self` (F127).
     #[allow(unused_imports)]

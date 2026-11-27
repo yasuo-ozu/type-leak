@@ -61,7 +61,7 @@ fn paths_of_error(error: &ErrorItem) -> Vec<String> {
 }
 
 fn values() -> Leaker<Rules> {
-    let mut leaker = Leaker::with_rule(Rules::new());
+    let mut leaker = Leaker::with_rule(Rules::new().bare_types());
     leaker.check_values = true;
     leaker.check_bodies = true;
     leaker
@@ -86,7 +86,7 @@ fn a0_cause() -> TokenStream {
 
 #[test]
 fn a_bound_written_as_it_is_has_the_error_inside_it_after_it() {
-    let result = analyze(&reduced(), Rules::new());
+    let result = analyze(&reduced(), Rules::new().bare_types());
     // `String` is an entry, and the bound is an error for its path `Into`, with the error of
     // `Self::A0` after it.
     assert_eq!(result.errors().len(), 2);
@@ -108,7 +108,7 @@ fn a_bound_written_as_it_is_has_the_error_inside_it_after_it() {
                 X: ::core::convert::Into<Self::A0>;
         }
     );
-    let direct = analyze(&absolute, Rules::new());
+    let direct = analyze(&absolute, Rules::new().bare_types());
     assert_eq!(direct.errors().len(), 1);
     // (The part that it is about is another one of another Referrer.)
     let same = &direct.errors()[0];
@@ -135,9 +135,10 @@ fn a_bound_written_as_it_is_has_the_error_inside_it_after_it() {
 fn every_rule_that_drops_the_first_error_leaves_the_second() {
     // The syntax, the path, and the prelude (which has `Into`) drop the bound; the entry `String` is
     // there all the same, and the error left is the one inside the bound.
-    let by_cause = analyze(&reduced(), Rules::new()).accept_syntax(&into_cause());
-    let by_path = analyze(&reduced(), Rules::new()).assume(starts_with(parse_quote!(Into)));
-    let by_prelude = analyze(&reduced(), Rules::new()).assume(Rules::new().prelude());
+    let by_cause = analyze(&reduced(), Rules::new().bare_types()).accept_syntax(&into_cause());
+    let by_path =
+        analyze(&reduced(), Rules::new().bare_types()).assume(starts_with(parse_quote!(Into)));
+    let by_prelude = analyze(&reduced(), Rules::new().bare_types()).assume(Rules::new().prelude());
     for left in [&by_cause, &by_path, &by_prelude] {
         assert_eq!(shape(left.errors()), "Self :: A0 [BoundCycle]");
         assert_eq!(
@@ -146,7 +147,7 @@ fn every_rule_that_drops_the_first_error_leaves_the_second() {
         );
     }
     // A rule that drops nothing leaves both.
-    let other = analyze(&reduced(), Rules::new())
+    let other = analyze(&reduced(), Rules::new().bare_types())
         .assume(Rules::new().primitive())
         .assume(Rules::new().std_crates());
     assert_eq!(
@@ -154,14 +155,16 @@ fn every_rule_that_drops_the_first_error_leaves_the_second() {
         "Into < Self :: A0 > [NotAType], Self :: A0 [BoundCycle]"
     );
     // A config gives the same: the rule is applied when the analysis finishes.
-    let plain = analyze(&reduced(), Rules::new());
-    let config = Rules::new().or_if(accepting(plain.errors(), &into_cause()));
+    let plain = analyze(&reduced(), Rules::new().bare_types());
+    let config = Rules::new()
+        .bare_types()
+        .or_if(accepting(plain.errors(), &into_cause()));
     assert_eq!(
         shape(analyze(&reduced(), config).errors()),
         "Self :: A0 [BoundCycle]"
     );
     // A config that allows `Into` makes it context-free: the analysis finds the same error.
-    let config = Rules::new().or_if(starts_with(parse_quote!(Into)));
+    let config = (Rules::new().bare_types()).or_if(starts_with(parse_quote!(Into)));
     assert_eq!(
         shape(analyze(&reduced(), config).errors()),
         "Self :: A0 [BoundCycle]"
@@ -171,7 +174,8 @@ fn every_rule_that_drops_the_first_error_leaves_the_second() {
     assert_eq!(rounds, 1);
     assert!(all.errors().is_empty());
     // `assume()` takes the rules after the trip as before it.
-    let trip = parse2::<Referrer>(analyze(&reduced(), Rules::new()).to_token_stream()).unwrap();
+    let trip = parse2::<Referrer>(analyze(&reduced(), Rules::new().bare_types()).to_token_stream())
+        .unwrap();
     assert_eq!(
         shape(trip.assume(Rules::new().prelude()).errors()),
         "Self :: A0 [BoundCycle]"
@@ -181,17 +185,17 @@ fn every_rule_that_drops_the_first_error_leaves_the_second() {
 #[test]
 fn the_rules_add_up_in_any_order() {
     // What a rule accepts is accepted whatever the other rules did before.
-    let result = analyze(&reduced(), Rules::new()).accept_syntax(&a0_cause());
+    let result = analyze(&reduced(), Rules::new().bare_types()).accept_syntax(&a0_cause());
     assert_eq!(shape(result.errors()), "Into < Self :: A0 > [NotAType]");
     let result = result.assume(Rules::new().prelude());
     assert!(result.errors().is_empty());
-    let other = analyze(&reduced(), Rules::new())
+    let other = analyze(&reduced(), Rules::new().bare_types())
         .assume(Rules::new().prelude())
         .accept_syntax(&a0_cause());
     assert!(other.errors().is_empty());
     // And in one set, as a config has them.
-    let config = Rules::new().prelude().or_if(accepting(
-        analyze(&reduced(), Rules::new()).errors(),
+    let config = Rules::new().prelude().bare_types().or_if(accepting(
+        analyze(&reduced(), Rules::new().bare_types()).errors(),
         &a0_cause(),
     ));
     assert!(analyze(&reduced(), config).errors().is_empty());
@@ -212,7 +216,7 @@ fn the_rules_on_a_value_are_the_same_before_and_after_the_analysis() {
             }
         }
     );
-    let base = Rules::new();
+    let base = Rules::new().bare_types();
     let plain = analyze_values(&item, base.clone());
     // The error of `Self::A0` is a cycle: it is found apart from the others, and comes after them.
     assert_eq!(
@@ -291,7 +295,7 @@ fn an_error_about_a_self_has_the_path_of_the_type_around_it() {
     let item: ItemTrait = parse_quote!(
         trait Tr<T = Wrap<Self>> {}
     );
-    let result = analyze(&item, Rules::new());
+    let result = analyze(&item, Rules::new().bare_types());
     assert_eq!(result.errors().len(), 1);
     assert_eq!(common::path_texts(&result.errors()[0]), ["Wrap"]);
     // `Self` where nothing declares it has no meaning: rustc reports it in crate A, and the type
@@ -517,7 +521,7 @@ fn a_type_with_a_self_without_meaning_is_written_as_it_is_with_the_entries_besid
             Whole::Predicate(predicate) => s(predicate),
         };
         written.insert_str(0, &format!("{} ", s(&generics)));
-        let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude());
+        let mut leaker = Leaker::with_rule(common::std_config());
         let (context, ()) = leaker.enter_generics(&generics, |view| match &part {
             Whole::Type(ty) => view.visit_type(ty),
             Whole::Predicate(predicate) => view.visit_where_clause(predicate),
@@ -561,7 +565,7 @@ fn a_type_that_cannot_be_leaked_has_what_is_wrong_inside_it_listed_after_it() {
                 X: ::p::Tr<Rel<Self::A0>>;
         }
     );
-    let result = analyze(&item, Rules::new());
+    let result = analyze(&item, Rules::new().bare_types());
     assert_eq!(
         shape(result.errors()),
         "Rel < Self :: A0 > [BoundCycle], Self :: A0 [BoundCycle]"
@@ -571,7 +575,9 @@ fn a_type_that_cannot_be_leaked_has_what_is_wrong_inside_it_listed_after_it() {
     // after the rule.
     let result_after = result.clone().assume(starts_with(parse_quote!(Rel)));
     assert_eq!(shape(result_after.errors()), "Self :: A0 [BoundCycle]");
-    let config = Rules::new().or_if(starts_with(parse_quote!(Rel)));
+    let config = Rules::new()
+        .bare_types()
+        .or_if(starts_with(parse_quote!(Rel)));
     assert_eq!(
         shape(analyze(&item, config).errors()),
         "Self :: A0 [BoundCycle]"
@@ -617,7 +623,9 @@ fn the_arguments_of_a_value_path_are_analyzed_on_their_own() {
     let result = result.assume(starts_with(parse_quote!(Rel2)));
     assert!(result.errors().is_empty());
     // The config that allows the path leaves the types in the arguments: the same errors.
-    let config = Rules::new().or_if(starts_with(parse_quote!(inner)));
+    let config = Rules::new()
+        .bare_types()
+        .or_if(starts_with(parse_quote!(inner)));
     assert_eq!(
         shape(analyze_values(&item, config).errors()),
         "Rel < '_ > [ElidedLifetime], Wrap < Rel2 < '_ > > [ElidedLifetime], \
@@ -677,7 +685,7 @@ fn a_type_that_uses_a_const_without_a_slot_is_written_as_written() {
     let cases: Vec<(&str, SlotOutcome, &str)> = vec![
         (
             "nothing allowed",
-            slot_outcome(Leaker::new(), &item),
+            slot_outcome(Leaker::with_rule(Rules::new().bare_types()), &item),
             "Size [ConstWithoutSlot], Rel < N , Local > [ConstWithoutSlot], Size [ConstWithoutSlot]",
         ),
         (
@@ -1055,7 +1063,7 @@ fn a_rule_drops_the_errors_it_accepts_and_leaves_the_others_in_order() {
             fn m(&self, a: Wrap<'_>, b: Wrap<'_>);
         }
     );
-    let result = analyze(&item, Rules::new());
+    let result = analyze(&item, Rules::new().bare_types());
     assert_eq!(result.errors().len(), 2);
     assert_eq!(
         common::s(&result.errors()[0]),
@@ -1094,7 +1102,7 @@ fn a_path_rule_trims_the_paths_it_allows_from_the_errors_that_stay() {
 
 #[test]
 fn an_error_is_written_with_its_assumptions_and_has_no_nested_errors() {
-    let result = analyze(&reduced(), Rules::new());
+    let result = analyze(&reduced(), Rules::new().bare_types());
     let error = &result.errors()[0];
     let tokens = error.to_token_stream().to_string();
     assert!(

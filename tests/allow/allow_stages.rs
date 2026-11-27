@@ -236,19 +236,19 @@ fn an_absolute_path_is_no_path_of_an_error() {
 #[test]
 fn an_error_for_the_head_of_a_type_is_dropped_by_the_rule_and_leaves_what_is_in_it_leaked() {
     // With `crate` allowed, the config leaves `crate::Foo` as written, and `Rel`, a bare
-    // identifier, is leaked alone. `assume()` writes `crate::Foo` as it is, in an error whose path
+    // identifier that the rule vouches to be a type, is leaked alone. `assume()` writes `crate::Foo` as it is, in an error whose path
     // the rule allows, and leaks `Rel` as well: the same errors and the same entries.
     let item: ItemTrait = parse_quote!(
         trait Tr {
             fn c(&self, x: crate::Foo<'_, Rel>);
         }
     );
-    let (before, after) = stages(&item, |c| c.primitive(), Rule::Crate);
+    let (before, after) = stages(&item, |c| c.primitive().bare_types(), Rule::Crate);
     assert!(before.errors().is_empty());
     assert_eq!(entries(&before), ["Rel"]);
     assert!(after.errors().is_empty());
     assert_eq!(entries(&after), ["Rel"]);
-    let plain = analyze(&item, Rules::new().primitive());
+    let plain = analyze(&item, Rules::new().primitive().bare_types());
     assert_eq!(common::syntax_of(&plain), ["crate :: Foo < '_ , Rel >"]);
 }
 

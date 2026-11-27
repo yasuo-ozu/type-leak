@@ -12,7 +12,7 @@ use common::{
 use syn::visit::Visit;
 use syn::*;
 use template_quote::{quote, ToTokens};
-use type_leak::{Allow, ContextId, ErrorItem, Leaker, Referrer, View};
+use type_leak::{Allow, ContextId, ErrorItem, Leaker, Referrer, Rules, View};
 
 /// The result of the calls `f` makes on a new Leaker.
 fn recorded(f: impl FnOnce(&mut Leaker)) -> Referrer {
@@ -158,7 +158,7 @@ fn the_whole_item_methods_are_scopes_of_the_item() {
 #[test]
 fn the_entry_points_of_the_view() {
     let generics: Generics = parse_quote!(<T: ::p::Bound<Rel>>);
-    let mut leaker = Leaker::new();
+    let mut leaker = Leaker::with_rule(Rules::new().bare_types());
     leaker.enter_generics(&generics, |view| {
         // A type.
         view.visit_type(&parse_quote!(Rel2<T>));
@@ -204,7 +204,7 @@ fn the_entry_points_of_the_view() {
 fn view_visit_methods_analyze_each_kind_of_syntax() {
     let mut generics: Generics = parse_quote!(<T: ::p::Bound<Rel1>>);
     generics.where_clause = Some(parse_quote!(where T: ::p::Other<Rel2>));
-    let mut leaker = Leaker::new();
+    let mut leaker = Leaker::with_rule(Rules::new().bare_types());
     leaker.enter_generics(&generics, |view| {
         view.visit_type(&parse_quote!(Wrap<T>)); // a type
         let arguments = PathArguments::AngleBracketed(parse_quote!(<Rel3>));
@@ -960,12 +960,12 @@ fn visit_signature_is_visit_item_of_a_nested_function() {
         }
     );
     let by_signature = {
-        let mut leaker = Leaker::new();
+        let mut leaker = Leaker::with_rule(Rules::new().bare_types());
         leaker.enter_generics(&Generics::default(), |view| view.visit_signature(&item.sig));
         leaker.into_referrer().clean()
     };
     let by_item = {
-        let mut leaker = Leaker::new();
+        let mut leaker = Leaker::with_rule(Rules::new().bare_types());
         leaker.enter_generics(&Generics::default(), |view| {
             view.visit_item(&Item::Fn(item.clone()))
         });
@@ -975,18 +975,18 @@ fn visit_signature_is_visit_item_of_a_nested_function() {
     assert_eq!(by_signature.iter().count(), 4);
     // A relative bound is an error, like the bounds of a method.
     let bad: Signature = parse_quote!(fn f<T: Relative>(x: T));
-    let mut leaker = Leaker::new();
+    let mut leaker = Leaker::with_rule(Rules::new().bare_types());
     leaker.enter_generics(&Generics::default(), |view| view.visit_signature(&bad));
     let result = leaker.into_referrer();
     let err = result.errors();
     assert_eq!(messages(err), "use absolute path: 'Relative'");
     // The receiver is `Self`, which the scope has to declare.
     let method: Signature = parse_quote!(fn f(&self) -> Rel);
-    let mut leaker = Leaker::new();
+    let mut leaker = Leaker::with_rule(Rules::new().bare_types());
     leaker.enter_generics(&Generics::default(), |view| view.visit_signature(&method));
     let result = leaker.into_referrer();
     assert!(result.errors().is_empty());
-    let mut leaker = Leaker::new();
+    let mut leaker = Leaker::with_rule(Rules::new().bare_types());
     leaker.enter_trait(&common::ident("Tr"), &Generics::default(), |view| {
         view.visit_signature(&method)
     });
@@ -1047,7 +1047,7 @@ fn visit_path_at_the_root_analyzes_the_arguments_and_does_not_check_the_path() {
 #[test]
 fn visit_type_param_bound_checks_the_root_of_a_trait_bound() {
     // A portable path is fine, and its arguments are analyzed.
-    let mut leaker = Leaker::new();
+    let mut leaker = Leaker::with_rule(Rules::new().bare_types());
     leaker.enter_generics(&parse_quote!(<T>), |view| {
         view.visit_type_param_bound(&parse_quote!(::p::Tr<Rel<T>>));
         view.visit_type_param_bound(&parse_quote!(::core::marker::Copy));
@@ -1066,7 +1066,7 @@ fn visit_type_param_bound_checks_the_root_of_a_trait_bound() {
         parse_quote!(super::Tr),
     ] {
         let path: Path = path;
-        let mut leaker = Leaker::new();
+        let mut leaker = Leaker::with_rule(Rules::new().bare_types());
         leaker.enter_generics(&Generics::default(), |view| {
             view.visit_type_param_bound(&parse_quote!(#path))
         });
@@ -1086,13 +1086,13 @@ fn visit_type_param_bound_checks_the_root_of_a_trait_bound() {
     }
     // `Self` at the root is no error where it has no meaning (rustc reports it), and in the scope of
     // an item it is a path of the type context (a trait is not an associated type).
-    let mut leaker = Leaker::new();
+    let mut leaker = Leaker::with_rule(Rules::new().bare_types());
     leaker.enter_generics(&Generics::default(), |view| {
         view.visit_type_param_bound(&parse_quote!(Self::X))
     });
     let result = leaker.into_referrer();
     assert!(result.errors().is_empty());
-    let mut leaker = Leaker::new();
+    let mut leaker = Leaker::with_rule(Rules::new().bare_types());
     leaker.enter_trait(&common::ident("Tr"), &Generics::default(), |view| {
         view.visit_type_param_bound(&parse_quote!(Self::X))
     });
@@ -1112,7 +1112,7 @@ fn an_impl_checks_the_path_of_its_trait_on_entering_the_scope() {
             type A = Rel4<'_>;
         }
     );
-    let mut leaker = Leaker::new();
+    let mut leaker = Leaker::with_rule(Rules::new().bare_types());
     leaker.intern_impl(&item);
     let result = leaker.into_referrer();
     let err = result.errors();
@@ -1125,7 +1125,7 @@ fn an_impl_checks_the_path_of_its_trait_on_entering_the_scope() {
     // trait (an inherent impl), the caller visits the bound to check the path.
     let item: ItemImpl = parse_quote!(impl Tr<Rel> for W {});
     let (_, trait_path, _) = item.trait_.as_ref().unwrap();
-    let mut leaker = Leaker::new();
+    let mut leaker = Leaker::with_rule(Rules::new().bare_types());
     leaker.enter_impl(&item.generics, &item.self_ty, None, |view| {
         view.visit_type_param_bound(&parse_quote!(#trait_path))
     });
@@ -1133,7 +1133,7 @@ fn an_impl_checks_the_path_of_its_trait_on_entering_the_scope() {
     let err = result.errors();
     assert_eq!(messages(err), "use absolute path: 'Tr<Rel>'");
     // The same path visited as `Visit::visit_path()` is not checked.
-    let mut leaker = Leaker::new();
+    let mut leaker = Leaker::with_rule(Rules::new().bare_types());
     leaker.enter_impl(&item.generics, &item.self_ty, None, |view| {
         view.visit_path(trait_path)
     });
@@ -1206,8 +1206,8 @@ fn pin(name: &str, actual: &str, expected: &str) {
 /// What a scope of an item returns and records when it is the outermost one.
 fn root_item(kind: &str) -> String {
     let generics: Generics = parse_quote!(<'a, T: ::p::Tr<Self>, U = Rel0>);
-    let mut leaker = Leaker::new();
-    let body = |view: &mut View| {
+    let mut leaker = Leaker::with_rule(Rules::new().bare_types());
+    let body = |view: &mut View<Rules>| {
         view.visit_type(&parse_quote!(Rel<Self, T>));
         view.visit_type(&parse_quote!(Rel2<&'a U>));
         view.visit_type(&parse_quote!(Rel3));

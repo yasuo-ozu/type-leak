@@ -282,7 +282,7 @@ fn the_variants_of_the_prelude_are_allowed_in_a_value() {
     ] {
         assert_eq!(body_messages(body), Vec::<String>::new(), "{}", body);
     }
-    let none = Rules::new();
+    let none = Rules::new().bare_types();
     for (path, body) in [
         ("Some", "let _ = Some(1u8);"),
         ("None::<u8>", "let _ = None::<u8>;"),

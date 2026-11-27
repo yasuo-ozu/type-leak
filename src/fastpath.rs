@@ -315,6 +315,7 @@ impl<'a> Node<'a> {
 /// What the analysis of an item that the scan declined needs to record the parts of the item that
 /// the scan accepts: what `Self` is, the generics of the item, the flags, and what the scan of the
 /// whole item accepted.
+#[derive(Clone)]
 pub(crate) struct Members {
     kind: Kind,
     /// The names of the generics of the item.

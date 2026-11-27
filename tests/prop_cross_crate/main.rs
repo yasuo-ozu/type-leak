@@ -368,6 +368,10 @@
 //! - `TYPE_LEAK_PROP_CUT`: if set (and not `0`), the macros copy each item with what a macro cuts
 //!   taken out, and the Referrer's crates build those copies: see "The cut copies". The workspaces
 //!   end in `-cut`.
+//! - `TYPE_LEAK_PROP_STRICT_BARE`: if set (and not `0`), the Leaker's macros do not vouch that bare
+//!   names are types (`bare_types = false`): a bare name that cannot go inside the entry of its
+//!   holder is an error (`UnknownKind`, the family "a bare name not proved to be a type"). The
+//!   workspaces end in `-strict`.
 //! - `TYPE_LEAK_PROP_F125`: if set (and not `0`), the summary has F125's counter (relative paths that
 //!   the copy writes as written that no error lists and no rule vouches for) without
 //!   `TYPE_LEAK_PROP_CUT`, which prints it always.
@@ -589,6 +593,8 @@ struct Run {
     fast: bool,
     /// `TYPE_LEAK_PROP_CUT`: the copies are those of the items with what a macro cuts taken out.
     cut: bool,
+    /// `TYPE_LEAK_PROP_STRICT_BARE`: the macros do not vouch that bare names are types.
+    strict_bare: bool,
     /// `TYPE_LEAK_PROP_CASE`.
     only: Option<usize>,
 }
@@ -609,6 +615,9 @@ impl Run {
         }
         if self.cut {
             name += "-cut";
+        }
+        if self.strict_bare {
+            name += "-strict";
         }
         let features = self.features.trim();
         if !features.is_empty() {
@@ -644,6 +653,9 @@ impl Run {
         }
         if self.cut {
             command += " TYPE_LEAK_PROP_CUT=1";
+        }
+        if self.strict_bare {
+            command += " TYPE_LEAK_PROP_STRICT_BARE=1";
         }
         if let Some(case) = case.or(self.only) {
             write!(command, " TYPE_LEAK_PROP_CASE={}", case).unwrap();
@@ -852,6 +864,15 @@ fn write_workspace(ws: &Path, cases: &[(usize, &Case)], mode: Mode, stages: bool
                 leaker = leaker.replace(
                     &format!("crate::__macro::{}(", name),
                     &format!("crate::__macro::{}(cut = true, ", name),
+                );
+            }
+        }
+        if mode != Mode::Identity && strict_bare_mode() {
+            // The macros do not vouch that bare names are types (`prop.rs: Args::bare_types`).
+            for name in ["prop_leak", "prop_leak_accept", "prop_leak_result"] {
+                leaker = leaker.replace(
+                    &format!("crate::__macro::{}(", name),
+                    &format!("crate::__macro::{}(bare_types = false, ", name),
                 );
             }
         }
@@ -1762,6 +1783,12 @@ fn cut_mode() -> bool {
     env_flag("TYPE_LEAK_PROP_CUT")
 }
 
+/// `TYPE_LEAK_PROP_STRICT_BARE` is set (and is not `0`): the macros do not vouch that bare names are
+/// types.
+fn strict_bare_mode() -> bool {
+    env_flag("TYPE_LEAK_PROP_STRICT_BARE")
+}
+
 /// A short reason of a rejection, for the statistics: the family of its first error (the message of
 /// an error that no family explains, which fails the run anyway).
 fn reason_head(report: &Report) -> String {
@@ -1959,7 +1986,7 @@ fn family(error: &Rejection) -> Option<Family> {
             &[gen::TAG_LIFETIME_AT],
             Agree::Type,
         ),
-        "UnknownKind" => maybe_const_family(error),
+        "UnknownKind" => bare_name_family(),
         // A path that the copy writes as written, for what keeps the type around it from being
         // leaked whole (`use absolute path: '..'`).
         "NotAType" | "ElidedLifetime" | "ImplTrait" | "Inferred" | "UnknownTrait"
@@ -1975,25 +2002,52 @@ fn because_of_macro(note: &str) -> bool {
     note.starts_with("itcannotbeleakedasawholebecauseof`") && note.contains("two!(")
 }
 
-/// A bare name (`u32`, `T`, `R0`) as an argument of a type that cannot be leaked as a whole: it may
-/// be a const, so it is not leaked alone. The note says why the holder cannot be leaked, a reason
-/// that is an error of the item too.
-fn maybe_const_family(error: &Rejection) -> Option<Family> {
-    let tags: &[&str] = if because_of_macro(&error.note) {
-        &[gen::TAG_MACRO_CALL]
-    } else if error.note.contains("because of `'") {
-        &[
-            gen::TAG_METHOD_LIFETIME,
-            gen::TAG_BINDER_NO_ANCHOR,
-            gen::TAG_ELIDED_ARG,
-        ]
-    } else {
-        &[gen::TAG_SELF_ASSOC, gen::TAG_BOUND_CYCLE]
-    };
-    family_of(
-        "a bare name that may be a const, in a type that cannot be leaked as a whole",
-        tags,
+/// A bare name (`u32`, `R0`) among the generic arguments of a path whose type cannot be leaked as a
+/// whole, or that is no type: it may be a const, and the rule does not vouch that it is a type
+/// (`TYPE_LEAK_PROP_STRICT_BARE`), so it is not leaked alone. The item writes the name as a generic
+/// argument ([`bare_args()`]).
+fn bare_name_family() -> Option<Family> {
+    family_agreeing(
+        "a bare name not proved to be a type",
+        &[TAG_BARE_ARG],
+        Agree::Type,
     )
+}
+
+/// The tag of a name that the item writes as a generic argument: `bare_arg=<name>`.
+const TAG_BARE_ARG: &str = "bare_arg=";
+
+/// `tags` with a [`TAG_BARE_ARG`] for each single name that `source` writes as a generic argument,
+/// which may be a const.
+fn bare_args(tags: &BTreeSet<String>, source: &str) -> BTreeSet<String> {
+    use syn::visit::Visit;
+    struct Names(BTreeSet<String>);
+    impl<'ast> Visit<'ast> for Names {
+        fn visit_angle_bracketed_generic_arguments(
+            &mut self,
+            i: &'ast syn::AngleBracketedGenericArguments,
+        ) {
+            for arg in &i.args {
+                if let syn::GenericArgument::Type(ty) = arg {
+                    let mut ty = ty;
+                    while let syn::Type::Group(group) = ty {
+                        ty = &group.elem;
+                    }
+                    if let syn::Type::Path(syn::TypePath { qself: None, path }) = ty {
+                        if let Some(ident) = path.get_ident() {
+                            self.0.insert(format!("{}{}", TAG_BARE_ARG, ident));
+                        }
+                    }
+                }
+            }
+            syn::visit::visit_angle_bracketed_generic_arguments(self, i)
+        }
+    }
+    let mut names = Names(tags.clone());
+    if let Ok(item) = syn::parse_str::<syn::Item>(&source.replace(gen::ATTR, "attr")) {
+        names.visit_item(&item);
+    }
+    names.0
 }
 
 /// A relative path that the copy writes as written (the message `use absolute path: '..'`, with the
@@ -4400,6 +4454,7 @@ fn random_items_leak_across_crates() {
         stages: stages_on,
         fast: fast_mode(),
         cut: cut_mode(),
+        strict_bare: strict_bare_mode(),
         only,
     };
     assert!(
@@ -4836,7 +4891,7 @@ fn random_items_leak_across_crates() {
         if report.accepted {
             continue;
         }
-        for problem in unexplained(&item.tags, report) {
+        for problem in unexplained(&bare_args(&item.tags, &item.source), report) {
             failures.push(Failure::new(*i, Some(*id), "UNEXPLAINED REJECTION: type-leak rejects an item for a reason the generator does not explain", problem));
         }
     }
@@ -5284,6 +5339,7 @@ mod checks {
             stages: false,
             fast: false,
             cut: false,
+            strict_bare: false,
             only: None,
         };
         let summary = summarize(
@@ -5332,6 +5388,22 @@ mod checks {
 
     fn tags(names: &[&str]) -> std::collections::BTreeSet<String> {
         names.iter().map(|name| name.to_string()).collect()
+    }
+
+    /// `TYPE_LEAK_PROP_STRICT_BARE`: an `UnknownKind` error is explained by a name that the item
+    /// writes as a generic argument (`bare_args()`), the one of the error.
+    #[test]
+    fn a_bare_name_not_proved_to_be_a_type_is_explained_by_the_item_that_writes_it() {
+        let source = format!(
+            "#[{}(id = 1)] struct S<T: ::p::Tr<R0>>(T, ::p::W<'_, u8, (u16,)>, [u32; 2]);",
+            gen::ATTR
+        );
+        let found = bare_args(&tags(&["bound_cycle"]), &source);
+        assert_eq!(found, tags(&["bare_arg=R0", "bare_arg=u8", "bound_cycle"]));
+        let family = bare_name_family().unwrap();
+        assert!(family.given_by(&rejection_of("UnknownKind", "", "u8"), &found));
+        assert!(!family.given_by(&rejection_of("UnknownKind", "", "u16"), &found));
+        assert!(!family.given_by(&rejection_of("UnknownKind", "", "u8"), &tags(&[])));
     }
 
     #[test]
@@ -6597,6 +6669,7 @@ mod checks {
             stages: false,
             fast: false,
             cut: false,
+            strict_bare: false,
             only: None,
         };
         let without = summarize(
@@ -6942,6 +7015,7 @@ mod checks {
             stages: false,
             fast: false,
             cut: false,
+            strict_bare: false,
             only: None,
         };
         let summary = summarize(
@@ -7812,6 +7886,7 @@ mod checks {
             stages: false,
             fast: false,
             cut: false,
+            strict_bare: false,
             only: None,
         }
     }

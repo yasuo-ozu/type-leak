@@ -2069,7 +2069,7 @@ pub mod kinds {
     /// cannot be leaked (a closure in an array length), so the type has errors of its own. Accepted,
     /// `ConstHolder<LEN95, ..>` is copied as written, whole: `LEN95` leaked alone would be written
     /// as a type (E0573 in the Repeater's impl). `y` is leaked as usual (F95).
-    #[prop_leak_accept(id = 9256, prelude = true)]
+    #[prop_leak_accept(id = 9256, prelude = true, bare_types = false)]
     pub trait BareConstHolder {
         fn f(
             &self,
@@ -2798,6 +2798,7 @@ pub mod kinds {
     #[prop_leak_accept(
         id = 9285,
         prelude = true,
+        bare_types = false,
         allow = "::type_leak_test_leaker::kinds::ConstRef9285, \
                  ::type_leak_test_leaker::kinds::Ref9285, ::type_leak_test_leaker::kinds::Outer9285"
     )]
@@ -2831,6 +2832,7 @@ pub mod kinds {
     #[prop_leak_accept(
         id = 9286,
         prelude = true,
+        bare_types = false,
         allow = "::type_leak_test_leaker::kinds::ConstTwo9286"
     )]
     impl<T: ::core::convert::AsRef<Option<Self>>>
@@ -2852,7 +2854,12 @@ pub mod kinds {
     /// so the holder is written whole, with `Other9287<u8>` in it, and `Rel9287` and `Other9287` are
     /// its paths. The error listed `Rel9287` only: allowing it made `finish()` `Ok` and the copy had
     /// an `Other9287` that nothing promised.
-    #[prop_leak_accept(id = 9287, prelude = true, allow = "::type_leak_test_leaker::kinds")]
+    #[prop_leak_accept(
+        id = 9287,
+        prelude = true,
+        bare_types = false,
+        allow = "::type_leak_test_leaker::kinds"
+    )]
     pub trait BareHolder9287 {
         fn f<'b>(
             &self,
@@ -2862,6 +2869,30 @@ pub mod kinds {
                 Other9287<u8>,
             >,
         ) -> &'b ();
+    }
+
+    // F126 (`tests/findings/findings.rs`): a bare name in the turbofish of a value that the Leaker
+    // reads may be a const. It fails to build on the code before the fix.
+
+    /// A const, and a const fn that takes one (fixture 9294).
+    pub const LEN9294: usize = 2;
+    pub const fn len9294<const N: usize>() -> usize {
+        N
+    }
+
+    /// 9294: `LEN9294` in the turbofish of the default of `C` was leaked alone: the Repeater's impl
+    /// was `type Type = LEN9294;`, E0573 in this crate. Now the copy writes it as written, and its
+    /// error assumes that it resolves.
+    #[prop_leak_accept(
+        id = 9294,
+        prelude = true,
+        values = true,
+        bare_types = false,
+        allow = "::type_leak_test_leaker::kinds"
+    )]
+    pub trait TurbofishConst9294 {
+        const C: usize = ::type_leak_test_leaker::kinds::len9294::<LEN9294>();
+        fn f(&self) -> usize;
     }
 
     // F127 (`tests/findings/findings.rs`): a required type in the self type of an impl whose bound
@@ -2929,7 +2960,7 @@ pub mod kinds {
     /// 9293: 9286's self type, which holds the const `LEN9286` and is written whole, and the same type
     /// in an argument of the method: an entry (the holder of the const, whole), which was written as
     /// it is with the self type.
-    #[prop_leak_accept(id = 9293, prelude = true)]
+    #[prop_leak_accept(id = 9293, prelude = true, bare_types = false)]
     impl<T: ::core::convert::AsRef<Option<Self>>>
         ::type_leak_test_leaker::kinds::ConstTwo9286<T, LEN9286>
     {

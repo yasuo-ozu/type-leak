@@ -182,7 +182,10 @@ An error lists its [`Assumption`]s: what the copy relies on when it writes the p
 built with [`Rules`]) *vouches* for assumptions: you promise that they hold in the copy.
 
 - [`Leaker::with_rule()`] gives the rule to the analysis. A path that it vouches for is written as
-  written, and is no entry (`u8` with `Rules::new().primitive()`).
+  written, and is no entry (`u8` with `Rules::new().primitive()`). A name alone in generic
+  arguments (`LEN` in `W<'_, LEN>`) may be a const: where the type that holds it cannot be leaked,
+  the Leaker leaks the name alone only if the rule vouches that it is a type
+  (`Rules::new().bare_types()`).
 - [`assume()`] applies a rule to a [`Referrer`] that is ready: in crate A before the impls, or in
   crate B before or after the visit. It drops each error whose assumptions are all vouched for,
   and removes each entry that the rule vouches for whole, if it needs no `Self`. The copy writes

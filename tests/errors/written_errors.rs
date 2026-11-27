@@ -580,7 +580,12 @@ const ROWS: &[Row] = &[
 /// The errors of `row`'s item, analyzed as the row says.
 fn analyze(row: &Row) -> (Analyzed, Item) {
     let item: Item = parse_str(row.item).unwrap_or_else(|e| panic!("{}: {}", row.name, e));
-    let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude());
+    // The row about a bare name has the default rule; the others leak bare names as types.
+    let rule = match row.name.starts_with("a bare name") {
+        true => common::strict_config(),
+        false => common::std_config(),
+    };
+    let mut leaker = Leaker::with_rule(rule);
     leaker.check_values = row.values;
     leaker.check_bodies = row.values;
     (Analyzed::of(leaker, &item), item)
@@ -668,7 +673,10 @@ fn a_projection_of_self_is_recorded_before_the_host_replaces_it() {
             type A;
         }
     );
-    let analyzed = Analyzed::of(Leaker::new(), &Item::Trait(item.clone()));
+    let analyzed = Analyzed::of(
+        Leaker::with_rule(Rules::new().bare_types()),
+        &Item::Trait(item.clone()),
+    );
     assert!(matches!(
         analyzed.errors[0].assumptions.as_slice(),
         [Assumption::ProjectionResolves(_)]

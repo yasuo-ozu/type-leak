@@ -72,7 +72,7 @@ impl Parse for Shared {
 /// `shared_leak!`, the Leaker's side.
 pub(crate) fn leak(input: TokenStream) -> Result<TokenStream> {
     let Shared { id, items } = parse2(input)?;
-    let config = Rules::new().primitive().prelude();
+    let config = Rules::new().primitive().prelude().bare_types();
     let mut leaker = Leaker::with_rule(config);
     let mut contexts = Vec::new();
     for item in &items {

@@ -136,6 +136,9 @@ pub(crate) struct Args {
     /// analyzed by its `intern_*` method (no `scope`, no `via`). Not written to the Referrer's
     /// macro: the copy is that of the item as written.
     fast: bool,
+    /// The Leaker vouches that every bare name in generic arguments is a type
+    /// (`Rules::bare_types()`), unless `bare_types = false`.
+    bare_types: bool,
     /// `TYPE_LEAK_PROP_CUT`: the copy is that of the item with what crate B's macro cuts taken out
     /// ([`crate::cut::cut_item()`]); the Leaker's analysis is that of the whole item, and the macro
     /// carries it with its errors. The copy is made in the Referrer's crate where the Leaker's names
@@ -161,6 +164,7 @@ impl Parse for Args {
             via: String::new(),
             fast: false,
             cut: false,
+            bare_types: true,
         };
         for kv in Punctuated::<MetaNameValue, Token![,]>::parse_terminated(input)? {
             let key = kv
@@ -187,6 +191,7 @@ impl Parse for Args {
                 ("via", Lit::Str(s)) => args.via = s.value(),
                 ("fast", Lit::Bool(b)) => args.fast = b.value,
                 ("cut", Lit::Bool(b)) => args.cut = b.value,
+                ("bare_types", Lit::Bool(b)) => args.bare_types = b.value,
                 ("allow", Lit::Str(s)) => {
                     for path in s.value().split(',').filter(|p| !p.trim().is_empty()) {
                         args.allow.push(parse_str(path.trim())?);
@@ -209,6 +214,7 @@ impl Args {
         let (stages, stage) = (self.stages, self.stage);
         let via = &self.via;
         let cut = self.cut;
+        let bare_types = self.bare_types;
         let marker = self.marker.as_ref().map(|marker| {
             let marker = quote!(#marker).to_string().replace(' ', "");
             quote!(marker = #marker,)
@@ -220,7 +226,7 @@ impl Args {
             .map(|p| quote!(#p).to_string().replace(' ', ""))
             .collect::<Vec<_>>()
             .join(",");
-        quote!(id = #id, prelude = #prelude, scope = #scope, allow = #allow, #marker primitive = #primitive, redeclare = #redeclare, values = #values, bodies = #bodies, stages = #stages, accepted = #accepted, stage = #stage, via = #via, cut = #cut)
+        quote!(id = #id, prelude = #prelude, scope = #scope, allow = #allow, #marker primitive = #primitive, redeclare = #redeclare, values = #values, bodies = #bodies, stages = #stages, accepted = #accepted, stage = #stage, via = #via, cut = #cut, bare_types = #bare_types)
     }
 
     /// The item is nested in `enter_generics` and has a `Self` of its own: the copy is wrapped in a
@@ -395,6 +401,9 @@ fn config_of(args: &Args, rule: Option<Rule>) -> impl Allow {
     let mut config = Rules::new().or_if(crate::starts_with(args.allow.clone()));
     if args.primitive {
         config = config.primitive();
+    }
+    if args.bare_types {
+        config = config.bare_types();
     }
     if args.prelude || rule == Some(Rule::Prelude) {
         config = config.prelude();
@@ -4783,11 +4792,21 @@ pub(crate) fn leak(attr: TokenStream, item: TokenStream, mode: Mode) -> Result<T
             plain_args.scope = String::new();
         }
         let (plain, plain_context, plain_assertions) = analyze(&original, &plain_args);
-        same_analysis(
-            (&result, context, &assertions),
-            (&plain, plain_context, &plain_assertions),
-            &args,
-        )?;
+        let plain = (&plain, plain_context, &plain_assertions);
+        let same = same_analysis((&result, context, &assertions), plain, &args);
+        // `intern_*` proves a bare name also by a type after it, a scope of `enter_*` only by one
+        // before: the via is analyzed again with the names that the plain scope leaks alone vouched
+        // to be types.
+        let intern = plain_args.scope.is_empty() && plain_args.via.is_empty();
+        if same.is_err() && !args.bare_types && intern {
+            let proved = proved_names(plain.0);
+            let rule = move |assumption: &Assumption| matches!(assumption, Assumption::IsType(path) if proved.contains(&quote!(#path).to_string()));
+            let (got, got_context, got_assertions) =
+                analyze_config(&original, &args, (config_of(&args, None), rule));
+            same_analysis((&got, got_context, &got_assertions), plain, &args)?;
+        } else {
+            same?;
+        }
     }
     // `allow_stages`: for each rule what the two stages leave, and the copies after them (nothing is
     // emitted otherwise).
@@ -5003,6 +5022,15 @@ fn same_analysis(
             ),
         )),
     }
+}
+
+/// The names that `referrer` leaks alone (`LEN`), as text.
+fn proved_names(referrer: &Referrer) -> HashSet<String> {
+    let alone = |ty: &Type| match ty {
+        Type::Path(TypePath { qself: None, path }) => path.get_ident().map(|i| i.to_string()),
+        _ => None,
+    };
+    referrer.iter().filter_map(|(_, ty, _)| alone(ty)).collect()
 }
 
 /// The serialized Referrer `tokens` with the `Self` of a `pub` item, `Self pub = T where .. ;`,

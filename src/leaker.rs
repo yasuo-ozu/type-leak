@@ -48,10 +48,10 @@ use syn::*;
 /// - For a type whose own path cannot be leaked, the part is that path. The types in its
 ///   arguments are analyzed on their own: `MyType<'_, Rel>` gives an error for `MyType`, then the
 ///   entry `Rel`.
-/// - For a type in a bound or a where predicate, a type that holds a bare identifier that may be a
-///   const, a reference with a named lifetime, or a type that holds a trait object which takes its
-///   lifetime from it, the part is the whole type. Nothing in it is leaked, and the error assumes
-///   that each of its relative paths resolves ([`ErrorItem::assumptions`]).
+/// - For a type in a bound or a where predicate, a type that holds a bare identifier that the rule
+///   does not vouch to be a type, a reference with a named lifetime, or a type that holds a trait
+///   object which takes its lifetime from it, the part is the whole type. Nothing in it is leaked,
+///   and the error assumes that each of its relative paths resolves ([`ErrorItem::assumptions`]).
 ///
 /// If a closure or the [`Allow`] rule panics, the scope records nothing, and the panic goes on.
 ///
@@ -173,13 +173,16 @@ use syn::*;
 /// ## Bare identifiers and consts
 ///
 /// A bare identifier argument (`MyType<MY_CONST>`) may be a type or a const. The Leaker leaks the
-/// type that holds it as a whole, which is right for both. In a trait bound, and where the holder
-/// has an elided lifetime or `impl Trait` or uses a const parameter that is not of a primitive
-/// type, it leaks the identifier alone, which fails for a const (E0573, E0747). Where another fault
-/// keeps the holder from being leaked, the copy writes the holder whole, as written, and the error
+/// type that holds it as a whole, which is right for both. Where it cannot (an elided lifetime,
+/// `impl Trait`, `Self::A`, a trait bound, a path in a value), it leaks the identifier alone only if
+/// the rule vouches that it is a type ([`Assumption::IsType`](crate::Assumption::IsType),
+/// [`Rules::bare_types()`](crate::Rules::bare_types)), which fails for a const (E0573, E0747).
+/// It needs no rule if the same call reads the name alone as a type (`struct S<T: Tr<LEN>>(T,
+/// LEN)`), with no generic, local or block item of that name between; a scope of `enter_*` knows
+/// only the types visited before. Else the copy writes the holder whole, as written, and the error
 /// assumes that every relative path in it resolves: it is [`Reason::UnknownKind`], or the error of
-/// the other fault ([`Reason::BoundCycle`] for the self type of an impl whose bounds name `Self`).
-/// Write an absolute path (`MyType<{ ::my_crate::MY_CONST }>`) or an [allowed](Allow) name.
+/// the other fault. Write an absolute path (`MyType<{ ::my_crate::MY_CONST }>`) or an
+/// [allowed](Allow) name.
 pub struct Leaker<A = ()> {
     /// Reads values too, if `true` (default `false`): the values of consts and statics, and the
     /// values and defaults of associated consts. Set it before the calls that it should affect.
@@ -385,7 +388,7 @@ impl<A: Allow> Leaker<A> {
         &mut self,
         spec: ScopeSpec,
         fast: Fast<'_>,
-        walk: impl FnOnce(&mut AnalyzeVisitor<'_, A>),
+        walk: impl Fn(&mut AnalyzeVisitor<'_, A>),
     ) -> ContextId {
         // The scan and the analysis share the answers of the rule.
         let mut answers = Answers::default();
@@ -402,8 +405,17 @@ impl<A: Allow> Leaker<A> {
             Scanned::Partial(members) => Some(members),
             Scanned::Unscanned => None,
         };
-        let (top_level, ()) = self.analyze(spec, &mut answers, members, |v| walk(v.visitor));
-        top_level
+        // A bare name proved after the rule denied it: the analysis runs again, knowing the proof.
+        let spec = Rc::new(spec);
+        let mut proved = Some(Vec::new());
+        loop {
+            let analyzed = self.analyze(&spec, &mut answers, members.clone(), &mut proved, |v| {
+                walk(v.visitor)
+            });
+            if let Some((top_level, ())) = analyzed {
+                return top_level;
+            }
+        }
     }
 
     /// Analyzes types that use `generics`: runs `f` on a [`View`] in which they are declared, and
@@ -553,24 +565,30 @@ impl<A: Allow> Leaker<A> {
         spec: ScopeSpec,
         f: impl FnOnce(&mut View<'_, '_, A>) -> R,
     ) -> (ContextId, R) {
-        self.analyze(spec, &mut Answers::default(), None, f)
+        let analyzed = self.analyze(&Rc::new(spec), &mut Answers::default(), None, &mut None, f);
+        analyzed.expect("a scope is analyzed once")
     }
 
     /// Analyzes the outermost scope `spec` with `f`, asking the rule through `answers`. `members`:
-    /// what the scan knows of the item that an `intern_*` method is given.
+    /// what the scan knows of the item that an `intern_*` method is given. With `proved`, the bare
+    /// names known to be types: if the analysis proves a name after the rule denied it, it records
+    /// nothing, sets `proved` to all the proved names, and returns `None`.
     fn analyze<R>(
         &mut self,
-        spec: ScopeSpec,
+        spec: &Rc<ScopeSpec>,
         answers: &mut Answers,
         members: Option<Members>,
+        proved: &mut Option<Vec<String>>,
         f: impl FnOnce(&mut View<'_, '_, A>) -> R,
-    ) -> (ContextId, R) {
-        // The scope is shared with what the visitor keeps of it.
-        let spec = Rc::new(spec);
+    ) -> Option<(ContextId, R)> {
         let (values, bodies) = (self.check_values, self.check_bodies);
         let generics = spec.generics();
         let mut visitor = AnalyzeVisitor::new(&mut self.allow, answers, generics, values, bodies);
         visitor.set_members(members);
+        let retry = proved.is_some();
+        if let Some(known) = proved.take() {
+            visitor.set_proved(known);
+        }
         let mark = self.contexts.len();
         // The visitor owns the table of contexts while it analyzes, so the swap is the only step
         // before `catch_unwind`: no allocation, no user code. Whatever happens next (a result, or a
@@ -578,27 +596,35 @@ impl<A: Allow> Leaker<A> {
         // analysis is rolled back to `mark`.
         visitor.swap_contexts(&mut self.contexts);
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            visitor.start(&spec);
+            visitor.start(spec);
             let result = f(&mut View {
                 visitor: &mut visitor,
             });
-            let (finished, mut errors) = visitor.finish(&spec);
+            let (finished, mut errors) = visitor.finish(spec);
+            let late = visitor.proved_late().filter(|_| retry);
             // The errors that the rule accepts are dropped here, as `Referrer::assume()` drops
             // them later. It is user code too: if it panics, nothing is recorded.
-            visitor.filter(&mut errors);
-            (finished, errors, result)
+            if late.is_none() {
+                visitor.filter(&mut errors);
+            }
+            (finished, errors, result, late)
         }));
         visitor.swap_contexts(&mut self.contexts);
-        let (finished, errors, result) = match outcome {
+        let (finished, errors, result, late) = match outcome {
             Ok(done) => done,
             Err(payload) => {
                 self.contexts.truncate(mark);
                 resume_unwind(payload)
             }
         };
-        let top_level = self.record(&spec, finished);
+        if late.is_some() {
+            self.contexts.truncate(mark);
+            *proved = late;
+            return None;
+        }
+        let top_level = self.record(spec, finished);
         self.errors.extend(errors);
-        (top_level, result)
+        Some((top_level, result))
     }
 }
 

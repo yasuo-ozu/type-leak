@@ -2632,6 +2632,26 @@ fn the_error_of_a_type_written_whole_for_a_bare_identifier_lists_every_path_in_i
     hosts::<r::Host9287>();
 }
 
+/// F126: a bare name in the turbofish of a value that the Leaker reads may be a const. Leaked alone,
+/// the const `LEN9294` was a type in the Repeater's impl (E0573 in the Leaker's crate). The copy
+/// writes it as written, and its error assumes that it resolves; the host implements the trait with
+/// the copy.
+#[test]
+fn a_bare_name_in_the_turbofish_of_a_value_is_written_as_written() {
+    use type_leak_test_leaker::kinds as l;
+    use type_leak_test_leaker::*;
+    use type_leak_test_referrer::accepted as r;
+
+    assert_reported!(9294, __tl_report_9294!(), allowed("trait", 0, 2, 2));
+    assert_eq!(
+        errors(__tl_errors_9294!()),
+        [error("UnknownKind", "Type", "LEN9294")]
+    );
+    assert_eq!(error_paths(__tl_errors_9294!()), ["LEN9294"]);
+    fn hosts<T: l::TurbofishConst9294>() {}
+    hosts::<r::Host9294>();
+}
+
 /// F127: a required type in the self type of an impl, whose bound names a leaked type, with `Self`
 /// in a bound or where predicate. The copy wrote the type through the Repeater, so `Self` was a path
 /// whose impl needs `T: Into<Target9288>`, where the copy has `T: Into<path>` (E0277 in the

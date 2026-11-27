@@ -1,27 +1,32 @@
 //! A bare identifier as an argument (`::l::W<ILEN>`) may be a type or a const, and `syn` cannot tell
 //! which. The Leaker leaks the type that holds it as a whole, which is right for both. Where it
-//! cannot, it must not leak the identifier as a type unless it says so: a const read as a type
-//! fails in the copy (rustc: E0573 in the Repeater's impl, `type Type = ILEN;`, and E0747 where the
-//! copy passes the projection as a const argument). See "Bare identifiers and consts" in the
-//! `Leaker` docs.
+//! cannot, it leaks the identifier alone only if the rule vouches that it is a type
+//! (`Assumption::IsType`, `Rules::bare_types()`): a const read as a type fails in the copy (rustc:
+//! E0573 in the Repeater's impl, `type Type = ILEN;`, and E0747 where the copy passes the
+//! projection as a const argument). Else the holder is written whole, with an error that lists the
+//! identifier. See "Bare identifiers and consts" in the `Leaker` docs.
 //!
-//! - The identifier is leaked as a type only where there is no other way, and the docs say so: an
-//!   elided lifetime or reference in the holder, `impl Trait`, and a trait bound (which has no
-//!   type to leak): `soft_causes_leak_the_identifier`.
-//! - For any other cause (`Self::A` of a type, the default of a parameter that names `Self`, a
-//!   method lifetime that the copy would leave unconstrained, an expression): an error, with the
-//!   identifier as its cause: `hard_causes_are_errors` pins the text.
+//! - An elided lifetime or reference in the holder, `impl Trait`, a trait bound (which has no type
+//!   to leak): an error, or the identifier leaked alone with the rule:
+//!   `soft_causes_leak_the_identifier_only_if_the_rule_says_it_is_a_type`.
+//! - Any other cause (`Self::A` of a type, the default of a parameter that names `Self`, a method
+//!   lifetime that the copy would leave unconstrained, an expression): `hard_causes_are_errors`
+//!   pins the text.
+//! - The three steps of the rule, the rows of its table, and `Rules::bare_types()`:
+//!   `the_rule_is_asked_in_three_steps`, `the_rows_of_the_bare_name_rule`,
+//!   `bare_types_vouches_for_every_is_type_and_nothing_else`.
+//! - A name that the item uses alone as a type is proved:
+//!   `a_name_that_the_item_uses_alone_as_a_type_is_a_type` and the tests after it.
 //! - The cases that are not affected: `unchanged_cases`.
 //! - Every place with every cause, checked for the property that the identifier is an entry on its
-//!   own only for a soft cause: `the_identifier_is_leaked_alone_only_for_a_soft_cause`.
+//!   own only with the rule: `the_identifier_is_leaked_alone_only_where_the_rule_says_it_is_a_type`.
 //!
 //! The Referrer's crate of `tests/crates/referrer/tests/cross_crate.rs` (`kinds`, and a module)
 //! compiles the copies: the path that holds a const (also with `Self` in it) is an entry as a
-//! whole, a rejected one expands to nothing, and the identifier that is a type is leaked alone
-//! where it is a soft cause.
+//! whole, a rejected one expands to nothing, and the macros' rule leaks the identifier alone.
 
 use crate::common;
-use crate::common::Finished;
+use crate::common::{Finished, Recovered};
 
 use common::{intern_item, messages, shown, starts_with, Shown};
 use syn::*;
@@ -49,6 +54,12 @@ fn analyze(item: &Item) -> std::result::Result<Referrer, ReferrerError> {
     // The absolute paths are allowed, so the types of `::l` are no entries: the entries are those
     // that depend on the context.
     let config = Rules::new().primitive().external_crates();
+    analyze_with(Leaker::with_rule(config), item)
+}
+
+/// Like [`analyze()`], with a rule that vouches that bare names are types.
+fn analyze_typed(item: &Item) -> std::result::Result<Referrer, ReferrerError> {
+    let config = Rules::new().primitive().external_crates().bare_types();
     analyze_with(Leaker::with_rule(config), item)
 }
 
@@ -499,15 +510,22 @@ fn check_agrees() {
     assert_eq!(shown(err), [self_a("ILEN")]);
 }
 
+/// The errors of a row: the reason and the assumptions as `kind(path)`.
+type Errors = Vec<(Reason, Vec<String>)>;
+
+/// The errors and the entries of an analysis.
+type Outcome = (Errors, Vec<String>);
+
 // ---------------------------------------------------------------------------------------------
-// Where the identifier is still leaked as a type.
+// Where the rule decides.
 // ---------------------------------------------------------------------------------------------
 
 /// The path that holds the identifier cannot be leaked because of an elided lifetime or `impl
-/// Trait`, or there is no path (a trait bound): the identifier is leaked alone, as a type, and the
-/// copy fails if it is a const. The docs say so.
+/// Trait`, or there is no path (a trait bound, the trait of an impl): the identifier is an error
+/// that assumes it resolves, and no entry. A rule that says it is a type leaks it alone (the copy
+/// fails if it is a const).
 #[test]
-fn soft_causes_leak_the_identifier() {
+fn soft_causes_leak_the_identifier_only_if_the_rule_says_it_is_a_type() {
     let items = [
         // An elided lifetime, in a path and in a reference.
         item!(
@@ -560,8 +578,16 @@ fn soft_causes_leak_the_identifier() {
         ),
     ];
     for item in items {
-        let referrer =
-            analyze(&item).unwrap_or_else(|err| panic!("{}: {}", quote!(#item), messages(&err)));
+        let err = analyze(&item)
+            .err()
+            .unwrap_or_else(|| panic!("{}", quote!(#item)));
+        assert_eq!(err.len(), 1, "{}: {}", quote!(#item), messages(&err));
+        assert_eq!(err[0].reason, Reason::UnknownKind, "{}", quote!(#item));
+        assert_eq!(err[0].syntax.to_string(), "ILEN", "{}", quote!(#item));
+        let ilen = Assumption::Resolves(parse_quote!(ILEN));
+        assert_eq!(err[0].assumptions, [ilen], "{}", quote!(#item));
+        let referrer = analyze_typed(&item)
+            .unwrap_or_else(|err| panic!("{}: {}", quote!(#item), messages(&err)));
         assert_eq!(common::type_texts(&referrer), ["ILEN"], "{}", quote!(#item));
     }
 }
@@ -581,7 +607,8 @@ fn a_hard_cause_wins_over_a_soft_one() {
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].message, headline("ILEN"));
     assert!(items[0].notes.contains(&because_of("Self::A")));
-    // Without `Self::A`, only the elided lifetime is left.
+    // Without `Self::A`, only the elided lifetime is left: the same error, and the rule that says
+    // `ILEN` is a type leaks it alone.
     let item = item!(
         impl ::l::Host {
             fn f(&self, x: &u8) -> ::l::W<'_, Self, ILEN> {
@@ -589,8 +616,424 @@ fn a_hard_cause_wins_over_a_soft_one() {
             }
         }
     );
-    let referrer = analyze(&item).unwrap();
+    let err = analyze(&item).err().unwrap();
+    assert_eq!(shown(&err)[0].message, headline("ILEN"));
+    assert!(shown(&err)[0].notes.contains(&because_of("'_")));
+    let referrer = analyze_typed(&item).unwrap();
     assert_eq!(common::type_texts(&referrer), ["ILEN"]);
+}
+
+/// The three steps where the path cannot be leaked: a rule that vouches for `Resolves(ILEN)`
+/// writes it as written, and is not asked if it is a type; one that vouches for `IsType(ILEN)`
+/// leaks it alone, asked once in a call; else the holder is written whole, and its error lists
+/// `ILEN` with the other paths in it.
+#[test]
+fn the_rule_is_asked_in_three_steps() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use syn::visit_mut::VisitMut;
+    let item = item!(
+        trait Tr {
+            fn f(&self, x: &u8) -> ::l::W<'_, ILEN, Rel<u8>>;
+            fn g(&self, x: &u8) -> ::l::W<'_, ILEN>;
+        }
+    );
+    let ilen = Assumption::Resolves(parse_quote!(ILEN));
+    let is_type = Assumption::IsType(parse_quote!(ILEN));
+    // The rule that vouches for `vouched`, and what it was asked.
+    let run = |vouched: &Assumption| {
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let (seen, vouched) = (Rc::clone(&asked), vouched.clone());
+        let rule = Rules::new().primitive().external_crates().or_if(move |a| {
+            seen.borrow_mut().push(a.clone());
+            *a == vouched
+        });
+        let mut leaker = Leaker::with_rule(rule);
+        let context = intern_item(&mut leaker, &item);
+        let referrer = leaker.into_referrer();
+        let asked = asked.take();
+        (referrer, context, asked)
+    };
+    // 1. `ILEN` resolves: as written, not asked as a type.
+    let (referrer, _, asked) = run(&ilen);
+    assert!(referrer.errors().is_empty());
+    assert_eq!(common::type_texts(&referrer), ["Rel < u8 >"]);
+    assert!(!asked.contains(&is_type), "{:?}", asked);
+    // 2. `ILEN` is a type: leaked alone, and asked once.
+    let (referrer, _, asked) = run(&is_type);
+    assert!(referrer.errors().is_empty());
+    assert_eq!(common::type_texts(&referrer), ["ILEN", "Rel < u8 >"]);
+    assert_eq!(asked.iter().filter(|a| **a == is_type).count(), 1);
+    // 3. Neither: each holder is written whole, and its error lists what it writes as written.
+    let (referrer, context, _) = run(&Assumption::Resolves(parse_quote!(Other)));
+    let errors: Vec<Vec<Assumption>> = (referrer.errors().iter())
+        .map(|error| error.assumptions.clone())
+        .collect();
+    let rel = Assumption::Resolves(parse_quote!(Rel));
+    assert_eq!(errors, [vec![ilen.clone(), rel], vec![ilen]]);
+    let referrer = referrer.recovered();
+    assert!(common::type_texts(&referrer).is_empty());
+    let mut copy = item.clone();
+    common::visitor(&referrer, context, common::placeholder).visit_item_mut(&mut copy);
+    assert_eq!(copy, item);
+}
+
+/// The rows of the rule's table, without the rule and with `Rules::bare_types()`: the errors (the
+/// reason and the assumptions) and the entries.
+#[test]
+fn the_rows_of_the_bare_name_rule() {
+    fn analyzed<A: Allow>(rule: A, item: &Item) -> Outcome {
+        let mut leaker = Leaker::with_rule(rule);
+        leaker.check_values = true;
+        intern_item(&mut leaker, item);
+        let referrer = leaker.into_referrer();
+        let errors = (referrer.errors().iter())
+            .map(|error| {
+                let assumptions = error.assumptions.iter().map(common::kinded).collect();
+                (error.reason, assumptions)
+            })
+            .collect();
+        (errors, common::type_texts(&referrer.recovered()))
+    }
+    let found = |item: &Item, typed: bool| match typed {
+        true => analyzed(common::p_config(), item),
+        false => analyzed(common::strict_p_config(), item),
+    };
+    let resolves = |names: &[&str]| -> Vec<String> {
+        names
+            .iter()
+            .map(|name| format!("resolves({})", name))
+            .collect()
+    };
+    let len = || vec!["LEN".to_string()];
+    let rows: Vec<(Item, Outcome, Outcome)> = vec![
+        (
+            item!(
+                trait Tr {
+                    fn f(&self, a: W<'_, LEN>);
+                }
+            ),
+            (vec![(Reason::ElidedLifetime, resolves(&["W"]))], len()),
+            (
+                vec![(Reason::ElidedLifetime, resolves(&["W", "LEN"]))],
+                vec![],
+            ),
+        ),
+        (
+            item!(
+                trait Tr {
+                    fn f(&self, a: ::p::W<'_, LEN>);
+                }
+            ),
+            (vec![], len()),
+            (vec![(Reason::UnknownKind, resolves(&["LEN"]))], vec![]),
+        ),
+        (
+            item!(
+                struct S<T: ::p::Tr<LEN>>(T);
+            ),
+            (vec![], len()),
+            (vec![(Reason::UnknownKind, resolves(&["LEN"]))], vec![]),
+        ),
+        (
+            item!(
+                trait Tr {
+                    const C: usize = ::p::f::<LEN>();
+                }
+            ),
+            (vec![], len()),
+            (vec![(Reason::UnknownKind, resolves(&["LEN"]))], vec![]),
+        ),
+        (
+            item!(
+                struct S(W<Self::A, LEN>);
+            ),
+            (vec![(Reason::UnknownTrait, resolves(&["W"]))], len()),
+            (
+                vec![(Reason::UnknownTrait, resolves(&["W", "LEN"]))],
+                vec![],
+            ),
+        ),
+        // F122.
+        (
+            item!(
+                trait Tr {
+                    fn f<'x>(&self, a: ::p::Wrap<'x, Local>) -> &'x u8;
+                }
+            ),
+            (vec![], vec!["Local".to_string()]),
+            (vec![(Reason::UnknownKind, resolves(&["Local"]))], vec![]),
+        ),
+    ];
+    for (item, typed, strict) in rows {
+        assert_eq!(found(&item, true), typed, "{}", quote!(#item));
+        assert_eq!(found(&item, false), strict, "{}", quote!(#item));
+    }
+}
+
+/// `Rules::bare_types()` vouches for every `IsType` and nothing else; no error has one, so it drops
+/// no error of a Referrer.
+#[test]
+fn bare_types_vouches_for_every_is_type_and_nothing_else() {
+    let rule = Rules::new().bare_types();
+    assert!(rule.allow(&Assumption::IsType(parse_quote!(LEN))));
+    assert!(rule.allow(&Assumption::IsType(parse_quote!(::p::LEN))));
+    for other in [
+        Assumption::Resolves(parse_quote!(LEN)),
+        Assumption::ProjectionResolves(parse_quote!(Self::A)),
+        Assumption::SameTokens(quote!(LEN)),
+    ] {
+        assert!(!rule.allow(&other), "{:?}", other);
+    }
+    let item = item!(
+        trait Tr {
+            fn f(&self, x: &u8) -> ::l::W<'_, ILEN, Rel<u8>>;
+        }
+    );
+    let mut leaker = Leaker::with_rule(Rules::new().primitive().external_crates());
+    intern_item(&mut leaker, &item);
+    let referrer = leaker.into_referrer();
+    let is_type = |a: &Assumption| matches!(a, Assumption::IsType(_));
+    assert!(!referrer
+        .errors()
+        .iter()
+        .flat_map(|e| &e.assumptions)
+        .any(is_type));
+    let errors = referrer.errors().to_vec();
+    assert_eq!(referrer.assume(rule).errors(), errors);
+}
+
+/// A bare name that the analysis reads alone as a relative type (a field, an input, a tuple element,
+/// a default, a type in a read body) is a type, wherever it is in the item: it is leaked alone with
+/// no question. A generic, a local or a block item of that name, a generic argument, and another
+/// call of the Leaker prove nothing. `Rules::bare_types()` gives the same entries.
+#[test]
+fn a_name_that_the_item_uses_alone_as_a_type_is_a_type() {
+    fn analyzed<A: Allow>(rule: A, items: &[Item]) -> Outcome {
+        let mut leaker = Leaker::with_rule(rule);
+        leaker.check_bodies = true;
+        for item in items {
+            intern_item(&mut leaker, item);
+        }
+        let referrer = leaker.into_referrer();
+        let errors = (referrer.errors().iter())
+            .map(|error| {
+                let assumptions = error.assumptions.iter().map(common::kinded).collect();
+                (error.reason, assumptions)
+            })
+            .collect();
+        (errors, common::type_texts(&referrer))
+    }
+    let texts = |names: &[&str]| -> Vec<String> { names.iter().map(|n| n.to_string()).collect() };
+    let unproved = || vec![(Reason::UnknownKind, texts(&["resolves(LEN)"]))];
+    let rows: Vec<(Vec<Item>, Outcome)> = vec![
+        // The field after the bound, and in a where clause.
+        (
+            vec![item!(
+                struct S<T: ::p::Tr<LEN>>(T, LEN);
+            )],
+            (vec![], texts(&["LEN"])),
+        ),
+        (
+            vec![item!(
+                struct S<T>(T, &'static LEN)
+                where
+                    T: ::p::Tr<LEN>;
+            )],
+            (vec![], texts(&["& 'static LEN", "LEN"])),
+        ),
+        // A method before or after the one with the bound.
+        (
+            vec![item!(
+                trait Tr {
+                    fn f(&self) -> LEN;
+                    fn g<T: ::p::Tr<LEN>>(&self, t: T);
+                }
+            )],
+            (vec![], texts(&["LEN"])),
+        ),
+        (
+            vec![item!(
+                trait Tr {
+                    fn g<T: ::p::Tr<LEN>>(&self, t: T);
+                    fn f(&self) -> LEN;
+                }
+            )],
+            (vec![], texts(&["LEN"])),
+        ),
+        // In the same type, in a default, and in a read body.
+        (
+            vec![item!(
+                trait Tr {
+                    fn f(&self, a: (LEN, ::p::W<'_, LEN>));
+                }
+            )],
+            (vec![], texts(&["LEN"])),
+        ),
+        (
+            vec![item!(
+                struct S<T: ::p::Tr<LEN> = LEN>(T);
+            )],
+            (vec![], texts(&["LEN"])),
+        ),
+        (
+            vec![item!(
+                trait Tr {
+                    fn f(&self) -> usize {
+                        let _x: LEN = ::p::g();
+                        ::p::h::<LEN>()
+                    }
+                }
+            )],
+            (vec![], texts(&["LEN"])),
+        ),
+        // A generic or a block item of that name is another `LEN`.
+        (
+            vec![item!(
+                trait Tr<T: ::p::Tr<LEN>> {
+                    fn f<LEN>(&self, x: LEN);
+                }
+            )],
+            (unproved(), vec![]),
+        ),
+        (
+            vec![item!(
+                struct S<T: ::p::Tr<LEN>>(
+                    T,
+                    [u8; {
+                        struct LEN;
+                        let _x: LEN = LEN;
+                        0
+                    }],
+                );
+            )],
+            (unproved(), vec![]),
+        ),
+        // A generic argument may be a const too.
+        (
+            vec![item!(
+                struct S<T: ::p::Tr<LEN>>(T, Rel<LEN>);
+            )],
+            (unproved(), texts(&["Rel < LEN >"])),
+        ),
+        // Another call.
+        (
+            vec![
+                item!(
+                    struct A(LEN);
+                ),
+                item!(
+                    struct B<T: ::p::Tr<LEN>>(T);
+                ),
+            ],
+            (unproved(), texts(&["LEN"])),
+        ),
+    ];
+    for (items, strict) in rows {
+        let what = (items.iter())
+            .map(|item| quote!(#item).to_string())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            analyzed(common::strict_p_config(), &items),
+            strict,
+            "{:?}",
+            what
+        );
+        // The rule leaks `LEN` alone where the proof is missing.
+        let (errors, entries) = analyzed(common::p_config(), &items);
+        let entries: std::collections::BTreeSet<String> = entries.into_iter().collect();
+        let typed = strict.1.into_iter().chain(texts(&["LEN"])).collect();
+        assert_eq!((errors, entries), (vec![], typed), "{:?}: bare_types", what);
+    }
+}
+
+/// The rule is not asked about a name proved before it.
+#[test]
+fn a_proved_name_is_not_asked_about() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&asked);
+    let rule = common::strict_p_config().or_if(move |a| {
+        seen.borrow_mut().push(a.clone());
+        false
+    });
+    let mut leaker = Leaker::with_rule(rule);
+    intern_item(
+        &mut leaker,
+        &item!(
+            trait Tr {
+                fn f(&self) -> LEN;
+                fn g<T: ::p::Tr<LEN>>(&self, t: T);
+            }
+        ),
+    );
+    assert!(leaker.into_referrer().errors().is_empty());
+    let is_type = Assumption::IsType(parse_quote!(LEN));
+    assert!(!asked.borrow().contains(&is_type));
+}
+
+/// A scope of `enter_*` knows only the types visited before: the field proves the bound's `LEN`
+/// only if it comes first.
+#[test]
+fn a_scope_proves_a_name_by_the_types_visited_before() {
+    let item: ItemStruct = parse_quote!(
+        struct S<T: ::p::Tr<LEN>>(T, LEN);
+    );
+    let visit = |fields_first: bool| {
+        let mut leaker = Leaker::with_rule(common::strict_p_config());
+        leaker.enter_type(&item.ident, &item.generics, |view| {
+            let bound: TypeParamBound = parse_quote!(::p::Tr<LEN>);
+            let field: Type = parse_quote!(LEN);
+            if fields_first {
+                view.visit_type(&field);
+            }
+            view.visit_type_param_bound(&bound);
+            if !fields_first {
+                view.visit_type(&field);
+            }
+        });
+        leaker.into_referrer().errors().len()
+    };
+    assert_eq!(visit(true), 0);
+    assert_eq!(visit(false), 1);
+}
+
+/// A relative trait path of an impl copied whole has one error with all its paths, as a relative
+/// bound does.
+#[test]
+fn a_relative_trait_of_an_impl_has_one_error() {
+    use syn::visit_mut::VisitMut;
+    for item in [
+        item!(impl Rel<LEN, Other<u8>> for ::p::S {}),
+        item!(
+            struct S<T: Rel<LEN, Other<u8>>>(T);
+        ),
+    ] {
+        let mut leaker = Leaker::with_rule(common::strict_p_config());
+        let context = intern_item(&mut leaker, &item);
+        let referrer = leaker.into_referrer();
+        let errors: Vec<(Reason, Vec<String>)> = (referrer.errors().iter())
+            .map(|error| {
+                (
+                    error.reason,
+                    error.assumptions.iter().map(common::kinded).collect(),
+                )
+            })
+            .collect();
+        let paths = vec!["resolves(Rel)", "resolves(LEN)", "resolves(Other)"];
+        let paths: Vec<String> = paths.into_iter().map(String::from).collect();
+        assert_eq!(errors, [(Reason::NotAType, paths)], "{}", quote!(#item));
+        let referrer = referrer.recovered();
+        assert!(
+            common::type_texts(&referrer).is_empty(),
+            "{}",
+            quote!(#item)
+        );
+        let mut copy = item.clone();
+        common::visitor(&referrer, context, common::placeholder).visit_item_mut(&mut copy);
+        assert_eq!(copy, item);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -673,18 +1116,18 @@ fn unchanged_cases() {
 enum Cause {
     /// Nothing: the path can be leaked as a whole.
     None,
-    /// An elided lifetime, a reference or `impl Trait`: the path cannot be leaked, and the
-    /// identifier is leaked as a type (the docs name them).
+    /// An elided lifetime, a reference or `impl Trait`: the path cannot be leaked.
     Soft,
     /// Any other: `Self::A`, a type-relative path, `Self` in the default of a parameter.
     Hard,
 }
 
 /// `::l::W<part, ILEN>` is analyzed in each place below, with `part` each of these. The identifier
-/// is an entry on its own only for a soft cause, whatever the place: that is the property, and the
-/// one a bug broke before.
+/// is never an entry on its own without the rule, and with it only where the path cannot be leaked
+/// (a cause in it or the place), whatever the place: that is the property, and the one a bug broke
+/// before.
 #[test]
-fn the_identifier_is_leaked_alone_only_for_a_soft_cause() {
+fn the_identifier_is_leaked_alone_only_where_the_rule_says_it_is_a_type() {
     let parts = [
         ("u8", Cause::None),
         ("[u8; 3]", Cause::None),
@@ -741,21 +1184,26 @@ fn the_identifier_is_leaked_alone_only_for_a_soft_cause() {
                 let item: Item = syn::parse_str(&place.replace("$H", &holder))
                     .unwrap_or_else(|err| panic!("{} in {}: {}", holder, place, err));
                 let seen = format!("{} in {}", holder, place);
-                match analyze(&item) {
+                let alone = |referrer: &Referrer| {
+                    common::type_texts(referrer)
+                        .iter()
+                        .any(|entry| entry == "ILEN")
+                };
+                let strict = analyze(&item);
+                match &strict {
                     Err(_) => rejected += 1,
-                    Ok(referrer) => {
-                        if common::type_texts(&referrer)
-                            .iter()
-                            .any(|entry| entry == "ILEN")
-                        {
-                            leaked += 1;
-                            assert_eq!(*cause, Cause::Soft, "{}", seen);
-                        }
+                    Ok(referrer) => assert!(!alone(referrer), "{}", seen),
+                }
+                if let Ok(referrer) = analyze_typed(&item) {
+                    if alone(&referrer) {
+                        leaked += 1;
+                        // Only where the path cannot take it: without the rule, an error.
+                        assert!(strict.is_err(), "{} ({:?})", seen, cause);
                     }
                 }
             }
         }
     }
-    // The test checks something: soft causes leak it, and some places and causes reject.
+    // The test checks something: the rule leaks it, and some places and causes reject.
     assert!(leaked > 100 && rejected > 100, "{} {}", leaked, rejected);
 }

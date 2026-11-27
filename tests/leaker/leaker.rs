@@ -132,7 +132,7 @@ fn intern_struct() {
             field4: MyType6<'a, T1, T2>,
         }
     );
-    let mut leaker = Leaker::new();
+    let mut leaker = Leaker::with_rule(Rules::new().bare_types());
     let top_level = leaker.intern_struct(&item);
     let referrer = leaker.into_referrer().clean();
     // `MyType6` uses all the generics, but its context is not the top-level one.
@@ -150,7 +150,7 @@ fn intern_struct() {
     assert_eq!(common::context_ids(&referrer).len(), 3);
     assert!(!referrer.has_self());
     // `Self` alone is never leaked.
-    let mut leaker = Leaker::new();
+    let mut leaker = Leaker::with_rule(Rules::new().bare_types());
     leaker.intern_struct(&parse_quote!(
         pub struct MyStruct<T1> {
             a: Rel<T1>,
@@ -634,7 +634,7 @@ fn enter_trait_leaks_only_the_visited_signature() {
 
 /// The entries of `item`, with the primitive types and the prelude allowed, or its first error.
 fn leak<I: Clone + Into<Item>>(item: &I) -> Result<BTreeSet<String>> {
-    let config = type_leak::Rules::new().primitive().prelude();
+    let config = common::std_config();
     let mut leaker = Leaker::with_rule(config);
     common::intern_item(&mut leaker, &item.clone().into());
     let referrer = leaker
@@ -680,7 +680,7 @@ fn test_hrtb_lifetimes_are_not_leaked() {
 }
 
 fn config() -> Rules {
-    Rules::new()
+    Rules::new().bare_types()
 }
 
 /// The Referrer of `item`, or the text of its errors.
@@ -948,7 +948,7 @@ fn reference_to_dyn_defaults_to_its_lifetime() {
     );
     // `check()` agrees.
     let result = check_in(
-        &mut Leaker::new(),
+        &mut Leaker::with_rule(Rules::new().bare_types()),
         &parse_quote!(&dyn RelTr),
         &Generics::default(),
     );

@@ -1230,7 +1230,7 @@ fn issue_four_a_path_that_would_be_leaked_is_in_the_paths_and_not_in_the_notes()
     let item: ItemStruct = parse_quote!(
         struct S<T: Base<Local>>(T);
     );
-    let crate_only = || Rules::new().crate_paths();
+    let crate_only = || Rules::new().crate_paths().bare_types();
     let mut leaker = Leaker::with_rule(crate_only());
     leaker.intern_struct(&item);
     let result = leaker.into_referrer();

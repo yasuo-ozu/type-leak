@@ -2032,7 +2032,7 @@ fn trait_with_bounds() -> ItemTrait {
 #[test]
 fn a_trait_is_rewritten_whole_and_part_by_part() {
     let tr = trait_with_bounds();
-    let mut leaker = Leaker::new();
+    let mut leaker = Leaker::with_rule(Rules::new().bare_types());
     let context = leaker.intern_trait(&tr);
     let referrer = leaker.into_referrer().clean();
     // The entries, by context and tokens: those without generics, then those with `<T>`.

@@ -7302,7 +7302,7 @@ fn f39_a_nested_struct_has_no_self_in_the_entry_of_the_default() {
 /// downstream crate of F40 has it: primitive types and the names of the standard prelude are
 /// allowed.
 fn values_leaker() -> Leaker<impl Allow> {
-    let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude());
+    let mut leaker = Leaker::with_rule(common::std_config());
     leaker.check_values = true;
     leaker.check_bodies = true;
     leaker
@@ -9268,7 +9268,7 @@ fn f50_analyze(item: &ItemTrait, rule: Option<&str>) -> Referrer {
         leaker.intern_trait(item);
         leaker.into_referrer()
     }
-    let config = Rules::new().primitive();
+    let config = Rules::new().primitive().bare_types();
     let config = match rule {
         None => config,
         Some("std") => config.std_crates(),
@@ -9715,7 +9715,7 @@ fn f56_read(source: &str) -> (Vec<String>, Vec<String>) {
     let item: Item = parse_str(source).unwrap();
     let mut found = Vec::new();
     for check_values in [false, true] {
-        let mut leaker = Leaker::with_rule(Rules::new().primitive());
+        let mut leaker = Leaker::with_rule(Rules::new().primitive().bare_types());
         leaker.check_values = check_values;
         common::intern_item(&mut leaker, &item);
         let result = leaker.into_referrer();
@@ -19078,7 +19078,7 @@ type F121Found = (Vec<(Reason, String, String)>, Vec<String>, String);
 /// What the Leaker finds in `item` with `Rules::new().crate_paths().external_crates().prelude()`,
 /// and `primitive()` if asked.
 fn f121_found(item: &Item, primitive: bool) -> F121Found {
-    let rules = Rules::new().crate_paths().external_crates().prelude();
+    let rules = (Rules::new().crate_paths().external_crates().prelude()).bare_types();
     let rules = if primitive { rules.primitive() } else { rules };
     let mut leaker = Leaker::with_rule(rules);
     common::intern_item(&mut leaker, item);
@@ -20185,7 +20185,7 @@ fn f124_the_error_of_a_type_copied_whole_for_a_bare_identifier_lists_every_relat
 /// F123 (fixed): an impl whose self type holds a bare identifier, and that a bound of its generics
 /// keeps from having entries in it, was copied as written with the identifier leaked alone.
 ///
-/// Trigger: `impl<T: AsRef<Option<Self>>> ::p::Two<T, Leaf> { pub fn g(&self, _y: Leaf) {} }`, with
+/// Trigger: `impl<T: AsRef<Option<Self>>> ::p::Two<T, Leaf> { pub fn g(&self) {} }`, with
 /// `Rules::new().primitive().prelude()`. The self type is no entry: its context names `Self`
 /// through the bound, and the copy would write it through the Repeater, whose impl is for `Self`
 /// (`BoundCycle`, "in the self type of the impl"). The error listed `[Leaf]`, but `Leaf` was an
@@ -20199,8 +20199,8 @@ fn f124_the_error_of_a_type_copied_whole_for_a_bare_identifier_lists_every_relat
 /// (F95, F122): its holder is whole.
 ///
 /// Fix: the part is whole if the type holds a bare identifier (`PendingType::holds_bare_ident()`),
-/// and the paths of its error are all the relative paths in it. `Leaf` in the method is an entry as
-/// before.
+/// and the paths of its error are all the relative paths in it. A method that uses `Leaf` as a type
+/// (`_y: Leaf`) proves that it is one: then it is leaked alone, with no error.
 #[test]
 fn f123_the_self_type_of_an_impl_that_a_bound_cuts_is_written_whole_for_a_bare_identifier() {
     use Reason::BoundCycle;
@@ -20219,40 +20219,35 @@ fn f123_the_self_type_of_an_impl_that_a_bound_cuts_is_written_whole_for_a_bare_i
         (
             "::p::Two<T, Leaf>",
             vec!["Leaf"],
-            vec!["Leaf"],
+            vec![],
             "::p::Two<T, Leaf>",
         ),
         // A relative head: its own path, and `Leaf` with it.
-        (
-            "Two<T, Leaf>",
-            vec!["Two", "Leaf"],
-            vec!["Leaf"],
-            "Two<T, Leaf>",
-        ),
+        ("Two<T, Leaf>", vec!["Two", "Leaf"], vec![], "Two<T, Leaf>"),
         // The holder deeper: in an absolute type, in a relative type, and in a tuple beside an
         // entry; and an absolute type of the same name in it.
         (
             "::p::Outer<::p::Two<T, Leaf>>",
             vec!["Leaf"],
-            vec!["Leaf"],
+            vec![],
             "::p::Outer<::p::Two<T, Leaf>>",
         ),
         (
             "::p::Outer<Two<T, Leaf>>",
             vec!["Two", "Leaf"],
-            vec!["Leaf"],
+            vec![],
             "::p::Outer<Two<T, Leaf>>",
         ),
         (
             "::p::Outer<(::p::Two<T, Leaf>, Other)>",
             vec!["Leaf"],
-            vec!["Leaf", "Other"],
-            "::p::Outer<(::p::Two<T, Leaf>, P<1usize>)>",
+            vec!["Other"],
+            "::p::Outer<(::p::Two<T, Leaf>, P<0usize>)>",
         ),
         (
             "::p::Two<T, ::p::Two<T, Leaf>>",
             vec!["Leaf"],
-            vec!["Leaf"],
+            vec![],
             "::p::Two<T, ::p::Two<T, Leaf>>",
         ),
         // The relative paths beside the identifier are written with it (`Other<u8>` was an entry
@@ -20260,29 +20255,24 @@ fn f123_the_self_type_of_an_impl_that_a_bound_cuts_is_written_whole_for_a_bare_i
         (
             "::p::Two<T, Leaf, Other<u8>>",
             vec!["Leaf", "Other"],
-            vec!["Leaf"],
+            vec![],
             "::p::Two<T, Leaf, Other<u8>>",
         ),
         (
             "::p::Two<Other<T>, Leaf>",
             vec!["Other", "Leaf"],
-            vec!["Leaf"],
+            vec![],
             "::p::Two<Other<T>, Leaf>",
         ),
         // A const: it was an entry too (`LEN`).
-        (
-            "::p::Two<T, LEN>",
-            vec!["LEN"],
-            vec!["Leaf"],
-            "::p::Two<T, LEN>",
-        ),
+        ("::p::Two<T, LEN>", vec!["LEN"], vec![], "::p::Two<T, LEN>"),
         // Controls: no bare identifier, so what is in the type stays as it was: the self type is
         // no entry, and the types in it are.
         (
             "::p::Two<T, Leaf<u8>>",
             vec![],
-            vec!["Leaf", "Leaf < u8 >"],
-            "::p::Two<T, P<1usize>>",
+            vec!["Leaf < u8 >"],
+            "::p::Two<T, P<0usize>>",
         ),
         (
             "::p::Two<T, (Leaf,)>",
@@ -20300,12 +20290,12 @@ fn f123_the_self_type_of_an_impl_that_a_bound_cuts_is_written_whole_for_a_bare_i
         (
             "::p::Two<T, { LEN }>",
             vec!["LEN"],
-            vec!["Leaf"],
+            vec![],
             "::p::Two<T, { LEN }>",
         ),
     ];
     for (self_ty, paths, entries, copy) in cases {
-        let item = in_impl(self_ty, ", _y: Leaf");
+        let item = in_impl(self_ty, "");
         let errors: Vec<(Reason, Vec<String>)> = if paths.is_empty() {
             vec![]
         } else {
@@ -20318,8 +20308,7 @@ fn f123_the_self_type_of_an_impl_that_a_bound_cuts_is_written_whole_for_a_bare_i
                 Err(_) => entry.to_string(),
             })
             .collect();
-        // `Leaf` of the method is the first entry.
-        let expected = (errors, entries, s(&in_impl(copy, ", _y: P<0usize>")));
+        let expected = (errors, entries, s(&in_impl(copy, "")));
         for rule in [
             Rules::new().primitive().prelude(),
             Rules::new().primitive().prelude().external_crates(),
@@ -20333,9 +20322,6 @@ fn f123_the_self_type_of_an_impl_that_a_bound_cuts_is_written_whole_for_a_bare_i
                 self_ty
             );
         }
-        // The promise of the paths is checked on the item without `Leaf` in the method, which
-        // the rule in the Leaker would write as written and `assume()` leaves an entry.
-        let item = in_impl(self_ty, "");
         for rule in [
             Rules::new().primitive().prelude(),
             Rules::new().primitive().prelude().external_crates(),
@@ -20343,6 +20329,11 @@ fn f123_the_self_type_of_an_impl_that_a_bound_cuts_is_written_whole_for_a_bare_i
             assert_paths_promise(rule, &item, self_ty);
         }
     }
+    // `_y: Leaf` proves that `Leaf` is a type.
+    let item = in_impl("::p::Two<T, Leaf>", ", _y: Leaf");
+    let copy = s(&in_impl("::p::Two<T, P<0usize>>", ", _y: P<0usize>"));
+    let found = paths_leak(Rules::new().primitive().prelude(), Names::Nowhere, &item);
+    assert_eq!(found, (vec![], vec!["Leaf".to_string()], copy));
 
     // The bound in a where clause, an impl of a trait, and a self type that is a reference (whole
     // as before): the copy is the item, written whole, and nothing is an entry.
@@ -20370,6 +20361,103 @@ fn f123_the_self_type_of_an_impl_that_a_bound_cuts_is_written_whole_for_a_bare_i
             assert_paths_promise(rule, &item, source);
         }
     }
+}
+
+// ── F126 ─────────────────────────────────────────────────────────────────────
+
+/// F126 (fixed): a bare identifier among the generic arguments of a path in a value that the
+/// Leaker reads (`::p::f::<LEN>()`) was leaked alone, as a type: E0573 in the Repeater's impl if
+/// it is a const.
+///
+/// Trigger: `const C: usize = ::p::f::<LEN>();` in a trait, with `check_values` and `::p` allowed:
+/// no error, and the entry `LEN`. Fixture 9294.
+///
+/// Cause: the walk of a value leaks each type in a type position on its own
+/// (`ValueWalk::type_position()`), and did not tell a bare identifier, which may be a const, from a
+/// type.
+///
+/// Fix: the rule of bare names. The walk marks the bare identifiers among the arguments of a path,
+/// and one that the rule does not vouch to be a type (`Assumption::IsType`) is not leaked: the copy
+/// writes it as written, and its error assumes that it resolves. The other arguments are leaked as
+/// before. With `Rules::bare_types()` it is leaked alone, as before.
+#[test]
+fn f126_a_bare_identifier_among_the_arguments_of_a_path_in_a_value_is_written_as_written() {
+    type Found = (Vec<(Reason, String, Vec<String>)>, Vec<String>, String);
+    fn found<A: Allow>(rule: A, item: &ItemTrait) -> Found {
+        let mut leaker = Leaker::with_rule(rule);
+        leaker.check_values = true;
+        leaker.check_bodies = true;
+        let context = leaker.intern_trait(item);
+        let result = leaker.into_referrer();
+        let errors = (result.errors().iter())
+            .map(|error| {
+                let paths = error.assumptions.iter().map(s).collect();
+                (error.reason, s(&error.syntax), paths)
+            })
+            .collect();
+        let referrer = result.recovered();
+        let mut copy = item.clone();
+        common::visitor(&referrer, context, common::placeholder).visit_item_trait_mut(&mut copy);
+        (errors, common::type_texts(&referrer), s(&copy))
+    }
+    let len = |paths: &[&str]| {
+        let paths = paths.iter().map(|path| path.to_string()).collect();
+        vec![(Reason::UnknownKind, "LEN".to_string(), paths)]
+    };
+    // The value, the errors and the entries without the rule, and the entries with it.
+    let rows: [(&str, _, &[&str], &[&str]); 4] = [
+        (
+            "const C: usize = ::p::f::<LEN>();",
+            len(&["LEN"]),
+            &[],
+            &["LEN"],
+        ),
+        (
+            "fn g(&self) { let _ = <u8 as ::p::Tr<LEN>>::f(); }",
+            len(&["LEN"]),
+            &[],
+            &["LEN"],
+        ),
+        (
+            "fn g(&self) { let _ = ::p::S::<LEN, Rel<u8>>::new(); }",
+            len(&["LEN"]),
+            &["Rel < u8 >"],
+            &["LEN", "Rel < u8 >"],
+        ),
+        // In a tuple it is a type.
+        (
+            "fn g(&self) { let _ = ::p::f::<(LEN,)>(); }",
+            vec![],
+            &["LEN"],
+            &["LEN"],
+        ),
+    ];
+    for (value, errors, entries, typed) in rows {
+        let item: ItemTrait = parse_str(&format!("trait Tr {{ {} }}", value)).unwrap();
+        let (found_errors, found_entries, copy) = found(common::strict_p_config(), &item);
+        assert_eq!(found_errors, errors, "{}", value);
+        assert_eq!(found_entries, *entries, "{}", value);
+        // The copy writes `LEN` as written where it is no entry.
+        assert_eq!(copy.contains("LEN"), !entries.contains(&"LEN"), "{}", copy);
+        let (typed_errors, typed_entries, _) = found(common::p_config(), &item);
+        assert!(typed_errors.is_empty(), "{}", value);
+        assert_eq!(typed_entries, *typed, "{}", value);
+    }
+    // In an item that the body declares, the walk reads the name like any path there: it is an
+    // error of its own, with the rule or not.
+    let item: ItemTrait = parse_quote!(
+        trait Tr {
+            fn g(&self) {
+                fn h() -> usize {
+                    ::p::f::<LEN>()
+                }
+            }
+        }
+    );
+    let errors = vec![(Reason::NotAType, "LEN".to_string(), vec!["LEN".to_string()])];
+    let expected = (errors, vec![], s(&item));
+    assert_eq!(found(common::strict_p_config(), &item), expected);
+    assert_eq!(found(common::p_config(), &item), expected);
 }
 
 // ── F127 ─────────────────────────────────────────────────────────────────────
@@ -20475,12 +20563,13 @@ fn f127_a_bare_self_in_a_predicate_has_no_error_of_its_own() {
             vec!["R0"],
             "impl<T: Into<P<0usize>>> ::p::W<Rel<T>> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y) {} }",
         ),
-        // B: a bare identifier in the self type: whole, with every path in it, and no entry for it.
+        // B: a bare identifier in the self type, which the rule says is a type (`bare_types()`): it
+        // is leaked alone, and the self type is cut by its own path (whole without the rule, F123).
         (
             "impl<T: Into<R0>> S1<T, Leaf> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y) {} }",
-            vec![vec!["S1", "Leaf"]],
-            vec!["R0"],
-            "impl<T: Into<P<0usize>>> S1<T, Leaf> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y) {} }",
+            vec![vec!["S1"]],
+            vec!["Leaf", "R0"],
+            "impl<T: Into<P<1usize>>> S1<T, P<0usize>> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y) {} }",
         ),
         // B: a required type in a required type: each has its own error, outermost first.
         (
@@ -20546,10 +20635,7 @@ fn f127_a_bare_self_in_a_predicate_has_no_error_of_its_own() {
             .collect();
         let copy: Item = parse_str(copy).unwrap();
         let expected = (errors, entries, s(&copy));
-        for rule in [
-            Rules::new().primitive().prelude(),
-            Rules::new().primitive().prelude().external_crates(),
-        ] {
+        for rule in [common::std_config(), common::std_config().external_crates()] {
             assert_eq!(
                 paths_leak(rule.clone(), Names::Nowhere, &item),
                 expected.clone(),
@@ -20649,10 +20735,12 @@ fn f127_a_bare_self_in_a_predicate_has_no_error_of_its_own() {
             texts(&rule_entries),
             s(&parse_str::<Item>(rule_copy).unwrap()),
         );
-        for rule in [
-            Rules::new().primitive().prelude(),
-            Rules::new().primitive().prelude().external_crates(),
-        ] {
+        // F123's row is about a bare name: the default rule. The others leak bare names as types.
+        let base = match source.contains("Leaf") {
+            true => common::strict_config(),
+            false => common::std_config(),
+        };
+        for rule in [base.clone(), base.external_crates()] {
             assert_eq!(
                 paths_leak(rule.clone(), Names::Nowhere, &item),
                 expected.clone(),
@@ -20691,7 +20779,7 @@ fn f127_a_bare_self_in_a_predicate_has_no_error_of_its_own() {
     // the same type (no path: the helper above does not allow it).
     let source = "impl<T: Into<R0>> ::p::Tr for S1<T> { fn m<Y: ::core::convert::AsRef<<Self as ::p::Tr>::A>>(_y: Y) {} }";
     let item: Item = parse_str(source).unwrap();
-    let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude());
+    let mut leaker = Leaker::with_rule(common::std_config());
     common::intern_item(&mut leaker, &item);
     let result = leaker.into_referrer();
     let found: Vec<(Reason, String)> = (result.errors().iter())
@@ -20721,7 +20809,7 @@ fn f127_a_bare_self_in_a_predicate_has_no_error_of_its_own() {
     let item: ItemImpl = parse_quote!(
         impl<T> ::p::S<Rel<T>> where T: AsRef<Self> {}
     );
-    let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude().external_crates());
+    let mut leaker = Leaker::with_rule(common::std_config().external_crates());
     leaker.enter_impl(&item.generics, &item.self_ty, None, |view| {
         syn::visit::visit_item_impl(view, &item)
     });
@@ -20737,7 +20825,7 @@ fn f127_a_bare_self_in_a_predicate_has_no_error_of_its_own() {
     )
     .unwrap();
     let second: Item = parse_str("impl<T: Into<R0>> S1<T> { pub fn n(_x: S1<T>) {} }").unwrap();
-    let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude());
+    let mut leaker = Leaker::with_rule(common::std_config());
     let contexts = [
         common::intern_item(&mut leaker, &first),
         common::intern_item(&mut leaker, &second),
@@ -20770,7 +20858,7 @@ fn f127_a_bare_self_in_a_predicate_has_no_error_of_its_own() {
             pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y, _x: S1<T>) {}
         }
     );
-    let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude());
+    let mut leaker = Leaker::with_rule(common::std_config());
     let context = leaker.intern_impl(&item);
     let referrer = leaker.into_referrer().kept();
     let mut alone = (*item.self_ty).clone();

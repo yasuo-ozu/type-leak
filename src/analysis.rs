@@ -138,8 +138,7 @@ pub(crate) struct Obstacle {
     /// The reason of the error. `None` for a fault that rustc reports in crate A (a `Self` without
     /// meaning, E0411, E0401; `Self` in the default of a parameter of a struct, E0735): no error.
     pub(crate) reason: Option<Reason>,
-    /// A bare identifier beside it is an error, not leaked as a type (`Impossibles` in
-    /// analyze.rs); the reason of an error is that of the first hard obstacle, if there is one.
+    /// The reason of an error is that of the first hard obstacle, if there is one.
     pub(crate) hard: bool,
 }
 
@@ -713,8 +712,14 @@ pub(crate) struct PendingType {
     /// The context that an entry of it would have.
     pub(crate) context: Context,
     /// A bare identifier argument that may be a const. Its parent is leaked whole if possible; if
-    /// it cannot be because of a hard cause (see `Impossibles`), it is a conflict.
+    /// it cannot be, the parent is copied whole, unless the rule vouches `is_type`.
     pub(crate) ambiguous: bool,
+    /// The rule vouches that the bare identifier is a type ([`Assumption::IsType`]): it may be
+    /// leaked alone.
+    pub(crate) is_type: bool,
+    /// The type is leaked whole only for its bare identifiers: it has no cause of its own, so
+    /// copied by its own path it writes no relative path.
+    pub(crate) bare_owner: bool,
     /// It cannot be a required entry, but its components can: the copy would be cyclic, or the
     /// type names the `Self` of a nested item.
     pub(crate) no_required_entry: bool,
@@ -748,6 +753,8 @@ impl PendingType {
             optional_candidate: false,
             context,
             ambiguous: false,
+            is_type: false,
+            bare_owner: false,
             no_required_entry: false,
             no_optional_entry: false,
             in_predicate: false,
@@ -764,12 +771,13 @@ impl PendingType {
         self.required_candidate || self.optional_candidate
     }
 
-    /// Returns `true` if a bare identifier argument in it may be a const, so the type is copied
-    /// whole where it is copied as written: not a group or parentheses.
-    pub(crate) fn holds_bare_ident(&self) -> bool {
+    /// Returns `true` if a bare identifier argument in it may be a const and is not vouched to be
+    /// a type, so the type is copied whole where it is copied as written: not a group or
+    /// parentheses.
+    pub(crate) fn holds_unproved(&self) -> bool {
         !matches!(self.ty, Type::Group(_) | Type::Paren(_))
-            && !(ambiguous_types(&self.inside).is_empty()
-                && ambiguous_types(&self.components).is_empty())
+            && !(ambiguous_types(&self.inside, true).is_empty()
+                && ambiguous_types(&self.components, true).is_empty())
     }
 
     /// Returns `true` if the copy writes the type whole as written, whatever the caller says
@@ -781,7 +789,7 @@ impl PendingType {
     /// Returns `true` if the copy writes the type whole where it writes it as written instead of
     /// leaking it ([`PendingType::part()`] with a bare identifier in it as the caller's reason).
     pub(crate) fn written_whole(&self) -> bool {
-        self.holds_bare_ident() || self.is_whole()
+        self.holds_unproved() || self.is_whole()
     }
 
     /// Returns `true` if the type is a required entry, or a reference with a required part, which
@@ -866,9 +874,9 @@ impl Checked {
         }
     }
 
-    /// The correction of a part copied as written for a fault that another error tells. It has no
-    /// cause that depends on the context, so `report()` gives no error for it.
-    fn corrected() -> Self {
+    /// The correction of a part copied as written with no error of its own. It has no cause that
+    /// depends on the context, so `report()` gives no error for it.
+    pub(crate) fn corrected() -> Self {
         Self::blocked(Vec::new(), Vec::new())
     }
 
@@ -1173,15 +1181,18 @@ pub(crate) fn has_optional_candidate(effects: &[Effect]) -> bool {
         .any(|effect| matches!(effect, Effect::Type(pending) if pending.optional_candidate))
 }
 
-/// Returns the bare identifiers among `effects` that may be consts, also those in a group.
-pub(crate) fn ambiguous_types(effects: &[Effect]) -> Vec<Type> {
+/// Returns the bare identifiers among `effects` that may be consts, also those in a group; with
+/// `unproved`, only those that the rule does not vouch to be types.
+pub(crate) fn ambiguous_types(effects: &[Effect], unproved: bool) -> Vec<Type> {
     let mut found = Vec::new();
     for effect in effects {
         if let Effect::Type(pending) = effect {
             if pending.ambiguous {
-                found.push(pending.ty.clone());
+                if !(unproved && pending.is_type) {
+                    found.push(pending.ty.clone());
+                }
             } else if matches!(pending.ty, Type::Group(_)) {
-                found.extend(ambiguous_types(&pending.components));
+                found.extend(ambiguous_types(&pending.components, unproved));
             }
         }
     }

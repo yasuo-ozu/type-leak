@@ -153,7 +153,7 @@ impl ScopeInput {
 
     /// The analysis, as `coinduction` does it: a scope, in which the arguments are visited.
     fn analyze(&self) -> std::result::Result<(Referrer, ContextId), Vec<ErrorItem>> {
-        let mut config = Rules::new();
+        let mut config = Rules::new().bare_types();
         if self.primitive {
             config = config.primitive();
         }

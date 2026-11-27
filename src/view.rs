@@ -21,8 +21,10 @@ use syn::*;
 ///
 /// `View` implements [`Visit`](syn::visit::Visit) too. In the scope of
 /// [`Leaker::enter_type()`](crate::Leaker::enter_type), `syn::visit::visit_item_struct(view,
-/// &item)` does what [`Leaker::intern_struct()`](crate::Leaker::intern_struct) does. The walk
-/// declares nothing, so walk only the item that the scope is for. For an impl, use
+/// &item)` does what [`Leaker::intern_struct()`](crate::Leaker::intern_struct) does, but a field
+/// proves no bare name in the generics ([Bare identifiers and
+/// consts](crate::Leaker#bare-identifiers-and-consts)). The walk declares nothing, so walk only the
+/// item that the scope is for. For an impl, use
 /// [`Leaker::intern_impl()`](crate::Leaker::intern_impl): `visit_item_impl` in `enter_impl()` is
 /// the same, but does not report the entries in the self type when a bound of the impl names
 /// `Self`. Also:
@@ -40,7 +42,7 @@ use syn::*;
 /// ```
 /// # use type_leak::*;
 /// # use syn::*;
-/// let sig: Signature = parse_quote!(fn f<T>(x: Rel<T>) where T: ::p::Bound<Rel2>);
+/// let sig: Signature = parse_quote!(fn f<T>(x: Rel<T>) where T: ::p::Bound<Rel2<u8>>);
 /// let mut leaker = Leaker::new();
 /// leaker.enter_generics(&sig.generics, |view| {
 ///     view.visit_type(&parse_quote!(Rel<T>)); // the type of `x`

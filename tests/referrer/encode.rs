@@ -2995,7 +2995,7 @@ fn test_default_requirements() {
             fn g(&self) -> All<'a, T, U, V, N>;
         }
     };
-    let mut leaker = Leaker::new();
+    let mut leaker = Leaker::with_rule(Rules::new().bare_types());
     let top_level = leaker.intern_trait(&tr);
     let referrer = leaker.into_referrer().clean();
     // The contexts are the requirements of the types, numbered in the order of their first

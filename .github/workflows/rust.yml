@@ -97,6 +97,14 @@ jobs:
       env:
         TYPE_LEAK_PROP_SEED: 1
         TYPE_LEAK_PROP_CASES: 60
+    - name: Property test, the macros without bare_types() (seed 1)
+      run: |
+        rm -rf target/tmp/prop
+        cargo +stable test -q --test prop_cross_crate -- --ignored --nocapture
+      env:
+        TYPE_LEAK_PROP_SEED: 1
+        TYPE_LEAK_PROP_CASES: 60
+        TYPE_LEAK_PROP_STRICT_BARE: 1
     - name: Property test, the items rejected are accepted by allow() (seed 3)
       run: |
         rm -rf target/tmp/prop
@@ -113,5 +121,13 @@ jobs:
         TYPE_LEAK_PROP_SEED: 1
         TYPE_LEAK_PROP_CASES: 30
         TYPE_LEAK_PROP_FEATURES: allow_stages
+    - name: Property test, finish() reports exactly the errors that a cut copy writes (seed 1)
+      run: |
+        rm -rf target/tmp/prop
+        cargo +stable test -q --test prop_cross_crate -- --ignored --nocapture
+      env:
+        TYPE_LEAK_PROP_SEED: 1
+        TYPE_LEAK_PROP_CASES: 60
+        TYPE_LEAK_PROP_CUT: 1
     - name: Tests of the macro crate of the property test
       run: cargo +stable test -q --manifest-path tests/crates/macro/Cargo.toml

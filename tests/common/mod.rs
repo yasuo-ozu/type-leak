@@ -220,9 +220,16 @@ pub fn parts_of(referrer: &Referrer) -> Vec<String> {
     parts
 }
 
-/// The config of most tests: primitive types and the names of the standard prelude are allowed.
+/// The config of most tests: primitive types and the names of the standard prelude are allowed,
+/// and bare names are types.
 #[allow(dead_code)]
 pub fn std_config() -> Rules {
+    Rules::new().primitive().prelude().bare_types()
+}
+
+/// [`std_config()`] without `bare_types()`: a bare name in generic arguments may be a const.
+#[allow(dead_code)]
+pub fn strict_config() -> Rules {
     Rules::new().primitive().prelude()
 }
 
@@ -236,12 +243,9 @@ pub fn std_leaker() -> Leaker<Rules> {
 #[allow(dead_code)]
 pub fn leaker_with(allowed: &[Path]) -> Leaker<impl Allow> {
     let allowed = allowed.to_vec();
-    let config = Rules::new()
-        .primitive()
-        .prelude()
-        .or_if(move |assumption: &Assumption| {
-            allowed.iter().any(|a| starts_with(a.clone())(assumption))
-        });
+    let config = std_config().or_if(move |assumption: &Assumption| {
+        allowed.iter().any(|a| starts_with(a.clone())(assumption))
+    });
     Leaker::with_rule(config)
 }
 
@@ -311,6 +315,12 @@ pub fn with_where(generics: &Generics) -> String {
 #[allow(dead_code)]
 pub fn p_config() -> Rules<impl Allow + Clone> {
     std_config().or_if(starts_with(parse_quote!(::p)))
+}
+
+/// [`p_config()`] without `bare_types()`.
+#[allow(dead_code)]
+pub fn strict_p_config() -> Rules<impl Allow + Clone> {
+    strict_config().or_if(starts_with(parse_quote!(::p)))
 }
 
 /// A Leaker with [`p_config()`].
@@ -1960,10 +1970,8 @@ pub fn path_problems<A: Allow + Clone>(rule: A, item: &Item) -> Vec<String> {
 }
 
 /// [`path_problems()`] and a third check: a bare identifier that an entry replaces as a generic
-/// argument of a type. It may be a const, so under a hard cause its holder is written whole. A
-/// trait bound and a soft cause (an elided lifetime, `impl Trait`, a const parameter without a slot)
-/// leak it by design (see "Bare identifiers and consts" in `Leaker`): use it on items that have
-/// none.
+/// argument of a type, which the rule does not vouch to be a type (`Assumption::IsType`). It may be
+/// a const, so its holder is written whole (see "Bare identifiers and consts" in `Leaker`).
 #[allow(dead_code)]
 pub fn strict_path_problems<A: Allow + Clone>(rule: A, item: &Item) -> Vec<String> {
     check_paths(rule, item, true)
@@ -2028,7 +2036,10 @@ fn check_paths<A: Allow + Clone>(rule: A, item: &Item, bare: bool) -> Vec<String
         alone.visit_item(&copy);
     }
     for name in alone.found {
-        problems.push(format!("the bare identifier `{}` is leaked alone", name));
+        let is_type = Assumption::IsType(parse_str(&name).unwrap());
+        if !rule.allow(&is_type) {
+            problems.push(format!("the bare identifier `{}` is leaked alone", name));
+        }
     }
     for name in &written {
         if !listed.contains(name) {

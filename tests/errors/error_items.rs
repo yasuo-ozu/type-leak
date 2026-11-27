@@ -221,7 +221,7 @@ fn maybe_const() -> Referrer {
             a: ::p::W<Self::A, LEN>,
         }
     );
-    run(leaker_from(common::p_config()), |leaker| {
+    run(leaker_from(common::strict_p_config()), |leaker| {
         leaker.intern_struct(&item)
     })
 }
@@ -905,14 +905,14 @@ fn a_relative_type_in_an_absolute_holder_that_cannot_be_leaked_is_a_type() {
             fn f<'b>(&self, x: &'b dyn ::p::Tr<Rel>) -> &'b ();
         }
     );
-    let mut leaker = allowing();
+    let mut leaker = leaker_from(common::strict_p_config());
     leaker.intern_trait(&item);
     let result = leaker.into_referrer();
     let items = result.errors();
     assert_eq!(items.len(), 1);
     assert_item(&items[0], Reason::UnknownKind, "Rel");
     // A bare identifier among the arguments of a holder that `Self::A` stops from being leaked.
-    let mut leaker = allowing();
+    let mut leaker = leaker_from(common::strict_p_config());
     leaker.enter_type(&common::ident("S"), &Generics::default(), |view| {
         view.visit_type(&parse_quote!(::l::W<[Self::A], ILEN>))
     });

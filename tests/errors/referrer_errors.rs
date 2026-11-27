@@ -736,7 +736,11 @@ fn copy_of(referrer: &Referrer, top: ContextId, item: &Item) -> Item {
 
 /// The Referrer of `item` and the context of its scope.
 fn analyze(item: &Item) -> (Referrer, ContextId) {
-    let mut leaker = Leaker::new();
+    analyze_with(Rules::new().bare_types(), item)
+}
+
+fn analyze_with(rule: Rules, item: &Item) -> (Referrer, ContextId) {
+    let mut leaker = Leaker::with_rule(rule);
     let top = common::intern_item(&mut leaker, item);
     (leaker.into_referrer(), top)
 }
@@ -801,6 +805,17 @@ struct Row {
     live: Vec<(usize, Type)>,
     /// The copy, with `E<ix>` for an entry: assuming the errors changes no entry and no part.
     copy: Item,
+}
+
+impl Row {
+    /// The analysis of the item: bare names are types (`Rules::bare_types()`), but in the row about
+    /// them.
+    fn analyze(&self) -> (Referrer, ContextId) {
+        match self.name {
+            "a name that may be a const" => analyze_with(Rules::new(), &self.item),
+            _ => analyze(&self.item),
+        }
+    }
 }
 
 fn rows() -> Vec<Row> {
@@ -964,8 +979,8 @@ fn rows() -> Vec<Row> {
             ),
         },
         // The self type of an impl, which a bound that names `Self` cuts: one error (the `Self` of
-        // the bound has none, F127). `Other` may be a const, so the self type is whole from the
-        // start, with it (F123).
+        // the bound has none, F127). `Other` is a type (`Rules::bare_types()`), so it is leaked
+        // alone; without the rule the self type would be whole, with it (F123).
         Row {
             name: "the self type of an impl",
             item: parse_quote!(
@@ -979,7 +994,7 @@ fn rows() -> Vec<Row> {
             errors: vec![rt(BoundCycle, parse_quote!(S<T, Other>))],
             live: vec![(0, parse_quote!(Other))],
             copy: parse_quote!(
-                impl<T> S<T, Other>
+                impl<T> S<T, E0>
                 where
                     T: ::core::convert::AsRef<::core::option::Option<Self>>,
                 {
@@ -1040,7 +1055,7 @@ fn rows() -> Vec<Row> {
 #[test]
 fn the_copy_of_the_table_writes_the_parts_as_written_and_replaces_the_entries() {
     for row in rows() {
-        let (referrer, top) = analyze(&row.item);
+        let (referrer, top) = row.analyze();
         assert_eq!(errors_of(&referrer), row.errors, "{}", row.name);
         assert_eq!(live(&referrer), row.live, "{}", row.name);
         let kept = referrer.clone().kept();
@@ -1133,7 +1148,7 @@ fn a_conflict_with_a_self_without_meaning_inside_a_part_is_no_error() {
 #[test]
 fn each_row_reads_back_the_same() {
     for row in rows() {
-        let (referrer, top) = analyze(&row.item);
+        let (referrer, top) = row.analyze();
         let back = trip(&referrer);
         assert_eq!(back, referrer, "{}", row.name);
         assert_eq!(
@@ -1158,7 +1173,7 @@ fn each_row_reads_back_the_same() {
 #[test]
 fn an_error_reads_back_as_itself() {
     for row in rows() {
-        let (referrer, _) = analyze(&row.item);
+        let (referrer, _) = row.analyze();
         for error in referrer.errors() {
             let read: ErrorItem = parse2(error.to_token_stream()).unwrap();
             assert_eq!(&read, error, "{}", row.name);

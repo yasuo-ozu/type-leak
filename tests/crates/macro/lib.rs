@@ -861,6 +861,7 @@ fn leak_impl(args: LeakArgs, item_trait: ItemTrait) -> Result<TokenStream> {
         Rules::new()
             .primitive()
             .prelude()
+            .bare_types()
             .or_if(starts_with(args.allow.clone().into_iter().collect())),
     );
     let context = leaker.intern_trait(&item_trait);
@@ -1302,7 +1303,7 @@ pub fn leak_type(
 }
 
 fn leak_type_impl(args: LeakArgs, item: Item) -> Result<TokenStream> {
-    let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude());
+    let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude().bare_types());
     let (context, ident) = match &item {
         Item::Struct(i) => (leaker.intern_struct(i), &i.ident),
         Item::Enum(i) => (leaker.intern_enum(i), &i.ident),

@@ -341,9 +341,9 @@ impl Key {
 /// # use type_leak::*;
 /// # use syn::*;
 /// let mut leaker = Leaker::new();
-/// leaker.intern_trait(&parse_quote!(trait Tr { fn f(&self, a: MyType<'_, Rel>); }));
+/// leaker.intern_trait(&parse_quote!(trait Tr { fn f(&self, a: MyType<'_, Rel<u8>>); }));
 /// let referrer = leaker.into_referrer();
-/// // The copy writes `MyType` as written, and leaks `Rel`.
+/// // The copy writes `MyType` as written, and leaks `Rel<u8>`.
 /// let error = &referrer.errors()[0];
 /// assert_eq!(error.assumptions, [Assumption::Resolves(parse_quote!(MyType))]);
 /// assert!(error.assumptions[0].starts_with(&parse_quote!(MyType)));
@@ -357,7 +357,8 @@ pub enum Assumption {
     /// The path, written as written, names the same item in crate B as where the Leaker read it.
     /// It has no generic arguments: they are analyzed on their own.
     Resolves(Path),
-    /// The bare name (`LEN` in `W<LEN>`) names a type, not a const. No error has it yet.
+    /// The bare name (`LEN` in `W<LEN>`) names a type, not a const. Only the Leaker asks it (see
+    /// [`Rules::bare_types()`]): no error has it.
     IsType(Path),
     /// The projection written as written (`Self::A`, `<::p::S>::X`) names the same type in crate B.
     ProjectionResolves(Type),
@@ -480,7 +481,11 @@ impl Hash for Assumption {
 /// (except `::core::..` and `$crate::..`), as [`Assumption::Resolves`] of the path alone, without
 /// its generic arguments (they are analyzed on their own). It writes a path that the rule vouches
 /// for as written, and does not leak it. It does not ask about a path that starts with `Self`, a
-/// generic in scope, or a name that a block declares, nor about the other assumptions.
+/// generic in scope, or a name that a block declares. It asks [`Assumption::IsType`] of a relative
+/// name alone in generic arguments (`LEN` in `W<'_, LEN>`): where it cannot leak the type that holds
+/// it, it leaks the name alone only if the rule vouches for that or the call proves it ([Bare
+/// identifiers and consts](crate::Leaker#bare-identifiers-and-consts)). It asks about no other
+/// assumption.
 ///
 /// A question is the assumption, as written (`r#` and a leading `::` count; spans do not). The
 /// answer may depend only on the question: in one call, the Leaker asks each question at most
@@ -540,8 +545,9 @@ impl<A: Allow, B: Allow> Allow for (A, B) {
 /// The built-in rules and your own, as one [`Allow`]: it vouches for what any of them does.
 ///
 /// Each method sets a flag and returns the same type, so a choice at run time keeps one type.
-/// [`or()`] and [`or_if()`] add a rule of your own and change `A`. The built-in rules vouch only
-/// for an [`Assumption::Resolves`] of a path without generic arguments, as the Leaker asks.
+/// [`or()`] and [`or_if()`] add a rule of your own and change `A`. The built-in path rules vouch
+/// only for an [`Assumption::Resolves`] of a path without generic arguments, as the Leaker asks;
+/// [`bare_types()`](Rules::bare_types) only for an [`Assumption::IsType`].
 ///
 /// ```
 /// # use type_leak::*;
@@ -568,6 +574,7 @@ pub struct Rules<A = ()> {
     std_crates: bool,
     external_crates: bool,
     crate_paths: bool,
+    bare_types: bool,
     custom: A,
 }
 
@@ -636,6 +643,15 @@ impl<A> Rules<A> {
         self
     }
 
+    /// Vouches for every [`Assumption::IsType`]: you promise that a bare name in generic
+    /// arguments (`LEN` in `W<'_, LEN>`) is a type, not a const. The Leaker then leaks it alone
+    /// where it cannot leak the type that holds it, and crate A's compiler checks it. A name that
+    /// the same call reads alone as a type (`x: LEN`) needs no rule.
+    pub fn bare_types(mut self) -> Self {
+        self.bare_types = true;
+        self
+    }
+
     /// Adds `rule`: the rules then vouch for what it does too. For a closure, use
     /// [`or_if()`](Rules::or_if), which needs no type annotations.
     pub fn or<B: Allow>(self, rule: B) -> Rules<(A, B)> {
@@ -645,6 +661,7 @@ impl<A> Rules<A> {
             std_crates: self.std_crates,
             external_crates: self.external_crates,
             crate_paths: self.crate_paths,
+            bare_types: self.bare_types,
             custom: (self.custom, rule),
         }
     }
@@ -673,6 +690,7 @@ impl<A> Rules<A> {
 impl<A: Allow> Allow for Rules<A> {
     fn allow(&self, assumption: &Assumption) -> bool {
         matches!(assumption, Assumption::Resolves(path) if self.allows_path(path))
+            || (self.bare_types && matches!(assumption, Assumption::IsType(_)))
             || self.custom.allow(assumption)
     }
 }
@@ -742,6 +760,11 @@ impl Answers {
                 allowed
             }
         }
+    }
+
+    /// Returns `true` if `rule` vouches for [`Assumption::IsType`] of the bare name `path`.
+    pub(crate) fn is_type<A: Allow + ?Sized>(&mut self, rule: &A, path: &Path) -> bool {
+        self.allow_assumption(rule, &Assumption::IsType(path.clone()))
     }
 
     /// Returns `true` if `rule` vouches for [`Assumption::Resolves`] of `path` without
@@ -855,7 +878,7 @@ pub enum Reason {
     /// written, and the types in its arguments are still leaked.
     ///
     /// ```ignore
-    /// trait Tr { fn f(&self) -> MyType<'_, Local>; }  // `MyType<'_, Local>`: Resolves(MyType)
+    /// trait Tr { fn f(&self) -> MyType<'_, Local<u8>>; }  // `MyType<..>`: Resolves(MyType)
     /// ```
     ///
     /// Name the lifetime, or write the path as an absolute path.
@@ -897,15 +920,17 @@ pub enum Reason {
     /// Keep the lifetime in an input that is not leaked (`&'x self`; see
     /// [Method lifetimes](crate::Leaker#method-lifetimes)).
     UnconstrainedLifetime,
-    /// A bare identifier argument (`N` in `Wrap<N>`) may be a type or a const, and something else
-    /// keeps the type that holds it from being interned whole. The copy writes the holder as
-    /// written, and it assumes that the identifiers resolve, then the other relative paths in it
+    /// A bare identifier argument (`N` in `Wrap<N>`) may be a type or a const, the rule does not
+    /// vouch that it is a type ([`Assumption::IsType`]), and something keeps the type or the path
+    /// that holds it from being interned whole. The copy writes the holder as written, and it
+    /// assumes that the identifiers resolve, then the other relative paths in it
     /// ([Bare identifiers and consts](crate::Leaker#bare-identifiers-and-consts)).
     ///
     /// ```ignore
     /// // `::p` allowed
     /// struct S { a: ::p::W<Self::A, LEN> }            // Resolves(LEN)
     /// struct S { a: ::p::W<Self::A, LEN, Other<u8>> } // Resolves(LEN), Resolves(Other)
+    /// struct S<T: ::p::Tr<LEN>>(T);                   // Resolves(LEN)
     /// ```
     ///
     /// Write an absolute path (`{ ::my_crate::N }` for a const), or remove the other fault.
@@ -923,8 +948,8 @@ pub enum Reason {
     /// impl<T: Into<R0>> S1<T> { fn m<Y: AsRef<Self>>(y: Y) {} }  // `S1<T>`: Resolves(S1)
     /// ```
     ///
-    /// A self type that holds a bare identifier (`W<T, LEN>`) is written whole, so it assumes that
-    /// every relative path in it resolves. `Self::A` there assumes the projection
+    /// A self type that holds a bare identifier that the rule does not vouch to be a type (`W<T,
+    /// LEN>`) is written whole, so it assumes that every relative path in it resolves. `Self::A` there assumes the projection
     /// ([`Assumption::ProjectionResolves`]). In an impl, the `Self` itself has no error: the type
     /// that it stands for is the one at fault. Only a scope entered with
     /// [`Leaker::enter_impl()`](crate::Leaker::enter_impl) gives an error for `Self` alone, which

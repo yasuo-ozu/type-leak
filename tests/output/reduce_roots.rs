@@ -1273,29 +1273,40 @@ fn test_reduce_roots_bare_identifier_argument() {
 }
 
 #[test]
-fn test_reduce_roots_bare_identifier_is_a_type_if_the_path_cannot_be_interned() {
-    // The path cannot be interned, so the identifier is leaked alone, as a type, like any other
-    // (and not as an error): for an elided lifetime or reference, `impl Trait`, and a trait bound
-    // (`soft_causes_leak_the_identifier` in tests/leaker/bare_const.rs). For any other cause
-    // (`Self`, a method lifetime that the copy would leave unconstrained, ..) it is an error.
-    // The same as for any identifier.
-    assert_eq!(
-        leaked_returning(&parse_quote!(::p::W<'_, Rel>)),
-        [entry(parse_quote!(Rel), "")]
-    );
-    assert_eq!(
-        leaked_trait(&parse_quote! { trait Tr { fn f<T: ::p::Sup<Size>>(&self); } }),
-        [entry(parse_quote!(Size), "")]
-    );
-    // A group is transparent.
+fn test_reduce_roots_bare_identifier_is_a_type_by_the_rule_if_the_path_cannot_be_interned() {
+    // The path cannot be interned (an elided lifetime or reference, `impl Trait`, a trait bound, or
+    // any other cause): the identifier is leaked alone, as a type, if the rule says it is one
+    // (`Rules::bare_types()`), else it is an error and the path is written whole
+    // (`tests/leaker/bare_const.rs`).
+    let typed = |item: &ItemTrait| {
+        let mut leaker = Leaker::with_rule(Rules::new().external_crates().bare_types());
+        leaker.intern_trait(item);
+        common::entries_with_generics(&leaker.into_referrer().clean())
+    };
+    let returning = |ty: Type| -> ItemTrait {
+        parse_quote! { trait Tr { fn c(&self) -> #ty; } }
+    };
     let size = group(parse_quote!(SIZE));
-    assert_eq!(
-        leaked_returning(&parse_quote!(::p::W<'_, #size>)),
-        [entry(parse_quote!(SIZE), "")]
-    );
+    for (item, name) in [
+        (returning(parse_quote!(::p::W<'_, Rel>)), "Rel"),
+        (
+            parse_quote! { trait Tr { fn f<T: ::p::Sup<Size>>(&self); } },
+            "Size",
+        ),
+        // A group is transparent.
+        (returning(parse_quote!(::p::W<'_, #size>)), "SIZE"),
+    ] {
+        assert_eq!(typed(&item), [entry(parse_str(name).unwrap(), "")]);
+        let error = error_of(&item);
+        assert!(
+            error.starts_with(&format!("`{}` may be a const", name)),
+            "{}",
+            error
+        );
+    }
     // `check()` agrees: the identifier is the cause, not the path.
     let result = check_in(
-        &mut Leaker::new(),
+        &mut Leaker::with_rule(Rules::new().bare_types()),
         &parse_quote!(::p::W<'_, SIZE>),
         &Generics::default(),
     );
