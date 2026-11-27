@@ -1,12 +1,9 @@
-//! `LeakerResult::ignore()`: the copy writes the whole part of an error as written, or an entry
-//! that the error is about is removed.
+//! `LeakerResult::ignore()`: the copy writes the whole part of an error as written.
 //!
 //! - A table of the errors of every kind, with what `ignore()` of each leaves: the errors, the
 //!   copy (`E<ix>` for an entry), the live entries and the impls. An entry that is used elsewhere stays one there.
 //! - The errors that share a part go together, as do the errors inside the part. An error that is
 //!   not one of the errors, or that `allow()` dropped, changes nothing.
-//! - An entry that is removed keeps its `EntryId`, its Repeater key and its bucket type for the
-//!   others; it has no impl, is not in `iter()`, and its type is written as written.
 //! - The tokens of the result: `ignore()` before the trip and after it give the same result, and
 //!   the parser refuses what is not there.
 
@@ -152,8 +149,8 @@ fn rows() -> Vec<Row> {
                 struct S<'a>(MyType<'_, Inner<'_>, Rel>, Rel, &'a u8);
             ),
             errors: vec![
-                rt(RelativePath, parse_quote!(MyType<'_, Inner<'_>, Rel>)),
-                rt(RelativePath, parse_quote!(Inner<'_>)),
+                rt(ElidedLifetime, parse_quote!(MyType<'_, Inner<'_>, Rel>)),
+                rt(ElidedLifetime, parse_quote!(Inner<'_>)),
             ],
             live: vec![(0, parse_quote!(Rel)), (1, parse_quote!(&'a u8))],
             copy: parse_quote!(
@@ -174,7 +171,7 @@ fn rows() -> Vec<Row> {
                 // The error inside it only: `MyType` stays an error, and its part is as before.
                 Ignored {
                     error: 1,
-                    left: vec![rt(RelativePath, parse_quote!(MyType<'_, Inner<'_>, Rel>))],
+                    left: vec![rt(ElidedLifetime, parse_quote!(MyType<'_, Inner<'_>, Rel>))],
                     live: vec![(0, parse_quote!(Rel)), (1, parse_quote!(&'a u8))],
                     impls: 2,
                     copy: parse_quote!(
@@ -189,7 +186,7 @@ fn rows() -> Vec<Row> {
             item: parse_quote!(
                 struct S(::p::W<'_, dyn RelTr<Rel2>, Rel>, ::p::B<dyn RelTr<Rel2>>);
             ),
-            errors: vec![rtr(RelativePath, parse_quote!(RelTr<Rel2>))],
+            errors: vec![rtr(ElidedLifetime, parse_quote!(RelTr<Rel2>))],
             live: vec![
                 (0, parse_quote!(::p::B<dyn RelTr<Rel2>>)),
                 (1, parse_quote!(Rel)),
@@ -220,7 +217,7 @@ fn rows() -> Vec<Row> {
                     fn f(&self) -> Rel;
                 }
             ),
-            errors: vec![rtr(RelativePath, parse_quote!(RelTr<Rel>))],
+            errors: vec![rtr(NotAType, parse_quote!(RelTr<Rel>))],
             live: vec![(0, parse_quote!(Rel))],
             copy: parse_quote!(
                 trait Tr<T: RelTr<Rel>> {
@@ -247,7 +244,7 @@ fn rows() -> Vec<Row> {
                     b: Rel,
                 }
             ),
-            errors: vec![rt(MaybeConst, parse_quote!(LEN))],
+            errors: vec![rt(UnknownKind, parse_quote!(LEN))],
             live: vec![(0, parse_quote!(Rel))],
             copy: parse_quote!(
                 struct S {
@@ -315,7 +312,7 @@ fn rows() -> Vec<Row> {
                     fn f(&self, x: Wrap<Self::A, Rel<u8>>, y: Rel<u8>) {}
                 }
             ),
-            errors: vec![rt(SelfProjection, parse_quote!(Wrap<Self::A, Rel<u8>>))],
+            errors: vec![rt(UnknownTrait, parse_quote!(Wrap<Self::A, Rel<u8>>))],
             live: vec![(0, parse_quote!(Rel<u8>)), (1, parse_quote!(u8))],
             copy: parse_quote!(
                 impl ::p::Tr for E1 {
@@ -343,7 +340,7 @@ fn rows() -> Vec<Row> {
                     fn f(&self, x: Rel2, y: Other<u8>);
                 }
             ),
-            errors: vec![rt(SelfInDefault, parse_quote!(Rel<Self, Other<u8>>))],
+            errors: vec![rt(DefaultNeedsItself, parse_quote!(Rel<Self, Other<u8>>))],
             live: vec![(0, parse_quote!(Other<u8>)), (1, parse_quote!(Rel2))],
             copy: parse_quote!(
                 trait Tr<T, U = Rel<Self, E0>> {
@@ -369,7 +366,7 @@ fn rows() -> Vec<Row> {
                     fn f(&self, x: Rel2);
                 }
             ),
-            errors: vec![rt(SelfInTraitPredicate, parse_quote!(::p::m!(Self)))],
+            errors: vec![rt(BoundCycle, parse_quote!(::p::m!(Self)))],
             live: vec![(0, parse_quote!(Rel2))],
             copy: parse_quote!(
                 trait Tr: ::p::Sup<::p::m!(Self)> {
@@ -398,7 +395,7 @@ fn rows() -> Vec<Row> {
                         X: ::core::convert::Into<Self::A0>;
                 }
             ),
-            errors: vec![rt(UnprovableBound, parse_quote!(Self::A0))],
+            errors: vec![rt(BoundCycle, parse_quote!(Self::A0))],
             live: vec![(0, parse_quote!(Rel)), (1, parse_quote!(String))],
             copy: parse_quote!(
                 trait Tr<T: ::p::BT1<E1>> {
@@ -435,8 +432,8 @@ fn rows() -> Vec<Row> {
                 }
             ),
             errors: vec![
-                rt(SelfInImplSelfType, parse_quote!(S<T, Other>)),
-                rt(UnprovableBound, parse_quote!(Self)),
+                rt(BoundCycle, parse_quote!(S<T, Other>)),
+                rt(BoundCycle, parse_quote!(Self)),
             ],
             live: vec![(0, parse_quote!(Other))],
             copy: parse_quote!(
@@ -450,7 +447,7 @@ fn rows() -> Vec<Row> {
             ignored: vec![
                 Ignored {
                     error: 0,
-                    left: vec![rt(UnprovableBound, parse_quote!(Self))],
+                    left: vec![rt(BoundCycle, parse_quote!(Self))],
                     live: vec![(0, parse_quote!(Other))],
                     impls: 1,
                     copy: parse_quote!(
@@ -464,7 +461,7 @@ fn rows() -> Vec<Row> {
                 },
                 Ignored {
                     error: 1,
-                    left: vec![rt(SelfInImplSelfType, parse_quote!(S<T, Other>))],
+                    left: vec![rt(BoundCycle, parse_quote!(S<T, Other>))],
                     live: vec![(0, parse_quote!(Other))],
                     impls: 1,
                     copy: parse_quote!(
@@ -487,28 +484,40 @@ fn rows() -> Vec<Row> {
                 struct S(Outer<'_, Middle<'_, Deep<'_>>>, Deep<'_>);
             ),
             errors: vec![
-                rt(RelativePath, parse_quote!(Outer<'_, Middle<'_, Deep<'_>>>)),
-                rt(RelativePath, parse_quote!(Middle<'_, Deep<'_>>)),
-                rt(RelativePath, parse_quote!(Deep<'_>)),
-                rt(RelativePath, parse_quote!(Deep<'_>)),
+                rt(
+                    ElidedLifetime,
+                    parse_quote!(Outer<'_, Middle<'_, Deep<'_>>>),
+                ),
+                rt(ElidedLifetime, parse_quote!(Middle<'_, Deep<'_>>)),
+                rt(ElidedLifetime, parse_quote!(Deep<'_>)),
+                rt(ElidedLifetime, parse_quote!(Deep<'_>)),
             ],
             live: vec![],
             copy: parse_quote!(
                 struct S(Outer<'_, Middle<'_, Deep<'_>>>, Deep<'_>);
             ),
             ignored: vec![
-                vec![rt(RelativePath, parse_quote!(Deep<'_>))],
+                vec![rt(ElidedLifetime, parse_quote!(Deep<'_>))],
                 vec![
-                    rt(RelativePath, parse_quote!(Outer<'_, Middle<'_, Deep<'_>>>)),
-                    rt(RelativePath, parse_quote!(Deep<'_>)),
+                    rt(
+                        ElidedLifetime,
+                        parse_quote!(Outer<'_, Middle<'_, Deep<'_>>>),
+                    ),
+                    rt(ElidedLifetime, parse_quote!(Deep<'_>)),
                 ],
                 vec![
-                    rt(RelativePath, parse_quote!(Outer<'_, Middle<'_, Deep<'_>>>)),
-                    rt(RelativePath, parse_quote!(Middle<'_, Deep<'_>>)),
+                    rt(
+                        ElidedLifetime,
+                        parse_quote!(Outer<'_, Middle<'_, Deep<'_>>>),
+                    ),
+                    rt(ElidedLifetime, parse_quote!(Middle<'_, Deep<'_>>)),
                 ],
                 vec![
-                    rt(RelativePath, parse_quote!(Outer<'_, Middle<'_, Deep<'_>>>)),
-                    rt(RelativePath, parse_quote!(Middle<'_, Deep<'_>>)),
+                    rt(
+                        ElidedLifetime,
+                        parse_quote!(Outer<'_, Middle<'_, Deep<'_>>>),
+                    ),
+                    rt(ElidedLifetime, parse_quote!(Middle<'_, Deep<'_>>)),
                 ],
             ]
             .into_iter()
@@ -524,60 +533,6 @@ fn rows() -> Vec<Row> {
             })
             .collect(),
         },
-        // The error is about an entry, found twice: it is removed, and its type is written as
-        // written wherever it would have been replaced.
-        Row {
-            name: "an entry for any type",
-            item: parse_quote!(
-                mod m {
-                    struct N<T: ::core::convert::AsRef<Self>>(
-                        Rel2<Self, T>,
-                        ::core::option::Option<Rel2<Self, T>>,
-                    );
-                }
-            ),
-            errors: vec![
-                rt(NestedSelfInBounds, parse_quote!(Rel2<Self, T>)),
-                rt(NestedSelfInBounds, parse_quote!(Rel2<Self, T>)),
-            ],
-            live: vec![(0, parse_quote!(Rel2<Self, T>))],
-            copy: parse_quote!(
-                mod m {
-                    struct N<T: ::core::convert::AsRef<Self>>(E0, ::core::option::Option<E0>);
-                }
-            ),
-            ignored: vec![
-                Ignored {
-                    error: 0,
-                    left: vec![],
-                    live: vec![],
-                    impls: 0,
-                    copy: parse_quote!(
-                        mod m {
-                            struct N<T: ::core::convert::AsRef<Self>>(
-                                Rel2<Self, T>,
-                                ::core::option::Option<Rel2<Self, T>>,
-                            );
-                        }
-                    ),
-                },
-                // Both errors are about the one entry.
-                Ignored {
-                    error: 1,
-                    left: vec![],
-                    live: vec![],
-                    impls: 0,
-                    copy: parse_quote!(
-                        mod m {
-                            struct N<T: ::core::convert::AsRef<Self>>(
-                                Rel2<Self, T>,
-                                ::core::option::Option<Rel2<Self, T>>,
-                            );
-                        }
-                    ),
-                },
-            ],
-        },
         // `N` has no slot, so `Rel` is written as it is with `Local` leaked inside it. The error of
         // `N` has no part and no entry: `ignore()` only drops it.
         Row {
@@ -589,8 +544,8 @@ fn rows() -> Vec<Row> {
                 }
             ),
             errors: vec![
-                rt(RelativePath, parse_quote!(Rel<N, Local>)),
-                rt(UnsupportedConstType, parse_quote!(::p::Size)),
+                rt(ConstWithoutSlot, parse_quote!(Rel<N, Local>)),
+                rt(ConstWithoutSlot, parse_quote!(::p::Size)),
             ],
             live: vec![(0, parse_quote!(Local)), (1, parse_quote!(Other))],
             copy: parse_quote!(
@@ -603,7 +558,7 @@ fn rows() -> Vec<Row> {
                 // The part is whole: `Local` is written in it, and stays an entry.
                 Ignored {
                     error: 0,
-                    left: vec![rt(UnsupportedConstType, parse_quote!(::p::Size))],
+                    left: vec![rt(ConstWithoutSlot, parse_quote!(::p::Size))],
                     live: vec![(0, parse_quote!(Local)), (1, parse_quote!(Other))],
                     impls: 2,
                     copy: parse_quote!(
@@ -615,7 +570,7 @@ fn rows() -> Vec<Row> {
                 },
                 Ignored {
                     error: 1,
-                    left: vec![rt(RelativePath, parse_quote!(Rel<N, Local>))],
+                    left: vec![rt(ConstWithoutSlot, parse_quote!(Rel<N, Local>))],
                     live: vec![(0, parse_quote!(Local)), (1, parse_quote!(Other))],
                     impls: 2,
                     copy: parse_quote!(
@@ -1011,7 +966,7 @@ fn an_error_that_is_about_no_part_is_only_dropped() {
     let result = leaker.result();
     assert_eq!(
         result.errors().iter().map(|e| e.reason).collect::<Vec<_>>(),
-        [Reason::RelativePath, Reason::Unreadable]
+        [Reason::NotAType, Reason::Unreadable]
     );
     // The Referrer is the same whichever is ignored, and the error goes.
     let referrer = |result: &LeakerResult| result.clone().recovered().to_token_stream().to_string();
@@ -1024,142 +979,26 @@ fn an_error_that_is_about_no_part_is_only_dropped() {
 }
 
 #[test]
-fn an_error_about_an_entry_inside_a_part_stays() {
-    // `Rel2<Self, T>` is an entry for any type, inside a part and beside it. The error of the
-    // part drops the part's own errors, not the one about the entry, which may be used elsewhere.
-    let item: Item = parse_quote!(
-        mod m {
-            struct N<T: ::core::convert::AsRef<Self>>(MyType<'_, Rel2<Self, T>>, Rel2<Self, T>);
-        }
-    );
-    let (result, top) = analyze(&item);
-    let reasons = |result: &LeakerResult| {
-        result
-            .errors()
-            .iter()
-            .map(|error| error.reason)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        reasons(&result),
-        [
-            Reason::RelativePath,
-            Reason::NestedSelfInBounds,
-            Reason::NestedSelfInBounds
-        ]
-    );
-    let after = result.clone().ignore(&result.errors()[0].clone());
-    assert_eq!(
-        reasons(&after),
-        [Reason::NestedSelfInBounds, Reason::NestedSelfInBounds]
-    );
-    // The entry is still one: the part is as written, and the other field has the entry.
-    let expected: Item = parse_quote!(
-        mod m {
-            struct N<T: ::core::convert::AsRef<Self>>(MyType<'_, Rel2<Self, T>>, E0);
-        }
-    );
-    assert_eq!(copy_after(&after, top, &item), expected);
-    // Ignoring it removes it for both.
-    let both = after.clone().ignore(&after.errors()[0].clone());
-    assert!(both.errors().is_empty());
-    assert!(live(&both).is_empty());
-}
-
-#[test]
-fn an_error_inside_a_part_with_a_self_without_meaning_goes_with_it() {
-    // `Rel<Self>` is a conflict inside the part of `MyType<'_, ..>`, and `Other<Self>` is another.
+fn a_conflict_with_a_self_without_meaning_inside_a_part_is_no_error() {
+    // `Rel<Self>` and `Other<Self>` are conflicts that rustc reports in crate A (E0411): no error.
+    // `MyType<'_, ..>` around the first is one.
     let mut leaker = Leaker::new();
-    leaker.enter_generics(&Generics::default(), |view| {
+    let (top, ()) = leaker.enter_generics(&Generics::default(), |view| {
         view.visit_type(&parse_quote!(MyType<'_, Rel<Self>>));
         view.visit_type(&parse_quote!(Other<Self>));
     });
     let result = leaker.result();
     assert_eq!(
-        result.errors().iter().map(|e| e.reason).collect::<Vec<_>>(),
-        [Reason::RelativePath; 3]
+        errors_of(&result),
+        [rt(
+            Reason::ElidedLifetime,
+            parse_quote!(MyType<'_, Rel<Self>>)
+        )]
     );
-    // The `Rel<Self>` inside the part goes with it; the other one stays.
     let after = result.clone().ignore(&result.errors()[0].clone());
-    assert_eq!(causes(&after), [Cause::Type(parse_quote!(Other<Self>))]);
-    // The other conflict is another error, with a part of its own.
-    let after = result.clone().ignore(&result.errors()[2].clone());
-    assert_eq!(after.errors().len(), 2);
-}
-
-// ── an entry that is removed ─────────────────────────────────────────────────────────────────
-
-/// A nested struct with an entry for any type, `Rel2<Self, T, Other>`, which holds `Other`, and
-/// two entries beside it.
-fn removable() -> (Item, LeakerResult, ContextId) {
-    let item: Item = parse_quote!(
-        mod m {
-            struct N<T: ::core::convert::AsRef<Self>>(Rel2<Self, T, Other>, Other, Third);
-        }
-    );
-    let (result, top) = analyze(&item);
-    (item, result, top)
-}
-
-#[test]
-fn a_removed_entry_keeps_its_place_and_the_others_keep_theirs() {
-    let (item, result, top) = removable();
-    assert_eq!(
-        live(&result),
-        [
-            (0, parse_quote!(Rel2<Self, T, Other>)),
-            (1, parse_quote!(Other)),
-            (2, parse_quote!(Third))
-        ]
-    );
-    let removed = result.clone().ignore(&result.errors()[0].clone());
-    assert_eq!(
-        live(&removed),
-        [(1, parse_quote!(Other)), (2, parse_quote!(Third))]
-    );
-    let (before, after) = (result.clone().recovered(), removed.clone().recovered());
-    // The others keep the call that writes them (the digits and the KEY) and their impls.
-    let id = 1;
-    let call = |referrer: &Referrer, n: usize| {
-        let (entry, _, context) = referrer
-            .iter()
-            .find(|(entry, _, _)| entry.index() == n)
-            .unwrap();
-        common::projection(parse_quote!(::a::Repeater), id)
-            .of(&parse_quote!(Self), context, entry)
-            .unwrap()
-    };
-    assert_eq!(common::s(&call(&before, 1)), common::s(&call(&after, 1)));
-    assert_eq!(common::s(&call(&before, 2)), common::s(&call(&after, 2)));
-    // The removed entry is no entry of the Referrer any more.
-    assert!(after.iter().all(|(entry, _, _)| entry.index() != 0));
-    let kept: Vec<String> = impls(&result)[1..]
-        .iter()
-        .map(|r| r.to_token_stream().to_string())
-        .collect();
-    let remaining: Vec<String> = impls(&removed)
-        .iter()
-        .map(|r| r.to_token_stream().to_string())
-        .collect();
-    assert_eq!(kept, remaining);
-    assert_eq!(
-        impls(&removed)
-            .iter()
-            .map(|r| r.entry.index())
-            .collect::<Vec<_>>(),
-        [1, 2]
-    );
-    // The removed entry names `Self`, so it is the only one that needs it.
-    assert!(before.has_self() && !after.has_self());
-    assert_eq!(impls(&result).len(), 3);
-    assert_eq!(impls(&removed).len(), 2);
-    // The type is written as it is, with `Other` in it as written, though `Other` is an entry.
-    let expected: Item = parse_quote!(
-        mod m {
-            struct N<T: ::core::convert::AsRef<Self>>(Rel2<Self, T, Other>, E1, E2);
-        }
-    );
-    assert_eq!(copy_after(&removed, top, &item), expected);
+    assert!(after.errors().is_empty());
+    assert!(live(&after).is_empty());
+    let _ = top;
 }
 
 // ── the tokens of the result ─────────────────────────────────────────────────────────────────
@@ -1202,29 +1041,10 @@ fn ignore_before_the_trip_and_after_it_give_the_same_result() {
 }
 
 #[test]
-fn a_removed_entry_is_written_with_a_dash_and_read_back() {
-    let (_, result, _) = removable();
-    let after = result.clone().ignore(&result.errors()[0].clone());
-    let text = tokens(&after);
-    // `- Type` in the group of the entry, which keeps its place among the others.
-    assert!(text.contains("(- Rel2 < Self , T , Other >)"), "{}", text);
-    assert!(text.contains("(Other , Third)"), "{}", text);
-    let again = trip(&after);
-    assert_eq!(tokens(&again), text);
-    assert_eq!(live(&again), live(&after));
-    // A hand-written Referrer with a dash among the entries.
-    let referrer: Referrer = parse_quote!("type-leak-format-17"(A, -B, C));
-    assert_eq!(
-        referrer
-            .iter()
-            .map(|(ix, _, _)| ix.index())
-            .collect::<Vec<_>>(),
-        [0, 2]
-    );
-    assert_eq!(
-        referrer.to_token_stream().to_string(),
-        "\"type-leak-format-17\" (A , - B , C)"
-    );
+fn the_parser_refuses_a_removed_entry() {
+    // No error is about an entry, so no entry is removed: `- Type` is no entry.
+    let read = parse_str::<Referrer>(r#""type-leak-format-17"(A, -B, C)"#);
+    assert!(read.is_err());
 }
 
 #[test]
@@ -1244,14 +1064,15 @@ fn the_parser_refuses_a_link_to_what_is_not_there() {
             .unwrap_or_else(|| panic!("read: {}", text))
             .to_string()
     };
-    // A part, an entry and an error that are not there.
+    // A part and an error that are not there.
     assert_eq!(
         message(&text.replacen("part 0 inner [1]", "part 9 inner [1]", 1)),
         "the part 9 of an error is not one of the parts"
     );
+    // No error is about an entry.
     assert_eq!(
-        message(&text.replacen("part 0 inner [1]", "part 0 entry 7 inner [1]", 1)),
-        "the entry 7 of an error is not one of the entries"
+        message(&text.replacen("part 0 inner [1]", "part 0 entry 0 inner [1]", 1)),
+        "unknown field `entry`"
     );
     assert_eq!(
         message(&text.replacen("part 0 inner [1]", "part 0 inner [4]", 1)),

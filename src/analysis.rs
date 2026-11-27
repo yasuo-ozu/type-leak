@@ -37,7 +37,8 @@ use syn::{
 /// - Both: a conflict (`MyType<'_>`). Unless `is_own`, the parts can be leaked instead.
 ///
 /// `Self` where it has no meaning is an `impossible` cause too. A type with a relative path that
-/// names it is a conflict, and the copy writes it as written; rustc reports the `Self`.
+/// names it is a conflict, and the copy writes it as written; rustc reports the `Self`, so the
+/// conflict is no error if nothing else keeps the type from being leaked whole.
 ///
 /// ```
 /// # use type_leak::*;
@@ -63,6 +64,8 @@ pub struct CheckResult {
     /// meaning), in order of appearance, or the const parameters of the context whose type is not
     /// a primitive type (`const N: Size`).
     pub impossible: Vec<Cause>,
+    /// What each cause of `impossible` is, in the same order: the [`Reason`] of the error.
+    pub(crate) obstacles: Vec<Obstacle>,
     /// `true` if the type is leaked whole, so a conflict cannot be solved by leaking its parts
     /// (`MyType<'_>`); `false` if `must` is empty or only the parts are leaked
     /// (`::path::Wrap<'_, MyType>`). A bare identifier argument counts as a cause of the type that
@@ -86,8 +89,13 @@ pub struct CheckResult {
     /// The cause of the [`ErrorItem`] if it is not the first of `must` (the default of a parameter
     /// that names `Self` is reported whole, with the note at the `Self` in it).
     pub(crate) cause: Option<Cause>,
-    /// The [`Reason`] that goes with `headline` (`RelativePath` if there is none).
-    pub(crate) reason: Reason,
+    /// The [`Reason`] that goes with `headline`. If it is `None`, the reason is that of the
+    /// `obstacles` ([`CheckResult::reason()`]).
+    pub(crate) reason: Option<Reason>,
+    /// The obstacle that `note` tells and no cause of `impossible` holds: a `for<..>` lifetime or an
+    /// elided one that keeps the types in the type from being leaked alone, so the type would be
+    /// leaked whole for them. It counts after the obstacles.
+    pub(crate) advice_obstacle: Option<Reason>,
     /// The part that the conflict leaves as written, if the Referrer has to know it.
     pub(crate) part: Option<Part>,
     /// Where the conflict was found ([`ErrorItem::place`]). Set where it is recorded as an error.
@@ -95,12 +103,50 @@ pub struct CheckResult {
     /// The relative paths that the copy writes as they are, with their kinds and without their
     /// arguments: the heads of the type that conflicts ([`ErrorItem::paths`]).
     pub(crate) paths: Vec<Cause>,
-    /// Which conflict this is, inside which, and the entry it is about, so that
+    /// Which conflict this is, and inside which, so that
     /// [`LeakerResult::ignore()`](crate::LeakerResult::ignore) finds them in the result.
     pub(crate) origin: Origin,
     /// The const parameters whose type has no slot that keep the type from being an entry
-    /// ([`Reason::UnsupportedConstType`]): each gets that error too.
+    /// ([`Reason::ConstWithoutSlot`]): each gets an error of its own too.
     pub(crate) without_slot: Vec<Ident>,
+}
+
+/// What keeps a type from being leaked whole, as a cause of [`CheckResult::impossible`] records
+/// it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Obstacle {
+    /// The reason of the error. `None` for a fault that rustc reports in crate A (a `Self` without
+    /// meaning, E0411, E0401; `Self` in the default of a parameter of a struct, E0735): no error.
+    pub(crate) reason: Option<Reason>,
+    /// A bare identifier beside it is an error, not leaked as a type (`Impossibles` in
+    /// analyze.rs); the reason of an error is that of the first hard obstacle, if there is one.
+    pub(crate) hard: bool,
+}
+
+impl Obstacle {
+    /// A hard obstacle with the error `reason`.
+    pub(crate) fn hard(reason: Reason) -> Self {
+        Self {
+            reason: Some(reason),
+            hard: true,
+        }
+    }
+
+    /// A soft obstacle with the error `reason`.
+    pub(crate) fn soft(reason: Reason) -> Self {
+        Self {
+            reason: Some(reason),
+            hard: false,
+        }
+    }
+
+    /// A soft obstacle that rustc reports in crate A: no error.
+    pub(crate) fn rustc() -> Self {
+        Self {
+            reason: None,
+            hard: false,
+        }
+    }
 }
 
 /// What links a conflict to the others and to the Referrer.
@@ -111,9 +157,6 @@ pub(crate) struct Origin {
     pub(crate) token: Rc<()>,
     /// The `token` of the conflict that holds this one inside its part: the innermost one.
     pub(crate) outer: Option<Rc<()>>,
-    /// The entry that the conflict is about, as its context and type: a risk of an entry, which is
-    /// one all the same ([`Reason::NestedSelfInBounds`]).
-    pub(crate) entry: Option<(Context, Type)>,
 }
 
 /// A type that the Leaker copies as written, which the Referrer must not look up as an entry. It
@@ -129,7 +172,7 @@ pub(crate) struct Part {
     /// it). Else only its own path is written as it is, and the analysis went on inside it.
     pub(crate) whole: bool,
     /// The context that an entry of it would have, or `None` if it cannot be written here (a
-    /// bound names a `Self` that has no name: [`Reason::UnnameableSelf`]).
+    /// bound names a `Self` that has no name, which rustc reports: E0401).
     pub(crate) context: Option<Context>,
     /// In a bound or where predicate of the item (`Position::env_depth > 0`).
     pub(crate) in_predicate: bool,
@@ -758,19 +801,23 @@ impl PendingType {
 }
 
 impl CheckResult {
-    /// The conflict of a type leaked whole, with the causes `must` and `impossible` and the
-    /// `reason`. The caller sets what else it has (`note`, `help`, `headline`, `paths`).
-    pub(crate) fn conflict(must: Vec<Cause>, impossible: Vec<Cause>, reason: Reason) -> Self {
+    /// The conflict of a type leaked whole, with the causes `must`, and `impossible` with their
+    /// obstacles. Its reason is that of the obstacles. The caller sets what else it has (`note`,
+    /// `help`, `headline`, `paths`).
+    pub(crate) fn blocked(must: Vec<Cause>, impossible: Vec<(Cause, Obstacle)>) -> Self {
+        let (impossible, obstacles) = impossible.into_iter().unzip();
         Self {
             must,
             impossible,
+            obstacles,
             is_own: true,
             optional: false,
             note: None,
             help: None,
             headline: None,
             cause: None,
-            reason,
+            reason: None,
+            advice_obstacle: None,
             part: None,
             place: Place::default(),
             paths: Vec::new(),
@@ -779,10 +826,79 @@ impl CheckResult {
         }
     }
 
+    /// Like [`CheckResult::blocked()`], with the error `reason`: the causes of `impossible` are
+    /// hard obstacles of it.
+    pub(crate) fn conflict(must: Vec<Cause>, impossible: Vec<Cause>, reason: Reason) -> Self {
+        let impossible = impossible
+            .into_iter()
+            .map(|cause| (cause, Obstacle::hard(reason)))
+            .collect();
+        Self {
+            reason: Some(reason),
+            ..Self::blocked(must, impossible)
+        }
+    }
+
     /// The correction of a part copied as written for a fault that another error tells. It has no
     /// cause that depends on the context, so `report()` gives no error for it.
     fn corrected() -> Self {
-        Self::conflict(Vec::new(), Vec::new(), Reason::RelativePath)
+        Self::blocked(Vec::new(), Vec::new())
+    }
+
+    /// Adds `cause`, an `obstacle`, after the others.
+    pub(crate) fn push_impossible(&mut self, cause: Cause, obstacle: Obstacle) {
+        self.impossible.push(cause);
+        self.obstacles.push(obstacle);
+    }
+
+    /// Adds `cause`, an `obstacle`, before the others.
+    pub(crate) fn insert_impossible(&mut self, cause: Cause, obstacle: Obstacle) {
+        self.impossible.insert(0, cause);
+        self.obstacles.insert(0, obstacle);
+    }
+
+    /// Keeps the causes of `impossible` (and their obstacles) for which `keep` holds.
+    pub(crate) fn retain_impossible(&mut self, mut keep: impl FnMut(&Cause) -> bool) {
+        let kept: Vec<bool> = self.impossible.iter().map(&mut keep).collect();
+        let mut at = kept.iter();
+        self.impossible.retain(|_| at.next() == Some(&true));
+        let mut at = kept.iter();
+        self.obstacles.retain(|_| at.next() == Some(&true));
+    }
+
+    /// Returns `true` if the conflict has obstacles and rustc reports each in crate A: it is no
+    /// error.
+    pub(crate) fn left_to_rustc(&self) -> bool {
+        self.advice_obstacle.is_none()
+            && !self.obstacles.is_empty()
+            && self.obstacles.iter().all(|o| o.reason.is_none())
+    }
+
+    /// The reason of the error of the conflict, `None` if rustc reports every obstacle in crate A
+    /// (then it is no error). It is `reason` if set, else that of the first hard obstacle, else
+    /// that of the first soft one, else `advice_obstacle`.
+    pub(crate) fn reason(&self) -> Option<Reason> {
+        // Every fault is one that rustc reports: nothing else to tell.
+        if self.left_to_rustc() {
+            return None;
+        }
+        if self.reason.is_some() {
+            return self.reason;
+        }
+        let first = |hard: bool| {
+            self.obstacles
+                .iter()
+                .find(|obstacle| obstacle.hard == hard && obstacle.reason.is_some())
+                .and_then(|obstacle| obstacle.reason)
+        };
+        let reason = first(true)
+            .or_else(|| first(false))
+            .or(self.advice_obstacle);
+        assert!(
+            reason.is_some(),
+            "a conflict with a cause has a reason or an obstacle"
+        );
+        reason
     }
 }
 
@@ -873,18 +989,23 @@ pub(crate) fn scope_errors(effects: &[Effect], conflicts: &[CheckResult]) -> Vec
     let mut items: Vec<ErrorItem> = Vec::new();
     // The token of the conflict of each item, and that of the conflict around it.
     let mut origins: Vec<Held> = Vec::new();
-    // A conflict without a cause that depends on the context is no error: `report()` gives none.
-    for (conflict, item) in errors
-        .iter()
-        .filter_map(|conflict| Some((conflict, report(conflict)?)))
-    {
-        items.push(item);
-        origins.push((
-            Some(conflict.origin.token.clone()),
-            conflict.origin.outer.clone(),
-        ));
+    // The conflicts that are no error, by token, each with the conflict around it.
+    let mut silent: HashMap<*const (), Option<Rc<()>>> = HashMap::new();
+    // A conflict without a cause that depends on the context, or whose every fault rustc reports,
+    // is no error: `report()` gives none.
+    for conflict in &errors {
+        let origin = &conflict.origin;
+        match report(conflict) {
+            Some(item) => {
+                items.push(item);
+                origins.push((Some(origin.token.clone()), origin.outer.clone()));
+            }
+            None => {
+                silent.insert(Rc::as_ptr(&origin.token), origin.outer.clone());
+            }
+        }
     }
-    link_errors(&mut items, &origins);
+    link_errors(&mut items, &origins, &silent);
     items
 }
 
@@ -893,8 +1014,13 @@ type Held = (Option<Rc<()>>, Option<Rc<()>>);
 
 /// Links each error to the errors revealed inside its part, those that it holds directly or
 /// through another: `inner` of the error, by the `id` of each, which an error gets if some error
-/// holds it. The ids are the positions in `items`.
-fn link_errors(items: &mut [ErrorItem], origins: &[Held]) {
+/// holds it. The ids are the positions in `items`. A conflict that is no error (`silent`, with the
+/// conflict around it) passes what it holds on to the conflict around it.
+fn link_errors(
+    items: &mut [ErrorItem],
+    origins: &[Held],
+    silent: &HashMap<*const (), Option<Rc<()>>>,
+) {
     let positions: HashMap<*const (), usize> = origins
         .iter()
         .enumerate()
@@ -903,16 +1029,27 @@ fn link_errors(items: &mut [ErrorItem], origins: &[Held]) {
     let mut inner: Vec<Vec<usize>> = vec![Vec::new(); items.len()];
     let mut held = vec![false; items.len()];
     for (at, (_, outer)) in origins.iter().enumerate() {
-        let mut around = outer.as_ref();
+        let mut around = outer.clone();
         // The chain is as long as the nesting is deep, and cannot make a cycle.
-        for _ in 0..origins.len() {
-            let holder = match around.and_then(|token| positions.get(&Rc::as_ptr(token))) {
+        for _ in 0..origins.len() + silent.len() {
+            let token = match &around {
+                Some(token) => Rc::as_ptr(token),
+                None => break,
+            };
+            let holder = match positions.get(&token) {
                 Some(&holder) if holder != at => holder,
-                _ => break,
+                Some(_) => break,
+                None => match silent.get(&token) {
+                    Some(outer) => {
+                        around = outer.clone();
+                        continue;
+                    }
+                    None => break,
+                },
             };
             inner[holder].push(at);
             held[at] = true;
-            around = origins[holder].1.as_ref();
+            around = origins[holder].1.clone();
         }
     }
     for (at, item) in items.iter_mut().enumerate() {

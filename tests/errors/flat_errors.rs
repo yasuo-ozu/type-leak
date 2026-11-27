@@ -87,11 +87,11 @@ fn a_bound_written_as_it_is_has_the_error_inside_it_after_it() {
     assert_eq!(result.errors().len(), 2);
     let (bound, inside) = (&result.errors()[0], &result.errors()[1]);
     assert_eq!(bound.cause, into_cause());
-    assert_eq!(bound.reason, Reason::RelativePath);
+    assert_eq!(bound.reason, Reason::NotAType);
     assert_eq!(common::path_texts(bound), ["Into"]);
     // With `Into` allowed the analysis finds `Self::A0` unprovable.
     assert_eq!(inside.cause, a0_cause());
-    assert_eq!(inside.reason, Reason::UnprovableBound);
+    assert_eq!(inside.reason, Reason::BoundCycle);
     assert!(inside.paths.is_empty());
     assert!(!inside.place.in_value && !inside.place.in_default);
     // The same error as the analysis with an absolute `Into` reports in the first place.
@@ -134,7 +134,7 @@ fn every_rule_that_drops_the_first_error_leaves_the_second() {
     let by_path = analyze(&reduced(), Rules::new()).allow(starts_with(parse_quote!(Into)));
     let by_prelude = analyze(&reduced(), Rules::new()).allow(Rules::new().prelude());
     for left in [&by_cause, &by_path, &by_prelude] {
-        assert_eq!(shape(left.errors()), "Self :: A0 [UnprovableBound]");
+        assert_eq!(shape(left.errors()), "Self :: A0 [BoundCycle]");
         assert!(left.errors()[0].paths.is_empty());
     }
     // A rule that drops nothing leaves both.
@@ -143,20 +143,20 @@ fn every_rule_that_drops_the_first_error_leaves_the_second() {
         .allow(Rules::new().std_crates());
     assert_eq!(
         shape(other.errors()),
-        "Into < Self :: A0 > [RelativePath], Self :: A0 [UnprovableBound]"
+        "Into < Self :: A0 > [NotAType], Self :: A0 [BoundCycle]"
     );
     // A config gives the same: the rule is applied when the analysis finishes.
     let plain = analyze(&reduced(), Rules::new());
     let config = Rules::new().or_if(accepting(plain.errors(), &into_cause()));
     assert_eq!(
         shape(analyze(&reduced(), config).errors()),
-        "Self :: A0 [UnprovableBound]"
+        "Self :: A0 [BoundCycle]"
     );
     // A config that allows `Into` makes it context-free: the analysis finds the same error.
     let config = Rules::new().or_if(starts_with(parse_quote!(Into)));
     assert_eq!(
         shape(analyze(&reduced(), config).errors()),
-        "Self :: A0 [UnprovableBound]"
+        "Self :: A0 [BoundCycle]"
     );
     // Allowing the cause of the error that is left drops it, and nothing else is left.
     let (all, rounds) = allow_every_cause(by_cause.clone());
@@ -166,7 +166,7 @@ fn every_rule_that_drops_the_first_error_leaves_the_second() {
     let trip = parse2::<LeakerResult>(analyze(&reduced(), Rules::new()).to_token_stream()).unwrap();
     assert_eq!(
         shape(trip.allow(Rules::new().prelude()).errors()),
-        "Self :: A0 [UnprovableBound]"
+        "Self :: A0 [BoundCycle]"
     );
 }
 
@@ -174,7 +174,7 @@ fn every_rule_that_drops_the_first_error_leaves_the_second() {
 fn the_rules_add_up_in_any_order() {
     // What a rule accepts is accepted whatever the other rules did before.
     let result = analyze(&reduced(), Rules::new()).accept_cause(&a0_cause());
-    assert_eq!(shape(result.errors()), "Into < Self :: A0 > [RelativePath]");
+    assert_eq!(shape(result.errors()), "Into < Self :: A0 > [NotAType]");
     let result = result.allow(Rules::new().prelude());
     assert!(result.errors().is_empty());
     let other = analyze(&reduced(), Rules::new())
@@ -209,8 +209,8 @@ fn the_place_rules_are_the_same_before_and_after_the_analysis() {
     // The error of `Self::A0` is a cycle: it is found apart from the others, and comes after them.
     assert_eq!(
         shape(plain.errors()),
-        "Into < Self :: A0 > [RelativePath], inner :: f :: < Rel < '_ > > [RelativePath], \
-         Rel < '_ > [RelativePath], Self :: A0 [UnprovableBound]"
+        "Into < Self :: A0 > [NotAType], inner :: f :: < Rel < '_ > > [NotAType], \
+         Rel < '_ > [ElidedLifetime], Self :: A0 [BoundCycle]"
     );
     assert_eq!(common::path_texts(&plain.errors()[1]), ["inner :: f"]);
     assert_eq!(common::path_texts(&plain.errors()[2]), ["Rel"]);
@@ -246,15 +246,15 @@ fn the_place_rules_are_the_same_before_and_after_the_analysis() {
     let result = analyze_values(&item, base.clone()).allow(Rules::new().values());
     assert_eq!(
         shape(result.errors()),
-        "Into < Self :: A0 > [RelativePath], Self :: A0 [UnprovableBound]"
+        "Into < Self :: A0 > [NotAType], Self :: A0 [BoundCycle]"
     );
     // The path of the value is an error of its own, and `Rel<'_>` in it is another.
     let result =
         analyze_values(&item, base).accept_cause(&Cause::Expr(parse_quote!(inner::f::<Rel<'_>>)));
     assert_eq!(
         shape(result.errors()),
-        "Into < Self :: A0 > [RelativePath], Rel < '_ > [RelativePath], \
-         Self :: A0 [UnprovableBound]"
+        "Into < Self :: A0 > [NotAType], Rel < '_ > [ElidedLifetime], \
+         Self :: A0 [BoundCycle]"
     );
 }
 
@@ -300,23 +300,21 @@ fn a_type_in_the_arguments_of_a_bound_with_nothing_wrong_has_no_error() {
 
 #[test]
 fn an_error_about_a_self_has_the_path_of_the_type_around_it() {
-    // `Self` where nothing declares it has no meaning: rustc reports it, and the Leaker reports the
-    // relative path of the type around it. (So does the default of a parameter that names it:
-    // `Wrap`.)
+    // The default of a parameter of a trait that names `Self`: the error has the relative path of
+    // the type around it, `Wrap`.
     let item: ItemTrait = parse_quote!(
         trait Tr<T = Wrap<Self>> {}
     );
     let result = analyze(&item, Rules::new());
     assert_eq!(result.errors().len(), 1);
     assert_eq!(common::path_texts(&result.errors()[0]), ["Wrap"]);
+    // `Self` where nothing declares it has no meaning: rustc reports it in crate A, and the type
+    // around it is written as written with no error, with or without a relative path.
     let mut leaker = Leaker::new();
     leaker.enter_generics(&Generics::default(), |view| {
         view.visit_type(&parse_quote!(Wrap<Self>));
     });
-    let result = leaker.result();
-    assert_eq!(result.errors().len(), 1);
-    assert_eq!(common::path_texts(&result.errors()[0]), ["Wrap"]);
-    // A `Self` with no relative path around it has no error: rustc reports it.
+    assert!(leaker.result().errors().is_empty());
     let mut leaker = Leaker::new();
     leaker.enter_generics(&Generics::default(), |view| {
         view.visit_type(&parse_quote!(Self));
@@ -358,11 +356,10 @@ fn found_in<A: Allow>(leaker: Leaker<A>, generics: &Generics, types: &[Type]) ->
 
 /// A `Self` that no scope declares (`enter_generics()`, a `mod` inside an array length) is no error
 /// of the Leaker's: rustc reports it. A type with a relative path that names it, or whose generics'
-/// bound does, is not an entry: it is an error for that path, written as it is, with the types in it
-/// that do not name `Self` leaked. A rule that allows the path drops the error. A type with no
-/// relative path around the `Self` has no error.
+/// bound does, is not an entry: it is written as it is with no error, with the types in it that do
+/// not name `Self` leaked. A rule that allows the path changes nothing.
 #[test]
-fn a_self_without_meaning_is_an_error_for_the_relative_path_around_it_only() {
+fn a_self_without_meaning_is_no_error_and_the_type_around_it_is_written_as_written() {
     // The generics, the types visited in them, and what is found with `Leaker::new()` and with a
     // rule that allows `Wrap`: the errors, the paths of each, the entries and the copy.
     type Row = (
@@ -378,7 +375,7 @@ fn a_self_without_meaning_is_an_error_for_the_relative_path_around_it_only() {
             "a relative head around the Self",
             parse_quote!(<T>),
             vec![parse_quote!(Wrap<Self, Rel<T>>)],
-            ("Wrap < Self , Rel < T > > [RelativePath]", &["Wrap"]),
+            ("", &[]),
             &["Rel < T >"],
             &["Wrap < Self , Entry < 0usize > >"],
         ),
@@ -418,7 +415,7 @@ fn a_self_without_meaning_is_an_error_for_the_relative_path_around_it_only() {
             "a bound of the generics that names Self",
             parse_quote!(<T: AsRef<Self>, U>),
             vec![parse_quote!(Wrap<T>), parse_quote!(Other<U>)],
-            ("Wrap < T > [RelativePath]", &["Wrap"]),
+            ("", &[]),
             &["Other < U >"],
             &["Wrap < T >", "Entry < 0usize >"],
         ),
@@ -426,10 +423,7 @@ fn a_self_without_meaning_is_an_error_for_the_relative_path_around_it_only() {
             "a mod inside an array length",
             parse_quote!(<>),
             vec![parse_str("Wrap<[u8; { mod m { pub fn f() -> Self { loop {} } } 3 }]>").unwrap()],
-            (
-                "Wrap < [u8 ; { mod m { pub fn f () -> Self { loop { } } } 3 }] > [RelativePath]",
-                &["Wrap"],
-            ),
+            ("", &[]),
             &["u8"],
             &["Wrap < [Entry < 0usize > ; { mod m { pub fn f () -> Self { loop { } } } 3 }] >"],
         ),
@@ -463,42 +457,33 @@ enum Whole {
     Predicate(WhereClause),
 }
 
-/// A type that cannot be leaked because it names a `Self` without meaning is an error for its relative
-/// path, and is written as it is, with the types in it that do not name `Self` leaked as usual. In
-/// a predicate it is copied whole, and no entry is left inside; a reference that holds it is not
-/// an entry, so its other parts are leaked. The Visitor leaves the type as written, with the
+/// A type that cannot be leaked because it names a `Self` without meaning is no error (rustc reports
+/// the `Self`), and is written as it is, with the types in it that do not name `Self` leaked as
+/// usual. In a predicate it is copied whole, and no entry is left inside; a reference that holds it
+/// is not an entry, so its other parts are leaked. The Visitor leaves the type as written, with the
 /// entries it has.
 #[test]
 fn a_type_with_a_self_without_meaning_is_written_as_it_is_with_the_entries_beside_it() {
     use syn::visit_mut::VisitMut;
-    // The generics, the part, the errors, the entries left, and the copy as the Visitor writes it
-    // (`None`: as written).
-    type Case = (
-        Generics,
-        Whole,
-        &'static str,
-        &'static [&'static str],
-        Option<Whole>,
-    );
+    // The generics, the part, the entries left, and the copy as the Visitor writes it (`None`: as
+    // written).
+    type Case = (Generics, Whole, &'static [&'static str], Option<Whole>);
     let cases: Vec<Case> = vec![
         (
             parse_quote!(<'a>),
             Whole::Type(parse_quote!(&'a Rel<Self>)),
-            "Rel < Self > [RelativePath]",
             &[],
             None,
         ),
         (
             parse_quote!(<'a, T>),
             Whole::Type(parse_quote!(&'a Wrap<T, Self>)),
-            "Wrap < T , Self > [RelativePath]",
             &[],
             None,
         ),
         (
             parse_quote!(<T>),
             Whole::Type(parse_quote!(&'static Rel<Self, T>)),
-            "Rel < Self , T > [RelativePath]",
             &[],
             None,
         ),
@@ -506,7 +491,6 @@ fn a_type_with_a_self_without_meaning_is_written_as_it_is_with_the_entries_besid
         (
             parse_quote!(<>),
             Whole::Type(parse_quote!(&'static (Other, Rel<Self, Wrap>))),
-            "Rel < Self , Wrap > [RelativePath]",
             &["Other", "Wrap"],
             Some(Whole::Type(parse_quote!(&'static (
                 Entry<0usize>,
@@ -516,21 +500,18 @@ fn a_type_with_a_self_without_meaning_is_written_as_it_is_with_the_entries_besid
         (
             parse_quote!(<>),
             Whole::Predicate(parse_quote!(where Rel<Self>: Sized)),
-            "Rel < Self > [RelativePath]",
             &[],
             None,
         ),
         (
             parse_quote!(<T>),
             Whole::Predicate(parse_quote!(where Rel<Self, T>: Sized)),
-            "Rel < Self , T > [RelativePath]",
             &[],
             None,
         ),
         (
             parse_quote!(<>),
             Whole::Predicate(parse_quote!(where Rel<Self, Other<u8>>: Sized)),
-            "Rel < Self , Other < u8 > > [RelativePath]",
             &[],
             None,
         ),
@@ -538,12 +519,11 @@ fn a_type_with_a_self_without_meaning_is_written_as_it_is_with_the_entries_besid
         (
             parse_quote!(<>),
             Whole::Type(parse_quote!(Rel<Self, Other>)),
-            "Rel < Self , Other > [RelativePath]",
             &["Other"],
             Some(Whole::Type(parse_quote!(Rel<Self, Entry<0usize>>))),
         ),
     ];
-    for (generics, part, errors, entries, copy) in cases {
+    for (generics, part, entries, copy) in cases {
         let mut written = match &part {
             Whole::Type(ty) => s(ty),
             Whole::Predicate(predicate) => s(predicate),
@@ -555,17 +535,8 @@ fn a_type_with_a_self_without_meaning_is_written_as_it_is_with_the_entries_besid
             Whole::Predicate(predicate) => view.visit_where_clause(predicate),
         });
         let result = leaker.result();
-        // One error, for the relative path around `Self`, which is the only thing to allow.
-        assert_eq!(shape(result.errors()), errors, "{}", written);
-        // A part copied whole has all its relative paths, the head first.
-        let head = errors.split(' ').next().unwrap();
-        assert_eq!(
-            common::path_texts(&result.errors()[0])[0],
-            head,
-            "{}",
-            written
-        );
-        assert!(allow_every_cause(result.clone()).0.finish().is_ok());
+        // No error: rustc reports the `Self`.
+        assert_eq!(shape(result.errors()), "", "{}", written);
         let referrer = result.recovered();
         let found: Vec<String> = common::type_texts(&referrer);
         assert_eq!(found, entries, "{}", written);
@@ -605,17 +576,17 @@ fn a_type_that_cannot_be_leaked_has_what_is_wrong_inside_it_listed_after_it() {
     let result = analyze(&item, Rules::new());
     assert_eq!(
         shape(result.errors()),
-        "Rel < Self :: A0 > [UnprovableBound], Self :: A0 [UnprovableBound]"
+        "Rel < Self :: A0 > [BoundCycle], Self :: A0 [BoundCycle]"
     );
     assert_eq!(common::path_texts(&result.errors()[0]), ["Rel"]);
     // The config that allows `Rel` has the second error and not the first, as the result does
     // after the rule.
     let result_after = result.clone().allow(starts_with(parse_quote!(Rel)));
-    assert_eq!(shape(result_after.errors()), "Self :: A0 [UnprovableBound]");
+    assert_eq!(shape(result_after.errors()), "Self :: A0 [BoundCycle]");
     let config = Rules::new().or_if(starts_with(parse_quote!(Rel)));
     assert_eq!(
         shape(analyze(&item, config).errors()),
-        "Self :: A0 [UnprovableBound]"
+        "Self :: A0 [BoundCycle]"
     );
 }
 
@@ -662,8 +633,8 @@ fn the_arguments_of_a_value_path_are_analyzed_on_their_own() {
     let config = Rules::new().or_if(starts_with(parse_quote!(inner)));
     assert_eq!(
         shape(analyze_values(&item, config).errors()),
-        "Rel < '_ > [RelativePath], Wrap < Rel2 < '_ > > [RelativePath], \
-         Rel2 < '_ > [RelativePath]"
+        "Rel < '_ > [ElidedLifetime], Wrap < Rel2 < '_ > > [ElidedLifetime], \
+         Rel2 < '_ > [ElidedLifetime]"
     );
 }
 
@@ -716,12 +687,12 @@ fn a_type_that_uses_a_const_without_a_slot_is_written_as_written() {
         (
             "nothing allowed",
             slot_outcome(Leaker::new(), &item),
-            "Size [RelativePath], Rel < N , Local > [RelativePath], Size [UnsupportedConstType]",
+            "Size [ConstWithoutSlot], Rel < N , Local > [ConstWithoutSlot], Size [ConstWithoutSlot]",
         ),
         (
             "Size allowed",
             slot_outcome(common::leaker_with(&[parse_quote!(Size)]), &item),
-            "Rel < N , Local > [RelativePath]",
+            "Rel < N , Local > [ConstWithoutSlot]",
         ),
         (
             "Size and Rel allowed",
@@ -805,9 +776,9 @@ fn each_const_without_a_slot_has_one_error() {
             parse_quote!(
                 pub struct S<const N: Size, const M: Size2>(Rel<N>, Rel2<M>, Rel3<N, M>);
             ),
-            "Size [RelativePath], Size2 [RelativePath], Rel < N > [RelativePath], \
-             Rel2 < M > [RelativePath], Rel3 < N , M > [RelativePath], \
-             Size [UnsupportedConstType], Size2 [UnsupportedConstType]",
+            "Size [ConstWithoutSlot], Size2 [ConstWithoutSlot], Rel < N > [ConstWithoutSlot], \
+             Rel2 < M > [ConstWithoutSlot], Rel3 < N , M > [ConstWithoutSlot], \
+             Size [ConstWithoutSlot], Size2 [ConstWithoutSlot]",
             vec![],
         ),
         (
@@ -817,16 +788,16 @@ fn each_const_without_a_slot_has_one_error() {
                     fn g<const M: Size>(&self) -> Rel<M>;
                 }
             ),
-            "Size [RelativePath], Rel < M > [RelativePath], Size [RelativePath], \
-             Rel < M > [RelativePath], Size [UnsupportedConstType], Size [UnsupportedConstType]",
+            "Size [ConstWithoutSlot], Rel < M > [ConstWithoutSlot], Size [ConstWithoutSlot], \
+             Rel < M > [ConstWithoutSlot], Size [ConstWithoutSlot], Size [ConstWithoutSlot]",
             vec![],
         ),
         (
             parse_quote!(
                 pub struct S<const N: Size, T = Rel<N>>(Rel2<N>, T);
             ),
-            "Size [RelativePath], Rel2 < N > [RelativePath], Rel < N > [RelativePath], \
-             Size [UnsupportedConstType]",
+            "Size [ConstWithoutSlot], Rel2 < N > [ConstWithoutSlot], Rel < N > [ConstWithoutSlot], \
+             Size [ConstWithoutSlot]",
             vec![],
         ),
         // The type may be any path, absolute too.
@@ -834,15 +805,15 @@ fn each_const_without_a_slot_has_one_error() {
             parse_quote!(
                 pub struct S<const N: crate::Size>(Rel<N>, Local);
             ),
-            "crate :: Size [RelativePath], Rel < N > [RelativePath], \
-             crate :: Size [UnsupportedConstType]",
+            "crate :: Size [ConstWithoutSlot], Rel < N > [ConstWithoutSlot], \
+             crate :: Size [ConstWithoutSlot]",
             vec!["Local"],
         ),
         (
             parse_quote!(
                 pub struct S<const N: ::other::Size>(Rel<N>, Local);
             ),
-            "Rel < N > [RelativePath], :: other :: Size [UnsupportedConstType]",
+            "Rel < N > [ConstWithoutSlot], :: other :: Size [ConstWithoutSlot]",
             vec!["Local"],
         ),
         // A primitive, by any of its paths.
@@ -877,7 +848,7 @@ fn a_const_without_a_slot_in_every_kind_of_item() {
                     B(Local),
                 }
             ),
-            "Rel < N > [RelativePath], Size [UnsupportedConstType]",
+            "Rel < N > [ConstWithoutSlot], Size [ConstWithoutSlot]",
             vec!["Local"],
         ),
         (
@@ -887,7 +858,7 @@ fn a_const_without_a_slot_in_every_kind_of_item() {
                     b: Local,
                 }
             ),
-            "Rel < N > [RelativePath], Size [UnsupportedConstType]",
+            "Rel < N > [ConstWithoutSlot], Size [ConstWithoutSlot]",
             vec!["Local"],
         ),
         (
@@ -901,7 +872,7 @@ fn a_const_without_a_slot_in_every_kind_of_item() {
                     }
                 }
             ),
-            "S < N > [RelativePath], Rel < N > [RelativePath], Size [UnsupportedConstType]",
+            "S < N > [ConstWithoutSlot], Rel < N > [ConstWithoutSlot], Size [ConstWithoutSlot]",
             vec!["Local"],
         ),
         (
@@ -910,7 +881,7 @@ fn a_const_without_a_slot_in_every_kind_of_item() {
                     fn f<const M: Size>(&self) -> (Rel<M>, Local);
                 }
             ),
-            "Rel < M > [RelativePath], Size [UnsupportedConstType]",
+            "Rel < M > [ConstWithoutSlot], Size [ConstWithoutSlot]",
             vec!["Local"],
         ),
         (
@@ -920,7 +891,7 @@ fn a_const_without_a_slot_in_every_kind_of_item() {
                     fn f(&self) -> Local;
                 }
             ),
-            "Rel < M > [RelativePath], Size [UnsupportedConstType]",
+            "Rel < M > [ConstWithoutSlot], Size [ConstWithoutSlot]",
             vec!["Local"],
         ),
         // `Self` of a trait names its const.
@@ -931,7 +902,7 @@ fn a_const_without_a_slot_in_every_kind_of_item() {
                     fn g(&self) -> Local;
                 }
             ),
-            "Rel < Self > [RelativePath], Size [UnsupportedConstType]",
+            "Rel < Self > [ConstWithoutSlot], Size [ConstWithoutSlot]",
             vec!["Local"],
         ),
     ];
@@ -942,7 +913,7 @@ fn a_const_without_a_slot_in_every_kind_of_item() {
         // there, after the others.
         let expected: Vec<&str> = errors
             .split(", ")
-            .filter(|error| !error.ends_with("[UnsupportedConstType]"))
+            .filter(|error| !error.starts_with("Size "))
             .collect();
         assert_eq!(found, expected.join(", "), "{}", s(&item));
         assert_eq!(types, entries, "{}", s(&item));
@@ -950,7 +921,7 @@ fn a_const_without_a_slot_in_every_kind_of_item() {
         let (found, _, _, _) = slot_outcome(common::leaker_with(&[]), &item);
         assert_eq!(
             found,
-            format!("Size [RelativePath], {}", errors),
+            format!("Size [ConstWithoutSlot], {}", errors),
             "{}",
             s(&item)
         );
@@ -970,7 +941,7 @@ fn an_optional_entry_a_reference_and_a_bare_identifier() {
             parse_quote!(
                 pub struct S<const N: Size>(::ext::W<N>, ::ext::X);
             ),
-            "Size [UnsupportedConstType]",
+            "Size [ConstWithoutSlot]",
             vec![vec!["type(Size)"]],
             vec![":: ext :: X"],
         ),
@@ -978,7 +949,7 @@ fn an_optional_entry_a_reference_and_a_bare_identifier() {
             parse_quote!(
                 pub struct S<'a, const N: Size>(&'a [Local; N], Local);
             ),
-            "& 'a [Local ; N] [RelativePath], Size [UnsupportedConstType]",
+            "& 'a [Local ; N] [ConstWithoutSlot], Size [ConstWithoutSlot]",
             vec![vec!["type(Local)"], vec!["type(Size)"]],
             vec!["Local"],
         ),
@@ -986,7 +957,7 @@ fn an_optional_entry_a_reference_and_a_bare_identifier() {
             parse_quote!(
                 pub struct S<const N: Size>(Rel<N, X>);
             ),
-            "Rel < N , X > [RelativePath], Size [UnsupportedConstType]",
+            "Rel < N , X > [ConstWithoutSlot], Size [ConstWithoutSlot]",
             vec![vec!["type(Rel)"], vec!["type(Size)"]],
             vec!["X"],
         ),
@@ -1014,7 +985,7 @@ fn the_error_of_a_const_without_a_slot_is_allowed_ignored_and_read_back() {
     common::intern_item(&mut leaker, &sized());
     let result = leaker.result();
     let error = result.errors()[2].clone();
-    assert_eq!(error.reason, Reason::UnsupportedConstType);
+    assert_eq!(error.reason, Reason::ConstWithoutSlot);
     assert_eq!(common::kinded(&error.cause), "type(Size)");
     assert_eq!(error.paths, [Cause::Type(parse_quote!(Size))]);
     let others = shape(&result.errors()[..2]);
@@ -1031,7 +1002,7 @@ fn the_error_of_a_const_without_a_slot_is_allowed_ignored_and_read_back() {
     ] {
         // The error of the declaration is also about `Size`: `allow()` drops it too.
         let left = match name {
-            "allow()" => "Rel < N , Local > [RelativePath]".to_string(),
+            "allow()" => "Rel < N , Local > [ConstWithoutSlot]".to_string(),
             _ => others.clone(),
         };
         assert_eq!(shape(after.errors()), left, "{}", name);
@@ -1062,14 +1033,14 @@ fn with_errors(errors: &str) -> LeakerResult {
     parse2(all).unwrap()
 }
 
-/// The error `cause` (a type), `UnprovableBound`, with the message `m`, the note `(a) "n"` and the help.
+/// The error `cause` (a type), `BoundCycle`, with the message `m`, the note `(a) "n"` and the help.
 fn plain(cause: &str) -> String {
-    format!(r#"{{ type ( {cause} ) UnprovableBound "m" [ ( a ) "n" ] ( h ) "help" }}"#)
+    format!(r#"{{ type ( {cause} ) BoundCycle "m" [ ( a ) "n" ] ( h ) "help" }}"#)
 }
 
 /// A relative path `P` as the error `cause`.
 fn outer(cause: &str) -> String {
-    format!(r#"{{ type ( {cause} ) RelativePath "o" [] paths [ type ( P ) ] }}"#)
+    format!(r#"{{ type ( {cause} ) NotAType "o" [] paths [ type ( P ) ] }}"#)
 }
 
 #[test]
@@ -1085,15 +1056,12 @@ fn a_rule_drops_the_errors_it_accepts_and_leaves_the_others_in_order() {
     .allow(starts_with(parse_quote!(P)));
     assert_eq!(
         shape(result.errors()),
-        "A [UnprovableBound], C [UnprovableBound], T [UnprovableBound], S [UnprovableBound]"
+        "A [BoundCycle], C [BoundCycle], T [BoundCycle], S [BoundCycle]"
     );
     // Errors that are identical are kept both: nothing is merged.
     let result =
         with_errors(&format!("{s} {s} {}", outer("O"))).allow(starts_with(parse_quote!(P)));
-    assert_eq!(
-        shape(result.errors()),
-        "S [UnprovableBound], S [UnprovableBound]"
-    );
+    assert_eq!(shape(result.errors()), "S [BoundCycle], S [BoundCycle]");
     let result = with_errors(&format!("{s} {s}")).allow(starts_with(parse_quote!(P)));
     assert_eq!(result.errors().len(), 2);
     // The analysis reports two identical errors side by side: both stay, with a rule that drops
@@ -1121,7 +1089,7 @@ fn a_path_rule_trims_the_paths_it_allows_from_the_errors_that_stay() {
     // An error with several paths stays until every path is allowed, by whatever rules, and keeps
     // those that are not.
     let several =
-        r#"{ type ( K ) RelativePath "o" [] paths [ type ( P ) , type ( Q ) , type ( R ) ] }"#;
+        r#"{ type ( K ) NotAType "o" [] paths [ type ( P ) , type ( Q ) , type ( R ) ] }"#;
     let result = with_errors(several).allow(starts_with(parse_quote!(P)));
     assert_eq!(common::path_texts(&result.errors()[0]), ["Q", "R"]);
     let result = result.allow(starts_with(parse_quote!(R)));
@@ -1138,9 +1106,9 @@ fn a_path_rule_trims_the_paths_it_allows_from_the_errors_that_stay() {
     assert_eq!(shape(first.errors()), shape(second.errors()));
     assert_eq!(common::path_texts(&first.errors()[0]), ["R"]);
     // A rule on the place drops an error of that place, whatever its paths.
-    let in_value = r#"{ type ( K ) RelativePath "o" [] value paths [ type ( P ) ] }"#;
+    let in_value = r#"{ type ( K ) NotAType "o" [] value paths [ type ( P ) ] }"#;
     let result = with_errors(&format!("{in_value} {}", outer("O"))).allow(Rules::new().values());
-    assert_eq!(shape(result.errors()), "O [RelativePath]");
+    assert_eq!(shape(result.errors()), "O [NotAType]");
 }
 
 // ── serialization and reporting ─────────────────────────────────────────────────────────────

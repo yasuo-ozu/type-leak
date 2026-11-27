@@ -32,18 +32,6 @@ use type_leak::*;
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
-/// Accepts the `NestedSelfInBounds` errors of `result` (the risk of an entry for any type that names
-/// `Self`), as a macro that takes the risk does: the entries stay, the other errors too.
-fn accept_nested_self(result: LeakerResult) -> LeakerResult {
-    let risks: Vec<Cause> = result
-        .errors()
-        .iter()
-        .filter(|error| error.reason == Reason::NestedSelfInBounds)
-        .map(|error| error.cause.clone())
-        .collect();
-    result.allow(move |cause: &Cause, _: Place| risks.contains(cause))
-}
-
 /// Analyzes `item` with `leaker`, and returns the Referrer with the top-level context, or the
 /// errors that remain.
 fn analyze_in<A: Allow>(
@@ -5517,38 +5505,30 @@ fn nested_copy(nest: Nest, item: &Item) -> (Item, Referrer) {
 
 /// Like `nested_copy()`, and the calls of the closure of `with_nested_self()` too.
 fn nested_copy_logged(nest: Nest, item: &Item) -> (Item, Referrer, Vec<String>) {
-    nested_run(common::std_leaker(), nest, item, (false, false), true)
+    nested_run(common::std_leaker(), nest, item, false, true)
 }
 
 /// Like `nested_copy()`, but the visitor has no `with_nested_self()`: the entries for the own type
 /// of the nested item are left as written.
 fn nested_copy_unhooked(nest: Nest, item: &Item) -> (Item, Referrer) {
-    let (copy, referrer, _) = nested_run(common::std_leaker(), nest, item, (false, false), false);
+    let (copy, referrer, _) = nested_run(common::std_leaker(), nest, item, false, false);
     (copy, referrer)
 }
 
 /// Like `nested_copy()`, analyzed by `leaker`.
 fn nested_copy_in<A: Allow>(leaker: Leaker<A>, nest: Nest, item: &Item) -> (Item, Referrer) {
-    nested_copy_recovering(leaker, nest, item, false, false)
-}
-
-/// Like `nested_copy()`, with the `NestedSelfInBounds` errors accepted
-/// ([`accept_nested_self()`]).
-fn nested_copy_accepting(nest: Nest, item: &Item) -> (Item, Referrer) {
-    nested_copy_recovering(common::std_leaker(), nest, item, false, true)
+    nested_copy_recovering(leaker, nest, item, false)
 }
 
 /// Like `nested_copy_in()`; with `recover` the errors of the Leaker do not fail the copy:
-/// the part that conflicts is copied as written (every error is allowed first). With `accept`
-/// the `NestedSelfInBounds` errors are accepted first ([`accept_nested_self()`]).
+/// the part that conflicts is copied as written (every error is allowed first).
 fn nested_copy_recovering<A: Allow>(
     leaker: Leaker<A>,
     nest: Nest,
     item: &Item,
     recover: bool,
-    accept: bool,
 ) -> (Item, Referrer) {
-    let (copy, referrer, _) = nested_run(leaker, nest, item, (recover, accept), true);
+    let (copy, referrer, _) = nested_run(leaker, nest, item, recover, true);
     (copy, referrer)
 }
 
@@ -5558,16 +5538,13 @@ fn nested_run<A: Allow>(
     mut leaker: Leaker<A>,
     nest: Nest,
     item: &Item,
-    (recover, accept): (bool, bool),
+    recover: bool,
     hooked: bool,
 ) -> (Item, Referrer, Vec<String>) {
     let context = leaker
         .enter_generics(&Generics::default(), |view| view.visit_item(item))
         .0;
-    let mut result = leaker.result();
-    if accept {
-        result = accept_nested_self(result);
-    }
+    let result = leaker.result();
     let referrer = if recover {
         result.recovered()
     } else {
@@ -5723,7 +5700,7 @@ fn f36_nested_item_self_entry_not_rewritten() {
         for nest in NESTS {
             // `::p` is allowed: `::p::S<T>`, the self type of the impl, is no entry.
             let (copy, referrer, calls) =
-                nested_run(common::p_leaker(), nest, &case.item, (false, false), true);
+                nested_run(common::p_leaker(), nest, &case.item, false, true);
             let (p, n) = (
                 entry_index(&referrer, "Rel < T >"),
                 entry_index(&referrer, "Rel2 < Self >"),
@@ -6350,33 +6327,24 @@ fn f37_the_copy_passes_its_own_type() {
     assert!(text.contains(&c), "{} in {}", c, text);
 }
 
-/// F37: a default that names `Self` (`U = Rel2<Self, T>` with `T: AsRef<Self>`) is rejected, also
-/// when the risk is accepted: the copy cannot write `Self` in a default, and neither can the
-/// original (E0735). A default that does not use the generic (`U = Rel`) is accepted, and its
+/// F37: a default that names `Self` (`U = Rel2<Self, T>` with `T: AsRef<Self>`) is no entry: the
+/// copy cannot write `Self` in a default, and neither can the original (E0735), so rustc reports it
+/// in crate A and the Leaker reports nothing (it was an error, `SelfInDefault`, until the reasons
+/// named the obstacle). A default that does not use the generic (`U = Rel`) is accepted, and its
 /// entries need no `Self`.
 #[test]
-fn f37_a_default_that_names_self_with_a_bound_that_names_it_is_rejected() {
+fn f37_a_default_that_names_self_with_a_bound_that_names_it_is_left_to_rustc() {
     let item: Item = parse_quote!(
         pub struct S<T: ::core::convert::AsRef<Self>, U = Rel2<Self, T>>(pub T, pub U);
     );
-    for accepted in [false, true] {
-        let result = if accepted {
-            accept_nested_self(nested_analysis(&item))
-        } else {
-            nested_analysis(&item)
-        };
-        let err = assert_rejected(
-            &item,
-            result.finish(),
-            &["`Rel2<Self, T>` is in the default of a parameter, and it and a bound of its generics name `Self`"],
-        );
-        assert!(
-            all_notes(&err)[0].contains("cannot write in the default of a parameter (E0735)"),
-            "{:?}",
-            all_notes(&err)
-        );
-        assert_eq!(all_helps(&err), ["write the default without `Self`"]);
-    }
+    let result = nested_analysis(&item);
+    assert!(result.errors().is_empty(), "{:?}", result.errors());
+    let referrer = result.finish().unwrap();
+    assert!(
+        !common::type_texts(&referrer).contains(&"Rel2 < Self , T >".to_string()),
+        "{:?}",
+        common::type_texts(&referrer)
+    );
     // The default does not use the generic: nothing depends on the `Self` of the bound.
     let item: Item = parse_quote!(
         pub struct S<T: ::core::convert::AsRef<Self>, U = Rel>(pub T, pub Wrap<U>);
@@ -6387,52 +6355,26 @@ fn f37_a_default_that_names_self_with_a_bound_that_names_it_is_rejected() {
 }
 
 /// F37: an entry whose type names `Self` too (`Rel2<Self, T>` with `T: AsRef<Self>`) is for any
-/// type, and what it needs of `Self` is not known (F42): it is a `NestedSelfInBounds` error, which
-/// `finish()` returns until the macro allows it, and once allowed the Referrer has the entry. Its
-/// help names the way out of F38, an absolute path. As the item itself (`intern_*`), `Self` is the
-/// Leaker's type, which has the bound: accepted.
+/// type, and what it needs of `Self` is not known (F42). It is no error (it was the risk error
+/// `NestedSelfInBounds`, which a macro had to allow): the Leaker's limitations tell it, and the way
+/// out of F38 is an absolute path. As the item itself (`intern_*`), `Self` is the Leaker's type,
+/// which has the bound: accepted.
 #[test]
-fn f37_a_type_that_names_self_with_a_bound_that_names_it_is_a_risk_error_with_its_entry() {
-    const HEADLINE: &str = "names `Self` and has a generic whose bound mentions `Self`";
+fn f37_a_type_that_names_self_with_a_bound_that_names_it_is_an_entry_for_any_type() {
     for (item, ty) in &f37_rejected() {
         let result = nested_analysis(item);
-        let err = assert_rejected(
-            item,
-            result.clone().finish(),
-            &[&format!("`{}` {}", plain(ty), HEADLINE)],
-        );
-        assert_eq!(err[0].reason, Reason::NestedSelfInBounds);
-        // The recovered Referrer has the entry: the error is the risk of it.
-        let referrer = result.recovered();
-        let entries: Vec<String> = common::type_texts(&referrer);
+        assert!(result.errors().is_empty(), "`{}`", s(item));
+        let referrer = result.finish().unwrap();
+        let any: Vec<String> = referrer
+            .iter()
+            .filter(|(_, _, context)| matches!(context.self_ty, Some(SelfRequirement::Any)))
+            .map(|(_, ty, _)| s(ty))
+            .collect();
         assert!(
-            entries.iter().any(|entry| entry == ty),
+            any.iter().any(|entry| entry == ty),
             "`{}`: {:?}",
             s(item),
-            entries
-        );
-        let notes = all_notes(&err);
-        assert_eq!(
-            notes[0],
-            "it names the `Self` of an item nested in the analyzed syntax, and so do the \
-             bounds of its generics: the entry is for any type that the bound holds for, and \
-             the copy passes its own type as `Self`. That is right only if the declaration of \
-             the type has no trait bound on the parameter that receives `Self` (E0277 in the \
-             impl of the Repeater), and, on rustc before 1.70, if the copy's field is not the \
-             last field of a struct (E0275)",
-            "`{}`",
-            s(item)
-        );
-        let helps = all_helps(&err);
-        assert_eq!(helps.len(), 1, "`{}`", s(item));
-        // The ways out: the F38 fix (an absolute path) is one.
-        assert!(
-            helps[0].contains(
-                "without `Self`, write the type without `Self`, or write the type with an \
-                 absolute path (it is copied as written, and its `Self` is the copy's own)"
-            ),
-            "{}",
-            helps[0]
+            any
         );
     }
     // As the item itself, `Self` is written as the Leaker's type, and the Repeater's impl has the
@@ -7584,8 +7526,7 @@ fn f40_a_nested_trait_writes_the_entry_that_names_its_self() {
         }
     );
     for nest in NESTS {
-        let (copy, referrer, calls) =
-            nested_run(values_leaker(), nest, &item, (false, false), true);
+        let (copy, referrer, calls) = nested_run(values_leaker(), nest, &item, false, true);
         assert_eq!(calls, ["Self: Tr"], "{:?}", nest);
         let local = entry_index(&referrer, "inner :: Local");
         let wrap = entry_index(&referrer, "inner :: Wrap < Self >");
@@ -7724,10 +7665,9 @@ fn f40_what_is_not_a_type_position_stays_rejected() {
     let mut leaker = values_leaker();
     leaker.enter_generics(&Generics::default(), |view| view.visit_item(&item));
     let result = leaker.result();
-    let err = result.errors();
-    // The error is about the relative path around the `Self`; rustc tells the `Self`.
-    assert!(!err.is_empty());
-    assert!(err.iter().all(|item| item.reason == Reason::RelativePath));
+    // No error: rustc tells the `Self`, and the type around it is written as written.
+    assert!(result.errors().is_empty(), "{}", messages(result.errors()));
+    assert!(result.finish().unwrap().is_empty());
 }
 
 /// F40: a type of a body that names a lifetime of the method is an entry for it. The body is no
@@ -8132,7 +8072,7 @@ fn f42_items() -> Vec<(Item, &'static str, &'static str)> {
 #[test]
 fn f42_a_type_that_names_self_with_a_bound_that_names_it_is_an_entry_with_a_risk() {
     for (item, ty, expected) in &f42_items() {
-        let result = accept_nested_self(nested_analysis(item));
+        let result = nested_analysis(item);
         let (ix, _) = assert_any_entry(item, &result, ty);
         // The impl: `Self` is the parameter in the type and in the bounds. It is `Sized`
         // (not `?Sized`), as the type needs it.
@@ -8153,8 +8093,7 @@ fn f42_the_copy_passes_its_own_type() {
     for (item, ty, _) in &f42_items() {
         for nest in NESTS {
             let what = format!("{:?} `{}`", nest, s(item));
-            let (copy, referrer, calls) =
-                nested_run(common::std_leaker(), nest, item, (false, true), true);
+            let (copy, referrer, calls) = nested_run(common::std_leaker(), nest, item, false, true);
             // The entry is for any type: it needs no closure.
             assert!(calls.is_empty(), "{}: {:?}", what, calls);
             let ix = entry_index(&referrer, ty);
@@ -8178,7 +8117,7 @@ fn f42_the_copy_passes_its_own_type() {
     );
     let mut leaker = common::std_leaker();
     let (context, ()) = leaker.enter_generics(&Generics::default(), |view| view.visit_item(&item));
-    let referrer = accept_nested_self(leaker.result()).finish().unwrap();
+    let referrer = leaker.result().finish().unwrap();
     let copy = macro_copy(&referrer, context, &item, 7);
     let call = common::call(
         &parse_quote!(Repeater),
@@ -8221,7 +8160,7 @@ fn f42_the_impl_of_a_risk_entry_is_sized_as_the_uses_of_self_in_its_type_need() 
         let item: Item = parse_quote!(
             pub struct S<T: ::core::convert::AsRef<Self>>(pub u8, pub #ty);
         );
-        let result = accept_nested_self(nested_analysis(&item));
+        let result = nested_analysis(&item);
         let referrer = result.clone().finish().unwrap();
         let ix = entry_index(&referrer, &s(&ty));
         assert!(
@@ -8261,7 +8200,7 @@ fn f42_the_controls_are_unchanged() {
             pub c: U,
         }
     );
-    let referrer = accept_nested_self(nested_analysis(&item)).finish().unwrap();
+    let referrer = nested_analysis(&item).finish().unwrap();
     let ix = entry_index(&referrer, "Rel2 < Self , T >");
     assert!(matches!(
         common::entry(&referrer, ix).self_ty.as_ref(),
@@ -8315,7 +8254,7 @@ fn f42_the_controls_are_unchanged() {
     for item in &accepted {
         let plain = assert_accepted(item, nested_analysis(item).finish());
         assert!(plain.iter().count() > 0, "`{}`", s(item));
-        let option = accept_nested_self(nested_analysis(item));
+        let option = nested_analysis(item);
         assert_eq!(plain, option.finish().unwrap(), "`{}`", s(item));
     }
 
@@ -8342,7 +8281,7 @@ fn f42_the_controls_are_unchanged() {
         }
     );
     for nest in NESTS {
-        let (copy, referrer) = nested_copy_accepting(nest, &item);
+        let (copy, referrer) = nested_copy(nest, &item);
         assert_eq!(referrer.iter().count(), 0, "{:?}", nest);
         assert_eq!(s(&copy), s(&item), "{:?}", nest);
     }
@@ -8354,7 +8293,7 @@ fn f42_the_controls_are_unchanged() {
             pub b: Rel2<Self, T>,
         }
     );
-    let result = accept_nested_self(nested_analysis(&item));
+    let result = nested_analysis(&item);
     assert!(result.finish().is_err());
 }
 
@@ -8444,8 +8383,9 @@ fn f43_copy(referrer: &Referrer, context: ContextId, direct: &[Type], nested: &I
     s(&copy)
 }
 
-/// F43 (fixed): a type copied as written because its context cannot be written
-/// (`Reason::UnnameableSelf`) was unknown to the Referrer.
+/// F43 (fixed): a type copied as written because its context cannot be written (the error
+/// `UnnameableSelf` then; no error now, as Rust refuses such nesting, E0401) was unknown to the
+/// Referrer.
 ///
 /// Trigger: `enter_trait(Tr<T: AsRef<Self>>)` around `impl ::p::W for X { fn f(&self, x: Rel<T,
 /// Other<u8>>) .. }`: the bound of `T` names a `Self` that has no name in the impl, so `Rel<T, ..>`
@@ -8469,18 +8409,11 @@ fn f43_a_type_whose_context_cannot_be_written_is_copied_as_written() {
     // The same tokens where the context can be written: in the trait itself.
     let direct: Vec<Type> = vec![parse_quote!(Rel<T, Other<u8>>)];
     let (result, context) = f43_analyze(common::std_config(), false, &direct, &nested);
-    assert_eq!(
-        messages(result.errors()),
-        "the bound of `T` mentions a `Self` which has no name here"
-    );
-    assert_eq!(result.errors()[0].reason, Reason::UnnameableSelf);
+    assert!(result.errors().is_empty(), "{}", messages(result.errors()));
     let referrer = result.recovered();
-    // Not whole, and no entry has its tokens and context: a part that the visitor does not look at,
-    // which is there because the error is about it.
-    assert_eq!(
-        parts_of(&referrer),
-        ["type (Rel < T , Other < u8 > >) unwritable"]
-    );
+    // Not whole, and no error is about it: no part. No entry has its tokens and a context that the
+    // visitor can write there.
+    assert!(parts_of(&referrer).is_empty(), "{:?}", parts_of(&referrer));
     let (other, outer) = (
         entry_index(&referrer, "Other < u8 >"),
         entry_index(&referrer, "Rel < T , Other < u8 > >"),
@@ -8513,8 +8446,7 @@ fn f43_the_entry_inside_the_part_is_not_replaced() {
         }
     );
     let (result, context) = f43_analyze(common::std_config(), false, &[], &nested);
-    assert_eq!(result.errors().len(), 1);
-    assert_eq!(result.errors()[0].reason, Reason::UnnameableSelf);
+    assert!(result.errors().is_empty(), "{}", messages(result.errors()));
     let referrer = result.recovered();
     assert_eq!(
         parts_of(&referrer),
@@ -8549,7 +8481,7 @@ fn f43_a_bound_and_a_value_whose_context_cannot_be_written_are_written_as_they_a
     assert!(result
         .errors()
         .iter()
-        .all(|error| error.reason == Reason::RelativePath));
+        .all(|error| error.reason == Reason::NotAType));
     assert_eq!(result.errors().len(), 2);
     let referrer = result.recovered();
     assert_eq!(
@@ -8625,7 +8557,7 @@ fn f44_copies(referrer: &Referrer, context: ContextId, item: &ItemTrait) -> [Str
 /// Visitor replaced the types inside it.
 ///
 /// Trigger: `trait Tr where Rel<Self, Other>: Sized { fn g(&self, y: Other); }`: the part
-/// `Rel<Self, Other>` (`SelfInTraitPredicate`) had `Other` replaced. With a position-sensitive
+/// `Rel<Self, Other>` (`BoundCycle`) had `Other` replaced. With a position-sensitive
 /// entry (`dyn Tr` under a path with a lifetime parameter) the copy is E0308.
 ///
 /// Cause: the top-level context of the scope recorded `Self` only if an entry named it, so the
@@ -8635,7 +8567,7 @@ fn f44_copies(referrer: &Referrer, context: ContextId, item: &ItemTrait) -> [Str
 /// context has `Self` and the Visitor finds the part, with `Self` or with a host.
 #[test]
 fn f44_a_part_that_names_self_is_found_when_no_entry_does() {
-    // SelfInTraitPredicate; the entry beside is `Other`, in `g`.
+    // BoundCycle; the entry beside is `Other`, in `g`.
     let item: ItemTrait = parse_quote!(
         trait Tr
         where
@@ -8648,7 +8580,7 @@ fn f44_a_part_that_names_self_is_found_when_no_entry_does() {
     let context = leaker.intern_trait(&item);
     let result = leaker.result();
     assert_eq!(result.errors().len(), 1);
-    assert_eq!(result.errors()[0].reason, Reason::SelfInTraitPredicate);
+    assert_eq!(result.errors()[0].reason, Reason::BoundCycle);
     let referrer = result.recovered();
     // In a predicate: whole.
     let parts = parts_of(&referrer);
@@ -8669,7 +8601,7 @@ fn f44_a_part_that_names_self_is_found_when_no_entry_does() {
     assert_eq!(again, referrer);
 }
 
-/// F44: `SelfInImplSelfType` (`impl<T> S<T, Other> where T: AsRef<Option<Self>>`): the bound is a
+/// F44: `BoundCycle` (`impl<T> S<T, Other> where T: AsRef<Option<Self>>`): the bound is a
 /// whole part, the self type keeps its head as written, and `Other` is replaced in the self type
 /// and in the method.
 #[test]
@@ -8687,7 +8619,7 @@ fn f44_the_self_type_of_an_impl_is_found_when_no_entry_names_self() {
     let result = leaker.result();
     assert_eq!(
         result.errors().iter().map(|e| e.reason).collect::<Vec<_>>(),
-        [Reason::SelfInImplSelfType, Reason::UnprovableBound]
+        [Reason::BoundCycle, Reason::BoundCycle]
     );
     let referrer = result.recovered();
     // The `Self` of the bound, in a predicate, is whole. The self type is not: it is a part that
@@ -8715,7 +8647,7 @@ fn f44_the_self_type_of_an_impl_is_found_when_no_entry_names_self() {
 /// `with_nested_self()`, so the types inside it were replaced.
 ///
 /// Trigger: a nested `pub trait Tr where Rel<Self, Other>: Sized { fn g(&self, y: Other); }`
-/// (`SelfInTraitPredicate`, copied as written): the copy replaced `Other` in the part.
+/// (`BoundCycle`, copied as written): the copy replaced `Other` in the part.
 ///
 /// Cause: such a Visitor looks nothing up whose context names the `Self` of a nested item (`Self`
 /// means something else there), and that rule hid the part too.
@@ -8754,7 +8686,7 @@ fn f45_a_part_in_a_nested_item_is_left_as_written() {
             for hooked in [false, true] {
                 let what = format!("{:?} `{}`, hooked {}", nest, s(item), hooked);
                 let (copy, referrer, calls) =
-                    nested_run(common::std_leaker(), nest, item, (true, false), hooked);
+                    nested_run(common::std_leaker(), nest, item, true, hooked);
                 assert_eq!(s(&copy), *expected, "{}", what);
                 // The part is no entry, so the closure of `with_nested_self()` is not asked.
                 assert!(calls.is_empty(), "{}: {:?}", what, calls);
@@ -9081,7 +9013,7 @@ fn f48_a_type_corrected_for_a_signature_is_left_only_in_a_signature_like_it() {
         ),
     ];
     let (referrer, contexts, reasons) = f48_leak(&items);
-    assert_eq!(reasons, [Reason::RelativePath]);
+    assert_eq!(reasons, [Reason::ElidedLifetime]);
     assert_eq!(parts_of(&referrer), ["type (Wrap < T >) 0 sig (elided)"]);
     assert_eq!(
         f48_copies(&referrer, &contexts, &items),
@@ -9222,7 +9154,7 @@ fn f49_a_lifetime_that_another_input_keeps_breaks_elision() {
     );
     let item = Item::Trait(item);
     let (referrer, contexts, reasons) = f48_leak(std::slice::from_ref(&item));
-    assert_eq!(reasons, [Reason::RelativePath; 2]);
+    assert_eq!(reasons, [Reason::ElidedLifetime; 2]);
     assert_eq!(parts_of(&referrer), ["type (Wrap < T >) 0 sig (elided)"]);
     let copies = f48_copies(&referrer, &contexts, std::slice::from_ref(&item));
     assert_eq!(
@@ -9539,7 +9471,7 @@ fn f50_the_relative_types_in_the_arguments_of_a_value_path_are_leaked() {
 /// generic (`T` is not in the type), so the check of the bounds of its context found none.
 ///
 /// Fix: an entry in a predicate that is for any type because it names `Self` is checked with the
-/// context of the type of `Self`, as `intern_struct()` does: `UnprovableBound`, also when no entry
+/// context of the type of `Self`, as `intern_struct()` does: `BoundCycle`, also when no entry
 /// uses `T`.
 #[test]
 fn f51_a_nested_item_with_a_bound_that_names_a_leaked_type_is_rejected() {
@@ -9566,10 +9498,10 @@ fn f51_a_nested_item_with_a_bound_that_names_a_leaked_type_is_rejected() {
                    names a leaked type";
     for item in &items {
         let what = format!("`{}`", s(item));
-        let result = accept_nested_self(nested_analysis(item));
+        let result = nested_analysis(item);
         let errors = result.errors();
         assert_eq!(errors.len(), 1, "{}", what);
-        assert_eq!(errors[0].reason, Reason::UnprovableBound, "{}", what);
+        assert_eq!(errors[0].reason, Reason::BoundCycle, "{}", what);
         assert_eq!(errors[0].message, message, "{}", what);
     }
     // `intern_struct()` reports the same.
@@ -9581,7 +9513,7 @@ fn f51_a_nested_item_with_a_bound_that_names_a_leaked_type_is_rejected() {
     );
     let mut leaker = common::std_leaker();
     leaker.intern_struct(&item);
-    let direct = accept_nested_self(leaker.result());
+    let direct = leaker.result();
     assert_eq!(direct.errors().len(), 1);
     assert_eq!(direct.errors()[0].message, message);
 
@@ -9592,7 +9524,7 @@ fn f51_a_nested_item_with_a_bound_that_names_a_leaked_type_is_rejected() {
             pub f1: R1<(Self, T)>,
         }
     );
-    let referrer = assert_accepted(&item, accept_nested_self(nested_analysis(&item)).finish());
+    let referrer = assert_accepted(&item, nested_analysis(&item).finish());
     let entries: Vec<String> = common::type_texts(&referrer);
     assert_eq!(entries, ["R1 < (Self , T) >"]);
 }
@@ -9809,11 +9741,15 @@ fn f56_read(source: &str) -> (Vec<(String, bool, bool)>, Vec<String>) {
         leaker.check_values = check_values;
         common::intern_item(&mut leaker, &item);
         let result = leaker.result();
+        // A path in a value is no type; a macro in an array length is a type's expression that no
+        // impl can write.
+        let reason = if source.contains("[u8; two!()]") {
+            Reason::Unreadable
+        } else {
+            Reason::NotAType
+        };
         assert!(
-            result
-                .errors()
-                .iter()
-                .all(|error| error.reason == Reason::RelativePath),
+            result.errors().iter().all(|error| error.reason == reason),
             "{}",
             source
         );
@@ -9845,7 +9781,7 @@ fn f56_read(source: &str) -> (Vec<(String, bool, bool)>, Vec<String>) {
 /// struct literal had no node, and only the value walk of `check_values` tracked bindings.
 ///
 /// Fix: both are read by that walk, with or without `check_values`: a binding, an item, a generic
-/// or `Self` is local; a relative macro, struct literal, function or constant is a `RelativePath`
+/// or `Self` is local; a relative macro, struct literal, function or constant is a `NotAType`
 /// error (not `in_value`; `in_default` for a const parameter); a type in a type position is
 /// leaked. The cause of `<::p::S as Rel>::N` is the trait `Rel`, and its self type is an entry.
 #[test]
@@ -10336,7 +10272,7 @@ fn f58_the_scope_of_an_impl_gives_what_intern_impl_gives() {
 /// self type of an impl whose bound names `Self`.
 ///
 /// `impl<T> ::p::S<Rel<T>> where T: AsRef<Self> {}`: `intern_impl()` reports `Rel<T>` in the self
-/// type (`SelfInImplSelfType`: the copy would write `Self` as a projection that stands for itself,
+/// type (`BoundCycle`: the copy would write `Self` as a projection that stands for itself,
 /// E0391), and copies an optional self type (`impl<T> ::p::S<T> ..`) as written, as it walks the
 /// self type apart. `syn::visit::visit_item_impl(view, &item)` visits the self type like any type:
 /// it reports the bound only, and `::p::S<T>` is an optional entry. For such an impl use
@@ -10361,11 +10297,11 @@ fn f58_the_walk_in_the_scope_does_not_cut_the_self_type_of_the_impl() {
     );
     assert_eq!(
         reasons(analyze(&item, true).errors()),
-        [Reason::SelfInImplSelfType, Reason::UnprovableBound]
+        [Reason::BoundCycle, Reason::BoundCycle]
     );
     assert_eq!(
         reasons(analyze(&item, false).errors()),
-        [Reason::UnprovableBound]
+        [Reason::BoundCycle]
     );
     let item: ItemImpl = parse_quote!(
         impl<T> ::p::S<T> where T: AsRef<Self> {}
@@ -11031,7 +10967,7 @@ fn f63_the_types_that_hold_a_method_lifetime_inside_a_type_written_as_it_is_are_
 /// written (the cycle of F21, F25, F26). A projection there was rejected, an alias was not.
 ///
 /// Fix: a bound that names its type parameter in its path's arguments is unstable (an
-/// `UnprovableBound` error) if another bound of it fixes an associated type, or an equation on it
+/// `BoundCycle` error) if another bound of it fixes an associated type, or an equation on it
 /// is in a scope around the entry. Limitation: a struct there (`U: Fn(WFoo<U>)`) is rejected too,
 /// as it cannot be told from an alias; a bound of another generic behind an alias (`T:
 /// Fn(WIt<U>)` with the equation on `U`) is not covered.
@@ -11806,7 +11742,7 @@ fn f68_every_unstable_bound_keeps_an_optional_self_type_from_being_an_entry() {
         }
     );
     let (errors, _, _) = f68_copy(Rules::new().primitive(), &relative);
-    assert_eq!(errors, [Reason::UnprovableBound]);
+    assert_eq!(errors, [Reason::BoundCycle]);
 }
 
 // ── F69 ──────────────────────────────────────────────────────────────────────
@@ -13491,8 +13427,8 @@ fn f78_an_id_that_the_referrer_does_not_have_is_named_in_the_panic() {
 /// once for the error, never as a path of the walk.
 ///
 /// Later: `Reason::SelfWithoutMeaning` is gone, and the error became rustc's (E0411 in crate A).
-/// `Self` alone has no error, and `Rel<Self>` has the error `RelativePath` of its path `Rel`, so a
-/// rule on `Self` accepts nothing, and the rule is never asked about `Self` at all.
+/// Neither `Self` alone nor `Rel<Self>` has an error now (the type around it is written as
+/// written), and the rule is never asked about `Self` at all.
 #[test]
 fn f79_a_rule_on_self_is_never_asked_and_accepts_nothing() {
     let ty: Type = parse_quote!(Rel<Self>);
@@ -13502,46 +13438,29 @@ fn f79_a_rule_on_self_is_never_asked_and_accepts_nothing() {
         leaker.enter_generics(&Generics::default(), |view| view.visit_type(ty));
     }
 
-    // Without a rule: one error, for the path `Rel`.
+    // Without a rule: no error, and no entry.
     let mut leaker = Leaker::new();
     scope(&mut leaker, &ty);
-    let result = leaker.result();
-    assert_eq!(result.errors().len(), 1);
-    assert_eq!(result.errors()[0].reason, Reason::RelativePath);
-    assert_eq!(result.errors()[0].cause, Cause::Type(ty.clone()));
-    assert_eq!(result.errors()[0].paths, std::slice::from_ref(&rel));
+    assert!(leaker.result().finish().unwrap().is_empty());
 
-    // The rule on `Self` drops nothing at the result, and is asked about `Rel` only.
+    // The rule is asked about `Rel` as the analysis walks (more than once), never about `Self`.
     let asked = std::cell::RefCell::new(Vec::new());
     let on_self = |cause: &Cause, _: Place| {
         asked.borrow_mut().push(cause.clone());
         *cause == Cause::Type(parse_quote!(Self))
     };
-    assert!(result.allow(on_self).finish().is_err());
-    assert!(!asked.borrow().is_empty());
-    assert!(asked.borrow().iter().all(|cause| *cause == rel));
-
-    // And in the Leaker: it is asked about `Rel` as the analysis walks (more than once), never
-    // about `Self`.
-    asked.borrow_mut().clear();
     let mut leaker = Leaker::with_rule(on_self);
     scope(&mut leaker, &ty);
-    assert!(leaker.result().finish().is_err());
+    assert!(leaker.result().finish().is_ok());
     let asked = asked.borrow();
     assert!(!asked.is_empty());
     assert!(asked.iter().all(|cause| *cause == rel));
     assert!(!asked.contains(&self_ty));
     drop(asked);
 
-    // `Self::Item` is another cause of the same kind of error: its type's path is the one to accept.
-    let item: Type = parse_quote!(Wrap<Self::Item>);
-    let mut leaker = Leaker::with_rule(on_self);
-    scope(&mut leaker, &item);
-    let errors = leaker.result().errors().to_vec();
-    assert_eq!(errors.len(), 1);
-    assert_eq!(errors[0].cause, Cause::Type(item));
-    // `Self` and `Self::Item` alone have no error.
+    // `Self::Item` and `Self` alone have no error either.
     let mut leaker = Leaker::new();
+    scope(&mut leaker, &parse_quote!(Wrap<Self::Item>));
     scope(&mut leaker, &parse_quote!(Self));
     scope(&mut leaker, &parse_quote!(Self::Item));
     assert!(leaker.result().finish().is_ok());
@@ -13549,8 +13468,8 @@ fn f79_a_rule_on_self_is_never_asked_and_accepts_nothing() {
 
 // ── F81 ──────────────────────────────────────────────────────────────────────
 
-/// F81 (fixed): the error of a bound that names a `Self` that has no name (`UnnameableSelf`) named
-/// a different generic from run to run.
+/// F81 (fixed): the error of a bound that names a `Self` that has no name (`UnnameableSelf`, no
+/// error any more: Rust refuses such nesting, E0401) named a different generic from run to run.
 ///
 /// Trigger: `enter_trait(Tr, <T: AsRef<Self>, U: Into<Self>, V: From<Self>>)` with, inside,
 /// `enter_type(N, <>)` and `visit_type(Rel<T, U, V>)`: the error said "the bound of `T`", `U` or
@@ -13564,23 +13483,21 @@ fn f79_a_rule_on_self_is_never_asked_and_accepts_nothing() {
 /// first failure and the list are the same every time.
 #[test]
 fn f81_the_unnameable_self_is_found_in_declaration_order() {
-    // The messages and the notes of the errors.
+    // The errors (none), and what keeps the type from being leaked.
     let unnameable = || {
         let mut leaker = Leaker::new();
         let generics: Generics = parse_quote!(<T: AsRef<Self>, U: Into<Self>, V: From<Self>>);
-        leaker.enter_trait(&parse_quote!(Tr), &generics, |view| {
+        let (_, check) = leaker.enter_trait(&parse_quote!(Tr), &generics, |view| {
             view.enter_type(&parse_quote!(N), &Generics::default(), |view| {
-                view.visit_type(&parse_quote!(Rel<T, U, V>))
-            });
+                view.visit_type(&parse_quote!(Rel<T, U, V>));
+                view.check(&parse_quote!(Rel<T, U, V>))
+            })
+            .1
         });
         let result = leaker.result();
         (
-            result
-                .errors()
-                .iter()
-                .map(|error| error.message.clone())
-                .collect::<Vec<_>>(),
-            all_notes(result.errors()),
+            messages(result.errors()),
+            check.impossible.iter().map(s).collect::<Vec<_>>(),
         )
     };
     // The context of the entry, written with `Debug`: its list of the outer `Self` is private.
@@ -13602,15 +13519,8 @@ fn f81_the_unnameable_self_is_found_in_declaration_order() {
     };
 
     let first = unnameable();
-    assert_eq!(
-        first.0,
-        ["the bound of `T` mentions a `Self` which has no name here"]
-    );
-    assert_eq!(
-        first.1[0],
-        "the bound of `T` mentions the `Self` of the trait `Tr<T, U, V>`, which has no name \
-         here: `Self` is something else in the item around"
-    );
+    assert_eq!(first.0, "");
+    assert_eq!(first.1, ["Self"]);
     let outer = substituted();
     assert_eq!(outer.len(), 1);
     assert_eq!(outer[0].0, t(parse_quote!(Rel<T, U, W>)));
@@ -13889,7 +13799,7 @@ fn f83_a_block_hides_the_entries_that_name_what_it_declares() {
 /// or in an invisible group (`$t:ty` of a `macro_rules!`) was not a bound of the generic.
 ///
 /// Trigger: `fn f<'b, T>(&self, t: T) where (T): ::p::Bound<&'b dyn RelTr>;` in a trait was
-/// rejected (`UnprovableBound`, no entry), where `T: ::p::Bound<..>` has the entry `&'b dyn RelTr`.
+/// rejected (`BoundCycle`, no entry), where `T: ::p::Bound<..>` has the entry `&'b dyn RelTr`.
 /// The context of an entry also changed when the Referrer was written and read back.
 ///
 /// Cause: the code that tells a bound of the generic from another predicate, and the code that
@@ -14207,7 +14117,7 @@ fn f86_the_generics_of_an_item_in_the_default_of_a_type_parameter_are_its_own() 
 /// F88 (fixed): a `Self` projection in parentheses or an invisible group, in a bound, was reported
 /// twice.
 ///
-/// Trigger: `struct S<T: ::p::Bound<(Self::A)>>(T)` gave two `UnprovableBound` (`Self::A` and
+/// Trigger: `struct S<T: ::p::Bound<(Self::A)>>(T)` gave two `BoundCycle` (`Self::A` and
 /// `(Self::A)`; `((Self::A))` three) and two parts in the recovered Referrer, where
 /// `Bound<Self::A>` gives one of each. The same with the group of a `$t:ty`, for `<Self as Tr>::A`,
 /// `Self::A::B`, one in the arguments of a path, and the bare `Self` in a bound of an impl.
@@ -14275,7 +14185,7 @@ fn f88_a_self_projection_in_parentheses_or_a_group_has_one_error() {
             parse_quote!(
                 struct S<T: ::p::Bound<Self::A>>(T);
             ),
-            vec![Reason::UnprovableBound],
+            vec![Reason::BoundCycle],
         ),
         (
             "a where predicate",
@@ -14284,35 +14194,35 @@ fn f88_a_self_projection_in_parentheses_or_a_group_has_one_error() {
                 where
                     T: ::p::Bound<Self::A>;
             ),
-            vec![Reason::UnprovableBound],
+            vec![Reason::BoundCycle],
         ),
         (
             "a qualified path",
             parse_quote!(
                 struct S<T: ::p::Bound<<Self as ::p::Tr>::A>>(T);
             ),
-            vec![Reason::UnprovableBound],
+            vec![Reason::BoundCycle],
         ),
         (
             "two segments after Self",
             parse_quote!(
                 struct S<T: ::p::Bound<Self::A::B>>(T);
             ),
-            vec![Reason::UnprovableBound],
+            vec![Reason::BoundCycle],
         ),
         (
             "in the arguments of a path",
             parse_quote!(
                 struct S<T: ::p::Bound<Vec<Self::A>>>(T);
             ),
-            vec![Reason::UnprovableBound],
+            vec![Reason::BoundCycle],
         ),
         (
             "Self of an impl, and a leaked type",
             parse_quote!(
                 impl<T: Into<Self> + AsRef<Rel>> S<T> {}
             ),
-            vec![Reason::SelfInImplSelfType, Reason::UnprovableBound],
+            vec![Reason::BoundCycle, Reason::BoundCycle],
         ),
     ];
     // The reasons and messages of the errors, and the entries, and the copy of the item.
@@ -15015,7 +14925,7 @@ fn f93_the_debug_of_the_public_types_is_the_same_in_every_run() {
 // ── F95 ──────────────────────────────────────────────────────────────────────
 
 /// F95 (fixed): a conflict that holds a bare identifier (`N`, which may be a const) was copied with
-/// its parts leaked, where the same rule given to the Leaker copies it whole (`MaybeConst`).
+/// its parts leaked, where the same rule given to the Leaker copies it whole (`UnknownKind`).
 ///
 /// Trigger: `struct S(Rel<N, [u8; { let _f = || 0; 3 }]>)` (the closure is a hard cause, `Rel`
 /// the type's own) or `Rel<N, Self::A>` in an impl, with `Leaker::new()`, then `allow()` of every
@@ -15055,7 +14965,7 @@ fn f95_a_conflict_that_holds_a_bare_identifier_is_copied_whole() {
         let early = early.result();
         assert_eq!(
             early.errors().iter().map(|e| e.reason).collect::<Vec<_>>(),
-            [Reason::MaybeConst],
+            [Reason::UnknownKind],
             "{}",
             case
         );
@@ -15285,7 +15195,7 @@ fn f94_with_self_checks_only_the_entries_of_the_visited_self() {
 ///
 /// Trigger: `struct S<T>([Rel<T>; { const X: usize = rel::N; 3 }])`. With `check_values` off the
 /// value of `X` was not read, so `Rel<T>` alone was the entry and the copy wrote `rel::N`
-/// unresolved (E0425); with it on it was the error `RelativePath`. The same for a `static`, a `fn`,
+/// unresolved (E0425); with it on it was the error `NotAType`. The same for a `static`, a `fn`,
 /// a nested trait's defaults, an enum discriminant and the default of a const parameter.
 ///
 /// Cause: the value of a nested item was read with the walk of a value, which needs `check_values`
@@ -15525,7 +15435,7 @@ fn f101_a_value_in_a_block_in_an_array_length_is_part_of_the_type() {
                 .map(|error| (error.reason, s(&error.cause), error.place.in_value))
                 .collect();
             let expected = if check_values {
-                vec![(Reason::RelativePath, "rel :: N".to_string(), true); *count]
+                vec![(Reason::NotAType, "rel :: N".to_string(), true); *count]
             } else {
                 vec![]
             };
@@ -15837,7 +15747,7 @@ fn f98_the_example_of_an_absolute_path_is_the_same_for_every_help() {
 
 // ── F99 ──────────────────────────────────────────────────────────────────────
 
-/// F99 (fixed): the help and the span of `SelfInImplSelfType` blamed the first `Self` in the where
+/// F99 (fixed): the help and the span of `BoundCycle` blamed the first `Self` in the where
 /// clause of the impl, not the `Self: 'a` that ties the entry to `Self`.
 ///
 /// Trigger: `impl<'a, T, U> Tr<U> for W<'a, Rel<'a, T>> where U: Into<Self::Y>, Self: 'a {}`. The
@@ -15865,7 +15775,8 @@ fn f99_the_self_that_ties_the_entry_is_the_one_in_the_outlives_predicate() {
     let errors: Vec<&ErrorItem> = result
         .errors()
         .iter()
-        .filter(|e| e.reason == Reason::SelfInImplSelfType)
+        // The error of the self type (once `SelfInImplSelfType`, a `BoundCycle` now).
+        .filter(|e| e.message.contains("is in the self type of the impl"))
         .collect();
     assert!(!errors.is_empty(), "{}", messages(result.errors()));
     for error in errors {
@@ -15886,7 +15797,7 @@ fn f99_the_self_that_ties_the_entry_is_the_one_in_the_outlives_predicate() {
         .result()
         .errors()
         .iter()
-        .all(|e| e.reason != Reason::SelfInImplSelfType),);
+        .all(|e| !e.message.contains("is in the self type of the impl")));
 }
 
 // ── F100 ─────────────────────────────────────────────────────────────────────
@@ -15955,7 +15866,8 @@ fn f100_an_entry_whose_context_has_self_outlives_needs_self_as_one_that_names_it
 /// reached the type that owns the block.
 ///
 /// Fix: a nested item clears the default and the mention of `Self` while it is visited (it cannot
-/// name the scope's `Self`: E0401). A `Self` outside the item in the default is still an error.
+/// name the scope's `Self`: E0401). A `Self` outside the item in the default still keeps the type
+/// around it from being leaked.
 #[test]
 fn f102_the_self_of_an_item_in_the_default_of_a_parameter_is_its_own() {
     let blocks: Vec<(&str, Expr)> = vec![
@@ -16031,16 +15943,16 @@ fn f102_the_self_of_an_item_in_the_default_of_a_parameter_is_its_own() {
     });
     assert_eq!(messages(leaker.result().errors()), "");
     // A `Self` outside the item, in the default of a scope with no `Self`, still keeps the type
-    // around it from being leaked: the error is rustc's, and the Leaker's is for the path `Rel`.
+    // around it from being leaked: the error is rustc's, and the Leaker has none.
     let mut leaker = common::std_leaker();
     leaker.enter_generics(&parse_quote!(<T = Rel<Self>>), |_| ());
-    let errors = leaker.result().errors().to_vec();
-    assert_eq!(errors.len(), 1);
-    assert_eq!(errors[0].reason, Reason::RelativePath);
-    // And in the default of a struct, beside a block with an item.
+    let result = leaker.result();
+    assert!(result.errors().is_empty(), "{:?}", result.errors());
+    assert!(result.finish().unwrap().is_empty());
+    // And in the default of a trait, beside a block with an item: the trait's `Self`.
     let mut leaker = common::std_leaker();
-    leaker.intern_struct(&parse_quote!(
-        struct S<
+    leaker.intern_trait(&parse_quote!(
+        trait Tr<
             T = (
                 Rel<Self>,
                 [u8; {
@@ -16048,11 +15960,13 @@ fn f102_the_self_of_an_item_in_the_default_of_a_parameter_is_its_own() {
                     3
                 }],
             ),
-        >(T);
+        >
+        {
+        }
     ));
     let errors = leaker.result().errors().to_vec();
     assert_eq!(errors.len(), 1, "{:?}", errors);
-    assert_eq!(errors[0].reason, Reason::SelfInDefault);
+    assert_eq!(errors[0].reason, Reason::DefaultNeedsItself);
 }
 
 // ── F103 ─────────────────────────────────────────────────────────────────────
@@ -16198,8 +16112,9 @@ fn f104_the_self_of_an_item_that_a_value_declares_is_its_own() {
         assert_eq!(analyze(&item), vec![], "{}", name);
     }
     // A `Self` of the value itself, where the scope has none, is no error of the Leaker's now: rustc
-    // reports it, as it has no relative path around it. With one (`Rel<Self>`), the error is
-    // about the path: before the item, after it, and in an item that has no `Self` of its own.
+    // reports it, with a relative path around it (`Rel<Self>`) or not. Only another fault around
+    // it (`Rel<'_, Self>`) is an error, for that fault: before the item, after it, and in an item
+    // that has no `Self` of its own.
     for (name, item) in [
         (
             "alone",
@@ -16250,7 +16165,7 @@ fn f104_the_self_of_an_item_that_a_value_declares_is_its_own() {
             "alone",
             parse_quote!(
                 const X: usize = {
-                    let _: Rel<Self> = ::core::unimplemented!();
+                    let _: Rel<'_, Self> = ::core::unimplemented!();
                     0
                 };
             ),
@@ -16265,7 +16180,7 @@ fn f104_the_self_of_an_item_that_a_value_declares_is_its_own() {
                             L
                         }
                     }
-                    let _: Rel<Self> = ::core::unimplemented!();
+                    let _: Rel<'_, Self> = ::core::unimplemented!();
                     0
                 }
             ),
@@ -16274,7 +16189,7 @@ fn f104_the_self_of_an_item_that_a_value_declares_is_its_own() {
             "before the item",
             parse_quote!(
                 fn f() -> usize {
-                    let _: Rel<Self> = ::core::unimplemented!();
+                    let _: Rel<'_, Self> = ::core::unimplemented!();
                     struct L;
                     0
                 }
@@ -16286,7 +16201,7 @@ fn f104_the_self_of_an_item_that_a_value_declares_is_its_own() {
                 fn f() {
                     struct L;
                     fn g() {
-                        let _: Rel<Self> = ::core::unimplemented!();
+                        let _: Rel<'_, Self> = ::core::unimplemented!();
                     }
                 }
             ),
@@ -16294,8 +16209,19 @@ fn f104_the_self_of_an_item_that_a_value_declares_is_its_own() {
     ] {
         let errors = analyze(&item);
         assert_eq!(errors.len(), 1, "{}: {:?}", name, errors);
-        assert_eq!(errors[0].0, Reason::RelativePath, "{}", name);
-        assert_eq!(errors[0].1, "use absolute path: 'Rel<Self>'", "{}", name);
+        // A type in a function in the value is read as a path of the value, not leaked: the path
+        // is the error, no type. Else the type is leaked, and `'_` keeps it from being so whole.
+        let reason = if name == "in a function beside the item" {
+            Reason::NotAType
+        } else {
+            Reason::ElidedLifetime
+        };
+        assert_eq!(errors[0].0, reason, "{}: {:?}", name, errors);
+        assert_eq!(
+            errors[0].1, "use absolute path: 'Rel<'_, Self>'",
+            "{}",
+            name
+        );
     }
 }
 
@@ -16305,7 +16231,7 @@ fn f104_the_self_of_an_item_that_a_value_declares_is_its_own() {
 /// user.
 ///
 /// Trigger: with `check_values` and `Rules::std_crates()`, `::alloc::vec!["{x}"]` and
-/// `std::vec!["{x}"]` gave a false `RelativePath` for `x`: the string was read as a format string,
+/// `std::vec!["{x}"]` gave a false `NotAType` for `x`: the string was read as a format string,
 /// which a macro of the user may have. `::std::vec!["{x}"]` gave none.
 ///
 /// Cause: the walk knew a library macro only by a bare name, or under `::core::` and `::std::`.
@@ -16588,7 +16514,7 @@ fn f108_self_with_a_path_after_it_in_macro_tokens_is_written_in_angle_brackets()
     }
 
     // `Visitor::with_self()` does the same in a macro that the copy keeps as written (a bound of a
-    // generic whose type names `Self` is an error of the Leaker, `UnprovableBound`).
+    // generic whose type names `Self` is an error of the Leaker, `BoundCycle`).
     let tr: ItemTrait = parse_quote!(
         trait Tr<T: ::p::Tr<::p::m!(Self::LEN, [Self::A; 2])>> {
             fn f(&self, t: T);
@@ -16598,7 +16524,7 @@ fn f108_self_with_a_path_after_it_in_macro_tokens_is_written_in_angle_brackets()
     let context = leaker.intern_trait(&tr);
     let result = leaker.result();
     assert_eq!(result.errors().len(), 1, "{}", messages(result.errors()));
-    assert_eq!(result.errors()[0].reason, Reason::UnprovableBound);
+    assert_eq!(result.errors()[0].reason, Reason::BoundCycle);
     let referrer = result.recovered();
     assert_eq!(referrer.iter().count(), 0);
     for (host, expected) in [
@@ -16682,7 +16608,7 @@ fn f109_a_where_predicate_with_a_binder_is_not_a_single_bound() {
 /// F110 (fixed): a name that a block in a type declares (a `let` binding, a parameter of a closure
 /// or of a nested function, an item of the block) was taken for a relative path.
 ///
-/// Trigger: `struct S<T>([Rel<T>; { let c = |a: u8| a; 3 }])` was the error `RelativePath` at `a`,
+/// Trigger: `struct S<T>([Rel<T>; { let c = |a: u8| a; 3 }])` was the error `NotAType` at `a`,
 /// "it cannot be leaked as a whole because of `| a : u8 | a`", which sends the user to a wrong fix.
 /// Without a closure a local (`{ let x = 3; let _y = x; 3 }`) made the whole array the entry, where
 /// `Rel<T>` alone does. The same for a match arm, `if let`, `for`, a label, a receiver, and a block
@@ -16967,7 +16893,7 @@ fn f110_a_name_that_a_block_in_a_type_declares_is_no_relative_path() {
             assert_eq!(
                 (errors, entries),
                 (
-                    vec![(Reason::RelativePath, cause.to_string())],
+                    vec![(Reason::Unreadable, cause.to_string())],
                     vec!["Rel<T>".to_string()]
                 ),
                 "{}, check_values {}",
@@ -17013,7 +16939,7 @@ fn f110_a_name_that_a_block_in_a_type_declares_is_no_relative_path() {
                 .map(|error| (error.reason, s(&error.cause)))
                 .collect();
             let expected: Vec<(Reason, String)> = (cause.into_iter())
-                .map(|cause| (Reason::RelativePath, cause.to_string()))
+                .map(|cause| (Reason::NotAType, cause.to_string()))
                 .collect();
             assert_eq!(
                 (errors, entries_text(&result.recovered(), false)),
@@ -17439,7 +17365,7 @@ fn f112_the_arguments_of_a_site_replace_a_raw_name_and_its_plain_one() {
 /// asked as a path of unknown kind as the walk of a value asks it (`rel` of `rel::N`): a name that
 /// a block around declares is local, but not through the names of that `use` itself (`use
 /// rel::{self}`); an absolute or allowed root is written as it is; else the type is leaked whole,
-/// and outside a type (a const argument of a bound) it is the error `RelativePath`. The names that
+/// and outside a type (a const argument of a bound) it is the error `NotAType`. The names that
 /// a `use` brings are local, like the items of the block: they resolve through the root, which is
 /// read. A glob brings no name. A `use` that `syn` leaves unparsed (`use {::abs::M, rel::N};`) is
 /// taken for a relative path.
@@ -17687,11 +17613,11 @@ fn f113_the_root_of_a_use_in_a_block_in_a_type_is_read() {
     let errors: Vec<(&str, Vec<Reported>)> = vec![
         (
             "struct S<T>([rel::Rel<T>; { use rel::{M, N}; let _c = || 1; M + N }]);",
-            vec![(Reason::RelativePath, "rel".to_string(), rel())],
+            vec![(Reason::Unreadable, "rel".to_string(), rel())],
         ),
         (
             "struct S<T>([rel::Rel<T>; { use {::abs::M, rel::N}; let _c = || 1; 3 }]);",
-            vec![(Reason::RelativePath, unparsed(), vec![])],
+            vec![(Reason::Unreadable, unparsed(), vec![])],
         ),
         (
             "struct S<T>([rel::Rel<T>; { use ::abs::N; let _c = || 1; N }]);",
@@ -17699,11 +17625,11 @@ fn f113_the_root_of_a_use_in_a_block_in_a_type_is_read() {
         ),
         (
             "struct S<T: ::p::Tr<{ use rel::N; N }>>(rel::Rel<T>);",
-            vec![(Reason::RelativePath, "rel".to_string(), rel())],
+            vec![(Reason::NotAType, "rel".to_string(), rel())],
         ),
         (
             "struct S<T: ::p::Tr<{ use {::abs::M, rel::N}; 3 }>>(rel::Rel<T>);",
-            vec![(Reason::RelativePath, unparsed(), vec![])],
+            vec![(Reason::Unreadable, unparsed(), vec![])],
         ),
         (
             "struct S<T: ::p::Tr<{ use ::abs::N; N }>>(rel::Rel<T>);",
@@ -17756,7 +17682,7 @@ fn f114_the_root_of_a_use_in_a_value_is_no_name_that_the_use_brings() {
             .collect()
     };
     let rel: Vec<Reported> = vec![(
-        Reason::RelativePath,
+        Reason::NotAType,
         "rel".to_string(),
         vec![Cause::Unknown(parse_quote!(rel))],
     )];
@@ -17822,12 +17748,12 @@ fn f114_the_root_of_a_use_in_a_value_is_no_name_that_the_use_brings() {
 ///
 /// Trigger, "cannot find macro `m`" in the Referrer's crate: `struct S<T: ::p::Tr<{ m!() }>>(T)`,
 /// the same in a where clause, a supertrait and the trait of an impl. No error, where a relative
-/// path there (`{ rel::N }`) is the error `RelativePath`.
+/// path there (`{ rel::N }`) is the error `NotAType`.
 ///
 /// Cause: a const argument of a bound is outside a type, so nothing in it is leaked whole; the walk
 /// reported a relative path of an expression there, but a macro only in a type.
 ///
-/// Fix: a relative macro in a const argument outside a type is the error `RelativePath`, with the
+/// Fix: a relative macro in a const argument outside a type is the error `NotAType`, with the
 /// texts of a relative macro in a value (`use absolute path: 'm!'`). An absolute or allowed one is
 /// written as it is, and `macro_rules!` declares one. Elsewhere outside a type (`#[doc =
 /// include_str!(..)]`) nothing changes. A macro that a block of the argument declares is taken
@@ -17916,7 +17842,7 @@ fn f115_a_relative_macro_in_a_const_argument_of_a_bound_is_an_error() {
         assert_eq!(
             found(check_values, "struct S<T: ::p::Tr<{ m!() }>>(T);"),
             vec![(
-                Reason::RelativePath,
+                Reason::NotAType,
                 "m !".to_string(),
                 vec![m("m")],
                 "use absolute path: 'm!'".to_string(),
@@ -17945,7 +17871,7 @@ fn f115_a_relative_macro_in_a_const_argument_of_a_bound_is_an_error() {
 ///
 /// Trigger: `struct S<T>([Rel<T>; { #[allow(dead_code)] const C: usize = 1; 3 }])` leaked the whole
 /// array, where `Rel<T>` alone is the entry; beside a closure, which keeps the array from being
-/// leaked whole, it was the error `RelativePath` at `allow`. Conservative, but a built-in attribute
+/// leaked whole, it was the error `NotAType` at `allow`. Conservative, but a built-in attribute
 /// means the same in every crate.
 ///
 /// Cause: the walk of an expression in a type read the path of an attribute as any path, of
@@ -18085,13 +18011,13 @@ fn f116_a_builtin_attribute_in_a_block_in_a_type_is_not_read() {
                 whole,
                 check_values
             );
-            // Beside a closure, the error of the path.
+            // Beside a closure, the error of the path, for the closure.
             let beside = with_closure(block);
             let (errors, entries, _) = found(check_values, &beside);
             assert_eq!(
                 (errors, entries),
                 (
-                    vec![(Reason::RelativePath, path.to_string())],
+                    vec![(Reason::Unreadable, path.to_string())],
                     vec!["Rel<T>".to_string()]
                 ),
                 "{}: {}, check_values {}",
@@ -18187,7 +18113,7 @@ fn f120_a_derive_of_the_prelude_is_read_like_any_other_name() {
             let block = format!("{{ let _c = || 1; #[derive({})] struct Z; 3 }}", name);
             let (errors, entries, _) = found(prelude, &block);
             let expected = if read {
-                vec![(Reason::RelativePath, name.to_string(), help.clone())]
+                vec![(Reason::Unreadable, name.to_string(), help.clone())]
             } else {
                 vec![]
             };
@@ -18290,7 +18216,7 @@ fn f120_a_derive_of_the_prelude_is_read_like_any_other_name() {
     assert_eq!(
         errors,
         vec![(
-            Reason::RelativePath,
+            Reason::Unreadable,
             "Default".to_string(),
             "use `::core::default::Default` instead of `Default`".to_string()
         )]
@@ -18345,7 +18271,7 @@ fn f120_the_attributes_in_a_value_and_in_a_body_are_read() {
     };
     let relative = |path: &str| {
         (
-            Reason::RelativePath,
+            Reason::NotAType,
             path.to_string(),
             format!(
                 "write `{0}` with an absolute path (e.g. `::my_crate::{0}`)",
@@ -18420,7 +18346,7 @@ fn f120_the_attributes_in_a_value_and_in_a_body_are_read() {
             "{ #[derive(Clone, Debug, MyDerive)] struct Z; 3 }",
             vec![
                 (
-                    Reason::RelativePath,
+                    Reason::NotAType,
                     "Debug".to_string(),
                     "use `::core::fmt::Debug` instead of `Debug`".to_string(),
                 ),
@@ -18431,7 +18357,7 @@ fn f120_the_attributes_in_a_value_and_in_a_body_are_read() {
             "the value of an attribute, a relative macro",
             "{ #[doc = include_str!(\"x\")] struct Z; 3 }",
             vec![(
-                Reason::RelativePath,
+                Reason::NotAType,
                 "include_str !".to_string(),
                 "use `::core::include_str!` instead of `include_str!`".to_string(),
             )],
@@ -18527,7 +18453,7 @@ fn f120_the_attributes_in_a_value_and_in_a_body_are_read() {
                 vec![]
             } else {
                 vec![(
-                    Reason::RelativePath,
+                    Reason::NotAType,
                     name.to_string(),
                     format!("use `{}` instead of `{}`", absolute, name),
                 )]
@@ -18593,7 +18519,7 @@ fn f120_the_attributes_in_a_value_and_in_a_body_are_read() {
                         .collect::<Vec<_>>()
                 ),
                 (
-                    Reason::RelativePath,
+                    Reason::NotAType,
                     vec![format!("it is in {}, which the copy writes as it is", what).as_str()]
                 ),
                 "{}, values {}, bodies {}",
@@ -18668,7 +18594,7 @@ fn f120_the_attributes_in_a_const_argument_of_a_bound_are_read() {
     };
     let relative = |path: &str| {
         (
-            Reason::RelativePath,
+            Reason::NotAType,
             path.to_string(),
             format!(
                 "write `{0}` with an absolute path (e.g. `::my_crate::{0}`)",
@@ -18679,7 +18605,7 @@ fn f120_the_attributes_in_a_const_argument_of_a_bound_are_read() {
     };
     let derive = |name: &str, absolute: &str| {
         (
-            Reason::RelativePath,
+            Reason::NotAType,
             name.to_string(),
             format!("use `{}` instead of `{}`", absolute, name),
             true,
@@ -19236,7 +19162,7 @@ fn f121_report(result: LeakerResult) -> F121Found {
 /// compiles only if the predicate holds for every `T`. The same for `where inner::G<T>: Into<Self>`
 /// and `where Self: Into<inner::G<T>>`, for a const generic, for an enum, a union and an impl,
 /// and for the where clause of a method of an impl. The result depended on another bound of `T`:
-/// if one named a leaked type (`T: From<Local>`) the predicate was an `UnprovableBound` error,
+/// if one named a leaked type (`T: From<Local>`) the predicate was an `BoundCycle` error,
 /// else the entry made `ImplSelf::Marker` fail for the whole item (`NeedsSelf`; both were removed
 /// in format 17, and the test checks the impls that remain).
 ///
@@ -19247,12 +19173,12 @@ fn f121_report(result: LeakerResult) -> F121Found {
 /// Fix: `self_predicate()`: a type in a bound or where predicate whose context is for the item's
 /// own `Self`, with a type or const generic, and whose where clause has a predicate that names
 /// `Self` and holds the type, is no entry: the predicate is copied as written, with an
-/// `UnprovableBound` error. Whatever the rule and the `ImplSelf`. The Leaker cannot tell a predicate
+/// `BoundCycle` error. Whatever the rule and the `ImplSelf`. The Leaker cannot tell a predicate
 /// that holds for every `T` from one that constrains it, so it is an error too. Left as they were:
 /// an item with no generics (crate A proves the predicate itself), with only lifetimes (the
 /// regions do not matter to rustc there), a predicate that does not name `Self`, a type that is
 /// not in a predicate, the `Self` of a nested item (the copy's own), and a trait
-/// (`SelfInTraitPredicate`).
+/// (`BoundCycle`).
 #[test]
 fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_item_with_generics() {
     let new = |ty: &str| {
@@ -19278,44 +19204,28 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
         (
             format!("pub struct S<T: {from_u8}>(pub T) where inner::G<Self>: {copy};"),
             true,
-            vec![(
-                Reason::UnprovableBound,
-                "inner::G<Self>",
-                new("inner::G<Self>"),
-            )],
+            vec![(Reason::BoundCycle, "inner::G<Self>", new("inner::G<Self>"))],
             vec![],
             none,
         ),
         (
             format!("pub struct S<T: {from_u8}>(pub T) where inner::G<Self>: {copy};"),
             false,
-            vec![(
-                Reason::UnprovableBound,
-                "inner::G<Self>",
-                old("inner::G<Self>"),
-            )],
+            vec![(Reason::BoundCycle, "inner::G<Self>", old("inner::G<Self>"))],
             vec!["u8"],
             fine,
         ),
         (
             format!("pub struct S<T: {from_local}>(pub T) where inner::G<Self>: {copy};"),
             true,
-            vec![(
-                Reason::UnprovableBound,
-                "inner::G<Self>",
-                old("inner::G<Self>"),
-            )],
+            vec![(Reason::BoundCycle, "inner::G<Self>", old("inner::G<Self>"))],
             vec!["Local"],
             fine,
         ),
         (
             format!("pub struct S<T: {from_local}>(pub T) where inner::G<Self>: {copy};"),
             false,
-            vec![(
-                Reason::UnprovableBound,
-                "inner::G<Self>",
-                old("inner::G<Self>"),
-            )],
+            vec![(Reason::BoundCycle, "inner::G<Self>", old("inner::G<Self>"))],
             vec!["Local"],
             fine,
         ),
@@ -19324,21 +19234,21 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
         (
             format!("pub struct S<T: {from_u8}>(pub T) where inner::G<T>: {into}<Self>;"),
             true,
-            vec![(Reason::UnprovableBound, "inner::G<T>", new("inner::G<T>"))],
+            vec![(Reason::BoundCycle, "inner::G<T>", new("inner::G<T>"))],
             vec![],
             none,
         ),
         (
             format!("pub struct S<T: {from_u8}>(pub T) where Self: {into}<inner::G<T>>;"),
             true,
-            vec![(Reason::UnprovableBound, "inner::G<T>", new("inner::G<T>"))],
+            vec![(Reason::BoundCycle, "inner::G<T>", new("inner::G<T>"))],
             vec![],
             none,
         ),
         (
             format!("pub struct S<T: {from_u8}>(pub T) where inner::G<T>: {into}<Self>;"),
             false,
-            vec![(Reason::UnprovableBound, "inner::G<T>", old("inner::G<T>"))],
+            vec![(Reason::BoundCycle, "inner::G<T>", old("inner::G<T>"))],
             vec!["u8"],
             fine,
         ),
@@ -19346,22 +19256,14 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
         (
             format!("pub struct S<T: {from_u8} + {into}<inner::G<Self>>>(pub T);"),
             true,
-            vec![(
-                Reason::UnprovableBound,
-                "inner::G<Self>",
-                old("inner::G<Self>"),
-            )],
+            vec![(Reason::BoundCycle, "inner::G<Self>", old("inner::G<Self>"))],
             vec![],
             none,
         ),
         (
             format!("pub struct S<T: {from_u8}>(pub T) where T: {into}<inner::G<Self>>;"),
             true,
-            vec![(
-                Reason::UnprovableBound,
-                "inner::G<Self>",
-                old("inner::G<Self>"),
-            )],
+            vec![(Reason::BoundCycle, "inner::G<Self>", old("inner::G<Self>"))],
             vec![],
             none,
         ),
@@ -19373,13 +19275,9 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
             ),
             true,
             vec![
+                (Reason::BoundCycle, "inner::G<Self>", new("inner::G<Self>")),
                 (
-                    Reason::UnprovableBound,
-                    "inner::G<Self>",
-                    new("inner::G<Self>"),
-                ),
-                (
-                    Reason::UnprovableBound,
+                    Reason::BoundCycle,
                     "inner::G<(Self,u8)>",
                     new("inner::G<(Self, u8)>"),
                 ),
@@ -19391,7 +19289,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
             format!("pub struct S<T: {from_u8}>(pub T) where for<'a> inner::G<&'a Self>: {copy};"),
             true,
             vec![(
-                Reason::UnprovableBound,
+                Reason::BoundCycle,
                 "inner::G<&'aSelf>",
                 new("inner::G<&'a Self>"),
             )],
@@ -19402,33 +19300,21 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
         (
             format!("pub struct S<const N: usize>(pub [u8; N]) where inner::G<Self>: {copy};"),
             true,
-            vec![(
-                Reason::UnprovableBound,
-                "inner::G<Self>",
-                new("inner::G<Self>"),
-            )],
+            vec![(Reason::BoundCycle, "inner::G<Self>", new("inner::G<Self>"))],
             vec![],
             none,
         ),
         (
             format!("pub enum E<T: {from_u8}> where inner::G<Self>: {copy} {{ A(T) }}"),
             true,
-            vec![(
-                Reason::UnprovableBound,
-                "inner::G<Self>",
-                new("inner::G<Self>"),
-            )],
+            vec![(Reason::BoundCycle, "inner::G<Self>", new("inner::G<Self>"))],
             vec![],
             none,
         ),
         (
             format!("pub union U<T: Copy> where inner::G<Self>: {copy} {{ a: T }}"),
             true,
-            vec![(
-                Reason::UnprovableBound,
-                "inner::G<Self>",
-                new("inner::G<Self>"),
-            )],
+            vec![(Reason::BoundCycle, "inner::G<Self>", new("inner::G<Self>"))],
             vec![],
             none,
         ),
@@ -19436,11 +19322,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
         (
             format!("impl<T: {from_u8}> S<T> where inner::G<Self>: {copy} {{}}"),
             true,
-            vec![(
-                Reason::UnprovableBound,
-                "inner::G<Self>",
-                new("inner::G<Self>"),
-            )],
+            vec![(Reason::BoundCycle, "inner::G<Self>", new("inner::G<Self>"))],
             vec!["S<T>"],
             fine,
         ),
@@ -19448,9 +19330,9 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
             format!("impl<T: {from_u8}> S<T> where Self: {into}<inner::G<T>> {{}}"),
             true,
             vec![
-                (Reason::UnprovableBound, "inner::G<T>", new("inner::G<T>")),
+                (Reason::BoundCycle, "inner::G<T>", new("inner::G<T>")),
                 (
-                    Reason::SelfInImplSelfType,
+                    Reason::BoundCycle,
                     "S<T>",
                     "`S<T>` is in the self type of the impl, and a bound of its generics names \
                      `Self`"
@@ -19463,11 +19345,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
         (
             format!("impl<T: {from_u8}> {into}<T> for S<T> where inner::G<Self>: {copy} {{}}"),
             true,
-            vec![(
-                Reason::UnprovableBound,
-                "inner::G<Self>",
-                new("inner::G<Self>"),
-            )],
+            vec![(Reason::BoundCycle, "inner::G<Self>", new("inner::G<Self>"))],
             vec!["S<T>"],
             fine,
         ),
@@ -19475,11 +19353,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
         (
             format!("impl<T: {from_u8}> S<T> {{ fn m(&self) where inner::G<Self>: {copy} {{}} }}"),
             true,
-            vec![(
-                Reason::UnprovableBound,
-                "inner::G<Self>",
-                new("inner::G<Self>"),
-            )],
+            vec![(Reason::BoundCycle, "inner::G<Self>", new("inner::G<Self>"))],
             vec!["S<T>"],
             fine,
         ),
@@ -19487,7 +19361,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
             format!("impl S {{ fn m<U>(&self) where inner::G<(Self, U)>: {copy} {{}} }}"),
             true,
             vec![(
-                Reason::UnprovableBound,
+                Reason::BoundCycle,
                 "inner::G<(Self,U)>",
                 new("inner::G<(Self, U)>"),
             )],
@@ -19503,11 +19377,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
                  {copy} {{}} }}"
             ),
             true,
-            vec![(
-                Reason::UnprovableBound,
-                "inner::G<Self>",
-                new("inner::G<Self>"),
-            )],
+            vec![(Reason::BoundCycle, "inner::G<Self>", new("inner::G<Self>"))],
             vec!["S<T>", "inner::G<Self>"],
             "ok 2",
         ),
@@ -19565,7 +19435,7 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
             format!("pub trait Tr where inner::G<Self>: {copy} {{}}"),
             true,
             vec![(
-                Reason::SelfInTraitPredicate,
+                Reason::BoundCycle,
                 "inner::G<Self>",
                 "`inner::G<Self>` names `Self` in a bound or where predicate of its trait"
                     .to_string(),
@@ -19616,7 +19486,7 @@ fn f121_the_error_tells_why_and_the_predicate_is_written_as_it_is() {
             error.message.as_str(),
         ),
         (
-            Reason::UnprovableBound,
+            Reason::BoundCycle,
             "inner :: G < Self >".to_string(),
             vec!["inner :: G".to_string()],
             "`inner::G<Self>` is in a where predicate that names `Self`, in an item with generics",
@@ -19688,7 +19558,7 @@ fn f121_the_scopes_give_the_error_and_a_nested_struct_is_left_as_it_was() {
     let expected = |ty: &str| {
         (
             vec![(
-                Reason::UnprovableBound,
+                Reason::BoundCycle,
                 ty.replace(' ', ""),
                 format!(
                     "`{}` is in a where predicate that names `Self`, in an item with generics",

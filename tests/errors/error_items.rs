@@ -119,7 +119,7 @@ fn trait_errors(source: &str, check_values: bool) -> Vec<ErrorItem> {
 // ── the triggers: an item for each reason ────────────────────────────────────────────────────
 
 /// A trait in a bound and a type with an elided lifetime.
-fn relative_path() -> LeakerResult {
+fn not_a_type_and_elided() -> LeakerResult {
     let item: ItemTrait = parse_quote!(
         trait Tr: Clone {
             fn f(&self, a: MyType<'_>);
@@ -131,63 +131,63 @@ fn relative_path() -> LeakerResult {
 }
 
 #[test]
-fn reason_relative_path() {
-    let items = errors(relative_path);
+fn reason_not_a_type_and_elided_lifetime() {
+    let items = errors(not_a_type_and_elided);
     assert_eq!(items.len(), 2);
-    assert_item(&items[0], Reason::RelativePath, "trait", "Clone");
-    assert_item(&items[1], Reason::RelativePath, "type", "MyType < '_ >");
+    assert_item(&items[0], Reason::NotAType, "trait", "Clone");
+    assert_item(&items[1], Reason::ElidedLifetime, "type", "MyType < '_ >");
     assert_eq!(items[0].message, "use absolute path: 'Clone'");
 }
 
-/// A type with a relative path that names a `Self` that no scope declares. The error is about the
-/// path: the copy writes the type as written, and rustc reports the `Self` in crate A.
-fn relative_path_around_self() -> LeakerResult {
+/// Types with a relative path around a `Self` that no scope declares: rustc reports the `Self` in
+/// crate A, so the copy writes them as written with no error. Only a type with another fault has
+/// one, with the reason of that fault.
+fn self_without_meaning() -> LeakerResult {
     run(leaker_from(common::p_config()), |leaker| {
         leaker.enter_generics(&Generics::default(), |view| {
             view.visit_type(&parse_quote!(Rel<Self>));
             view.visit_type(&parse_quote!(Wrap<Self::Item>));
-            // No relative path around the `Self`: no error.
             view.visit_type(&parse_quote!(Self));
             view.visit_type(&parse_quote!(Self::Item));
             view.visit_type(&parse_quote!((Self, u8)));
             view.visit_type(&parse_quote!(::p::W<Self>));
+            view.visit_type(&parse_quote!(Other<'_, Self>));
         })
     })
 }
 
 #[test]
-fn a_self_without_meaning_is_the_cause_of_the_path_around_it() {
-    let items = errors(relative_path_around_self);
-    assert_eq!(items.len(), 2);
-    assert_item(&items[0], Reason::RelativePath, "type", "Rel < Self >");
+fn a_self_without_meaning_is_no_error_but_another_fault_beside_it_is() {
+    let items = errors(self_without_meaning);
+    assert_eq!(items.len(), 1);
     assert_item(
-        &items[1],
-        Reason::RelativePath,
+        &items[0],
+        Reason::ElidedLifetime,
         "type",
-        "Wrap < Self :: Item >",
+        "Other < '_ , Self >",
     );
-    assert_eq!(common::path_texts(&items[0]), ["Rel"]);
-    assert_eq!(common::path_texts(&items[1]), ["Wrap"]);
-    // The note is at the `Self`, and the message and the help are about the path.
+    assert_eq!(common::path_texts(&items[0]), ["Other"]);
+    // The notes name both faults; the message and the help are about the path.
     assert_eq!(
         notes_of(&items[0]),
-        [(
-            "Self".to_string(),
-            "it cannot be leaked as a whole because of `Self`".to_string()
-        )]
+        [
+            (
+                "'_".to_string(),
+                "it cannot be leaked as a whole because of `'_`".to_string()
+            ),
+            (
+                "Self".to_string(),
+                "it cannot be leaked as a whole because of `Self`".to_string()
+            )
+        ]
     );
-    assert_eq!(
-        notes_of(&items[1]),
-        [(
-            "Self :: Item".to_string(),
-            "it cannot be leaked as a whole because of `Self::Item`".to_string()
-        )]
-    );
-    assert_eq!(items[0].message, "use absolute path: 'Rel<Self>'");
+    assert_eq!(items[0].message, "use absolute path: 'Other<'_, Self>'");
     assert_eq!(
         items[0].help_text(),
-        Some("write `Rel` with an absolute path (e.g. `::my_crate::Rel`)")
+        Some("write `Other` with an absolute path (e.g. `::my_crate::Other`)")
     );
+    // No type is an entry: each is written as written.
+    assert_eq!(self_without_meaning().recovered().iter().count(), 0);
 }
 
 /// Syntax that the Leaker cannot read in a body, read with `check_values`.
@@ -237,7 +237,7 @@ fn reason_maybe_const() {
     let items = errors(maybe_const);
     assert_eq!(items.len(), 1);
     // The bare identifier is the cause.
-    assert_item(&items[0], Reason::MaybeConst, "type", "LEN");
+    assert_item(&items[0], Reason::UnknownKind, "type", "LEN");
 }
 
 /// A lifetime of a method that the copy would leave unconstrained.
@@ -290,7 +290,7 @@ fn reason_self_projection() {
     assert_eq!(items.len(), 1);
     assert_item(
         &items[0],
-        Reason::SelfProjection,
+        Reason::UnknownTrait,
         "type",
         "Wrap < Self :: A >",
     );
@@ -314,24 +314,50 @@ fn unnameable_self() -> LeakerResult {
 }
 
 #[test]
-fn reason_unnameable_self() {
-    let items = errors(unnameable_self);
-    assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::UnnameableSelf, "type", "Rel < T >");
+fn a_bound_that_names_a_self_with_no_name_is_no_error() {
+    // Rust refuses the nesting (a nested item cannot use a generic of the item around, E0401): the
+    // copy writes `Rel<T>` as written, and it is no entry. `X` is one.
+    let result = unnameable_self();
+    assert!(result.errors().is_empty(), "{:?}", result.errors());
+    let entries: Vec<String> = result.recovered().iter().map(|(_, ty, _)| s(ty)).collect();
+    assert_eq!(entries, ["X"]);
 }
 
-/// `Self` in the default of a parameter.
+/// `Self` in the default of a parameter of a trait.
 fn self_in_default() -> LeakerResult {
     trait_result("trait Tr<T: Default = Wrap<Self>> {}", false)
 }
 
 #[test]
-fn reason_self_in_default() {
+fn reason_default_needs_itself() {
     let items = errors(self_in_default);
     assert_eq!(items.len(), 1);
     // The cause is the whole default, the note is at the `Self` in it.
-    assert_item(&items[0], Reason::SelfInDefault, "type", "Wrap < Self >");
+    assert_item(
+        &items[0],
+        Reason::DefaultNeedsItself,
+        "type",
+        "Wrap < Self >",
+    );
     assert_eq!(items[0].notes[0].0.to_string(), "Self");
+}
+
+#[test]
+fn self_in_the_default_of_a_parameter_of_a_struct_is_no_error() {
+    // rustc refuses it in crate A (E0735), with a bound that names `Self` or without one.
+    for source in [
+        "struct S<T = Wrap<Self>>(T);",
+        "enum E<T: ::core::convert::AsRef<Self> = Wrap<Self>> { A(T) }",
+        "union U<T: Copy = Wrap<Self>> { a: T }",
+    ] {
+        let item: Item = parse_str(source).unwrap();
+        let mut leaker = leaker_from(common::p_config());
+        common::intern_item(&mut leaker, &item);
+        let result = leaker.result();
+        assert!(result.errors().is_empty(), "{}", source);
+        // The default is written as written: no entry.
+        assert_eq!(result.recovered().iter().count(), 0, "{}", source);
+    }
 }
 
 /// A type that names the `Self` of a nested struct, with a generic whose bound names it too.
@@ -346,14 +372,19 @@ fn nested_self_in_bounds() -> LeakerResult {
 }
 
 #[test]
-fn reason_nested_self_in_bounds() {
-    let items = errors(nested_self_in_bounds);
-    assert_eq!(items.len(), 1);
-    assert_item(
-        &items[0],
-        Reason::NestedSelfInBounds,
-        "type",
-        "Rel2 < Self , T >",
+fn a_type_that_names_a_nested_self_and_has_a_bound_that_does_is_an_entry_with_no_error() {
+    // The entry is for any type, and the copy passes its own `Self`: the risk is in the
+    // limitations of the Leaker, not an error.
+    let result = nested_self_in_bounds();
+    assert!(result.errors().is_empty());
+    let referrer = result.recovered();
+    let entries: Vec<(String, Option<SelfRequirement>)> = referrer
+        .iter()
+        .map(|(_, ty, context)| (s(ty), context.self_ty.clone()))
+        .collect();
+    assert_eq!(
+        entries,
+        [("Rel2 < Self , T >".to_string(), Some(SelfRequirement::Any))]
     );
 }
 
@@ -375,7 +406,7 @@ fn unprovable_bound() -> LeakerResult {
 fn reason_unprovable_bound() {
     let items = errors(unprovable_bound);
     assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::UnprovableBound, "type", "Wrap < T >");
+    assert_item(&items[0], Reason::BoundCycle, "type", "Wrap < T >");
 }
 
 /// A type that names `Self` in a predicate of its trait.
@@ -396,12 +427,7 @@ fn self_in_trait_predicate() -> LeakerResult {
 fn reason_self_in_trait_predicate() {
     let items = errors(self_in_trait_predicate);
     assert_eq!(items.len(), 1);
-    assert_item(
-        &items[0],
-        Reason::SelfInTraitPredicate,
-        "type",
-        "Rel < Self >",
-    );
+    assert_item(&items[0], Reason::BoundCycle, "type", "Rel < Self >");
 }
 
 /// The self type of an impl whose bound names `Self`.
@@ -418,9 +444,9 @@ fn self_in_impl_self_type() -> LeakerResult {
 fn reason_self_in_impl_self_type() {
     let items = errors(self_in_impl_self_type);
     assert_eq!(items.len(), 2);
-    assert_item(&items[0], Reason::SelfInImplSelfType, "type", "S < T >");
+    assert_item(&items[0], Reason::BoundCycle, "type", "S < T >");
     // The bound is an error of its own: rustc cannot prove it while it checks the bounds.
-    assert_item(&items[1], Reason::UnprovableBound, "type", "Self");
+    assert_item(&items[1], Reason::BoundCycle, "type", "Self");
 }
 
 /// A const parameter whose type is an alias, which a type that would be an entry uses.
@@ -436,11 +462,16 @@ fn unsupported_const_type() -> LeakerResult {
 }
 
 #[test]
-fn reason_unsupported_const_type() {
+fn reason_const_without_slot() {
     let items = errors(unsupported_const_type);
     assert_eq!(items.len(), 2);
     // `Rel` is written as written, the only path of its error; `Local` is an entry.
-    assert_item(&items[0], Reason::RelativePath, "type", "Rel < N , Local >");
+    assert_item(
+        &items[0],
+        Reason::ConstWithoutSlot,
+        "type",
+        "Rel < N , Local >",
+    );
     assert_eq!(items[0].paths, [Cause::Type(parse_quote!(Rel))]);
     assert_eq!(
         note_texts(&items[0]),
@@ -450,7 +481,7 @@ fn reason_unsupported_const_type() {
     let item = &items[1];
     assert_item(
         item,
-        Reason::UnsupportedConstType,
+        Reason::ConstWithoutSlot,
         "type",
         ":: my_crate :: Size",
     );
@@ -484,6 +515,40 @@ fn reason_unsupported_const_type() {
     assert_eq!(types, ["Local"]);
 }
 
+/// `impl Trait` in a type.
+fn impl_trait() -> LeakerResult {
+    trait_result("trait Tr { fn f(&self, a: MyType<impl ::p::Tr>); }", false)
+}
+
+#[test]
+fn reason_impl_trait() {
+    let items = errors(impl_trait);
+    assert_eq!(items.len(), 1);
+    assert_item(
+        &items[0],
+        Reason::ImplTrait,
+        "type",
+        "MyType < impl :: p :: Tr >",
+    );
+    assert_eq!(common::path_texts(&items[0]), ["MyType"]);
+}
+
+/// `_` in a type of a body.
+fn inferred() -> LeakerResult {
+    trait_result(
+        "trait Tr { fn f(&self) { let v: MyType<_> = ::core::default::Default::default(); } }",
+        true,
+    )
+}
+
+#[test]
+fn reason_inferred() {
+    let items = errors(inferred);
+    assert_eq!(items.len(), 1);
+    assert_item(&items[0], Reason::Inferred, "type", "MyType < _ >");
+    assert_eq!(common::path_texts(&items[0]), ["MyType"]);
+}
+
 // ── the other kinds of cause ─────────────────────────────────────────────────────────────────
 
 /// A path in a const expression (the default of a const parameter) and a path in a value.
@@ -498,14 +563,9 @@ fn values() -> LeakerResult {
 fn the_cause_of_a_path_in_a_value_is_a_value() {
     let items = errors(values);
     assert_eq!(items.len(), 3);
-    assert_item(&items[0], Reason::RelativePath, "expr", "SIZE");
-    assert_item(&items[1], Reason::RelativePath, "expr", "inner :: N");
-    assert_item(
-        &items[2],
-        Reason::RelativePath,
-        "expr",
-        "Rel :: < u8 > :: f",
-    );
+    assert_item(&items[0], Reason::NotAType, "expr", "SIZE");
+    assert_item(&items[1], Reason::NotAType, "expr", "inner :: N");
+    assert_item(&items[2], Reason::NotAType, "expr", "Rel :: < u8 > :: f");
 }
 
 /// The path of a macro in a value, and the trait of a qualified path.
@@ -520,9 +580,9 @@ fn macros_and_qualified_traits() -> LeakerResult {
 fn the_cause_of_a_macro_is_its_path_and_that_of_a_qualified_trait_is_a_trait() {
     let items = errors(macros_and_qualified_traits);
     assert_eq!(items.len(), 2);
-    assert_item(&items[0], Reason::RelativePath, "macro", "mac !");
+    assert_item(&items[0], Reason::NotAType, "macro", "mac !");
     assert!(matches!(&items[0].cause, Cause::Macro(path) if path.is_ident("mac")));
-    assert_item(&items[1], Reason::RelativePath, "trait", "Rel");
+    assert_item(&items[1], Reason::NotAType, "trait", "Rel");
     assert_eq!(items[0].message, "use absolute path: 'mac!'");
 }
 
@@ -543,8 +603,8 @@ fn lifetime() -> LeakerResult {
 fn the_cause_of_a_bound_is_the_trait() {
     let items = trait_errors("trait Tr: MyBound { fn f<T: Other<u8>>(&self); }", false);
     assert_eq!(items.len(), 2);
-    assert_item(&items[0], Reason::RelativePath, "trait", "MyBound");
-    assert_item(&items[1], Reason::RelativePath, "trait", "Other < u8 >");
+    assert_item(&items[0], Reason::NotAType, "trait", "MyBound");
+    assert_item(&items[1], Reason::NotAType, "trait", "Other < u8 >");
     assert!(matches!(&items[1].cause, Cause::Trait(path) if path.segments.len() == 1));
 }
 
@@ -570,7 +630,7 @@ fn the_trait_of_a_dyn_type_is_a_trait() {
     // is a trait, not a type. The note is at the `dyn` type as a whole.
     let items = type_errors(allowing(), parse_quote!(::p::W<'_, dyn RelTr>));
     assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::RelativePath, "trait", "RelTr");
+    assert_item(&items[0], Reason::ElidedLifetime, "trait", "RelTr");
     assert!(matches!(&items[0].cause, Cause::Trait(path) if path.is_ident("RelTr")));
     assert_eq!(
         note_at(&items[0], "dyn RelTr"),
@@ -601,7 +661,7 @@ fn the_trait_of_a_dyn_type_is_a_trait() {
 fn the_trait_of_an_impl_type_is_a_trait() {
     let items = type_errors(allowing(), parse_quote!(impl MyTrait));
     assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::RelativePath, "trait", "MyTrait");
+    assert_item(&items[0], Reason::ImplTrait, "trait", "MyTrait");
     assert_eq!(
         note_at(&items[0], "impl MyTrait"),
         Some("it cannot be leaked as a whole because of `impl MyTrait`")
@@ -613,7 +673,7 @@ fn a_macro_call_in_an_array_length_is_a_macro() {
     let items = type_errors(allowing(), parse_quote!([u8; two!()]));
     assert_eq!(items.len(), 1);
     // The error is reported at the path, and the cause writes the call with its `!`.
-    assert_item(&items[0], Reason::RelativePath, "macro", "two !");
+    assert_item(&items[0], Reason::Unreadable, "macro", "two !");
     assert!(matches!(&items[0].cause, Cause::Macro(path) if path.is_ident("two")));
     assert_eq!(items[0].help.as_ref().unwrap().0.to_string(), "two");
     // A macro that is a type is a type, as a whole.
@@ -625,12 +685,7 @@ fn a_macro_call_in_an_array_length_is_a_macro() {
     let result = leaker.result();
     let items = result.errors();
     assert_eq!(items.len(), 1);
-    assert_item(
-        &items[0],
-        Reason::SelfInTraitPredicate,
-        "type",
-        ":: p :: m ! (Self)",
-    );
+    assert_item(&items[0], Reason::BoundCycle, "type", ":: p :: m ! (Self)");
 }
 
 #[test]
@@ -651,7 +706,7 @@ fn a_type_in_a_turbofish_in_an_array_length_is_a_type() {
     let result = leaker.result();
     let items = result.errors();
     assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::RelativePath, "type", "Big");
+    assert_item(&items[0], Reason::Unreadable, "type", "Big");
 }
 
 #[test]
@@ -668,7 +723,7 @@ fn a_relative_type_in_an_absolute_holder_that_cannot_be_leaked_is_a_type() {
     let result = leaker.result();
     let items = result.errors();
     assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::MaybeConst, "type", "Rel");
+    assert_item(&items[0], Reason::UnknownKind, "type", "Rel");
     // A bare identifier among the arguments of a holder that `Self::A` stops from being leaked.
     let mut leaker = allowing();
     leaker.enter_type(&common::ident("S"), &Generics::default(), |view| {
@@ -677,7 +732,7 @@ fn a_relative_type_in_an_absolute_holder_that_cannot_be_leaked_is_a_type() {
     let result = leaker.result();
     let items = result.errors();
     assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::MaybeConst, "type", "ILEN");
+    assert_item(&items[0], Reason::UnknownKind, "type", "ILEN");
     assert_eq!(
         note_at(&items[0], "Self :: A"),
         Some("it cannot be leaked as a whole because of `Self::A`")
@@ -705,7 +760,7 @@ fn the_part_reported_may_be_smaller_than_the_type_that_cannot_be_leaked() {
     let result = leaker.result();
     let items = result.errors();
     assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::RelativePath, "type", "u8");
+    assert_item(&items[0], Reason::Unreadable, "type", "u8");
     assert_eq!(
         note_at(&items[0], "g"),
         Some("`g` also depends on the type context")
@@ -717,7 +772,7 @@ fn the_part_reported_may_be_smaller_than_the_type_that_cannot_be_leaked() {
     let result = leaker.result();
     let items = result.errors();
     assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::RelativePath, "expr", "g");
+    assert_item(&items[0], Reason::Unreadable, "expr", "g");
     assert_eq!(note_at(&items[0], "g"), None);
     assert_eq!(items[0].message, "use absolute path: 'g'");
     assert_eq!(
@@ -758,7 +813,7 @@ fn a_bound_with_a_binder_is_unreadable() {
     assert_eq!(items.len(), 1);
     assert_item(
         &items[0],
-        Reason::RelativePath,
+        Reason::NotAType,
         "unreadable",
         "for < 'a > Fn (& 'a u8)",
     );
@@ -774,7 +829,7 @@ fn a_bound_in_parentheses_is_unreadable() {
     let result = leaker.result();
     let items = result.errors();
     assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::RelativePath, "unreadable", "(Clone)");
+    assert_item(&items[0], Reason::NotAType, "unreadable", "(Clone)");
 }
 
 #[test]
@@ -782,7 +837,7 @@ fn a_lifetime_is_a_lifetime() {
     // `'a` is not declared by any scope: the error is reported at it, as it always was.
     let items = errors(lifetime);
     assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::RelativePath, "lifetime", "'a");
+    assert_item(&items[0], Reason::Inferred, "lifetime", "'a");
     assert!(matches!(&items[0].cause, Cause::Lifetime(lifetime) if lifetime.ident == "a"));
 }
 
@@ -801,7 +856,7 @@ fn the_path_of_a_qualified_type_is_unreadable() {
     assert_eq!(items.len(), 1);
     assert_item(
         &items[0],
-        Reason::SelfProjection,
+        Reason::UnknownTrait,
         "unreadable",
         "super :: Tr < u8 > :: X",
     );
@@ -831,7 +886,7 @@ fn the_path_of_a_qualified_type_is_unreadable() {
          cannot tell which trait `A` comes from"
     );
     for item in &items {
-        assert_eq!(item.reason, Reason::SelfProjection);
+        assert_eq!(item.reason, Reason::UnknownTrait);
         assert_eq!(
             note_at(item, "Self :: A"),
             Some("it cannot be leaked as a whole because of `Self::A`")
@@ -841,7 +896,7 @@ fn the_path_of_a_qualified_type_is_unreadable() {
     assert_eq!(items.len(), 1);
     assert_item(
         &items[0],
-        Reason::RelativePath,
+        Reason::ElidedLifetime,
         "unreadable",
         "RelTrait < '_ > :: Ty",
     );
@@ -852,19 +907,19 @@ fn the_path_of_a_qualified_type_is_unreadable() {
 /// Every error above, by the name of the trigger, and the errors of the other kinds of cause.
 fn every_trigger() -> Vec<(&'static str, Trigger)> {
     vec![
-        ("relative_path", relative_path),
-        ("relative_path_around_self", relative_path_around_self),
+        ("not_a_type_and_elided", not_a_type_and_elided),
+        ("self_without_meaning", self_without_meaning),
         ("unreadable", unreadable),
         ("maybe_const", maybe_const),
         ("unconstrained_lifetime", unconstrained_lifetime),
         ("self_projection", self_projection),
-        ("unnameable_self", unnameable_self),
         ("self_in_default", self_in_default),
-        ("nested_self_in_bounds", nested_self_in_bounds),
         ("unprovable_bound", unprovable_bound),
         ("self_in_trait_predicate", self_in_trait_predicate),
         ("self_in_impl_self_type", self_in_impl_self_type),
         ("unsupported_const_type", unsupported_const_type),
+        ("impl_trait", impl_trait),
+        ("inferred", inferred),
         ("values", values),
         ("macros", macros_and_qualified_traits),
         ("lifetime", lifetime),
@@ -899,18 +954,17 @@ fn the_triggers_have_every_reason_and_every_kind_of_cause() {
         .flat_map(|(_, items)| items)
         .collect();
     for reason in [
-        Reason::RelativePath,
-        Reason::Unreadable,
-        Reason::MaybeConst,
+        Reason::NotAType,
+        Reason::ElidedLifetime,
+        Reason::ImplTrait,
+        Reason::Inferred,
+        Reason::UnknownTrait,
         Reason::UnconstrainedLifetime,
-        Reason::SelfProjection,
-        Reason::UnnameableSelf,
-        Reason::SelfInDefault,
-        Reason::NestedSelfInBounds,
-        Reason::UnprovableBound,
-        Reason::SelfInTraitPredicate,
-        Reason::SelfInImplSelfType,
-        Reason::UnsupportedConstType,
+        Reason::UnknownKind,
+        Reason::BoundCycle,
+        Reason::DefaultNeedsItself,
+        Reason::ConstWithoutSlot,
+        Reason::Unreadable,
     ] {
         assert!(
             items.iter().any(|item| item.reason == reason),
@@ -958,12 +1012,12 @@ fn every_error_is_written_and_read_back() {
 
 #[test]
 fn the_serialized_form_is_one_brace_group_for_each_item() {
-    let items = errors(relative_path);
+    let items = errors(not_a_type_and_elided);
     // The tokens of the cause, of the notes and of the help are written as they are, the message,
     // the notes and the help as string literals. The part that the error is about comes last.
     assert_eq!(
         items[1].to_token_stream().to_string(),
-        "{ type (MyType < '_ >) RelativePath \"use absolute path: 'MyType<'_>'\" \
+        "{ type (MyType < '_ >) ElidedLifetime \"use absolute path: 'MyType<'_>'\" \
          [('_) \"it cannot be leaked as a whole because of `'_`\"] \
          (MyType) \"write `MyType` with an absolute path (e.g. `::my_crate::MyType`)\" paths [type (MyType)] part 1 }"
     );
@@ -980,13 +1034,12 @@ fn parse_item(source: &str) -> Result<ErrorItem> {
 
 #[test]
 fn the_help_is_optional_and_so_are_the_notes() {
-    let item = parse_item(r#"{ type ( A ) RelativePath "m" [] }"#).unwrap();
-    assert_item(&item, Reason::RelativePath, "type", "A");
+    let item = parse_item(r#"{ type ( A ) NotAType "m" [] }"#).unwrap();
+    assert_item(&item, Reason::NotAType, "type", "A");
     assert!(item.notes.is_empty() && item.help.is_none());
-    let item = parse_item(
-        r#"{ type ( A ) RelativePath "m" [ ( B ) "why" , ( C D ) "also" , ] ( E ) "do" }"#,
-    )
-    .unwrap();
+    let item =
+        parse_item(r#"{ type ( A ) NotAType "m" [ ( B ) "why" , ( C D ) "also" , ] ( E ) "do" }"#)
+            .unwrap();
     assert_eq!(
         notes_of(&item),
         [
@@ -997,7 +1050,7 @@ fn the_help_is_optional_and_so_are_the_notes() {
     assert_eq!(help_of(&item), Some(("E".to_string(), "do".to_string())));
     // And the items follow one another.
     let two = read_all(
-        r#"{ type ( A ) RelativePath "m" [] } { trait ( B ) Unreadable "n" [] ( B ) "h" }"#
+        r#"{ type ( A ) NotAType "m" [] } { trait ( B ) Unreadable "n" [] ( B ) "h" }"#
             .parse()
             .unwrap(),
     )
@@ -1009,15 +1062,15 @@ fn the_help_is_optional_and_so_are_the_notes() {
 #[test]
 fn the_place_and_the_paths_follow_the_help_and_are_written_only_if_set() {
     // Neither is written for an error that has no place and no path.
-    let plain = parse_item(r#"{ type ( A ) RelativePath "m" [] ( B ) "h" }"#).unwrap();
+    let plain = parse_item(r#"{ type ( A ) NotAType "m" [] ( B ) "h" }"#).unwrap();
     assert!(!plain.place.in_value && !plain.place.in_default && plain.paths.is_empty());
     assert_eq!(
         plain.to_token_stream().to_string(),
-        r#"{ type (A) RelativePath "m" [] (B) "h" }"#
+        r#"{ type (A) NotAType "m" [] (B) "h" }"#
     );
     // After the help, or after the notes if there is none, in this order.
     let placed = parse_item(
-        r#"{ type ( A ) RelativePath "m" [] ( B ) "h" value default paths [ type ( a :: b ) , trait ( :: c ) , expr ( Self ) , macro ( crate :: d ! ) , unknown ( e ) ] }"#,
+        r#"{ type ( A ) NotAType "m" [] ( B ) "h" value default paths [ type ( a :: b ) , trait ( :: c ) , expr ( Self ) , macro ( crate :: d ! ) , unknown ( e ) ] }"#,
     )
     .unwrap();
     assert!(placed.place.in_value && placed.place.in_default);
@@ -1035,9 +1088,9 @@ fn the_place_and_the_paths_follow_the_help_and_are_written_only_if_set() {
     ));
     assert_eq!(
         placed.to_token_stream().to_string(),
-        r#"{ type (A) RelativePath "m" [] (B) "h" value default paths [type (a :: b) , trait (:: c) , expr (Self) , macro (crate :: d !) , unknown (e)] }"#
+        r#"{ type (A) NotAType "m" [] (B) "h" value default paths [type (a :: b) , trait (:: c) , expr (Self) , macro (crate :: d !) , unknown (e)] }"#
     );
-    let only_default = parse_item(r#"{ type ( A ) RelativePath "m" [] default }"#).unwrap();
+    let only_default = parse_item(r#"{ type ( A ) NotAType "m" [] default }"#).unwrap();
     assert!(
         !only_default.place.in_value
             && only_default.place.in_default
@@ -1045,65 +1098,62 @@ fn the_place_and_the_paths_follow_the_help_and_are_written_only_if_set() {
     );
     assert_eq!(
         only_default.to_token_stream().to_string(),
-        r#"{ type (A) RelativePath "m" [] default }"#
+        r#"{ type (A) NotAType "m" [] default }"#
     );
     // Empty paths are the same as none, in any order of the words.
-    let empty = parse_item(r#"{ type ( A ) RelativePath "m" [] paths [] default value }"#).unwrap();
+    let empty = parse_item(r#"{ type ( A ) NotAType "m" [] paths [] default value }"#).unwrap();
     assert!(empty.place.in_value && empty.place.in_default && empty.paths.is_empty());
     assert_eq!(
         empty.to_token_stream().to_string(),
-        r#"{ type (A) RelativePath "m" [] value default }"#
+        r#"{ type (A) NotAType "m" [] value default }"#
     );
 }
 
 #[test]
 fn every_kind_of_cause_is_read_whole() {
     let read = |kind: &str, cause: &str| {
-        parse_item(&format!(
-            r#"{{ {} ( {} ) RelativePath "m" [] }}"#,
-            kind, cause
-        ))
+        parse_item(&format!(r#"{{ {} ( {} ) NotAType "m" [] }}"#, kind, cause))
     };
     // A type, a trait path (with the sugar of `Fn`), a value, a path as a type has it, a macro.
     assert_item(
         &read("type", "dyn A + B").unwrap(),
-        Reason::RelativePath,
+        Reason::NotAType,
         "type",
         "dyn A + B",
     );
     assert_item(
         &read("trait", "Fn(u8) -> u8").unwrap(),
-        Reason::RelativePath,
+        Reason::NotAType,
         "trait",
         "Fn (u8) -> u8",
     );
     assert_item(
         &read("trait", ":: a :: B < C >").unwrap(),
-        Reason::RelativePath,
+        Reason::NotAType,
         "trait",
         ":: a :: B < C >",
     );
     assert_item(
         &read("expr", "a :: b").unwrap(),
-        Reason::RelativePath,
+        Reason::NotAType,
         "expr",
         "a :: b",
     );
     let value = read("expr", "Rel < u8 >").unwrap();
-    assert_item(&value, Reason::RelativePath, "expr", "Rel < u8 >");
+    assert_item(&value, Reason::NotAType, "expr", "Rel < u8 >");
     assert!(matches!(&value.cause, Cause::Expr(Expr::Path(path)) if path.qself.is_none()));
     assert_item(
         &read("expr", "< u8 as Tr > :: f").unwrap(),
-        Reason::RelativePath,
+        Reason::NotAType,
         "expr",
         "< u8 as Tr > :: f",
     );
     // Any expression, a closure for example, and a lifetime.
     let closure = read("expr", "| a : u8 | a").unwrap();
-    assert_item(&closure, Reason::RelativePath, "expr", "| a : u8 | a");
+    assert_item(&closure, Reason::NotAType, "expr", "| a : u8 | a");
     assert!(matches!(&closure.cause, Cause::Expr(Expr::Closure(_))));
     let lifetime = read("lifetime", "'a").unwrap();
-    assert_item(&lifetime, Reason::RelativePath, "lifetime", "'a");
+    assert_item(&lifetime, Reason::NotAType, "lifetime", "'a");
     assert!(matches!(&lifetime.cause, Cause::Lifetime(lifetime) if lifetime.ident == "a"));
     // Written again, they are read the same.
     for item in [&closure, &lifetime] {
@@ -1112,23 +1162,49 @@ fn every_kind_of_cause_is_read_whole() {
     }
     assert_item(
         &read("macro", "a :: mac !").unwrap(),
-        Reason::RelativePath,
+        Reason::NotAType,
         "macro",
         "a :: mac !",
     );
     assert_item(
         &read("unknown", "a :: b").unwrap(),
-        Reason::RelativePath,
+        Reason::NotAType,
         "unknown",
         "a :: b",
     );
     // Any tokens, groups included.
     assert_item(
         &read("unreadable", "any [ tokens ] { ( here ) } ;").unwrap(),
-        Reason::RelativePath,
+        Reason::NotAType,
         "unreadable",
         "any [tokens] { (here) } ;",
     );
+}
+
+/// The names of the reasons of format 16, which format 17 replaced by what keeps a part from being
+/// interned, are no reasons: an error of an older macro is refused.
+#[test]
+fn the_names_of_the_old_reasons_are_refused() {
+    for name in [
+        "RelativePath",
+        "MaybeConst",
+        "SelfProjection",
+        "UnnameableSelf",
+        "SelfInDefault",
+        "NestedSelfInBounds",
+        "UnprovableBound",
+        "SelfInTraitPredicate",
+        "SelfInImplSelfType",
+        "UnsupportedConstType",
+        "SelfWithoutMeaning",
+    ] {
+        let source = format!(r#"{{ type ( A ) {} "m" [] }}"#, name);
+        let error = parse_item(&source).unwrap_err().to_string();
+        assert_eq!(error, format!("unknown reason `{}`", name));
+    }
+    // An error about an entry (`entry N`) is no more.
+    let error = parse_item(r#"{ type ( A ) NotAType "m" [] entry 0 }"#).unwrap_err();
+    assert_eq!(error.to_string(), "unknown field `entry`");
 }
 
 #[test]
@@ -1136,14 +1212,14 @@ fn a_malformed_item_is_refused() {
     // The source, and a part of the message where the error says what is wrong.
     let refused: &[(&str, Option<&str>)] = &[
         // A cause that is not the whole content of its group.
-        (r#"{ type ( A B ) RelativePath "m" [] }"#, None),
-        (r#"{ trait ( A < B > C ) RelativePath "m" [] }"#, None),
-        (r#"{ macro ( mac ) RelativePath "m" [] }"#, None),
-        (r#"{ macro ( mac ! x ) RelativePath "m" [] }"#, None),
-        (r#"{ unknown ( a b ) RelativePath "m" [] }"#, None),
+        (r#"{ type ( A B ) NotAType "m" [] }"#, None),
+        (r#"{ trait ( A < B > C ) NotAType "m" [] }"#, None),
+        (r#"{ macro ( mac ) NotAType "m" [] }"#, None),
+        (r#"{ macro ( mac ! x ) NotAType "m" [] }"#, None),
+        (r#"{ unknown ( a b ) NotAType "m" [] }"#, None),
         // An unknown kind, reason or field.
         (
-            r#"{ statement ( A ) RelativePath "m" [] }"#,
+            r#"{ statement ( A ) NotAType "m" [] }"#,
             Some("unknown kind `statement`"),
         ),
         (
@@ -1151,36 +1227,36 @@ fn a_malformed_item_is_refused() {
             Some("unknown reason `Nonsense`"),
         ),
         (
-            r#"{ type ( A ) RelativePath "m" [] values }"#,
+            r#"{ type ( A ) NotAType "m" [] values }"#,
             Some("unknown field `values`"),
         ),
         // Something after the help, a message that is no string, no group around the item.
-        (r#"{ type ( A ) RelativePath "m" [] ( B ) "h" "x" }"#, None),
-        (r#"{ type ( A ) RelativePath m [] }"#, None),
-        (r#"type ( A ) RelativePath "m" []"#, None),
+        (r#"{ type ( A ) NotAType "m" [] ( B ) "h" "x" }"#, None),
+        (r#"{ type ( A ) NotAType m [] }"#, None),
+        (r#"type ( A ) NotAType "m" []"#, None),
         // A path of the list that has arguments, or is no path, or is of a kind with no path.
         (
-            r#"{ type ( A ) RelativePath "m" [] paths [ type ( a < b > ) ] }"#,
+            r#"{ type ( A ) NotAType "m" [] paths [ type ( a < b > ) ] }"#,
             None,
         ),
         (
-            r#"{ type ( A ) RelativePath "m" [] paths [ unknown ( a < b > ) ] }"#,
+            r#"{ type ( A ) NotAType "m" [] paths [ unknown ( a < b > ) ] }"#,
             None,
         ),
         (
-            r#"{ type ( A ) RelativePath "m" [] paths [ unknown ( & a ) ] }"#,
+            r#"{ type ( A ) NotAType "m" [] paths [ unknown ( & a ) ] }"#,
             None,
         ),
-        (r#"{ type ( A ) RelativePath "m" [] paths [ a ] }"#, None),
+        (r#"{ type ( A ) NotAType "m" [] paths [ a ] }"#, None),
         (
-            r#"{ type ( A ) RelativePath "m" [] paths [ unreadable ( a ) ] }"#,
+            r#"{ type ( A ) NotAType "m" [] paths [ unreadable ( a ) ] }"#,
             None,
         ),
         (
-            r#"{ type ( A ) RelativePath "m" [] paths [ lifetime ( 'a ) ] }"#,
+            r#"{ type ( A ) NotAType "m" [] paths [ lifetime ( 'a ) ] }"#,
             None,
         ),
-        (r#"{ type ( A ) RelativePath "m" [] paths a }"#, None),
+        (r#"{ type ( A ) NotAType "m" [] paths a }"#, None),
     ];
     for (source, message) in refused {
         let error = parse_item(source).expect_err(source);
@@ -1190,8 +1266,8 @@ fn a_malformed_item_is_refused() {
     }
     // A path of the list that is a path is read.
     for source in [
-        r#"{ type ( A ) RelativePath "m" [] paths [ type ( a ) ] }"#,
-        r#"{ type ( A ) RelativePath "m" [] paths [ unknown ( a ) ] }"#,
+        r#"{ type ( A ) NotAType "m" [] paths [ type ( a ) ] }"#,
+        r#"{ type ( A ) NotAType "m" [] paths [ unknown ( a ) ] }"#,
     ] {
         assert!(parse_item(source).is_ok(), "{}", source);
     }
@@ -1201,7 +1277,7 @@ fn a_malformed_item_is_refused() {
 
 #[test]
 fn an_item_has_a_message_notes_and_help_and_is_an_error() {
-    let items = errors(relative_path);
+    let items = errors(not_a_type_and_elided);
     let item = &items[1];
     assert_eq!(item.to_string(), item.message);
     assert_eq!(
@@ -1222,7 +1298,7 @@ fn an_item_has_a_message_notes_and_help_and_is_an_error() {
 /// `tests/diagnostic.rs`).
 #[test]
 fn to_compile_error_is_the_error_of_syn_and_emit_is_the_same_outside_a_macro() {
-    let items = errors(relative_path);
+    let items = errors(not_a_type_and_elided);
     for item in &items {
         let tokens = item.to_compile_error();
         let expected = syn::Error::from(item.clone()).to_compile_error();
@@ -1240,7 +1316,7 @@ fn to_compile_error_is_the_error_of_syn_and_emit_is_the_same_outside_a_macro() {
 
 #[test]
 fn the_span_of_an_item_is_that_of_its_cause() {
-    let items = errors(relative_path_around_self);
+    let items = errors(not_a_type_and_elided);
     for item in &items {
         // Outside a proc macro the spans are all the call site: they are equal.
         assert_eq!(
@@ -1406,7 +1482,7 @@ fn a_path_rule_leaves_the_errors_that_have_a_path_it_does_not_allow() {
             // parameter's type is that type, which may be absolute.
             for entry in &error.paths {
                 let path = entry.path().expect("a path");
-                let absolute = error.reason == Reason::UnsupportedConstType;
+                let absolute = error.reason == Reason::ConstWithoutSlot;
                 assert!(
                     absolute || path.leading_colon.is_none(),
                     "{}: {:?}",
@@ -1790,18 +1866,12 @@ const ROWS: &[Row] = &[
     // tests/leaker/bare_const.rs.)
     // ── `Self` ───────────────────────────────────────────────────────────────────────────────
     Row {
-        kind: "a relative path around a `Self` that no scope declares",
-        error: || errors(relative_path_around_self),
-        items: &[
-            (
-                "use absolute path: 'Rel<Self>'",
-                "write `Rel` with an absolute path (e.g. `::my_crate::Rel`)",
-            ),
-            (
-                "use absolute path: 'Wrap<Self::Item>'",
-                "write `Wrap` with an absolute path (e.g. `::my_crate::Wrap`)",
-            ),
-        ],
+        kind: "a relative path around a `Self` that no scope declares and `'_`",
+        error: || errors(self_without_meaning),
+        items: &[(
+            "use absolute path: 'Other<'_, Self>'",
+            "write `Other` with an absolute path (e.g. `::my_crate::Other`)",
+        )],
     },
     // (`Self::A` in an impl of a trait written relative, in a struct and in an inherent impl, and
     // the self type of an impl whose bound names `Self`: tests/errors/notes.rs.)
@@ -1844,34 +1914,6 @@ const ROWS: &[Row] = &[
         items: &[(
             "`Wrap<Self>` is in the default of a parameter, and names `Self`",
             "name the type instead of `Self` in `Wrap<Self>`",
-        )],
-    },
-    Row {
-        kind: "a bound of an outer trait that names its `Self`",
-        error: || errors(unnameable_self),
-        items: &[(
-            "the bound of `T` mentions a `Self` which has no name here",
-            "write the bound of `T` without `Self`, or write `Rel<T>` with an absolute path, so \
-             that it is not leaked",
-        )],
-    },
-    Row {
-        kind: "a bound of an outer type that names an associated item of its `Self`",
-        error: || {
-            errors_in(allowing(), |leaker| {
-                leaker.enter_type(&common::ident("S"), &parse_quote!(<T: AsRef<Self::X>>), |view| {
-                    view.visit_item(&parse_quote!(
-                        impl ::p::W for X {
-                            fn f(&self, x: Rel<T>) {}
-                        }
-                    ))
-                })
-            })
-        },
-        items: &[(
-            "the bound of `T` mentions `Self::X`, which has no name here",
-            "write the bound of `T` without `Self::X`, or write `Rel<T>` with an absolute path, \
-             so that it is not leaked",
         )],
     },
     // ── bounds that name leaked types ────────────────────────────────────────────────────────

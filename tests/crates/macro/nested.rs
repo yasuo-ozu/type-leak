@@ -3,8 +3,9 @@
 //!
 //! The nested impl has a `Self` of its own, so a bound of the trait's generics that names the
 //! `Self` of the trait has no name in it, and a type that uses such a generic has no context
-//! (`Reason::UnnameableSelf`): the Leaker copies it as written. No item of Rust nests an impl in a
-//! trait with the generics of the trait, so this is the only way to reach it.
+//! (no error, as Rust refuses such nesting, E0401): the Leaker copies it as written. No item of
+//! Rust nests an impl in a trait with the generics of the trait, so this is the only way to reach
+//! it.
 //!
 //! `nested_leak!` (the Leaker's side) is given the two scopes and the types, each with the
 //! generics it is written in:

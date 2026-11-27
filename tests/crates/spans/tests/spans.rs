@@ -114,7 +114,8 @@ fn the_span_of_a_relative_trait_is_the_bound() {
 }
 
 /// A `Self` where it has no meaning is no error of the Leaker's (rustc reports it at the user's
-/// token). The type with a relative path around it is: at the type, with the note at the `Self`.
+/// token), nor is the type with a relative path around it. A type that something else keeps from
+/// being leaked (`'_`) is: at the type, with a note at the `'_` and one at the `Self`.
 #[test]
 fn the_span_of_a_type_around_a_self_without_meaning_is_the_type_and_its_note_the_mention() {
     // The generics alone: nothing is visited, so nothing is reported.
@@ -124,7 +125,7 @@ fn the_span_of_a_type_around_a_self_without_meaning_is_the_type_and_its_note_the
     leaker.enter_generics(&item.generics, |_| ());
     assert!(leaker.result().errors().is_empty());
     // In types that the View visits, in a scope without generics.
-    let source = "Wrap<Self>; Rel<Self::X>; Self; Self::X";
+    let source = "Wrap<'_, Self>; Rel<'_, Self::X>; Self; Self::X; Other<Self>";
     let types: Vec<Type> = source
         .split("; ")
         .map(|text| parse_str(text).unwrap())
@@ -137,16 +138,17 @@ fn the_span_of_a_type_around_a_self_without_meaning_is_the_type_and_its_note_the
     });
     let result = leaker.result();
     let items = result.errors();
-    // Only the two types with a relative path have an error.
+    // Only the two types with an elided lifetime have an error.
     assert_eq!(items.len(), 2, "{}", messages(items));
-    let expected = [("Wrap<Self>", "Self"), ("Rel<Self::X>", "Self::X")];
+    let expected = [("Wrap<'_, Self>", "Self"), ("Rel<'_, Self::X>", "Self::X")];
     for (item, (type_text, mention)) in items.iter().zip(expected) {
-        assert_eq!(item.reason, Reason::RelativePath);
+        assert_eq!(item.reason, Reason::ElidedLifetime);
         let text = source.split("; ").find(|text| *text == type_text).unwrap();
         assert_span_at(item.span(), text, type_text, 0);
-        // The note is about the mention, and the help about the path.
-        assert_eq!(item.notes.len(), 1);
-        assert_span_at(item.notes[0].0.span(), text, mention, 0);
+        // The notes are about the `'_` and the mention, and the help about the path.
+        assert_eq!(item.notes.len(), 2);
+        assert_span_at(item.notes[0].0.span(), text, "'_", 0);
+        assert_span_at(item.notes[1].0.span(), text, mention, 0);
     }
 }
 
@@ -184,7 +186,7 @@ fn the_span_of_a_conflict_of_a_type_in_a_bound_is_the_type() {
         "`Wrap<T>` is in a bound or where predicate, and a bound of its generics names a leaked \
          type"
     );
-    assert_eq!(items[0].reason, Reason::UnprovableBound);
+    assert_eq!(items[0].reason, Reason::BoundCycle);
     // The type is reported where it is in the predicate, not in the position of the argument.
     assert_span_at(items[0].span(), source, "Wrap<T>", 1);
     let (start, _) = location_of(source, "Wrap<T>", 1);
@@ -556,7 +558,8 @@ fn the_span_of_the_self_that_ties_an_entry_is_the_one_of_its_outlives_predicate(
     let selfs: Vec<&ErrorItem> = result
         .errors()
         .iter()
-        .filter(|item| item.reason == Reason::SelfInImplSelfType)
+        // The error of the self type (once `SelfInImplSelfType`, a `BoundCycle` now).
+        .filter(|item| item.message.contains("is in the self type of the impl"))
         .collect();
     assert!(!selfs.is_empty(), "{}", messages(result.errors()));
     for item in selfs {
@@ -583,12 +586,7 @@ fn the_span_of_a_const_without_a_slot_is_its_type_in_the_declaration() {
     let reasons: Vec<Reason> = result.errors().iter().map(|item| item.reason).collect();
     assert_eq!(
         reasons,
-        [
-            Reason::RelativePath,
-            Reason::RelativePath,
-            Reason::RelativePath,
-            Reason::UnsupportedConstType
-        ],
+        [Reason::ConstWithoutSlot; 4],
         "{}",
         messages(result.errors())
     );

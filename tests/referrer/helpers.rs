@@ -319,10 +319,10 @@ fn repeater_impls_has_no_impl_for_a_type_that_uses_a_const_without_a_slot() {
         impls("<const N: usize, const M: ::my_crate::AliasM, const K: ::my_crate::AliasK>");
     assert_eq!(types, ["Wrap < N >"]);
     let expected = [
-        (Reason::RelativePath, "Wrap2 < M >"),
-        (Reason::RelativePath, "Wrap3 < K , M >"),
-        (Reason::UnsupportedConstType, ":: my_crate :: AliasM"),
-        (Reason::UnsupportedConstType, ":: my_crate :: AliasK"),
+        (Reason::ConstWithoutSlot, "Wrap2 < M >"),
+        (Reason::ConstWithoutSlot, "Wrap3 < K , M >"),
+        (Reason::ConstWithoutSlot, ":: my_crate :: AliasM"),
+        (Reason::ConstWithoutSlot, ":: my_crate :: AliasK"),
     ];
     let expected: Vec<(Reason, String)> = (expected.iter())
         .map(|(reason, cause)| (*reason, cause.to_string()))

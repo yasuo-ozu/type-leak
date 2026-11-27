@@ -2497,7 +2497,7 @@ fn a_default_that_names_self_is_left_as_written() {
     let result = leaker.result();
     let err = result.errors();
     assert_eq!(err.len(), 1);
-    assert_eq!(err[0].reason, Reason::SelfInDefault);
+    assert_eq!(err[0].reason, Reason::DefaultNeedsItself);
     assert_eq!(
         err[0].message,
         "`Rel<Self>` is in the default of a parameter, and names `Self`"

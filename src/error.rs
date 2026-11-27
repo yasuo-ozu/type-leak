@@ -2,7 +2,6 @@
 //! an item that cannot be interned ([recovery](crate::Leaker#errors-and-recovery)).
 
 use crate::analysis::{CheckResult, Part};
-use crate::context::Context;
 use crate::result::Place;
 use crate::util::{
     absolute_example, has_lifetime_bound, ident_name, or_list, path_type, same_name, tidy,
@@ -327,138 +326,181 @@ impl Hash for Cause {
     }
 }
 
-/// Why a part of an item cannot be leaked: the rule that it breaks.
+/// What keeps a part of an item from being interned (made an entry). The copy writes the part as
+/// written, and the [`paths`](ErrorItem::paths) of the error are the relative paths that it writes
+/// so: they must resolve where the copy is.
+///
+/// If several things keep a type from being interned, the reason is that of the first one in the
+/// order written. An elided lifetime ([`ElidedLifetime`](Reason::ElidedLifetime)), `impl Trait`
+/// ([`ImplTrait`](Reason::ImplTrait)), a const parameter without a slot
+/// ([`ConstWithoutSlot`](Reason::ConstWithoutSlot)), a type that `syn` does not parse
+/// ([`Unreadable`](Reason::Unreadable)) and a `for<..>` lifetime
+/// ([`UnconstrainedLifetime`](Reason::UnconstrainedLifetime)) count only if there is no other. A
+/// fault that rustc reports in crate A anyway gives no error (a `Self` that no item declares,
+/// E0411; `Self` in the default of a parameter of a struct, E0735; a nested item that uses a
+/// generic of the item around, E0401).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Reason {
-    /// A relative path that the copy must write as written, and that no rule allows. A relative
-    /// path that can be leaked is an entry instead, with no error. The copy writes it as written
-    /// when:
+    /// The path is not that of a type, and the Repeater carries only types: a trait (in a bound, a
+    /// supertrait, a where predicate, the trait of an impl), a path in a value that the Leaker
+    /// reads ([`check_values`](crate::Leaker::check_values),
+    /// [`check_bodies`](crate::Leaker::check_bodies), a discriminant, the default of a const
+    /// parameter, a const argument of a bound), a macro, an attribute, or a path of unknown kind
+    /// (the root of a `use`, a path in the tokens of a macro).
     ///
-    /// - The type around it cannot be leaked as a whole. Its path is written as written, and the
-    ///   types in its arguments are still leaked: `MyType` in `MyType<'_, Local>`. An elided
-    ///   lifetime, `impl Trait`, `<u8>::X`, a const parameter whose type has no slot, or a `Self`
-    ///   that no scope declares (in generics that no struct, enum, union, impl or trait encloses,
-    ///   or in a `mod` inside a type) has the same effect. rustc reports that `Self` in crate A:
-    ///   the Leaker reports only the path around it. A type with no relative path around the
-    ///   `Self` (`Self::Item`, `(Self, u8)`, `::p::W<Self>`) gives no error.
-    /// - It names a trait, which is never an entry: in a bound, a supertrait, a where predicate or
-    ///   the trait of an impl (`MyTrait` in `T: MyTrait`).
-    /// - It is in a value that the Leaker reads: with
-    ///   [`check_values`](crate::Leaker::check_values) or
-    ///   [`check_bodies`](crate::Leaker::check_bodies), in a discriminant or the default of a const
-    ///   parameter (always read), or in a const argument of a bound (`LEN` in
-    ///   `const C: usize = LEN;`, `m!()`).
+    /// ```ignore
+    /// struct S<T: MyTrait>(T);                 // `MyTrait`: paths [MyTrait]
+    /// trait Tr { const C: usize = crate::LEN; } // `crate::LEN`, with `check_values`
+    /// ```
     ///
     /// Write an absolute path, or allow the path with an [`Allow`](crate::Allow) rule.
-    RelativePath,
-    /// Syntax that the Leaker cannot read. In a value or a body that it reads: a macro whose
-    /// arguments are not expressions, a macro in item position, a glob import, or syntax that `syn`
-    /// does not parse; move it out of the item. Or a `mod` item given to
-    /// [`View::visit_item()`](crate::View::visit_item), or met in an item there (the cause is
-    /// `mod name`, with no paths): the Leaker analyzes no module, so give each of its items its own
-    /// call.
-    Unreadable,
-    /// A bare identifier argument (`N` in `Wrap<N>`), which may be a const, in a type that another
-    /// cause keeps from being leaked whole: the copy writes the type as written. Write an absolute
-    /// path (`{ ::my_crate::N }` for a const), or remove the other cause
-    /// ([Bare identifiers and consts](crate::Leaker#bare-identifiers-and-consts)).
-    MaybeConst,
-    /// A leaked type that names a method lifetime that the copy would leave unconstrained
-    /// (`Wrap<'x>` in `fn f<'x>(&self, a: Wrap<'x>) -> &'x u8`, E0195): the fault is the lifetime.
-    /// Keep it in an input that is not leaked (`&'x self`; see
+    NotAType,
+    /// The type holds an elided lifetime, which no impl of the Repeater can name: `'_`, a
+    /// reference without a lifetime, a trait object under such a reference (`&dyn Tr`), or a
+    /// leaked type in the inputs of a signature whose output takes its lifetime by elision (E0106,
+    /// also where a path hides the lifetime: `Ref<u8>`). The path of the type is written as
+    /// written, and the types in its arguments are still leaked.
+    ///
+    /// ```ignore
+    /// trait Tr { fn f(&self) -> MyType<'_, Local>; }  // `MyType<'_, Local>`: paths [MyType]
+    /// ```
+    ///
+    /// Name the lifetime, or write the path as an absolute path.
+    ElidedLifetime,
+    /// The type holds `impl Trait`, which means something only where it is written.
+    ///
+    /// ```ignore
+    /// trait Tr { fn f(&self, a: MyType<impl ::p::Tr>); }  // `MyType<..>`: paths [MyType]
+    /// ```
+    ///
+    /// Write the path as an absolute path, or use a generic.
+    ImplTrait,
+    /// The type holds `_`, which rustc infers where it is written (`let v: MyType<_>` in a body).
+    ///
+    /// ```ignore
+    /// // with `check_bodies`
+    /// trait Tr { fn f(&self) { let v: MyType<_> = todo!(); } }  // paths [MyType]
+    /// ```
+    ///
+    /// Write the type in full, or the path as an absolute path.
+    Inferred,
+    /// The type holds an associated type whose trait is not known: `Self::A` where `Self` is a
+    /// type, or `<u8>::X`. The impl of the Repeater has no trait to take `A` from.
+    ///
+    /// ```ignore
+    /// impl ::p::Tr for ::p::S { fn f(&self) -> Wrap<Self::A> { todo!() } }  // paths [Wrap]
+    /// ```
+    ///
+    /// Write `<Self as Tr>::A`.
+    UnknownTrait,
+    /// A lifetime that the output of a method names would be unconstrained in the copy (E0195):
+    /// only a leaked type keeps it in the inputs, or a trait object takes it by default. Also a
+    /// `for<'x>` lifetime of an output that only a leaked type would keep (E0581, E0582).
+    ///
+    /// ```ignore
+    /// trait Tr { fn f<'x>(&self, a: Wrap<'x>) -> &'x u8; }  // `Wrap<'x>`: paths [Wrap]
+    /// ```
+    ///
+    /// Keep the lifetime in an input that is not leaked (`&'x self`; see
     /// [Method lifetimes](crate::Leaker#method-lifetimes)).
     UnconstrainedLifetime,
-    /// A leaked type that names `Self::A` where `Self` is a type: the copy cannot tell the trait
-    /// of `A`. Write `<Self as Tr>::A`.
-    SelfProjection,
-    /// A leaked type in an item that [`View::visit_item()`](crate::View::visit_item) visits uses a
-    /// generic of the scope around, whose bound names a `Self` that has no name in that item: a
-    /// trait's implementor, or `Self::X` of a type. Write the bound without `Self`, or the type
-    /// with an absolute path.
-    UnnameableSelf,
-    /// A type in the default of a parameter that names `Self` (`trait Tr<U = Wrap<Self>>`). The
-    /// cause is the whole default, and the note is at the `Self`. In a nested struct, enum or
-    /// union, it is an error only if a bound of the generics names `Self` too (E0735). Write the
-    /// default without `Self`.
-    SelfInDefault,
-    /// A risk, not a part that the copy writes as written: the type is an entry all the same. It
-    /// names the `Self` of a nested struct, enum or union, and uses a generic whose bound names
-    /// that `Self` too (`Wrap<Self, T>` in `struct S<T: AsRef<Self>>(Wrap<Self, T>);`). The entry
-    /// is for any type that the bound holds for
-    /// ([`SelfRequirement::Any`](crate::SelfRequirement::Any)), and the copy passes its own type.
-    /// The error has no [`paths`](ErrorItem::paths).
+    /// A bare identifier argument (`N` in `Wrap<N>`) may be a type or a const, and something else
+    /// keeps the type that holds it from being interned whole. The copy writes the holder as
+    /// written, and its paths are the identifiers
+    /// ([Bare identifiers and consts](crate::Leaker#bare-identifiers-and-consts)).
     ///
-    /// - [`LeakerResult::ignore()`](crate::LeakerResult::ignore) removes the entry: the copy
-    ///   writes the type as written.
-    /// - [`LeakerResult::allow()`](crate::LeakerResult::allow) with a rule that allows the cause
-    ///   keeps the entry. Then you promise two things. The declaration of the leaked type has no
-    ///   trait bound on the parameter that receives `Self` (`struct Wrap<A: Clone, B>`), else the
-    ///   impl fails in crate A (E0277): write the type with an absolute path, or give the item its
-    ///   own `intern_*` call. And on rustc before 1.70, the copy fails (E0275) if its field is the
-    ///   last field of a struct: put it first, or add `where Self: Sized` to the item.
+    /// ```ignore
+    /// // `::p` allowed
+    /// struct S { a: ::p::W<Self::A, LEN> }  // paths [LEN]
+    /// ```
     ///
-    /// The same type in a default of a parameter (E0735), or in a bound, is still an error.
-    NestedSelfInBounds,
-    /// A type in a bound or a where predicate that the copy cannot write through the Repeater
-    /// ([Bounds that name leaked types](crate::Leaker#bounds-that-name-leaked-types)): `Rel<Self>`
-    /// in `struct S<T>(T) where Rel<Self>: Copy`. Write the type with an absolute path, or use it
-    /// outside the bounds: allowing the error does not make the copy compile.
-    UnprovableBound,
-    /// A type that names `Self` in a supertrait bound of its trait, or in a where predicate on a
-    /// type that is neither `Self` nor a generic (E0275): `Rel<Self>` in
-    /// `trait Tr: ::p::Tr<Rel<Self>>`. Write the type with an absolute path. In a bound of `Self`
-    /// or of a generic (`where Self: ::p::Tr<Rel<Self>>`), the same type is
-    /// [`UnprovableBound`](Reason::UnprovableBound).
-    SelfInTraitPredicate,
-    /// A type in the self type of an impl, whose context depends on `Self` through a bound of the
-    /// impl (`impl<T> S<T> where T: AsRef<Self>`). Write an absolute self type, or a bound without
-    /// `Self`.
-    SelfInImplSelfType,
-    /// The type of a const parameter is not a primitive type (`const N: Size` with
-    /// `type Size = usize;`), and a type that would be an entry uses the parameter. The Repeater
-    /// passes a const only by its primitive type, which an alias hides. So such a type is no
-    /// entry: the copy writes its path as written (with a [`RelativePath`](Reason::RelativePath)
-    /// error if the path is relative; a reference is written whole), and the types in its
-    /// arguments are leaked on their own. Each such parameter has one error. Its cause and its one
-    /// path are the type of the parameter (`Size`), at the declaration, and it has no part. Write
-    /// the primitive type (`const N: usize`). A rule that allows the path of the type drops the
-    /// error.
-    UnsupportedConstType,
+    /// Write an absolute path (`{ ::my_crate::N }` for a const), or remove the other fault.
+    UnknownKind,
+    /// The type is in a bound or a where predicate, and the copy would write it as a path through
+    /// the Repeater, which rustc does not normalize while it proves the bound (E0277, E0275): a
+    /// bound of its generics names a leaked type, `Self` or `Self::A`, it is in a where predicate
+    /// that names `Self` in an item with generics, in a supertrait that names `Self`, or in the
+    /// self type of an impl whose bounds name `Self`
+    /// ([Bounds that name leaked types](crate::Leaker#bounds-that-name-leaked-types)).
+    ///
+    /// ```ignore
+    /// struct S<T>(T) where Rel<Self>: Copy;  // `Rel<Self>`: paths [Rel]
+    /// ```
+    ///
+    /// Write the type with an absolute path, or use it outside the bounds: allowing the error
+    /// does not make the copy compile.
+    BoundCycle,
+    /// A type in the default of a parameter of a trait names `Self`: its entry needs `Self` to
+    /// implement the trait, and so the parameter that it is the default of.
+    ///
+    /// ```ignore
+    /// trait Tr<U = Wrap<Self>> {}  // `Wrap<Self>`: paths [Wrap]
+    /// ```
+    ///
+    /// Write the default without `Self`.
+    DefaultNeedsItself,
+    /// The type of a const parameter is not a primitive type (`type Size = usize;`), and the
+    /// Repeater passes a const only by its primitive type. The declaration has this error if the
+    /// path of the type is relative, and so has each type that uses the parameter, as it is not
+    /// interned: its path is written as written, and the types in its arguments are leaked on
+    /// their own. The parameter has one more, whose cause and one path are its type, and which
+    /// has no part; a rule that allows that path drops it.
+    ///
+    /// ```ignore
+    /// trait Tr<const N: Size> { fn f(&self) -> Rel<N, Local>; }
+    /// // `Size` at the declaration, `Rel<N, Local>` (paths [Rel]), and `Size` for `N`
+    /// ```
+    ///
+    /// Write the primitive type (`const N: usize`).
+    ConstWithoutSlot,
+    /// Syntax that the Leaker cannot read, so it cannot find the paths in it. In a value or a body
+    /// that it reads: a macro whose arguments are not expressions, a macro in item position, a
+    /// glob import, or syntax that `syn` does not parse. In a type: a closure, an assignment or a
+    /// macro in an expression (`[u8; m!()]`), a type that `syn` does not parse, or a bound in
+    /// parentheses with a binder. Also a `mod` item given to
+    /// [`View::visit_item()`](crate::View::visit_item), or met in an item there (the cause is
+    /// `mod name`, with no paths): the Leaker analyzes no module.
+    ///
+    /// ```ignore
+    /// // with `check_values`
+    /// trait Tr { const C: u8 = { use other::*; 0 }; }  // `use other::*;`: no paths
+    /// ```
+    ///
+    /// Move the syntax out of the item, or give each item of a module its own call.
+    Unreadable,
 }
 
 impl Reason {
     /// Every reason.
-    const ALL: [Reason; 12] = [
-        Reason::RelativePath,
-        Reason::Unreadable,
-        Reason::MaybeConst,
+    const ALL: [Reason; 11] = [
+        Reason::NotAType,
+        Reason::ElidedLifetime,
+        Reason::ImplTrait,
+        Reason::Inferred,
+        Reason::UnknownTrait,
         Reason::UnconstrainedLifetime,
-        Reason::SelfProjection,
-        Reason::UnnameableSelf,
-        Reason::SelfInDefault,
-        Reason::NestedSelfInBounds,
-        Reason::UnprovableBound,
-        Reason::SelfInTraitPredicate,
-        Reason::SelfInImplSelfType,
-        Reason::UnsupportedConstType,
+        Reason::UnknownKind,
+        Reason::BoundCycle,
+        Reason::DefaultNeedsItself,
+        Reason::ConstWithoutSlot,
+        Reason::Unreadable,
     ];
 
     /// The word that names the reason in the serialized form of an [`ErrorItem`].
     fn name(self) -> &'static str {
         match self {
-            Reason::RelativePath => "RelativePath",
-            Reason::Unreadable => "Unreadable",
-            Reason::MaybeConst => "MaybeConst",
+            Reason::NotAType => "NotAType",
+            Reason::ElidedLifetime => "ElidedLifetime",
+            Reason::ImplTrait => "ImplTrait",
+            Reason::Inferred => "Inferred",
+            Reason::UnknownTrait => "UnknownTrait",
             Reason::UnconstrainedLifetime => "UnconstrainedLifetime",
-            Reason::SelfProjection => "SelfProjection",
-            Reason::UnnameableSelf => "UnnameableSelf",
-            Reason::SelfInDefault => "SelfInDefault",
-            Reason::NestedSelfInBounds => "NestedSelfInBounds",
-            Reason::UnprovableBound => "UnprovableBound",
-            Reason::SelfInTraitPredicate => "SelfInTraitPredicate",
-            Reason::SelfInImplSelfType => "SelfInImplSelfType",
-            Reason::UnsupportedConstType => "UnsupportedConstType",
+            Reason::UnknownKind => "UnknownKind",
+            Reason::BoundCycle => "BoundCycle",
+            Reason::DefaultNeedsItself => "DefaultNeedsItself",
+            Reason::ConstWithoutSlot => "ConstWithoutSlot",
+            Reason::Unreadable => "Unreadable",
         }
     }
 
@@ -488,7 +530,7 @@ impl Reason {
 /// let result = leaker.result();
 /// let item = &result.errors()[0];
 /// assert_eq!(item.message, "use absolute path: 'MyType<'_>'");
-/// assert_eq!(item.reason, Reason::RelativePath);
+/// assert_eq!(item.reason, Reason::ElidedLifetime);
 /// assert!(matches!(item.cause, Cause::Type(_))); // the whole `MyType<'_>`
 /// assert_eq!(item.notes[0].1, "it cannot be leaked as a whole because of `'_`");
 /// let help = "write `MyType` with an absolute path (e.g. `::my_crate::MyType`)";
@@ -509,7 +551,7 @@ pub struct ErrorItem {
     /// ([`ErrorItem::span()`]). An [`Allow`](crate::Allow) rule accepts an error without
     /// [`paths`](ErrorItem::paths) by its cause.
     pub cause: Cause,
-    /// Why it cannot be leaked.
+    /// What keeps the part from being leaked.
     pub reason: Reason,
     /// What is wrong: `use absolute path: '..'` for a relative path, else the headline of the
     /// reason.
@@ -539,8 +581,9 @@ pub struct ErrorItem {
     /// The relative paths that the copy writes as written, each as a [`Cause`] of its kind,
     /// without generic arguments: `MyType` for `MyType<'_, Rel>`. What is inside the arguments is
     /// analyzed on its own, with its own errors and entries. A part written whole, or `dyn A + B`,
-    /// has several paths. A rule drops the error if it allows all of them. The one path of
-    /// [`Reason::UnsupportedConstType`] is the type of the const parameter, which may be absolute.
+    /// has several paths. A rule drops the error if it allows all of them. The one path of the
+    /// error of a const parameter ([`Reason::ConstWithoutSlot`]) is its type, which may be
+    /// absolute.
     pub paths: Vec<Cause>,
     /// What the error is about in the Referrer, for
     /// [`LeakerResult::ignore()`](crate::LeakerResult::ignore).
@@ -549,7 +592,7 @@ pub struct ErrorItem {
 
 /// What an error is about, for [`LeakerResult::ignore()`](crate::LeakerResult::ignore): the
 /// analysis gives `raw`, which the Leaker resolves to indices. Serialized after the paths, each
-/// word if it is set: `id N`, `part N`, `entry N`, `inner [N, ..]`.
+/// word if it is set: `id N`, `part N`, `inner [N, ..]`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Link {
     /// The number that the errors held in `inner` are known by: set only for an error that some
@@ -559,8 +602,6 @@ pub(crate) struct Link {
     /// The index in the parts of the Referrer of the part that the copy writes as written for
     /// this error.
     pub(crate) part: Option<usize>,
-    /// The index of the entry that the error is about (a risk, not a part).
-    pub(crate) entry: Option<usize>,
     /// The errors revealed inside its part, by `id`.
     pub(crate) inner: Vec<usize>,
     /// What the analysis knows, until the Leaker makes the result.
@@ -572,8 +613,6 @@ pub(crate) struct Link {
 pub(crate) struct Raw {
     /// The part that the copy writes as written.
     pub(crate) part: Option<Part>,
-    /// The entry that the error is about, as its context and type.
-    pub(crate) entry: Option<(Context, Type)>,
 }
 
 impl Link {
@@ -665,7 +704,7 @@ impl ErrorItem {
 }
 
 /// Two errors are equal if all their fields are equal. Tokens are compared by kind and text, not by
-/// span or spacing. The part or entry of the Referrer that the error is about (hidden, for
+/// span or spacing. The part of the Referrer that the error is about (hidden, for
 /// [`LeakerResult::ignore()`](crate::LeakerResult::ignore)) must be equal too.
 impl PartialEq for ErrorItem {
     fn eq(&self, other: &Self) -> bool {
@@ -792,7 +831,6 @@ impl Parse for ErrorItem {
             match name.as_str() {
                 "id" => link.id = Some(item.parse::<LitInt>()?.base10_parse()?),
                 "part" => link.part = Some(item.parse::<LitInt>()?.base10_parse()?),
-                "entry" => link.entry = Some(item.parse::<LitInt>()?.base10_parse()?),
                 "inner" => {
                     let list;
                     bracketed!(list in item);
@@ -876,14 +914,13 @@ impl ToTokens for ErrorItem {
         };
         let id = word("id", link.id);
         let part = word("part", link.part);
-        let entry = word("entry", link.entry);
         let inner = (!link.inner.is_empty()).then(|| {
             let ids: Vec<Literal> = link.inner.iter().map(|&id| number(id)).collect();
             quote!(inner [#(for id in &ids), { #id }])
         });
         tokens.extend(quote!({
             #kind (#cause) #reason #message [#(for note in &notes), { #note }] #help #value #default #paths
-            #id #part #entry #inner
+            #id #part #inner
         }));
     }
 }
@@ -898,6 +935,7 @@ pub(crate) const SELF_HELP: &str = "write the type instead of `Self`";
 /// conflict without any is no error.
 pub(crate) fn report(conflict: &CheckResult) -> Option<ErrorItem> {
     let (first, others) = conflict.must.split_first()?;
+    let reason = conflict.reason()?;
     let tokens = first.shown();
     // The default that names `Self` is reported whole, with the note at the `Self` in it.
     let cause = conflict.cause.clone().unwrap_or_else(|| first.clone());
@@ -941,7 +979,7 @@ pub(crate) fn report(conflict: &CheckResult) -> Option<ErrorItem> {
     }));
     Some(ErrorItem {
         cause,
-        reason: conflict.reason,
+        reason,
         message: conflict
             .headline
             .clone()
@@ -953,7 +991,6 @@ pub(crate) fn report(conflict: &CheckResult) -> Option<ErrorItem> {
         link: Link {
             raw: Raw {
                 part: conflict.part.clone(),
-                entry: conflict.origin.entry.clone(),
             },
             ..Link::default()
         },

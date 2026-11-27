@@ -16,7 +16,7 @@ pub trait Multi: Clone + Send {
     fn g<T: Sync>(&self, t: T) -> Vec<T>;
 }
 
-// `Self` where no scope declares it: an error for each type with a relative path around it.
+// `Self` where no scope declares it: no error (rustc reports it; the trait passed on is fine).
 #[type_leak_test_macro::leak_generics]
 pub trait NoSelf {
     fn f(&self, a: &'static Wrap<Self>) -> Wrap<Self::Item>;

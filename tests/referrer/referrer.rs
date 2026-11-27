@@ -715,7 +715,7 @@ fn test_visitor_with_self_names_the_elided_lifetime() {
 }
 
 /// `with_self()` writes the host for `Self` in the tokens of a macro that the copy keeps as written
-/// (the bound of a generic whose type names `Self` is an error of the Leaker, `UnprovableBound`,
+/// (the bound of a generic whose type names `Self` is an error of the Leaker, `BoundCycle`,
 /// and the Referrer after `allow()` leaves it so): inside groups too, and nothing without it.
 #[test]
 fn with_self_writes_the_host_in_the_tokens_of_a_macro() {
@@ -728,10 +728,7 @@ fn with_self_writes_the_host_in_the_tokens_of_a_macro() {
     let context = leaker.intern_trait(&tr);
     let result = leaker.result();
     assert_eq!(result.errors().len(), 1);
-    assert_eq!(
-        result.errors()[0].reason,
-        type_leak::Reason::UnprovableBound
-    );
+    assert_eq!(result.errors()[0].reason, type_leak::Reason::BoundCycle);
     let referrer = result.recovered();
     assert_eq!(referrer.iter().count(), 0);
     let written = |host: Option<Type>| -> ItemTrait {
@@ -876,7 +873,7 @@ fn a_type_that_uses_a_const_without_a_slot_is_written_as_written() {
     let reasons: Vec<Reason> = result.errors().iter().map(|error| error.reason).collect();
     assert_eq!(
         reasons,
-        [Reason::RelativePath, Reason::UnsupportedConstType]
+        [Reason::ConstWithoutSlot, Reason::ConstWithoutSlot]
     );
     let referrer = result.recovered();
     let repeater: Path = parse_quote!(Repeater);

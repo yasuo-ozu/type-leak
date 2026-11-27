@@ -46,8 +46,10 @@
 //! uses it (`Features::self_bound_adts`, F41): `struct S<T: Clone + AsRef<Self>, U = Rel<T>>`, nested
 //! in `enter_generics` (`Gen::gen_self_bound_adt()`). With `Features::nested_self_entries` (F42) some
 //! have a field that names `Self` in a relative type (`Rel2<Self, T>`), which is for any type that
-//! the bound holds for, and the attribute says `nested_self_entries = true` for half of the items
-//! nested in `enter_generics`: the macro allows the `NestedSelfInBounds` risk of such an entry.
+//! the bound holds for, with no error. Half of the items nested in `enter_generics` draw
+//! `Gen::nested_entries`, which said that the macro allowed the risk of such an entry (the error
+//! `NestedSelfInBounds`, which is gone): the draw stays so that the items are the same, and gives
+//! the tag of the field.
 //!
 //! Scopes: the macro analyzes some items through `enter_generics` (as nested items, or with their
 //! generics), `enter_trait` or `enter_impl` instead of the `intern_*` of their kind (`Item::scope`,
@@ -70,20 +72,18 @@
 //! Shapes made for the reasons and the causes that random types rarely reach (each a small share of
 //! the items, decided by the hash of the state, which draws nothing, and put as a tag on what the item
 //! writes: `TAG_NESTED_SELF_BOUNDS` and the tags after it, `main.rs` `SHAPE_TAGS` counts them):
-//! `Self` in a struct, an enum or a union analyzed in `enter_generics` (an error only for a relative
-//! path around it, `RelativePath`), in the
-//! default of a parameter of a trait (`SelfInDefault`), in a where predicate of a trait on a type of the
-//! module (`SelfInTraitPredicate`) and in the generics of an impl whose self type uses them
-//! (`SelfInImplSelfType`); half of the items nested in `enter_generics`, where the macro does not allow
-//! the risk (`nested_self_entries` off), have the error `NestedSelfInBounds`; with `values`, a glob
+//! `Self` in a struct, an enum or a union analyzed in `enter_generics` (no error: rustc reports it),
+//! in the default of a parameter of a trait (`DefaultNeedsItself`), in a where predicate of a trait
+//! on a type of the module (a `BoundCycle`) and in the generics of an impl whose self type uses
+//! them (a `BoundCycle`); a field that names `Self` next to a generic whose bound does, in the items
+//! nested in `enter_generics` (an entry for any type, no error); with `values`, a glob
 //! import or a `macro_rules!` in a body (`Unreadable`) and a relative `use`; a macro that expands
 //! to an array length (`two!()`, by its bare name: a cause of the kind `Macro`, or by an absolute
 //! path), macro calls in values; `Rl<'_>` as an argument; an enum with discriminants that are
 //! constants, types and macros; `<T>::Item`; and const parameters of the types that are not
-//! `usize`, `bool`, `i32`, `u8` and `char`. Not reachable: `UnnameableSelf` (an item
-//! nested in a scope that has a `Self` of its own, under generics that bound the outer one: no valid
-//! item is that, only a macro that nests scopes) and a cause of the kind `Lifetime` (a lifetime that no
-//! scope declares). The paths of kind `Unknown` (the root of a `use`, `<T>::X`) are in the `paths` of the
+//! `usize`, `bool`, `i32`, `u8` and `char`. Not reachable: `ConstWithoutSlot` (a const parameter of
+//! an alias type) and a cause of the kind `Lifetime` (a lifetime that no scope declares). The paths
+//! of kind `Unknown` (the root of a `use`, `<T>::X`) are in the `paths` of the
 //! errors, which the report of the macro does not carry.
 //!
 //! The shapes that the Leaker must reject under every setting are forced (`FORCED_*` and some of the
@@ -363,14 +363,13 @@ pub struct Features {
     /// copy passes its own type for (F37).
     pub self_bound_adts: bool,
     /// The structs, enums and unions of `self_bound_adts` have a field that names their `Self` in a
-    /// relative type (`Rel2<Self, T>` with `T: AsRef<Self>`), for which the Leaker reports
-    /// `NestedSelfInBounds` (F42: on by default). The test macro takes that risk, and allows the
-    /// error, with `nested_self_entries = true` in the attribute; the risk is one that the
+    /// relative type (`Rel2<Self, T>` with `T: AsRef<Self>`), an entry for any type with no error
+    /// (F42: on by default; it was the error `NestedSelfInBounds`, which a macro option allowed, and
+    /// the feature keeps the name). What the leaked type needs of `Self` is a limitation that the
     /// generator's types do not have (a bound on the parameter of the leaked type that receives
-    /// `Self`; rustc before 1.70 and the last field). The attribute has it for half of the items
-    /// nested in `enter_generics` (`Gen::nested_entries`), so the items that name `Self` in a field and
-    /// have a bound that does are built there, and rejected (`NestedSelfInBounds`, the tag
-    /// `nested_self_in_bounds`) in the other half.
+    /// `Self`; rustc before 1.70 and the last field). Half of the items nested in `enter_generics`
+    /// draw `Gen::nested_entries`, as when it gave the option: the tags `nested_self_in_bounds_option`
+    /// and `nested_self_in_bounds` say which half.
     pub nested_self_entries: bool,
 }
 
@@ -602,7 +601,7 @@ impl Config {
 /// - `method_lifetime`: a leaked path or trait object names a lifetime of a method, in its
 ///   arguments too (`Rel<&'x str>`): `Gen::note_method_lifetime()`.
 /// - `self_in_bounds`: a predicate names `Self` (`Self: 'x`, `Self: Sized`). It explains no rejection
-///   now (a `MaybeConst` needs `self_assoc` or `bound_cycle`).
+///   now (an `UnknownKind` needs `self_assoc` or `bound_cycle`).
 /// - `bare:<Name>`: the prelude trait `Name` is spelled bare, and the Leaker does not allow the names
 ///   of the prelude. A bare `?Sized` has none: `?` applies to the real `Sized` only, so the Leaker
 ///   accepts it whatever the prelude.
@@ -670,22 +669,23 @@ pub const TAG_RELATIVE_STD: &str = "relative_std";
 /// do (`main.rs`, `SHAPE_TAGS`). Each is put on what the item writes, and the ones that explain a
 /// rejection are the only tag that does (`family()`):
 ///
-/// - `nested_self_in_bounds`: a struct, an enum or a union analyzed nested in `enter_generics` without
-///   `nested_self_entries`, a field of which names `Self` in a relative type next to a generic whose
-///   bound names it (`Rel2<Self, T>` with `T: AsRef<Self>`): `Reason::NestedSelfInBounds`. With the
-///   option the macro allows that error and the item is accepted (`nested_self_in_bounds_option`,
-///   no rejection has it).
+/// - `nested_self_in_bounds`: a struct, an enum or a union analyzed nested in `enter_generics`, a
+///   field of which names `Self` in a relative type next to a generic whose bound names it
+///   (`Rel2<Self, T>` with `T: AsRef<Self>`): an entry for any type, no error (it was the error
+///   `NestedSelfInBounds`). `nested_self_in_bounds_option` is the same shape in the half of the
+///   items that drew the macro option which allowed that error.
 /// - `self_without_meaning`: a struct, an enum or a union analyzed in `enter_generics`, which gives
-///   `Self` no meaning, names it in a field. It is no error where no relative path is around the
-///   `Self` (rustc reports a `Self` that no item declares: here the item is the struct, so it is
-///   valid), and `Reason::RelativePath` for the type around it where one is (the note says
-///   `because of `Self``). Not forced.
+///   `Self` no meaning, names it in a field. It is no error, with or without a relative path around
+///   the `Self` (rustc reports a `Self` that no item declares: here the item is the struct, so it is
+///   valid). Not forced.
 /// - `self_in_default`: the default of a parameter of a trait names `Self` (`trait Tr<T =
-///   Rel<Self>>`): `Reason::SelfInDefault`.
+///   Rel<Self>>`): `Reason::DefaultNeedsItself`.
 /// - `self_in_trait_predicate`: a where predicate of a trait is on a leaked type that names `Self`
-///   (`where Rel<Self>: Default`): `Reason::SelfInTraitPredicate`.
+///   (`where Rel<Self>: Default`): `Reason::BoundCycle`, whose note says that the impl is for the
+///   implementors of the trait.
 /// - `impl_header_self`: the generics or the where clause of an impl bound a generic by `Self`
-///   (`impl<T: AsRef<Self>> Rel<T>`) and the self type uses it: `Reason::SelfInImplSelfType`.
+///   (`impl<T: AsRef<Self>> Rel<T>`) and the self type uses it: `Reason::BoundCycle`, whose note
+///   says that no type can be written for `Self`.
 /// - `unreadable_value`: with `values`, a body has syntax that the Leaker cannot read (a glob
 ///   import, a `macro_rules!`): `Reason::Unreadable`.
 /// - `macro_path`: a relative macro in a type or a value (`two!()` in an array length): the
@@ -698,12 +698,16 @@ pub const TAG_RELATIVE_STD: &str = "relative_std";
 /// - `wide_const`: a const parameter of a type other than `usize`, `bool`, `i32`, `u8` and `char`.
 pub const TAG_NESTED_SELF_BOUNDS: &str = "nested_self_in_bounds";
 pub const TAG_NESTED_SELF_OPTION: &str = "nested_self_in_bounds_option";
-/// `nested_self_in_bounds_text`: an item nested in `enter_generics` without `nested_self_entries` whose
-/// generics or where clause have a bound that names `Self`, a shape that may reject it with
-/// `Reason::NestedSelfInBounds` if a type in it names `Self` too. Read from the text, so it also
-/// explains the items that are not of `self_bound_adts` (the Leaker may accept them).
+/// `nested_self_in_bounds_text`: an item nested in `enter_generics` (in the half that did not draw
+/// the old macro option) whose generics or where clause have a bound that names `Self`, a shape
+/// that was rejected with `NestedSelfInBounds` if a type in it names `Self` too. Read from the text;
+/// it explains no rejection now.
 pub const TAG_NESTED_SELF_TEXT: &str = "nested_self_in_bounds_text";
 pub const TAG_SELF_NO_MEANING: &str = "self_without_meaning";
+/// `self_replaced`: an item of `self_without_meaning` had a `Self` in the arguments of a path with a
+/// relative head, which the generator replaced by `()` (`self_out_of_relative_heads()`). It explains
+/// nothing; it says which items the replacement changed.
+pub const TAG_SELF_REPLACED: &str = "self_replaced";
 pub const TAG_SELF_IN_DEFAULT: &str = "self_in_default";
 pub const TAG_SELF_IN_TRAIT_PRED: &str = "self_in_trait_predicate";
 pub const TAG_IMPL_HEADER_SELF: &str = "impl_header_self";
@@ -1584,9 +1588,10 @@ pub struct Gen {
     /// The item being generated has a value (`Flags::values`): the attribute says
     /// `values = true`.
     values_used: bool,
-    /// The macro takes the `NestedSelfInBounds` risk for the item being generated where it is nested
-    /// in `enter_generics` (`nested_self_entries = true` in the attribute): the feature, and half of the
-    /// items.
+    /// The item being generated drew what was the macro option that took the `NestedSelfInBounds`
+    /// risk where it is nested in `enter_generics` (the feature, and half of the items). The option
+    /// and the error are gone; the draw stays so that the items are the same, and tells the tags
+    /// `nested_self_in_bounds_option` and `nested_self_in_bounds` apart.
     nested_entries: bool,
     /// The item being generated has an argument `impl Into<Rel<X>>` already (the plain one of
     /// `impl_trait_args`): one is enough. Two of them in methods whose generics are bounded by the same
@@ -3256,9 +3261,9 @@ impl Gen {
     /// (`{ RLEN }`), or an earlier const parameter.
     ///
     /// `self_default`: the default may name `Self` (`trait Tr<T = Rel<Self>>`), which a struct, an
-    /// enum or a union cannot write (E0735): `Reason::SelfInDefault`. Not for a trait nested in
-    /// `enter_generics`: the Leaker accepts it (an entry for the trait's `Self`, and the copy passes the
-    /// host), and the test macro cannot compare such a default (its witness for a default that
+    /// enum or a union cannot write (E0735), and a trait's is `Reason::DefaultNeedsItself`. Not for
+    /// a trait nested in `enter_generics`: the Leaker accepts it (an entry for the trait's `Self`,
+    /// and the copy passes the host), and the test macro cannot compare such a default (its witness for a default that
     /// names `Self` is made for the bounds that do, F39).
     fn defaults(&mut self, sk: &mut Skeleton, self_default: bool) {
         // `values` asks for more defaults, and more of the constants among them, which are errors.
@@ -4216,8 +4221,8 @@ struct SelfDefault {
 struct SelfBoundAdt {
     /// The bound is a where predicate; else it is written in the parameter.
     in_where: bool,
-    /// A field names `Self` in a relative type (`Rel2<Self, T>`): `NestedSelfInBounds`, which the
-    /// macro allows with `nested_self_entries`.
+    /// A field names `Self` in a relative type (`Rel2<Self, T>`): an entry for any type, no error
+    /// (it was `NestedSelfInBounds`).
     names_self_in_type: bool,
 }
 
@@ -4240,7 +4245,7 @@ impl Gen {
     fn attr(&self, id: usize, scope: &str) -> String {
         format!(
             "#[{}(id = {}, prelude = {}, scope = \"{}\", allow = \"{}\", \
-             {}{}{}{}primitive = {})]\n",
+             {}{}{}primitive = {})]\n",
             ATTR,
             id,
             self.cfg.prelude,
@@ -4253,11 +4258,6 @@ impl Gen {
             },
             if self.redeclare {
                 "redeclare = true, "
-            } else {
-                ""
-            },
-            if scope == "nested" && self.nested_entries {
-                "nested_self_entries = true, "
             } else {
                 ""
             },
@@ -4515,8 +4515,8 @@ impl Gen {
         let names_self_anyway =
             scope == "generics" && self.hash_percent(b"self_without_meaning", 25);
         if names_self_anyway {
-            // `enter_generics` gives `Self` no meaning, so a field that names it with a relative
-            // path around it is an error (`Reason::RelativePath`); the rest name none.
+            // `enter_generics` gives `Self` no meaning, so a field that names it is written as written,
+            // with no error (rustc reports the `Self`); the rest name none.
         } else if scope == "generics" || (scope == "nested" && !self.features.nested_self) {
             self.self_prob = 0;
         }
@@ -4676,6 +4676,21 @@ impl Gen {
             phantoms.push("::core::marker::PhantomData<*const Self>".to_string());
         }
         self.preds(Level::Item, &sc, &mut sk, 2);
+        // The `Self` that `enter_generics` gives no meaning is written as written, with no error,
+        // also under a relative head, which the Referrer's crate may not resolve (`RC<Self, 0>`,
+        // `super::base::B1<[Self]>`): crate A gives it a meaning, the Leaker does not. Such a
+        // `Self` is `()` instead, after the draws, so the other items keep their text.
+        if names_self_anyway {
+            let mut replaced = false;
+            for text in variants.iter_mut().flatten().chain(sk.preds.iter_mut()) {
+                let out = self_out_of_relative_heads(text);
+                replaced |= out != *text;
+                *text = out;
+            }
+            if replaced {
+                self.tags.insert(TAG_SELF_REPLACED.to_string());
+            }
+        }
         self.self_prob = saved_prob;
         self.defaults(&mut sk, false);
         // Not for a parameter with a default: rustc checks the predicate for the default (`T =
@@ -5306,7 +5321,7 @@ impl Gen {
         self.defaults(&mut sk, !in_mod);
         // A where predicate on a type of the module that names `Self` (`where Rel<Self>: Default`),
         // which the copy writes through the Repeater, whose impl is for the implementors of the
-        // trait (`Reason::SelfInTraitPredicate`).
+        // trait (a `Reason::BoundCycle`).
         if !self.no_self
             && (self_common || in_mod)
             && self.hash_percent(b"self_in_trait_predicate", 8)
@@ -5697,7 +5712,7 @@ impl Gen {
 
     /// Bounds a generic of an impl by `Self` (`impl<T: AsRef<Self>> Rel<T>`), in its generics or its
     /// where clause, if the self type uses it: the self type is an entry whose context depends on
-    /// `Self`, which is the self type itself (`Reason::SelfInImplSelfType`). Decided by the hash of
+    /// `Self`, which is the self type itself (a `Reason::BoundCycle`). Decided by the hash of
     /// the state, which draws nothing.
     fn bound_by_self(&mut self, sk: &mut Skeleton, self_text: &str) {
         if !self.features.impl_self_bounds
@@ -6059,10 +6074,10 @@ impl Gen {
         self.plain_ai = false;
         self.skip_trust_draw();
         self.bare_percent = self.item_bare_percent();
-        // Half of the items nested in `enter_generics` have `nested_self_entries = true` (the macro
-        // allows the `NestedSelfInBounds` risk), the other half not, where a type that names
-        // `Self` next to a generic whose bound does is an error that stays
-        // (`Reason::NestedSelfInBounds`).
+        // Half of the items nested in `enter_generics` draw what was the macro option that allowed
+        // the error `NestedSelfInBounds` (gone: a type that names `Self` next to a generic whose
+        // bound does is an entry for any type, with no error). The draw stays, so the items are the
+        // same, and gives the tag of such a type.
         self.nested_entries =
             self.features.nested_self_entries && self.hash_percent(b"nested_entries", 50);
         // A share of the items may have predicates that name a leaked type with generics
@@ -7301,6 +7316,78 @@ fn names_primitive(text: &str) -> bool {
 fn has_word(text: &str, name: &str) -> bool {
     text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
         .any(|word| word == name)
+}
+
+/// `text`, a type or a where predicate, with each `Self` that is in the arguments of a path whose
+/// head is relative (`RC<Self, 0>`, `super::base::B1<[Self]>`, `Fn(Self)`, also further in) replaced
+/// by `()`. `Self` under an absolute head (`::core::marker::PhantomData<*const Self>`) or under no
+/// path (`(Self, u8)`, `&'a Self`, `fn(Self)`) stays.
+pub fn self_out_of_relative_heads(text: &str) -> String {
+    let is_name = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::new();
+    let mut last = 0;
+    for (at, _) in text.match_indices("Self") {
+        let before = text[..at].chars().next_back();
+        let after = &text[at + 4..];
+        let word = !before.map_or(false, is_name)
+            && !after.starts_with(is_name)
+            && !after.starts_with("::");
+        if word && under_relative_head(&text[..at]) {
+            out += &text[last..at];
+            out += "()";
+            last = at + 4;
+        }
+    }
+    out += &text[last..];
+    out
+}
+
+/// Whether the end of `before` is inside the arguments of a path with a relative head: an unclosed
+/// `<` or `(` after a path that does not start with `::` (`fn(`, `for<` and a tuple have none).
+fn under_relative_head(before: &str) -> bool {
+    let chars: Vec<char> = before.chars().collect();
+    let (mut angle, mut paren) = (0usize, 0usize);
+    let mut at = chars.len();
+    while at > 0 {
+        at -= 1;
+        let open = match chars[at] {
+            // The `>` of `->` closes nothing.
+            '>' if at > 0 && chars[at - 1] == '-' => {
+                at -= 1;
+                continue;
+            }
+            '>' => {
+                angle += 1;
+                continue;
+            }
+            ')' => {
+                paren += 1;
+                continue;
+            }
+            '<' if angle > 0 => {
+                angle -= 1;
+                continue;
+            }
+            '(' if paren > 0 => {
+                paren -= 1;
+                continue;
+            }
+            '<' | '(' => at,
+            _ => continue,
+        };
+        let head: String = chars[..open]
+            .iter()
+            .rev()
+            .take_while(|c| c.is_alphanumeric() || **c == '_' || **c == ':')
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        if !head.is_empty() && head != "fn" && head != "for" && !head.starts_with("::") {
+            return true;
+        }
+    }
+    false
 }
 
 /// The bounds that make the Leaker reject an entry in a predicate because it cannot tell a path from

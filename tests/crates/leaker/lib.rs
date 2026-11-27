@@ -1106,10 +1106,11 @@ pub mod scoped {
         name = SCOPE_ERRORS_MULTI,
         impl<T> crate::scoped::Tr<One<'_>, Two<'_, T>> for crate::scoped::Holder<Three<'_>, u8> {}
     }
-    // `Self` has no meaning in generics: the types around the two mentions are two items.
+    // `Self` has no meaning in generics: rustc reports it, so the type around a mention is no
+    // error, unless something else keeps it from being leaked (`'_`).
     scope_errors! {
         name = SCOPE_ERRORS_SELF_WITHOUT_MEANING, scope = generics,
-        impl crate::scoped::Tr<Wrap<Self>, Rel<Self::Item>> for crate::scoped::Holder<u8, u8> {}
+        impl crate::scoped::Tr<Wrap<'_, Self>, Rel<Self::Item>> for crate::scoped::Holder<u8, u8> {}
     }
 }
 
@@ -1605,34 +1606,22 @@ pub mod kinds {
     pub struct TwoDefaults<T: AsRef<Self>, U = Defd<T>, V = Defd2<Rel, U>>(pub T, pub U, pub V);
 
     // Items nested in a module whose generics have a bound that names their own `Self`, and a type
-    // that names it too. The Leaker reports `NestedSelfInBounds` for it, the risk of an entry for
-    // any type, and the test macro takes the risk (`nested_self_entries = true`: it allows those
-    // errors). The entry is for any type that the bound holds for, with `Self` as the implementor
-    // in the type too, and the copy passes its own: the field is `Link<MyStruct<T>, T>`, as in the
-    // original. The Repeater's impl keeps `Sized` (the leaked type may need it). An entry whose
-    // bound is not on `Self` is for the Leaker's type. (Without the attribute option the errors
-    // stay, and the item is rejected.)
+    // that names it too: an entry for any type that the bound holds for, with `Self` as the
+    // implementor in the type too, and the copy passes its own: the field is `Link<MyStruct<T>,
+    // T>`, as in the original. The Repeater's impl keeps `Sized` (the leaked type may need it). An
+    // entry whose bound is not on `Self` is for the Leaker's type. What the leaked type needs of
+    // `Self` is a limitation of the Leaker, with no error.
 
     /// The bound is on the parameter. The entry is not the last field: rustc before 1.70 cannot
     /// prove that the copy is `Sized` otherwise (E0275).
-    #[prop_leak(
-        id = 9161,
-        scope = "nested",
-        prelude = true,
-        nested_self_entries = true
-    )]
+    #[prop_leak(id = 9161, scope = "nested", prelude = true)]
     pub struct Linked<T: AsRef<Self>> {
         pub link: Link<Self, T>,
         pub rel: Rel,
     }
 
     /// An enum, with `where Self: Sized` for rustc 1.56, and an entry that does not use the generic.
-    #[prop_leak(
-        id = 9162,
-        scope = "nested",
-        prelude = true,
-        nested_self_entries = true
-    )]
+    #[prop_leak(id = 9162, scope = "nested", prelude = true)]
     pub enum Variant<T: AsRef<Self>>
     where
         Self: Sized,
@@ -1643,23 +1632,13 @@ pub mod kinds {
     }
 
     /// The bound is a where predicate that names `Self` among other types.
-    #[prop_leak(
-        id = 9163,
-        scope = "nested",
-        prelude = true,
-        nested_self_entries = true
-    )]
+    #[prop_leak(id = 9163, scope = "nested", prelude = true)]
     pub struct Tuple<T>(pub Vec<Link<Self, u8>>, pub T, pub Rel)
     where
         T: AsRef<(Self, u8)>;
 
     /// No bound names `Self`: there is no risk, and the entry is for the Leaker's type.
-    #[prop_leak(
-        id = 9164,
-        scope = "nested",
-        prelude = true,
-        nested_self_entries = true
-    )]
+    #[prop_leak(id = 9164, scope = "nested", prelude = true)]
     pub struct Unbound<T: Clone> {
         pub link: Link<Self, T>,
         pub rel: Rel,
@@ -2026,7 +2005,7 @@ pub mod kinds {
 
     /// `f` takes `Elided<'_, dyn ElidedTr>`: the trait object inherits the lifetime of its path,
     /// which is elided and cannot be named in the impl of the Repeater, so the type cannot be
-    /// leaked, and `ElidedTr` is relative (`RelativePath`, the cause is the trait). Accepted, `f` is
+    /// leaked, and `ElidedTr` is relative (`NotAType`, the cause is the trait). Accepted, `f` is
     /// copied as written. `g` takes `Bare<dyn PlainTr>`, where `dyn PlainTr` is leaked as usual, and
     /// its entry is still replaced in the copy. (The traits differ: the Visitor finds a leaked type
     /// by its tokens, and would replace a `dyn ElidedTr` in `f` by the entry of `g`, with another
@@ -2051,7 +2030,7 @@ pub mod kinds {
 
     /// The same trait object in `f` and `g`, which differ by the path that holds it. In `f` the
     /// path has an elided lifetime, so the trait object takes it, and the type cannot be leaked:
-    /// it is copied as written, whole (`RelativePath`, the cause is the trait). In `g` the path has
+    /// it is copied as written, whole (`NotAType`, the cause is the trait). In `g` the path has
     /// none, and `dyn SharedTr` is leaked as usual. The Visitor finds a leaked type by its tokens and
     /// its context, and the `dyn SharedTr` of `f` has both: it must leave the part as written, or
     /// `f` would take the entry of `g`, a trait object with another lifetime (E0308 in the impl of
@@ -2068,7 +2047,7 @@ pub mod kinds {
     }
 
     /// Like `ElidedAndBare`, with a second type argument in `f` that is relative too. Only the trait
-    /// object is reported and accepted (`RelativePath`, the cause is the trait): `dyn SharedTr` in
+    /// object is reported and accepted (`NotAType`, the cause is the trait): `dyn SharedTr` in
     /// `f` is copied as written, and `Rel` beside it is an entry like any other, so the Referrer's
     /// crate, which does not name `Rel`, replaces it (E0412 if it were copied as written).
     pub struct ElidedPair<'e, T: ?Sized + 'e, U>(pub PhantomData<(&'e T, U)>);
@@ -2108,7 +2087,7 @@ pub mod kinds {
     /// `a1` is an entry (`Wrap<Y>`, with the bound `Y: Fn(Rel)` in its context). In `ai`, `impl
     /// Into<Wrap<Y>>` is a generic of the method whose bound names it, and the copy would write the
     /// entry as a path through the Repeater there, in a predicate of the method, where rustc cannot
-    /// prove the bound `Y: Fn(Rel)` of its generics: the Leaker rejects it (`UnprovableBound`, the
+    /// prove the bound `Y: Fn(Rel)` of its generics: the Leaker rejects it (`BoundCycle`, the
     /// cause is the type). Accepted, the `impl Into<Wrap<Y>>` is copied as written, and `a1` and
     /// the `Rel` of the where predicate are replaced. The tokens and the context of the `Wrap<Y>`
     /// in `ai` are those of `a1`'s, so the Visitor tells them by where they are, or it would write
@@ -2198,7 +2177,7 @@ pub mod kinds {
     // Errors that the Leaker does not decide on (`prop_leak_result`): its macro carries them with the
     // Referrer, and the Referrer's macro allows some (`allow(..)`), reports the others, and copies
     // the item either way. The Leaker does not allow the prelude, so a relative `Clone` or
-    // `core::fmt::Debug` in a bound is an error (`RelativePath`, the cause is the trait). The first
+    // `core::fmt::Debug` in a bound is an error (`NotAType`, the cause is the trait). The first
     // three are copied in the Referrer's crate (`accepted`), `Denied` in
     // `tests/crates/diagnostic_result`.
 
@@ -2272,8 +2251,8 @@ pub mod kinds {
     pub struct Two<A: ?Sized, B: ?Sized>(pub PhantomData<(*const A, *const B)>);
     pub struct Leaf;
 
-    /// The self type of the impl has a bound that names `Self` (`SelfInImplSelfType`, and the `Self`
-    /// of the bound, `UnprovableBound`): `Two<T, Leaf>` is written as it is, and `Leaf` in it is an
+    /// The self type of the impl has a bound that names `Self` (`BoundCycle`, and the `Self`
+    /// of the bound, `BoundCycle`): `Two<T, Leaf>` is written as it is, and `Leaf` in it is an
     /// entry, as in the method.
     #[prop_leak_accept(id = 9220, prelude = true)]
     impl<T: ::core::convert::AsRef<Option<Self>>> Two<T, Leaf> {
@@ -2300,7 +2279,7 @@ pub mod kinds {
         fn f<'b>(&self, x: Two<Leaf, ::type_leak_test_leaker::kinds::Wrap<Held<'b>>>) -> &'b u8;
     }
 
-    /// The where predicate of the trait names `Self` (`SelfInTraitPredicate`): the type in it is
+    /// The where predicate of the trait names `Self` (`BoundCycle`): the type in it is
     /// copied as written, and the impl of the host must satisfy the predicate with the
     /// original types (F44).
     #[prop_leak_accept(
@@ -2316,8 +2295,8 @@ pub mod kinds {
         fn g(&self, y: ::type_leak_test_leaker::kinds::Bare<dyn SharedTr>);
     }
 
-    /// The same for the self type of an impl, whose bound names `Self` (`SelfInImplSelfType`, and
-    /// the `Self` of the bound, `UnprovableBound`): both are copied as written (F44).
+    /// The same for the self type of an impl, whose bound names `Self` (`BoundCycle`, and
+    /// the `Self` of the bound, `BoundCycle`): both are copied as written (F44).
     #[prop_leak_accept(
         id = 9197,
         prelude = true,
@@ -2330,8 +2309,8 @@ pub mod kinds {
     }
 
     /// A struct nested in a module (`scope = "nested"`) with a generic whose bound names its `Self`,
-    /// and a field that names it too: `NestedSelfInBounds`, an entry for any type, which the copy
-    /// writes with its own type. `bare` is an entry beside it.
+    /// and a field that names it too: an entry for any type, which the copy writes with its own
+    /// type. `bare` is an entry beside it.
     #[prop_leak_accept(
         id = 9198,
         prelude = true,
@@ -2345,8 +2324,8 @@ pub mod kinds {
 
     /// An impl nested in the scope of a trait (`View::enter_impl()` in `enter_trait()`), with the
     /// generic of the trait, whose bound names the `Self` of the trait: that `Self` has no name in
-    /// the impl, so the type that uses `T` has no context (`UnnameableSelf`), and is copied as
-    /// written (F43). The Referrer's macro nests the impl in a method of the trait, as the Leaker
+    /// the impl, so the type that uses `T` has no context, and is copied as written with no error
+    /// (F43; Rust refuses such nesting, E0401). The Referrer's macro nests the impl in a method of the trait, as the Leaker
     /// nested the scopes. `Bare<dyn SharedTr>` is an entry beside it.
     pub struct NestedHost;
     type_leak_test_macro::nested_leak! {
@@ -2386,15 +2365,9 @@ pub mod kinds {
     /// that uses `T` and so carries the bound. The copy writes the bound as a path through the
     /// Repeater, and rustc cannot prove the bound of the impl of the entry in the environment that
     /// has the rewritten form (E0277, for the entry in the last field: rustc proves the type is
-    /// `Sized` there). `intern_struct()` rejects it (`UnprovableBound`); the nested item has to as
-    /// well: the macro's `nested_self_entries` allows only the `NestedSelfInBounds` risk, and the
-    /// `UnprovableBound` stays.
-    #[prop_leak(
-        id = 9206,
-        scope = "nested",
-        prelude = true,
-        nested_self_entries = true
-    )]
+    /// `Sized` there). `intern_struct()` rejects it (`BoundCycle`); the nested item has to as
+    /// well.
+    #[prop_leak(id = 9206, scope = "nested", prelude = true)]
     pub struct LeakedInBound<T: AsRef<Wrap<Self>>> {
         pub rel: Rel,
         pub link: Link<Self, T>,
@@ -2787,7 +2760,7 @@ pub mod kinds {
     where
         Guard9281<Self>: Copy;
 
-    // `Reason::UnsupportedConstType` (`tests/errors/flat_errors.rs`): a const parameter whose type
+    // `Reason::ConstWithoutSlot` (`tests/errors/flat_errors.rs`): a const parameter whose type
     // is an alias has no slot, so a type that uses it is no entry. It fails to build on the code
     // before the change.
 
@@ -3237,20 +3210,19 @@ pub mod kinds {
         fn f(&self, x: Two<Leaf, Held<'_>>, y: Leaf) -> Rel;
     }
 
-    /// A type that needs `Clone` of its first parameter, as the declaration of the leaked type of
-    /// the `NestedSelfInBounds` risk may.
+    /// A type that needs `Clone` of its first parameter, as the declaration of a leaked type that
+    /// receives a nested `Self` may (a limitation of the Leaker).
     pub struct NeedsClone<A: ::core::clone::Clone, B>(pub PhantomData<(A, B)>);
 
-    /// 9261 (`LeakerResult::ignore()`): the field names the `Self` of this nested struct and uses a
-    /// generic whose bound names it (`NestedSelfInBounds`): an entry for any type, whose impl would
-    /// be `impl<__S, T: AsRef<__S>> Repeater<..> for _ { type Type = NeedsClone<__S, T>; }`: E0277 in
-    /// this crate (`__S: Clone` is not known), as the risk says. The macro calls `ignore()` for the
-    /// error (`ignore_risks`), so the entry has no impl and the copy writes the field as it is, with
-    /// its own `Self`; `rel` is an entry beside it. (With `nested_self_entries = true`, which only
-    /// takes the risk, this crate does not build.)
-    #[prop_leak_accept(id = 9261, prelude = true, scope = "nested", ignore_risks = true)]
+    /// 9261: the field names the `Self` of this nested struct and uses a generic whose bound names
+    /// it. With a relative path it would be an entry for any type, whose impl would be
+    /// `impl<__S, T: AsRef<__S>> Repeater<..> for () { type Type = NeedsClone<__S, T>; }`: E0277 in
+    /// this crate (`__S: Clone` is not known), the limitation of the Leaker. The way out is an
+    /// absolute path: the type is copied as written, with the `Self` of the copy, and has no impl;
+    /// `rel` is an entry beside it. (It was `ignore()` of the error of the risk, which is gone.)
+    #[prop_leak_accept(id = 9261, prelude = true, scope = "nested")]
     pub struct IgnoredEntry<T: ::core::convert::AsRef<Self>> {
-        pub needs: NeedsClone<Self, T>,
+        pub needs: ::type_leak_test_leaker::kinds::NeedsClone<Self, T>,
         pub rel: Rel,
     }
 

@@ -19,8 +19,8 @@ use std::collections::BTreeSet;
 use syn::*;
 use template_quote::quote;
 use type_leak::{
-    Allow, Cause, Context, EntryId, Leaker, Place, Projection, Reason, Referrer, Rules,
-    SelfRequirement, View,
+    Allow, Cause, Context, EntryId, Leaker, Place, Projection, Referrer, Rules, SelfRequirement,
+    View,
 };
 
 /// The entries as `type | generics | self`, in the order of the Referrer.
@@ -517,28 +517,19 @@ fn allow_a_cause_copies_that_part_as_written() {
     assert_eq!(result.finish().unwrap().iter().count(), 2);
 }
 
-/// `Rel2<Self, T>` is an entry for any `Self` with the bound, with the error `NestedSelfInBounds`
-/// that `allow()` drops.
+/// `Rel2<Self, T>` is an entry for any `Self` with the bound, with no error: what it needs of `Self`
+/// is a limitation of the Leaker.
 #[test]
-fn a_nested_type_that_names_self_with_a_self_bound_is_an_entry_with_an_error() {
+fn a_nested_type_that_names_self_with_a_self_bound_is_an_entry() {
     let item: Item = parse_quote! {
         pub struct S<T: ::core::convert::AsRef<Self>> { pub b: Rel2<Self, T> }
     };
     let mut leaker = Leaker::with_rule(Rules::new());
     leaker.enter_generics(&Generics::default(), |view| view.visit_item(&item));
     let result = leaker.result();
-    // The risk is an error, with no paths, and the type is an entry all the same.
-    assert_eq!(result.errors().len(), 1);
-    assert_eq!(result.errors()[0].reason, Reason::NestedSelfInBounds);
-    assert!(result.errors()[0].paths.is_empty());
-    assert!(result.clone().finish().is_err());
-    assert_eq!(result.clone().recovered().iter().count(), 1);
-
-    // A rule that allows the cause of the error accepts the risk.
-    let cause = result.errors()[0].cause.clone();
-    let accepted = cause.clone();
-    let result = result.allow(move |c: &Cause, _: Place| *c == accepted);
+    assert!(result.errors().is_empty());
     let referrer = result.clone().finish().unwrap();
+    assert_eq!(referrer.iter().count(), 1);
     // The entry is for any type that the bound holds for, with `Self` as its implementor.
     let (_, _, context) = referrer.iter().next().unwrap();
     assert!(matches!(context.self_ty, Some(SelfRequirement::Any)));
@@ -556,13 +547,6 @@ fn a_nested_type_that_names_self_with_a_self_bound_is_an_entry_with_an_error() {
         }
     };
     assert_eq!(imp, expected);
-
-    // The rule of the Leaker drops the error as well, at the end of the call: the entry is the same.
-    let mut leaker = Leaker::with_rule(move |c: &Cause, _: Place| *c == cause);
-    leaker.enter_generics(&Generics::default(), |view| view.visit_item(&item));
-    let result = leaker.result();
-    assert!(result.errors().is_empty());
-    assert_eq!(result.finish().unwrap(), referrer);
 }
 
 #[test]

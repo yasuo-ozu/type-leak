@@ -171,13 +171,13 @@ impl<A: Allow> View<'_, '_, A> {
     ///   written if it is absolute (`::path::Wrap<Self>`).
     /// - A type that uses a generic whose bound names `Self` (`Rel<T>` in
     ///   `struct S<T: AsRef<Self>>(Rel<T>);`) is an entry for any type that the bound holds for
-    ///   ([`SelfRequirement::Any`](crate::SelfRequirement::Any)). If it names `Self` too, see
-    ///   [`Reason::NestedSelfInBounds`](crate::Reason::NestedSelfInBounds).
+    ///   ([`SelfRequirement::Any`](crate::SelfRequirement::Any)), also if it names `Self` too
+    ///   (`Rel2<Self, T>`; see the [limitations](crate::Leaker#limitations)).
     ///
     /// If the nested item uses a generic of the scope whose bound names the outer `Self`, the bound
-    /// is written with the outer self type. This is an error
-    /// ([`Reason::UnnameableSelf`](crate::Reason::UnnameableSelf)) if the outer `Self` is the
-    /// implementor of a trait, or if the bound names `Self::X`.
+    /// is written with the outer self type. If the outer `Self` is the implementor of a trait, or
+    /// if the bound names `Self::X`, the type is copied as written with no error: Rust refuses such
+    /// nesting anyway (a nested item cannot use a generic of the item around, E0401).
     ///
     /// A `mod` is an error ([`Reason::Unreadable`](crate::Reason::Unreadable)), and nothing in it
     /// is visited: analyze each item of the module with its own call.
@@ -203,8 +203,8 @@ impl<A: Allow> View<'_, '_, A> {
 
     /// Analyzes a bound, such as a bound of a generic parameter of the scope.
     ///
-    /// A relative trait path is an error, and so is a path that starts with `Self` where `Self`
-    /// has no meaning.
+    /// A relative trait path is an error. A path that starts with `Self` where `Self` has no
+    /// meaning is none: rustc reports it.
     pub fn visit_type_param_bound(&mut self, bound: &TypeParamBound) {
         syn::visit::Visit::visit_type_param_bound(&mut *self.visitor, bound)
     }

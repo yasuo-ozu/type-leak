@@ -396,7 +396,7 @@ fn a_bound_with_a_relative_path_is_copied_whole_and_stays_an_error() {
 #[test]
 fn a_prelude_type_that_stays_leaked_makes_a_projection_unprovable_after_the_analysis() {
     // (B) Without the prelude `String` is leaked, a bound that names a leaked type makes `Self::A`
-    // in a predicate unprovable ([`Reason::UnprovableBound`]), and the error has no path to allow.
+    // in a predicate unprovable ([`Reason::BoundCycle`]), and the error has no path to allow.
     let item: ItemTrait = parse_quote!(
         trait Tr<T: ::core::ops::Fn(String) -> u8> {
             type A;
@@ -408,7 +408,7 @@ fn a_prelude_type_that_stays_leaked_makes_a_projection_unprovable_after_the_anal
     let (before, after) = stages(&item, |c| c.primitive(), Rule::Prelude);
     assert!(before.errors().is_empty());
     assert_eq!(common::causes_of(&after), ["Self :: A"]);
-    assert_eq!(after.errors()[0].reason, Reason::UnprovableBound);
+    assert_eq!(after.errors()[0].reason, Reason::BoundCycle);
     assert!(after.errors()[0].paths.is_empty());
 }
 
@@ -435,7 +435,7 @@ fn an_error_inside_a_bound_that_is_written_as_it_is_stays_when_it_is_dropped() {
         common::causes_of(&plain),
         ["Fn (& Self :: A0) -> u8", "I1 < T >", "Self :: A0"]
     );
-    assert_eq!(plain.errors()[2].reason, Reason::UnprovableBound);
+    assert_eq!(plain.errors()[2].reason, Reason::BoundCycle);
 }
 
 #[test]
@@ -463,7 +463,7 @@ fn an_entry_that_the_config_does_not_make_and_a_bound_written_as_it_is_leave_an_
     );
     assert!(before.errors().is_empty());
     assert_eq!(common::causes_of(&after), ["Self :: A0"]);
-    assert_eq!(after.errors()[0].reason, Reason::UnprovableBound);
+    assert_eq!(after.errors()[0].reason, Reason::BoundCycle);
     assert!(after.errors()[0].paths.is_empty());
     assert!(entries(&before).is_empty());
     assert_eq!(entries(&after), ["String"]);

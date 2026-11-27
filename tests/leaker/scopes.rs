@@ -11,7 +11,7 @@ use common::{
 use syn::visit::Visit;
 use syn::*;
 use template_quote::ToTokens;
-use type_leak::{Allow, Cause, ContextId, ErrorItem, Leaker, LeakerResult, Reason, Referrer, View};
+use type_leak::{Allow, Cause, ContextId, ErrorItem, Leaker, LeakerResult, Referrer, View};
 
 /// The result of the calls `f` makes on a new Leaker.
 fn recorded(f: impl FnOnce(&mut Leaker)) -> LeakerResult {
@@ -261,24 +261,9 @@ fn self_has_no_meaning_in_generics_and_in_the_items_that_do_not_declare_it() {
         view.visit_where_clause(&parse_quote!(where Self: ::core::marker::Sized))
     });
     let result = leaker.result();
-    // Only the path around the first one is an error, at the `Self` that keeps it from being
-    // leaked.
-    let err = result.errors();
-    assert_eq!(messages(err), "use absolute path: 'Rel<Self>'");
-    assert_eq!(err[0].reason, Reason::RelativePath);
-    assert_eq!(common::path_texts(&err[0]), ["Rel"]);
-    let notes: Vec<(String, &str)> = err[0]
-        .notes
-        .iter()
-        .map(|(at, note)| (at.to_string(), note.as_str()))
-        .collect();
-    assert_eq!(
-        notes,
-        [(
-            "Self".to_string(),
-            "it cannot be leaked as a whole because of `Self`"
-        )]
-    );
+    // Nothing is reported: rustc reports each `Self`, and the type around it, `Rel<Self>` too, is
+    // written as written.
+    assert_eq!(messages(result.errors()), "");
     // No entry is left: the scopes recovered, and had none.
     assert!(result.recovered().is_empty());
 
@@ -297,13 +282,14 @@ fn self_has_no_meaning_in_generics_and_in_the_items_that_do_not_declare_it() {
     let result = nested(vec![parse_quote!(
         pub type A = Rel<Self>;
     )]);
-    assert_eq!(messages(result.errors()), "use absolute path: 'Rel<Self>'");
+    assert_eq!(messages(result.errors()), "");
+    assert!(result.clone().recovered().is_empty());
     let result = nested(vec![parse_quote!(
         pub fn f() -> Rel<Self> {
             loop {}
         }
     )]);
-    assert!(result.finish().is_err());
+    assert!(result.finish().unwrap().is_empty());
 }
 
 #[test]
@@ -763,8 +749,8 @@ fn self_in_the_generics_of_a_scope_which_has_none_keeps_the_types_that_use_them_
         generics.where_clause = Some(parse_str(where_clause).unwrap());
         generics
     };
-    // The generics, a type that uses them, and whether a scope which declares `Self` is fine with
-    // them (not with the default, which cannot depend on it).
+    // The generics, a type that uses them, and whether a trait is fine with them (not with the
+    // default, which cannot depend on its `Self`).
     let cases: Vec<(Generics, Type, bool)> = vec![
         (
             parse_quote!(<T: ::p::Tr<Self>>),
@@ -795,60 +781,46 @@ fn self_in_the_generics_of_a_scope_which_has_none_keeps_the_types_that_use_them_
     ];
     for (generics, user, declared_ok) in &cases {
         let text = s(generics);
-        // On the Leaker, with nothing visited: nothing is reported, and the default is.
+        // On the Leaker, with nothing visited: nothing is reported, the default neither (rustc
+        // reports its `Self`).
         let result = recorded(|leaker| {
             leaker.enter_generics(generics, |_| ());
         });
+        assert_eq!(paths_of(result.errors()), Vec::<&str>::new(), "{}", text);
+        // The type that uses the generics is no entry, with no error: a bound that names `Self`
+        // keeps it from being leaked. A default is no bound: the type that uses the parameter is an
+        // entry, and the default is written as written.
         let has_default = s(generics).contains("= Rel < Self >");
-        assert_eq!(
-            paths_of(result.errors()),
-            if has_default {
-                vec!["Rel"]
-            } else {
-                Vec::<&str>::new()
-            },
-            "{}",
-            text
-        );
-        // The type that uses the generics is an error for its path, and is no entry: a bound that
-        // names `Self` keeps it from being leaked. A default is no bound: the type that uses the
-        // parameter is an entry, and the default is the error.
         let result = recorded(|leaker| {
             leaker.enter_generics(generics, |view| {
                 view.visit_type(user);
                 view.visit_type(&parse_quote!(Rel));
             });
         });
-        let (wrap, left) = if has_default {
-            (vec!["Rel"], vec![e("Wrap < T >", "< T >"), e("Rel", "")])
+        let left = if has_default {
+            vec![e("Wrap < T >", "< T >"), e("Rel", "")]
         } else {
-            (vec!["Wrap"], vec![e("Rel", "")])
+            vec![e("Rel", "")]
         };
-        assert_eq!(paths_of(result.errors()), wrap, "{}", text);
-        assert!(
-            result
-                .errors()
-                .iter()
-                .all(|item| item.reason == Reason::RelativePath),
-            "{}",
-            text
-        );
+        assert_eq!(paths_of(result.errors()), Vec::<&str>::new(), "{}", text);
         assert_eq!(entries(&result.recovered()), left, "{}", text);
-        // In a scope nested in one which has no `Self` either, with the type visited, and where
-        // the scope fails: the one around goes on, with its entry.
+        // In a scope nested in one which has no `Self` either, with the type visited: the one
+        // around goes on, with its entry.
         let result = recorded(|leaker| {
             leaker.enter_generics(&Generics::default(), |view| {
                 view.enter_generics(generics, |view| view.visit_type(user));
                 view.visit_type(&parse_quote!(Rel));
             });
         });
-        assert_eq!(paths_of(result.errors()), wrap, "{}", text);
+        assert_eq!(paths_of(result.errors()), Vec::<&str>::new(), "{}", text);
         assert_eq!(entries(&result.recovered()), left, "{}", text);
-        // The scopes which declare `Self` have a meaning for it, so they are fine.
+        // The scopes which declare `Self` have a meaning for it, so they are fine. A default that
+        // names it is an error in a trait (its entry needs the trait), and no error in a struct or
+        // an impl (rustc refuses it there, E0735).
         let result = recorded(|leaker| {
             leaker.enter_type(&common::ident("S"), generics, |_| ());
         });
-        assert_eq!(result.errors().is_empty(), *declared_ok, "{}", text);
+        assert!(result.errors().is_empty(), "{}", text);
         let result = recorded(|leaker| {
             leaker.enter_trait(&common::ident("Tr"), generics, |_| ());
         });
@@ -856,14 +828,20 @@ fn self_in_the_generics_of_a_scope_which_has_none_keeps_the_types_that_use_them_
         let result = recorded(|leaker| {
             leaker.enter_impl(generics, &parse_quote!(::p::W), None, |_| ());
         });
-        assert_eq!(result.errors().is_empty(), *declared_ok, "{}", text);
+        assert!(result.errors().is_empty(), "{}", text);
         // The generics nested in one of them keep it.
+        let result = recorded(|leaker| {
+            leaker.enter_trait(&common::ident("Tr"), &Generics::default(), |view| {
+                view.enter_generics(generics, |_| ());
+            });
+        });
+        assert_eq!(result.errors().is_empty(), *declared_ok, "{}", text);
         let result = recorded(|leaker| {
             leaker.enter_type(&common::ident("S"), &Generics::default(), |view| {
                 view.enter_generics(generics, |_| ());
             });
         });
-        assert_eq!(result.errors().is_empty(), *declared_ok, "{}", text);
+        assert!(result.errors().is_empty(), "{}", text);
     }
 }
 
@@ -1419,9 +1397,6 @@ fn accept_failing(result: LeakerResult) -> LeakerResult {
     result
         .accept_cause(&Cause::Type(parse_quote!(Bad1<'_>)))
         .accept_cause(&Cause::Type(parse_quote!(Bad<'_, A>)))
-        // The generics alone declare no `Self`: the types that name it have an error for their path.
-        .accept_cause(&Cause::Type(parse_quote!(RelU<Self, A>)))
-        .accept_cause(&Cause::Type(parse_quote!(RelKept<Self, A>)))
 }
 
 /// Enters a scope with a scope around which succeeds, one which does not if `fail` (`kind` is the
@@ -1532,7 +1507,6 @@ use absolute path: 'Bad<'_, A>'
 use absolute path: 'Bad1<'_>'
 use absolute path: 'Bad<'_, A>'
 --
-use absolute path: 'RelU<Self, A>'
 use absolute path: 'Bad1<'_>'
 use absolute path: 'Bad<'_, A>'
 "#;
@@ -1588,7 +1562,6 @@ use absolute path: 'Bad1<'_>'
 use absolute path: 'Bad<'_, A>'
 use absolute path: 'Bad1<'_>'
 use absolute path: 'Bad<'_, A>'
-use absolute path: 'RelKept<Self, A>'
 use absolute path: 'Bad1<'_>'
 use absolute path: 'Bad<'_, A>'
 "#;
@@ -1659,9 +1632,10 @@ fn a_panic_caught_in_a_scope_restores_the_scope_around() {
             }
             if mention_self {
                 // The context of `Wrap2<Self>` says what `Self` is in the scope around; the
-                // generics alone declare none, and the scope which panicked gave it no meaning.
+                // generics alone declare none, and the scope which panicked gave it no meaning:
+                // no entry, and no error (rustc reports the `Self`).
                 let pinned = match outer {
-                    "generics" => PANICKING_NO_SELF.to_string(),
+                    "generics" => PANICKING.to_string(),
                     "impl" => PANICKING_SELF.replace("{self}", "Self = :: p :: W < T >"),
                     "trait" => PANICKING_SELF.replace("{self}", "Self: S < T >"),
                     _ => PANICKING_SELF.replace("{self}", "Self = S < T >"),
@@ -1691,13 +1665,6 @@ id top = 3
 id kept = 0
 context 1: < T > ; -
 context 2:  ; -
-entry 0: Rel < T > in 1
-entry 1: RelK in 2
-entry 2: Wrap < U , Lost > in 2
-"#;
-const PANICKING_NO_SELF: &str = r#"
-use absolute path: 'Wrap2<Self>'
---
 entry 0: Rel < T > in 1
 entry 1: RelK in 2
 entry 2: Wrap < U , Lost > in 2
@@ -1877,18 +1844,18 @@ fn self_in_the_generics_of_a_scope() {
 
 const SELF: &str = r#"
 generics bound: ok (0)
-generics default: use absolute path: 'Rel<Self>' (0)
+generics default: ok (0)
 struct bound: ok (0)
-struct default: `Rel<Self>` is in the default of a parameter, and names `Self` (0)
+struct default: ok (0)
 struct, generics: ok (1)
-struct, generics default: `Rel<Self>` is in the default of a parameter, and names `Self` (0)
+struct, generics default: ok (0)
 struct in struct: ok (2)
 struct, then: ok (1)
 struct, item: ok (1)
 impl bound: ok (0)
-impl default: `Rel<Self>` is in the default of a parameter, and names `Self` (0)
+impl default: ok (0)
 impl, generics: ok (1)
-impl, generics default: `Rel<Self>` is in the default of a parameter, and names `Self` (0)
+impl, generics default: ok (0)
 impl in impl: ok (2)
 impl, then: ok (1)
 impl, item: ok (1)

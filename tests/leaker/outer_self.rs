@@ -1,8 +1,9 @@
 //! The bounds of a generic of an outer scope that mention `Self`, used where `Self` is something
 //! else. They are written for the `Self` of the scope that declares them, so the context of the
-//! type rewrites them for it (`T: Tr<Self>` of `struct S<T: Tr<Self>>` is `T: Tr<S<T>>`), or fails
-//! if `Self` has no name (the implementor of a trait). The Referrer computes the same context from
-//! the scopes of the copy.
+//! type rewrites them for it (`T: Tr<Self>` of `struct S<T: Tr<Self>>` is `T: Tr<S<T>>`), or the
+//! type is copied as written with no error if `Self` has no name (the implementor of a trait;
+//! Rust refuses such nesting, E0401). The Referrer computes the same context from the scopes of
+//! the copy.
 
 use crate::common;
 
@@ -144,16 +145,11 @@ fn a_where_predicate_is_rewritten_too() {
 #[test]
 fn the_self_of_a_trait_has_no_name() {
     // The implementor of the trait cannot be written where `Self` is something else: in the items
-    // of the scope, and for a where predicate (a type of the scope is in the next test).
-    let bound_headline = "the bound of `T` mentions a `Self` which has no name here";
-    let predicate_headline = "the where predicate `T : ::p::Tr<Self>` mentions a `Self` \
-                              which has no name here";
-    for (generics, item, headline) in [
-        (
-            bound(),
-            parse_quote!(impl ::p::W { fn f(x: Rel<T>) {} }),
-            bound_headline,
-        ),
+    // of the scope, and for a where predicate. Rust refuses the nesting (a nested item cannot use
+    // a generic of the item around, E0401), so the type is written as written with no error, and
+    // it is no entry.
+    for (generics, item) in [
+        (bound(), parse_quote!(impl ::p::W { fn f(x: Rel<T>) {} })),
         (
             bound(),
             parse_quote!(
@@ -161,7 +157,6 @@ fn the_self_of_a_trait_has_no_name() {
                     a: Rel<T>,
                 }
             ),
-            bound_headline,
         ),
         (
             predicate(),
@@ -170,32 +165,33 @@ fn the_self_of_a_trait_has_no_name() {
                     fn f(x: Rel<T>);
                 }
             ),
-            predicate_headline,
         ),
     ] {
         let item: Item = item;
         let mut leaker = Leaker::new();
         leaker.enter_trait(&common::ident("Tr"), &generics, |v| v.visit_item(&item));
         let result = leaker.result();
-        let err = result.errors();
-        assert_eq!(messages(err), headline, "{}", s(&item));
-        let note = err[0].notes.first().map(|(_, n)| n.as_str()).unwrap();
-        assert!(note.contains("the `Self` of the trait `Tr<T>`"), "{}", note);
+        assert_eq!(messages(result.errors()), "", "{}", s(&item));
+        let referrer = result.recovered();
+        assert!(
+            common::types(&referrer).all(|ty| s(&ty) != "Rel < T >"),
+            "{}",
+            s(&item)
+        );
     }
 }
 
 #[test]
-fn an_unnameable_self_is_reported_for_the_bound_not_the_path() {
-    // The path of `Rel<T>` is no worse than that of `Other<'_>`: it is the bound of `T` that cannot
-    // be written, so the headline is about the bound, and the note tells why.
+fn an_unnameable_self_is_no_error_beside_another_conflict() {
+    // The bound of `T` cannot be written in the impl: `Rel<T>` is a conflict that rustc reports
+    // (E0401), so it has no error. `Other<'_>` beside it has one.
     let mut leaker = Leaker::new();
     let mut checked = None;
     leaker.enter_trait(&common::ident("Tr"), &bound(), |v| {
         v.enter_impl(&Generics::default(), &parse_quote!(W), None, |v| {
-            // `View::check()` gives the headline with the rest of the conflict.
+            // `View::check()` gives the conflict: `Self` keeps the type from being leaked.
             checked = Some(v.check(&parse_quote!(Rel<T>)));
             v.visit_type(&parse_quote!(Rel<T>));
-            // Another conflict in the same scope is reported too, in order.
             v.visit_type(&parse_quote!(Other<'_>));
         })
     });
@@ -209,58 +205,19 @@ fn an_unnameable_self_is_reported_for_the_bound_not_the_path() {
         ["Self"]
     );
     assert!(checked.is_own && !checked.optional);
-    assert_eq!(
-        checked.headline.as_deref(),
-        Some("the bound of `T` mentions a `Self` which has no name here")
-    );
-    assert!(checked.note.unwrap().contains("which has no name here"));
-    // A conflict about the path has no headline of its own.
-    let mut leaker2 = Leaker::new();
-    let (_, relative) =
-        leaker2.enter_generics(&Generics::default(), |v| v.check(&parse_quote!(Other<'_>)));
-    assert!(relative.headline.is_none());
-
-    // The errors of the inner scope are in the list of the call, once, in order.
+    assert!(checked.headline.is_none());
     let result = leaker.result();
-    let err = result.errors();
-    assert!(!err.is_empty());
-    assert_eq!(
-        messages(err),
-        "the bound of `T` mentions a `Self` which has no name here\n\
-         use absolute path: 'Other<'_>'"
-    );
-    // The first error comes first, with the note which tells why, and the cause.
-    assert_eq!(
-        err[0].notes.first().map(|(_, n)| n.as_str()),
-        Some(
-            "the bound of `T` mentions the `Self` of the trait `Tr<T>`, which has no name \
-             here: `Self` is something else in the item around"
-        )
-    );
-    let message = to_syn_error(err).to_string();
-    assert!(
-        message.starts_with(
-            "the bound of `T` mentions a `Self` which has no name here\n\n  \
-             = note: the bound of `T` mentions the `Self` of the trait `Tr<T>`, which has no \
-             name here: `Self` is something else in the item around\n  \
-             = note: it cannot be leaked as a whole because of `Self`\n"
-        ),
-        "{}",
-        message
-    );
-    // Nothing of it is a note of the error about the path.
-    assert!(
-        !message.contains("use absolute path: 'Rel<T>'"),
-        "{}",
-        message
-    );
+    assert_eq!(messages(result.errors()), "use absolute path: 'Other<'_>'");
+    let message = to_syn_error(result.errors()).to_string();
+    assert!(!message.contains("Rel<T>"), "{}", message);
     // The scope around goes on, with nothing recorded.
     assert_eq!(result.recovered().iter().count(), 0);
 }
 
 #[test]
 fn an_associated_item_of_self_has_no_name() {
-    // `<S<T>>::X` is ambiguous (E0223), so it is no use to write it for the type.
+    // `<S<T>>::X` is ambiguous (E0223), so it is no use to write it for the type: the type is
+    // written as written, with no error, as Rust refuses the nesting anyway (E0401).
     let generics: Generics = parse_quote!(<T: ::p::Tr<Self::X>>);
     let mut leaker = Leaker::new();
     leaker.enter_impl(&generics, &parse_quote!(S<T>), None, |v| {
@@ -268,20 +225,9 @@ fn an_associated_item_of_self_has_no_name() {
             v.visit_type(&parse_quote!(Rel<T>))
         })
     });
-    // The error of the inner scope is in the list of the call, once.
     let result = leaker.result();
-    let err = result.errors();
-    assert_eq!(
-        messages(err),
-        "the bound of `T` mentions `Self::X`, which has no name here"
-    );
-    assert_eq!(
-        err[0].notes.first().map(|(_, n)| n.as_str()),
-        Some(
-            "the bound of `T` mentions `Self::X`, an associated item of the `Self` of `S<T>`, \
-             which has no name here: `Self` is something else in the item around"
-        )
-    );
+    assert_eq!(messages(result.errors()), "");
+    assert_eq!(result.recovered().iter().count(), 0);
     // `<Self as ::p::Tr>::X` is written in full, and `S<T>` is `Self` there.
     let generics: Generics = parse_quote!(<T: ::p::Tr<<Self as ::p::Q>::X>>);
     let mut leaker = Leaker::new();
@@ -541,35 +487,24 @@ fn a_default_has_no_self_so_the_same_self_is_rewritten_too() {
 }
 
 #[test]
-fn a_default_with_an_outer_bound_on_the_self_of_a_trait_is_an_error() {
-    // The implementor of the trait cannot be written in a default, nor where `Self` is `W`.
-    let headline = "the bound of `T` mentions a `Self` which has no name here";
+fn a_default_with_an_outer_bound_on_the_self_of_a_trait_is_no_entry() {
+    // The implementor of the trait cannot be written in a default, nor where `Self` is `W`: the
+    // default is written as written, with no error (Rust refuses such nesting, E0401).
     let mut leaker = Leaker::new();
     leaker.enter_trait(&common::ident("Tr"), &bound(), |v| {
         v.enter_impl(&parse_quote!(<U = Rel<T>>), &parse_quote!(W), None, |_| ())
     });
-    // The error of the inner scope is in the list of the call, once.
     let result = leaker.result();
-    let err = result.errors();
-    assert!(!err.is_empty());
-    assert_eq!(messages(err), headline);
-    assert!(
-        err[0]
-            .notes
-            .first()
-            .map(|(_, n)| n.as_str())
-            .unwrap()
-            .contains("the `Self` of the trait `Tr<T>`"),
-        "{:?}",
-        err[0].notes.first().map(|(_, n)| n.as_str())
-    );
+    assert_eq!(messages(result.errors()), "");
     assert_eq!(result.recovered().iter().count(), 0);
     // A scope that declares no `Self` keeps the one of the trait, but a default has none.
     let mut leaker = Leaker::new();
     leaker.enter_trait(&common::ident("Tr"), &bound(), |v| {
         v.enter_generics(&parse_quote!(<U = Rel<T>>), |_| ())
     });
-    assert_eq!(messages(leaker.result().errors()), headline);
+    let result = leaker.result();
+    assert_eq!(messages(result.errors()), "");
+    assert_eq!(result.recovered().iter().count(), 0);
 }
 
 // ── the Referrer ─────────────────────────────────────────────────────────────────────────────

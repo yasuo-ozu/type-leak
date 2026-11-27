@@ -7,13 +7,13 @@ use crate::error::ErrorItem;
 #[cfg(doc)]
 use crate::error::Reason;
 use crate::fastpath::{Fast, Members, Scanned};
-use crate::graph::{NodeKey, TypeGraph, TypeKey};
+use crate::graph::TypeGraph;
 use crate::referrer::Referrer;
 use crate::result::{Allow, Answers, LeakerResult};
 use crate::util::{first, ident_name, primitive_index, same_name, unraw_name, IdentText};
 use crate::view::View;
 use proc_macro2::TokenStream;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use syn::*;
@@ -79,12 +79,25 @@ use template_quote::{quote, quote_spanned};
 /// - A `mod` item is an error ([`Reason::Unreadable`]): analyze each of its items with its own
 ///   call. A `mod` inside a type (an array length) is read with the type.
 /// - A type that names the `Self` of a nested struct, enum or union, with a generic whose bound
-///   names that `Self` (`Rel2<Self, T>` with `T: AsRef<Self>`): see [`Reason::NestedSelfInBounds`].
+///   names that `Self` (`Rel2<Self, T>` with `T: AsRef<Self>`, in an item that
+///   [`View::visit_item()`] visits), is an entry for any type, and the copy passes its own `Self`
+///   ([`SelfRequirement::Any`]). The Leaker cannot see what the leaked type needs of `Self`: if
+///   its declaration has a trait bound on the parameter that receives `Self`
+///   (`struct Rel2<A: Clone, B>`), the impl fails in crate A (E0277). On rustc
+///   before 1.70, the copy fails (E0275) if that type is the last field of a struct: put it first,
+///   or add `where Self: Sized` to the item. Write the type with an absolute path to have it
+///   copied as written.
 /// - A const parameter whose type is not a primitive type (`const N: Size` with
 ///   `type Size = usize;`): the Repeater cannot pass it, so a type that uses it is no entry. The
 ///   copy writes its path as written, and the types in its arguments are leaked on their own
-///   (`Rel<N, Local>` leaks `Local`). The parameter has the error
-///   [`Reason::UnsupportedConstType`]: write the primitive type.
+///   (`Rel<N, Local>` leaks `Local`). The parameter has the error [`Reason::ConstWithoutSlot`]:
+///   write the primitive type.
+/// - What rustc reports in crate A anyway gives no error, and the copy writes the type as
+///   written: a `Self` that no item declares (E0411, E0401), `Self` in the default of a parameter
+///   of a struct, an enum or a union (E0735), and a nested item that uses a generic of the item
+///   around (E0401). A `Self` that the scope gives no meaning but the item does
+///   ([`Leaker::enter_generics()`] around a struct) is no error either: the relative head around
+///   it is written as written, and crate B may not resolve it (E0425, E0433).
 ///
 /// ## Outlives bounds
 ///
@@ -126,7 +139,7 @@ use template_quote::{quote, quote_spanned};
 ///
 /// While rustc checks the bounds of an item, it does not replace a path through the Repeater by
 /// its type. So a leaked type in a bound or a where predicate is an error
-/// ([`Reason::UnprovableBound`]) if a bound in its context names a leaked type (E0277, E0275,
+/// ([`Reason::BoundCycle`]) if a bound in its context names a leaked type (E0277, E0275,
 /// E0284), `Self` that the copy writes through the Repeater, `Self::A` (E0277, E0271), or an
 /// associated type that rustc replaces by its type (`<u8 as Tr>::A`; `T::Item` that a predicate
 /// fixes, or where a bound of `T` is a trait outside the standard library; E0275).
@@ -152,7 +165,7 @@ use template_quote::{quote, quote_spanned};
 /// type that holds it as a whole, which is right for both. In a trait bound, and where the holder
 /// has an elided lifetime or `impl Trait` or uses a const parameter that is not of a primitive
 /// type, it leaks the identifier alone, which fails for a const (E0573, E0747). Where another cause keeps the holder from being leaked, the copy writes the
-/// holder as written, with the error [`Reason::MaybeConst`]. Write an absolute path
+/// holder as written, with the error [`Reason::UnknownKind`]. Write an absolute path
 /// (`MyType<{ ::my_crate::MY_CONST }>`) or an [allowed](Allow) name.
 pub struct Leaker<A = ()> {
     /// Reads values too, if `true` (default `false`): the values of consts and statics, and the
@@ -412,12 +425,12 @@ impl<A: Allow> Leaker<A> {
     /// their bounds in `f` with [`View::visit_type_param_bound()`] and
     /// [`View::visit_where_clause()`].
     ///
-    /// `Self` has no meaning here. The copy writes a type that names it as written, and rustc
-    /// reports the `Self` in crate A. A type with a relative path around the `Self` (`Wrap` in
-    /// `Wrap<Self>`) is also an error ([`Reason::RelativePath`]); a rule that allows the path
-    /// drops it. Where `Self` has a meaning in Rust (a method of an impl or a trait), use
-    /// [`enter_type()`](Leaker::enter_type), [`enter_impl()`](Leaker::enter_impl) or
-    /// [`enter_trait()`](Leaker::enter_trait), or `Self` in the copy means the copy's own type.
+    /// `Self` has no meaning here. The copy writes a type that names it as written, also a relative
+    /// head around it (`Wrap` in `Wrap<Self>`), with no error: rustc reports the `Self` in crate A
+    /// (E0411). Where `Self` has a meaning in Rust (in a struct, an enum, a union, an impl or a
+    /// trait), use [`enter_type()`](Leaker::enter_type), [`enter_impl()`](Leaker::enter_impl) or
+    /// [`enter_trait()`](Leaker::enter_trait): here crate B gets that relative head as written and
+    /// may not resolve it (E0425, E0433), and `Self` in the copy means the copy's own type.
     pub fn enter_generics<R>(
         &mut self,
         generics: &Generics,
@@ -488,7 +501,7 @@ impl<A: Allow> Leaker<A> {
         } else {
             types.reduce()
         };
-        self.resolve_links(errors, required.iter().chain(&optional));
+        self.resolve_links(errors);
         let contexts = self.contexts;
         let implied = self.implied;
         // A context of a `pub` item's own `Self` carries what rustc infers for the type.
@@ -521,42 +534,18 @@ impl<A: Allow> Leaker<A> {
                 .or_insert_with(|| context_of(key.context));
             entries.push((key.context, key.ty.into_type()));
         }
-        Referrer::new(entries, BTreeSet::new(), context_map, self.parts.into_vec())
+        Referrer::new(entries, context_map, self.parts.into_vec())
     }
 
-    /// Resolves what the analysis knows of what each error is about (`Link::raw`) to indices: the
-    /// part, which is recorded if the Referrer has not got it (a part that only its head
-    /// conflicts in), and the entry. The contexts that this adds come last.
-    fn resolve_links<'k>(
-        &mut self,
-        errors: &mut [ErrorItem],
-        entries: impl Iterator<Item = &'k NodeKey>,
-    ) {
-        let entries: Vec<&NodeKey> = entries.collect();
-        // The position of each entry, the first of equal ones, made for the first error about one.
-        let mut positions: Option<HashMap<&NodeKey, usize>> = None;
+    /// Resolves what the analysis knows of what each error is about (`Link::raw`) to the index of
+    /// its part, which is recorded if the Referrer has not got it (a part that only its head
+    /// conflicts in). The contexts that this adds come last.
+    fn resolve_links(&mut self, errors: &mut [ErrorItem]) {
         for error in errors {
             let raw = std::mem::take(&mut error.link.raw);
             if let Some(part) = raw.part {
                 let item = part.item(&mut self.contexts);
                 error.link.part = Some(self.parts.push_once(item));
-            }
-            if let Some((context, ty)) = raw.entry {
-                let context = self.contexts.find(&context);
-                let positions = positions.get_or_insert_with(|| {
-                    let mut positions = HashMap::new();
-                    for (at, entry) in entries.iter().enumerate() {
-                        positions.entry(*entry).or_insert(at);
-                    }
-                    positions
-                });
-                error.link.entry = context.and_then(|context| {
-                    let key = NodeKey {
-                        context,
-                        ty: TypeKey::new(&ty),
-                    };
-                    positions.get(&key).copied()
-                });
             }
         }
     }

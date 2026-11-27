@@ -372,7 +372,7 @@ impl Projection {
     ///
     /// - [`EncodeError::UnsupportedConstType`]: the type of a const parameter of `context` is not a
     ///   primitive type. No entry of a [`Referrer`] has such a context
-    ///   ([`Reason::UnsupportedConstType`](crate::Reason::UnsupportedConstType)), so only a changed
+    ///   ([`Reason::ConstWithoutSlot`](crate::Reason::ConstWithoutSlot)), so only a changed
     ///   copy of one can.
     /// - [`EncodeError::UnboundedTraitObject`]: `self_ty` is a trait object with no lifetime bound
     ///   (`dyn Tr`), and the entry needs `Self: 'a`.

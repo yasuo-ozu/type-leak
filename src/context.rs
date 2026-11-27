@@ -9,10 +9,9 @@ use crate::util::{
     generic_param_mentions_self, generic_param_name, has_lifetime, ident_name, is_bare_self,
     is_lifetime_param, is_named, is_self_projection, is_type_param_named, lifetime_name, names_in,
     plain_self_head, projection, projection_head, push_once, same_lifetime, same_name,
-    self_in_param, self_in_predicate, sorted_by_tokens, tidy, token_names, tokens_text,
-    type_contains, type_mentions_self, type_names, unwrap_type_group, where_clause,
-    where_predicate_mentions_self, without_default, without_self_bounds, ReplaceSelf, SelfMentions,
-    Unraw,
+    self_in_param, self_in_predicate, sorted_by_tokens, token_names, tokens_text, type_contains,
+    type_mentions_self, type_names, unwrap_type_group, where_clause, where_predicate_mentions_self,
+    without_default, without_self_bounds, ReplaceSelf, SelfMentions, Unraw,
 };
 use proc_macro2::{Literal, TokenStream};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -319,9 +318,9 @@ pub enum SelfRequirement {
     /// own `Self`. In the impl, `__S` takes the place of `Self` and has no bound of its own. It is
     /// `?Sized` unless a bound or the type may need `Sized`.
     ///
-    /// The entry may name `Self` too (`Rel2<Self, T>`). Then it has the error
-    /// [`Reason::NestedSelfInBounds`](crate::Reason::NestedSelfInBounds), which
-    /// [`LeakerResult::allow()`](crate::LeakerResult::allow) accepts.
+    /// The entry may name `Self` too (`Rel2<Self, T>`). Then the impl fails in crate A (E0277) if
+    /// the declaration of the leaked type has a trait bound on the parameter that receives `Self`
+    /// (`struct Rel2<A: Clone, B>`).
     ///
     /// Before Rust 1.70, rustc fails with E0275 if the last field of a struct is a path through
     /// an impl that needs `Sized` (on 1.56, also for an enum). Put that field first, add
@@ -867,18 +866,12 @@ pub struct Context {
 }
 
 /// A bound that mentions the `Self` of an outer scope, which cannot be written where `Self` is
-/// something else (see [`Context::of()`]).
+/// something else (see [`Context::of()`]). Only input that rustc refuses comes to it (a nested
+/// item cannot use a generic of the item around, E0401), so it is no error.
 #[derive(Clone, Debug)]
 pub(crate) struct UnnameableSelf {
     /// The mention of `Self` that cannot be written.
     pub(crate) cause: Box<Cause>,
-    /// Tells what is wrong, as the headline of the error: the problem is the bound, not the path
-    /// of the type that uses it.
-    pub(crate) headline: String,
-    /// Tells why, and where `Self` is something else.
-    pub(crate) note: String,
-    /// Tells what to write instead of the bound, as the start of a sentence.
-    pub(crate) help: String,
 }
 
 impl Context {
@@ -910,7 +903,7 @@ impl Context {
 
     /// The const parameters whose type is not a primitive type with a slot (`const N: Size`): the
     /// Repeater cannot pass them, so no entry has a context with one
-    /// ([`Reason::UnsupportedConstType`](crate::Reason::UnsupportedConstType)).
+    /// ([`Reason::ConstWithoutSlot`](crate::Reason::ConstWithoutSlot)).
     pub(crate) fn consts_without_slot(&self) -> impl Iterator<Item = &ConstParam> {
         (self.generics.const_params()).filter(|param| !is_const_param_ty(&param.ty))
     }
@@ -986,8 +979,7 @@ impl Context {
     }
 
     /// Like [`Context::of()`], but with `nested_type` a `ty` that names `Self` is for any type too
-    /// ([`Reason::NestedSelfInBounds`](crate::Reason::NestedSelfInBounds)): `Self` is then the
-    /// implementor of the impl.
+    /// ([`SelfRequirement::Any`]): `Self` is then the implementor of the impl.
     fn of_any(
         ty: &Type,
         scopes: &[Scope],
@@ -1321,7 +1313,7 @@ pub(crate) struct Contexts {
     ids: HashMap<String, ContextId>,
     list: Vec<Context>,
     /// The number of contexts in `ids`. Only the first context of an empty table waits for its
-    /// text: a lookup makes it ([`Contexts::intern()`] of another context, [`Contexts::find()`]).
+    /// text: a lookup makes it ([`Contexts::intern()`] of another context).
     keyed: usize,
 }
 
@@ -1346,16 +1338,6 @@ impl Contexts {
         self.list.push(context);
         self.keyed = self.list.len();
         id
-    }
-
-    /// The id of `context`, if it is interned.
-    pub(crate) fn find(&self, context: &Context) -> Option<ContextId> {
-        let text = context.render();
-        self.ids.get(&text).copied().or_else(|| {
-            (self.keyed..self.list.len())
-                .find(|&at| self.list[at].render() == text)
-                .map(ContextId)
-        })
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -1735,17 +1717,12 @@ fn left_out_bounds(scopes: &[Scope], ix: usize, name: &str) -> HashSet<String> {
 /// A generic parameter or a where predicate, written for the `Self` of the scope that declares it.
 trait WrittenForSelf: Clone {
     fn self_mentions(&self) -> SelfMentions;
-    /// What it is, for the note of an error.
-    fn what(&self) -> String;
     fn rewrite(self, folder: &mut ReplaceSelf<'_>) -> Self;
 }
 
 impl WrittenForSelf for GenericParam {
     fn self_mentions(&self) -> SelfMentions {
         self_in_param(self)
-    }
-    fn what(&self) -> String {
-        format!("the bound of `{}`", generic_param_name(self))
     }
     fn rewrite(self, folder: &mut ReplaceSelf<'_>) -> Self {
         folder.fold_generic_param(self)
@@ -1755,9 +1732,6 @@ impl WrittenForSelf for GenericParam {
 impl WrittenForSelf for WherePredicate {
     fn self_mentions(&self) -> SelfMentions {
         self_in_predicate(self)
-    }
-    fn what(&self) -> String {
-        format!("the where predicate `{}`", tidy(&quote!(#self)))
     }
     fn rewrite(self, folder: &mut ReplaceSelf<'_>) -> Self {
         folder.fold_where_predicate(self)
@@ -1798,45 +1772,19 @@ fn for_self_of<T: WrittenForSelf>(
     node: &T,
 ) -> std::result::Result<T, UnnameableSelf> {
     let mentions = node.self_mentions();
-    let note = match outer {
-        // No scope declares an `Any` `Self`: it is the context of an entry.
-        SelfRequirement::Any => format!(
-            "{} mentions a `Self` of no type, which has no name here",
-            node.what()
-        ),
-        SelfRequirement::Bound(path) => format!(
-            "{} mentions the `Self` of the trait `{}`, which has no name here: `Self` is \
-             something else in the item around",
-            node.what(),
-            tidy(&quote!(#path))
-        ),
-        SelfRequirement::Type(ty) | SelfRequirement::Public(ty) => {
-            return match mentions.associated {
-                Some(cause) => Err(UnnameableSelf {
-                    headline: format!(
-                        "{} mentions `{}`, which has no name here",
-                        node.what(),
-                        tidy(&cause.shown())
-                    ),
-                    note: format!(
-                        "{} mentions `{}`, an associated item of the `Self` of `{}`, which has \
-                         no name here: `Self` is something else in the item around",
-                        node.what(),
-                        tidy(&cause.shown()),
-                        tidy(&quote!(#ty))
-                    ),
-                    help: format!("write {} without `{}`", node.what(), tidy(&cause.shown())),
-                    cause: Box::new(cause),
-                }),
-                None => Ok(node.clone().rewrite(&mut ReplaceSelf { self_ty: ty })),
-            }
+    let cause = match outer {
+        SelfRequirement::Type(ty) | SelfRequirement::Public(ty) => match mentions.associated {
+            Some(cause) => cause,
+            None => return Ok(node.clone().rewrite(&mut ReplaceSelf { self_ty: ty })),
+        },
+        // No scope declares an `Any` `Self` (it is the context of an entry), and the implementor
+        // of a trait has no name.
+        SelfRequirement::Any | SelfRequirement::Bound(_) => {
+            mentions.first.unwrap_or_else(Cause::self_type)
         }
     };
     Err(UnnameableSelf {
-        cause: Box::new(mentions.first.unwrap_or_else(Cause::self_type)),
-        headline: format!("{} mentions a `Self` which has no name here", node.what()),
-        note,
-        help: format!("write {} without `Self`", node.what()),
+        cause: Box::new(cause),
     })
 }
 

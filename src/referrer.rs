@@ -16,7 +16,7 @@ use crate::util::{
 };
 use proc_macro2::{Literal, Punct, Spacing, Span, TokenStream};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use syn::ext::IdentExt;
 use syn::fold::Fold;
@@ -57,10 +57,6 @@ use template_quote::{quote, ToTokens};
 pub struct Referrer {
     /// The type of each entry and the id of its context (a key of `contexts`), by index.
     entries: Vec<(Type, ContextId)>,
-    /// The indices of the entries that
-    /// [`LeakerResult::ignore()`](crate::LeakerResult::ignore) removed. They keep their place, so
-    /// the others keep their indices. They are no entries: the copy writes their types as written.
-    removed: BTreeSet<usize>,
     /// Every context, by id.
     contexts: BTreeMap<ContextId, Context>,
     /// The indices of the entries, keyed by tokens as in the Leaker, so a type in an invisible
@@ -83,7 +79,6 @@ impl PartialEq for Referrer {
         // The maps are made from the entries and the parts (`Referrer::new()`): not compared.
         let Self {
             entries,
-            removed,
             contexts,
             parts,
             ..
@@ -96,7 +91,6 @@ impl PartialEq for Referrer {
                 .collect()
         };
         *entries == other.entries
-            && *removed == other.removed
             && *contexts == other.contexts
             && implied(contexts) == implied(&other.contexts)
             && *parts == other.parts
@@ -258,7 +252,6 @@ impl Referrer {
     /// (`Leaker::new().result()` writes `"tag" ()`).
     pub(crate) fn new(
         entries: impl IntoIterator<Item = (ContextId, Type)>,
-        removed: BTreeSet<usize>,
         mut contexts: BTreeMap<ContextId, Context>,
         parts: Vec<PartItem>,
     ) -> Self {
@@ -267,7 +260,6 @@ impl Referrer {
         }
         let mut referrer = Self {
             entries: Vec::new(),
-            removed,
             contexts,
             by_tokens: Sorted::default(),
             parts,
@@ -298,10 +290,8 @@ impl Referrer {
     }
 
     /// Returns `true` if there are no entries.
-    ///
-    /// Entries that [`LeakerResult::ignore()`](crate::LeakerResult::ignore) removed do not count.
     pub fn is_empty(&self) -> bool {
-        self.entries.len() == self.removed.len()
+        self.entries.is_empty()
     }
 
     /// Returns `true` if `context` is a context of this Referrer.
@@ -321,19 +311,9 @@ impl Referrer {
         self.contexts.contains_key(&context)
     }
 
-    /// The number of entries, with the removed ones: the indices are below it.
-    pub(crate) fn entry_count(&self) -> usize {
-        self.entries.len()
-    }
-
     /// The number of parts, which the indices of the parts that an error is about are below.
     pub(crate) fn part_count(&self) -> usize {
         self.parts.len()
-    }
-
-    /// The indices of the entries, without the removed ones, in order.
-    fn live(&self) -> impl Iterator<Item = usize> + '_ {
-        (0..self.entries.len()).filter(move |ix| !self.removed.contains(ix))
     }
 
     /// The context `id`. Panics if there is none, as the methods that take a [`ContextId`] say.
@@ -355,16 +335,9 @@ impl Referrer {
         self.parts[ix].whole = true;
     }
 
-    /// Removes the entry `ix`, and keeps the indices of the others.
-    pub(crate) fn remove(&mut self, ix: usize) {
-        assert!(ix < self.entries.len(), "no entry {} to remove", ix);
-        self.removed.insert(ix);
-    }
-
     /// Returns the id, the type and the [`Context`] of each entry, in order.
     ///
-    /// Entries that [`LeakerResult::ignore()`](crate::LeakerResult::ignore) removed are skipped.
-    /// The other entries keep their ids. Entries with the same needs share one context.
+    /// Entries with the same needs share one context.
     ///
     /// ```
     /// # use type_leak::*;
@@ -379,7 +352,7 @@ impl Referrer {
     /// assert_eq!(context.generics, parse_quote!(<T>)); // the entry uses `T`
     /// ```
     pub fn iter(&self) -> impl Iterator<Item = (EntryId, &Type, &Context)> {
-        self.live().map(move |ix| {
+        (0..self.entries.len()).map(move |ix| {
             let (ty, context) = self.entry(ix);
             (EntryId::new(ix), ty, context)
         })
@@ -388,10 +361,10 @@ impl Referrer {
     /// Returns `true` if some entry needs `Self`: the entry names `Self` (`Self::Item` too), or its
     /// context does.
     ///
-    /// Removed entries do not count. An entry of a `pub` item's own `Self` counts, though its copy
-    /// needs no host ([`SelfRequirement::Public`]).
+    /// An entry of a `pub` item's own `Self` counts, though its copy needs no host
+    /// ([`SelfRequirement::Public`]).
     pub fn has_self(&self) -> bool {
-        self.live().any(|ix| self.needs_self(ix))
+        (0..self.entries.len()).any(|ix| self.needs_self(ix))
     }
 
     /// Returns `true` if the entry `ix` needs what `Self` stands for, as its context says
@@ -828,7 +801,7 @@ impl Referrer {
         }
         // A bound that has no name here (see `Context::of()`) is in no entry. An entry for any type
         // has the `Self` of a nested struct, enum or union as the implementor, also where its type
-        // names it (`Reason::NestedSelfInBounds`).
+        // names it.
         let any = nested_type && matches!(entry.self_ty, Some(SelfRequirement::Any));
         let context = Context::of_as(ty, scopes, self_ty, nested_type, any, enclosing).ok()?;
         let after = usize::from(without_self_first);
@@ -849,7 +822,7 @@ impl Referrer {
     pub(crate) fn repeater_impls(&self, projection: &Projection) -> Vec<RepeaterImpl> {
         projection.check_entries(!self.is_empty());
         check_repeater_path(&projection.path);
-        self.live()
+        (0..self.entries.len())
             .map(|ix| {
                 let (ty, context) = self.entry(ix);
                 projection.impl_of(EntryId::new(ix), ty, context)
@@ -975,15 +948,7 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> EntryFolder<'a, 'b, N> 
                 return None;
             }
         }
-        match self.referrer.find(self.at, ty, self.scopes, enclosing) {
-            // A removed entry is written as written, and nothing in it is looked up: it is no
-            // entry, and neither are its components, which are in the type as written.
-            Some(ix) if self.referrer.removed.contains(&ix) => {
-                self.at.place.protected = true;
-                None
-            }
-            found => found,
-        }
+        self.referrer.find(self.at, ty, self.scopes, enclosing)
     }
 
     /// Returns `true` in the probe of a signature ([`SignatureFacts::inputs_probe()`]) if `ty`,
@@ -1306,7 +1271,7 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
     /// assert!(visitor.with_self(parse_quote!(dyn Shape + 'static)).is_ok());
     /// ```
     pub fn with_self(mut self, self_ty: Type) -> std::result::Result<Self, EncodeError> {
-        for ix in self.referrer.live() {
+        for ix in 0..self.referrer.entries.len() {
             let (_, context) = self.referrer.entry(ix);
             // The host is written only for the `Self` of the visited context: an entry of another
             // `Self` (another item of the Leaker, a nested item) is never found with it, and the
@@ -1818,7 +1783,7 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
 //     mark        = elided | 'x , ..
 //     context     = id | unwritable             (`unwritable`: no context can be written)
 //     count       = the number of groups        (only if it is not 1)
-//     group       = [# id] [declaration] ( [-] Type , .. )
+//     group       = [# id] [declaration] ( Type , .. )
 //     declaration = [< generics > where .. ; | declared < params > where .. ;]
 //                   [Self : path ; | Self = Type ; | Self pub = Type [where ..] ; | Self ;]
 //                   [Self : 'a + 'b ;]
@@ -1839,17 +1804,17 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N>
 // - `Self pub = Type` is the `Self` of a `pub` struct, enum or union (`SelfRequirement::Public`),
 //   and its `where` clause holds the outlives bounds that rustc infers for the type
 //   (`Context::implied`), as `T: 'a` and `'b: 'a`, sorted.
-// - `- Type` is an entry that `LeakerResult::ignore()` removed: it has its index, no impl, and the
-//   copy writes its type as written.
 // - The `KIND ( CAUSE )` of a part is that of an `ErrorItem`. A bracket cannot start a group, so
 //   `parts` needs no marker. The count lets other tokens follow the Referrer.
 // - A `LeakerResult` writes the errors after the Referrer: `@ [ { error } .. ]`, each error
 //   `KIND ( CAUSE ) Reason "message" notes [help] [value] [default] [paths [..]] [id N] [part N]
-//   [entry N] [inner [N, ..]]`, where `notes` is `[ ( tokens ) "note" , .. ]`, even if empty.
-//   `part N` and `entry N` are an index of `parts` and of all the entries (the removed ones
-//   count): what `LeakerResult::ignore()` changes for the error. An error that another error holds
-//   inside its part has an `id`, which the `inner` of the other lists. The parser refuses an index
-//   that is not there.
+//   [inner [N, ..]]`, where `notes` is `[ ( tokens ) "note" , .. ]`, even if empty, and `Reason`
+//   is one of `NotAType`, `ElidedLifetime`, `ImplTrait`, `Inferred`, `UnknownTrait`,
+//   `UnconstrainedLifetime`, `UnknownKind`, `BoundCycle`, `DefaultNeedsItself`,
+//   `ConstWithoutSlot`, `Unreadable`. `part N` is an index of `parts`: what
+//   `LeakerResult::ignore()` changes for the error. An error that another error holds inside its
+//   part has an `id`, which the `inner` of the other lists. The parser refuses an index that is
+//   not there.
 
 const FORMAT_TAG_PREFIX: &str = "type-leak-format-";
 
@@ -1976,12 +1941,17 @@ impl Referrer {
     //      so HOST is `()`; `Self: 'a` is `&'a (..)` of the lifetime and type arguments of
     //      the type, and each outlives bound of the `where` clause (what rustc infers for the type)
     //      adds `&'a T` or `&'a &'b ()` after the other elements.
-    //    - Serialized: the reason `SelfWithoutMeaning` is gone: the parser refuses its name. A
-    //      `Self` that no scope declares is left to rustc, and the type with a relative path around
-    //      it is a `RelativePath` error.
-    //    - Serialized: an error may have the reason `UnsupportedConstType` (no new word), and a
-    //      context with a const parameter whose type has no slot (an alias) has no entries: the
-    //      parser refuses them, as no impl or call could be written for them.
+    //    - Serialized: a context with a const parameter whose type has no slot (an alias) has no
+    //      entries: the parser refuses them, as no impl or call could be written for them.
+    //    - Serialized: the reason of an error names what keeps its part from being an entry:
+    //      `NotAType`, `ElidedLifetime`, `ImplTrait`, `Inferred`, `UnknownTrait`,
+    //      `UnconstrainedLifetime`, `UnknownKind`, `BoundCycle`, `DefaultNeedsItself`,
+    //      `ConstWithoutSlot`, `Unreadable`. The parser refuses the names of 16 (`RelativePath`,
+    //      `MaybeConst`, `SelfProjection`, `UnnameableSelf`, `SelfInDefault`,
+    //      `NestedSelfInBounds`, `UnprovableBound`, `SelfInTraitPredicate`, `SelfInImplSelfType`,
+    //      `SelfWithoutMeaning`). No error is about an entry any more, so an error has no
+    //      `entry N` and a group no `- Type` (an entry that `LeakerResult::ignore()` removed): the
+    //      parser refuses both.
     //
     // Not serialized, but both macros must agree on it: the hash and its digits, the grammar of
     // the call, the layout of `Projection::key()`, and the slots of `repeater_definition()` and
@@ -2011,12 +1981,7 @@ impl Parse for Referrer {
             reader.group(input)?;
         }
         reader.check(&part_contexts)?;
-        Ok(Self::new(
-            reader.entries,
-            reader.removed,
-            reader.contexts,
-            parts,
-        ))
+        Ok(Self::new(reader.entries, reader.contexts, parts))
     }
 }
 
@@ -2166,8 +2131,6 @@ fn read_declaration(input: parse::ParseStream, context: ContextId) -> Result<Con
 struct Reader {
     /// The entries read, each with the id of its context.
     entries: Vec<(ContextId, Type)>,
-    /// The indices of the entries that were written as removed (`- Type`).
-    removed: BTreeSet<usize>,
     /// The contexts read.
     contexts: BTreeMap<ContextId, Context>,
     /// The id of a group that writes no `#`.
@@ -2225,11 +2188,8 @@ impl Reader {
                 ));
             }
         }
-        // `Type` or `- Type` (removed), separated by commas.
+        // Types, separated by commas.
         while !content.is_empty() {
-            if content.parse::<Option<Token![-]>>()?.is_some() {
-                self.removed.insert(self.entries.len());
-            }
             self.entries.push((context, content.parse::<Type>()?));
             if !content.is_empty() {
                 content.parse::<Token![,]>()?;
@@ -2415,10 +2375,7 @@ impl ToTokens for Referrer {
                 self.write_declaration(context, tokens);
             }
             tokens.extend(quote! {
-                (#(for ix in run), {
-                    #(if self.removed.contains(&ix)) { - }
-                    #{&self.entries[ix].0}
-                })
+                (#(for ix in run), { #{&self.entries[ix].0} })
             });
             next = context.index() + 1;
         }

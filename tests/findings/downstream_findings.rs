@@ -1004,7 +1004,8 @@ fn issue_one_a_macro_cause_is_written_with_its_bang() {
 /// two colons, and the headline and the help printed the macro call with the spaces of a token
 /// stream. The help is "name the type instead of `Self` in `ty!(Self)`" now, and `tidy` joins a
 /// macro call (`m!(..)`, `m![..]`, `m!{..}`) after a name, in every message that prints tokens as
-/// one writes them; an unrelated `!` keeps its space.
+/// one writes them; an unrelated `!` keeps its space. (A struct's default that names `Self` is no
+/// error any more, as rustc reports it, E0735: the test uses a trait.)
 #[test]
 fn issue_two_a_macro_call_is_printed_as_one_writes_it() {
     for (default, shown) in [
@@ -1013,13 +1014,13 @@ fn issue_two_a_macro_call_is_printed_as_one_writes_it() {
         ("ty!{Self}", "ty!{ Self }"),
         ("::p::ty!(Self)", "::p::ty!(Self)"),
     ] {
-        let item: ItemStruct = parse_str(&format!("struct S<T = {}>(T);", default)).unwrap();
+        let item: ItemTrait = parse_str(&format!("trait Tr<T = {}> {{}}", default)).unwrap();
         let mut leaker = Leaker::with_rule(common::std_config());
-        leaker.intern_struct(&item);
+        leaker.intern_trait(&item);
         let result = leaker.result();
         let errors = result.errors();
         assert_eq!(errors.len(), 1, "{}: {}", default, messages(errors));
-        assert_eq!(errors[0].reason, Reason::SelfInDefault, "{}", default);
+        assert_eq!(errors[0].reason, Reason::DefaultNeedsItself, "{}", default);
         assert_eq!(
             errors[0].message,
             format!(
@@ -1081,17 +1082,18 @@ fn prose(help: &str) -> String {
 /// the examples here: the headline and the help join with one colon.
 #[test]
 fn issue_two_a_help_has_no_colon_in_its_words() {
+    // (A default that names `Self` is an error in a trait; in a struct rustc reports it, E0735.)
     let examples = [
-        "struct S<T = ty!(Self)>(T);",
-        "struct S<T = Rel<Self>>(T);",
+        "trait Tr<T = ty!(Self)> {}",
+        "trait Tr<T = Rel<Self>> {}",
         "struct S<const N: usize = { Rel::N }>;",
-        "struct S<T: ::p::Tr<Self> = ::p::W<Self, LEN>>(T);",
+        "trait Tr<T: ::p::Tr<Self> = ::p::W<Self, LEN>> {}",
     ];
     let mut checked = 0;
     for source in examples {
-        let item: ItemStruct = parse_str(source).unwrap();
+        let item: Item = parse_str(source).unwrap();
         let mut leaker = Leaker::with_rule(common::std_config());
-        leaker.intern_struct(&item);
+        common::intern_item(&mut leaker, &item);
         let result = leaker.result();
         for error in result.errors() {
             let help = error.help_text().unwrap();
@@ -1230,7 +1232,7 @@ fn issue_four_a_path_that_would_be_leaked_is_in_the_paths_and_not_in_the_notes()
     let errors = result.errors();
     assert_eq!(errors.len(), 1, "{}", messages(errors));
     assert_eq!(s(&errors[0].cause), "Base < Local >");
-    assert_eq!(errors[0].reason, Reason::RelativePath);
+    assert_eq!(errors[0].reason, Reason::NotAType);
     assert!(errors[0].notes.is_empty());
     assert_eq!(paths(&errors[0]), ["Base", "Local"]);
     // With `Base` absolute, `Local` is an entry and no error.
@@ -1271,11 +1273,11 @@ fn issue_four_a_path_that_would_be_leaked_is_in_the_paths_and_not_in_the_notes()
     assert_eq!(paths(&errors[0]), ["Box"]);
     assert_eq!(paths(&errors[1]), ["RelA", "RelB"]);
     // The note of the reason comes first, then the causes.
-    let item: ItemStruct = parse_quote!(
-        struct S<T = Rel<Self>>(T);
+    let item: ItemTrait = parse_quote!(
+        trait Tr<T = Rel<Self>> {}
     );
     let mut leaker = Leaker::with_rule(common::std_config());
-    leaker.intern_struct(&item);
+    leaker.intern_trait(&item);
     let result = leaker.result();
     let notes: Vec<&str> = result.errors()[0]
         .notes
@@ -1481,19 +1483,6 @@ fn issue_six_the_texts_name_neither_the_leaker_nor_the_referrer() {
             ));
         }),
         "(an alias is not told from a struct)",
-    ));
-    cases.push((
-        "a nested type that names Self with a bound that names it",
-        errors_with(Rules::new(), false, |leaker| {
-            leaker.enter_generics(&Generics::default(), |view| {
-                view.visit_item(&parse_quote!(
-                    pub struct S<T: ::core::convert::AsRef<Self>> {
-                        pub b: Rel2<Self, T>,
-                    }
-                ))
-            });
-        }),
-        "(E0277 in the impl of the Repeater)",
     ));
     cases.push((
         "an entry in the self type of an impl, whose bound names Self",

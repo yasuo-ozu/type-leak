@@ -438,9 +438,9 @@ fn check_is_not_the_error_of_the_scope() {
     });
     assert_eq!(found, 1);
     leaker.enter_generics(&Generics::default(), |view| {
-        view.check(&parse_quote!(Rel<Self>));
-        view.visit_type(&parse_quote!(Rel<Self>));
-        view.check(&parse_quote!(Rel<Self>));
+        view.check(&parse_quote!(Rel<'_, Self>));
+        view.visit_type(&parse_quote!(Rel<'_, Self>));
+        view.check(&parse_quote!(Rel<'_, Self>));
     });
     // Neither does the conflict of a type leave one.
     let (_, found) = leaker.enter_generics(&Generics::default(), |view| {
@@ -450,7 +450,7 @@ fn check_is_not_the_error_of_the_scope() {
     // The errors of the Leaker are that of the visit only: no check left one.
     let result = leaker.result();
     assert_eq!(result.errors().len(), 1);
-    assert_eq!(result.errors()[0].reason, Reason::RelativePath);
+    assert_eq!(result.errors()[0].reason, Reason::ElidedLifetime);
 }
 
 #[test]
@@ -561,7 +561,7 @@ fn check_reports_the_conflict_a_scope_reports() {
     let err = result.errors();
     assert_eq!(err.len(), 1);
     let item = &err[0];
-    assert_eq!(item.reason, Reason::SelfProjection);
+    assert_eq!(item.reason, Reason::UnknownTrait);
     // The error is reported at the first of `must`, with the causes of `impossible` as notes, after
     // the note of the conflict, and the help of the conflict.
     assert_eq!(

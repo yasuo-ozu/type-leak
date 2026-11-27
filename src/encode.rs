@@ -50,7 +50,7 @@ pub enum EncodeError {
     /// is refused too: its const slot cannot be known. Only a [`Context`](crate::Context) that is
     /// not one of a [`Referrer`](crate::Referrer) can have one: the analysis gives no entry such a
     /// context, and reports
-    /// [`Reason::UnsupportedConstType`](crate::Reason::UnsupportedConstType) instead.
+    /// [`Reason::ConstWithoutSlot`](crate::Reason::ConstWithoutSlot) instead.
     UnsupportedConstType(Box<Type>),
     /// An argument does not fit: one too many, a const for a type parameter, or a value of
     /// [`substitute_args()`] that does not fit the place of its name.

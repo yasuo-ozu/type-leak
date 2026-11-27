@@ -88,12 +88,12 @@
 //! rejected 20 items of 60 cases that it explained). `Gen::note_text()` reads the final text of
 //! each item, `Gen::note_bounds()` among the rest:
 //!
-//! - an `UnprovableBound` is a cycle between a type in a predicate and a bound of a generic that
+//! - a `BoundCycle` is a cycle between a type in a predicate and a bound of a generic that
 //!   names a leaked type (`T: Fn(Rel) -> u8`). The note of the error names that bound; it must be
 //!   one that the item wrote: a tag `bound_cycle=<bounded>|<bound>` of the same generic and with
 //!   that bound (`Agree::Bound`). A predicate on a type that is no generic is proved by an impl
 //!   and is none, unless it names the `Item` of an iterator;
-//! - an `UnprovableBound` whose note says that the path of a bound of a generic may be a type alias
+//! - a `BoundCycle` whose note says that the path of a bound of a generic may be a type alias
 //!   of a projection (`U: Fn(BIt<U>) -> u8` next to `U: Iterator<Item = u8>` or `U: BItem`; the
 //!   Leaker cannot tell an alias from a struct, so a struct path is rejected too) needs the generic
 //!   and the bound in a tag `hidden_bound=<generic>|<bound>` that the item wrote, with an entry
@@ -103,27 +103,24 @@
 //!   which the cause is (`Agree::Type`);
 //! - `bare:<Name>` is read from the text of the item where the Leaker does not allow the prelude;
 //! - the shapes that reach the other reasons are tags of what the item writes (`gen::TAG_*`,
-//!   `SHAPE_TAGS`): a `RelativePath` for a type around a `Self` that `enter_generics` gives no
-//!   meaning (the note says `because of `Self``) needs `self_without_meaning` (a field that names
-//!   `Self` in an item analyzed in `enter_generics`; the shape is not forced, as a `Self` with no
-//!   relative path around it, the `PhantomData<*const Self>` that it adds, is no error: rustc
-//!   reports it, and the item is the struct that declares `Self`), `SelfInDefault` `self_in_default` (a trait whose default
-//!   names `Self`), `SelfInTraitPredicate` `self_in_trait_predicate` (a type that names `Self` in
-//!   the header of a trait or an impl, not as the bounded type), `SelfInImplSelfType`
-//!   `impl_header_self` (the generics or the where clause of an impl name `Self`), `Unreadable`
-//!   `unreadable_value` (a glob import or a `macro_rules!` in a body, with `values`),
-//!   `NestedSelfInBounds` `nested_self_in_bounds` (the shape of `self_bound_adts` where the macro
-//!   does not allow the risk, `nested_self_entries` off; the Leaker must reject it) or
-//!   `nested_self_in_bounds_text` (a bound that names `Self` in an item nested in `enter_generics`
-//!   without it), a cause of the kind `Macro` `macro_path`, a path that holds an array whose
-//!   length is a macro call `macro_call`, and `Rl<'_>` `elided_arg`. Items with the risk not
-//!   allowed are rejected if they have the shape, and with it allowed no rejection has a tag, so a
-//!   `NestedSelfInBounds` that the macro allowed fails the run.
+//!   `SHAPE_TAGS`): `DefaultNeedsItself` `self_in_default` (a trait whose default names `Self`), a
+//!   `BoundCycle` whose note says that the impl is for the implementors of the trait
+//!   `self_in_trait_predicate` (a type that names `Self` in the header of a trait or an impl, not
+//!   as the bounded type), a `BoundCycle` whose note says that no type can be written for `Self`
+//!   `impl_header_self` (the generics or the where clause of an impl name `Self`), an
+//!   `Unreadable` that cannot analyze syntax `unreadable_value` (a glob import or a
+//!   `macro_rules!` in a body, with `values`), a cause of the kind `Macro` `macro_path`, a path
+//!   that holds an array whose length is a macro call `macro_call`, and `Rl<'_>` `elided_arg`. A
+//!   `Self` that `enter_generics` gives no meaning (`self_without_meaning`) is no error of the
+//!   Leaker's, with or without a relative path around it: rustc reports it. The shapes of
+//!   `self_bound_adts` with a field that names `Self` (`nested_self_in_bounds`, and
+//!   `nested_self_in_bounds_option` for the draw that the removed macro option had) are entries
+//!   for any type, with no error: the Leaker must accept them.
 //!
 //! What a Leaker leaks is read from the text and from the settings of the Leaker's crate
 //! (`Gen::names_leaked_type()`: a relative path, `Self`, a path of `std` or of the Leaker's crate
 //! that it does not allow, a primitive type if it does not allow them), and not from what the
-//! generator meant. Each reason needs one tag (for an `UnprovableBound` or an
+//! generator meant. Each reason needs one tag (for a `BoundCycle` or an
 //! `UnconstrainedLifetime`, the text that the item wrote).
 //!
 //! # Accepting the rejections (`TYPE_LEAK_PROP_ACCEPT`)
@@ -373,8 +370,8 @@
 //!   `LeakerResult::allow(cause)` of the cause of every error, and the test compiles the result: see
 //!   "Accepting the rejections".
 //! - `TYPE_LEAK_PROP_IGNORE`: if set (and not `0`), the same as `TYPE_LEAK_PROP_ACCEPT` with
-//!   `LeakerResult::ignore()` of every error, in turn, in place of `allow()`: the parts are whole,
-//!   and the entry of a `NestedSelfInBounds` risk is removed. The failures of the copies are the
+//!   `LeakerResult::ignore()` of every error, in turn, in place of `allow()`: the parts are whole.
+//!   The failures of the copies are the
 //!   same ones (`accept_families()`); the workspaces end in `-ignore`.
 //! - `TYPE_LEAK_PROP_FAST`: if set (and not `0`), the macros also analyze each item with a raw
 //!   attribute on it and on each member, which the scan of the Leaker declines, and panic with `FAST
@@ -399,8 +396,8 @@
 //!   `nested_self` (F36: a struct, an enum, a union or a trait analyzed nested in `enter_generics` that
 //!   names its own `Self`, which the Visitor writes with `with_nested_self()`; F37: an entry that
 //!   does not name it, and uses a generic whose bound does, is for any type, and the macro passes
-//!   the copy's own type; one that names it too is the `NestedSelfInBounds` risk, an error unless
-//!   the macro allows it; F38: an absolute type that names it
+//!   the copy's own type; one that names it too is for any type too, with no error (it was the
+//!   `NestedSelfInBounds` risk); F38: an absolute type that names it
 //!   is no entry, so the copy writes it as it is, with the copy's own `Self`),
 //!   `trait_self_defaults` (F39: a trait whose parameter defaults use a generic whose bound names
 //!   the trait's `Self`, `trait Tr<T: AsRef<Self>, U = Rel<T>>`, nested in `enter_generics`, where the
@@ -409,11 +406,11 @@
 //!   counted in the statistics: no shape explains a rejection, so none has a tag in `family()`),
 //!   `self_bound_adts` (F41: a struct, an enum or a union nested in `enter_generics` with a generic
 //!   whose bound names its own `Self` and a default that uses it; the Leaker must accept it, which
-//!   `unexplained()` checks) and `nested_self_entries` (F42: the macro asks for
-//!   `nested_self_entries` for half of the items nested in `enter_generics`, and those of
-//!   `self_bound_adts` have a field that names `Self` in a relative type: the Leaker reports
-//!   `NestedSelfInBounds` for it, which stays (and `unexplained()` requires it) unless the macro
-//!   allows it, as the option does),
+//!   `unexplained()` checks) and `nested_self_entries` (F42: the items of `self_bound_adts` have a
+//!   field that names `Self` in a relative type, an entry for any type with no error; the Leaker
+//!   must accept them, which `unexplained()` checks. The name is that of the macro option that took
+//!   the risk of the error `NestedSelfInBounds`, which is gone; half of the items nested in
+//!   `enter_generics` still draw it, so that the items are the same),
 //!   `path_named_like_generic` (`self::U` next to a generic `U`) and
 //!   `bare_const_in_absolute_path` (a bare `ILEN` next to a leaked argument in a
 //!   path of another crate, which was leaked alone as a type: E0573) are fixed findings,
@@ -1788,14 +1785,14 @@ enum Agree {
     Hidden,
 }
 
-/// What the note of an `UnprovableBound` says of a type in a where predicate that names `Self`, in an
+/// What the note of a `BoundCycle` says of a type in a where predicate that names `Self`, in an
 /// item with generics (F121).
 const SELF_PREDICATE_NOTE: &str = "whose impl is for the type of the item (its `Self`)";
 
-/// What the note of an `UnprovableBound` says of a bound that may hide a projection.
+/// What the note of a `BoundCycle` says of a bound that may hide a projection.
 const HIDDEN_NOTE: &str = "whose path may be a type alias of a projection";
 
-/// The generic and the bound that the note of an `UnprovableBound` names as hiding a projection
+/// The generic and the bound that the note of a `BoundCycle` names as hiding a projection
 /// ("names `U` in the arguments of the bound `Fn(BIt<U>) -> u8`, whose path may be .."), as the
 /// Leaker's tokens print them.
 fn hidden_of_note(note: &str) -> Option<(&str, &str)> {
@@ -1821,7 +1818,7 @@ fn family_agreeing(name: &'static str, tags: &[&str], agree: Agree) -> Option<Fa
     })
 }
 
-/// The bound that the note of an `UnprovableBound` names (`the bound `T : A + B` of ...`), as the
+/// The bound that the note of a `BoundCycle` names (`the bound `T : A + B` of ...`), as the
 /// Leaker's tokens print it.
 fn bound_of_note(note: &str) -> Option<&str> {
     let at = note.find("the bound `")? + "the bound `".len();
@@ -1872,6 +1869,14 @@ impl Family {
     }
 }
 
+/// What the note of a `BoundCycle` says of a type that names `Self` in a bound or where predicate
+/// of its trait (it was the reason `SelfInTraitPredicate`).
+const TRAIT_PREDICATE_NOTE: &str = "whose impl is for the implementors of the trait";
+
+/// What the note of a `BoundCycle` says of a type in the self type of an impl whose bound names
+/// `Self` (it was the reason `SelfInImplSelfType`).
+const IMPL_SELF_TYPE_NOTE: &str = "so no type can be written for `Self`";
+
 /// The reason of a rejection among the ones that the generator knows (the allow-list), or `None`.
 ///
 /// A rejection counts as a success of the property, so one must not hide a defect: each error of
@@ -1880,30 +1885,26 @@ impl Family {
 /// defect.
 ///
 /// The `Reason` of the error decides. The tokens and the note tell the shapes of a reason apart
-/// (`MaybeConst`, `RelativePath`), and the message is not read. The reason that the generator makes
-/// no item for (`UnnameableSelf`: it needs an item nested in a scope that has a `Self` of its own
-/// under generics that bound the outer one, which no valid item is) is none of them.
+/// (`UnknownKind`, the paths written as written, the kinds of `BoundCycle`), and the message only
+/// tells a headline of its own from the message of a path (`write `<Self as`, `cannot analyze`,
+/// `(E0195)`). No item has the reason `ConstWithoutSlot`: the generator writes no const parameter
+/// of an alias type.
 fn family(error: &Rejection) -> Option<Family> {
     match error.reason.as_str() {
         // The header of the trait writes `Self` in a type of a bound or a where predicate.
-        "SelfInTraitPredicate" => family_of(
+        "BoundCycle" if error.note.contains(TRAIT_PREDICATE_NOTE) => family_of(
             "a leaked type that names `Self` in a bound or where predicate of its trait",
             &[gen::TAG_SELF_IN_TRAIT_PRED],
         ),
-        // The default of a parameter of a trait names `Self`.
-        "SelfInDefault" => family_of(
-            "`Self` in the default of a parameter of a trait",
-            &[gen::TAG_SELF_IN_DEFAULT],
-        ),
-        // A glob import or a `macro_rules!` in a value that the Leaker reads.
-        "Unreadable" => family_of(
-            "syntax in a value that the Leaker cannot read (a glob import, a macro_rules!)",
-            &[gen::TAG_UNREADABLE],
+        // The generics or the where clause of the impl write `Self` (`impl<T: AsRef<Self>> Rel<T>`).
+        "BoundCycle" if error.note.contains(IMPL_SELF_TYPE_NOTE) => family_of(
+            "a type in the self type of an impl whose context depends on `Self` through a bound",
+            &[gen::TAG_IMPL_HEADER_SELF],
         ),
         // A bound that names its generic through a path that may be an alias of a projection, next
         // to a bound that fixes an associated type of it: the generic and the bound are ones the
         // item wrote (`gen::hidden_bounds_in()`). The Leaker cannot tell an alias from a struct.
-        "UnprovableBound" if error.note.contains(HIDDEN_NOTE) => family_agreeing(
+        "BoundCycle" if error.note.contains(HIDDEN_NOTE) => family_agreeing(
             "a bound of a generic that names it in the arguments of a path that may be an alias of a projection that another bound of the generic fixes",
             &[gen::TAG_HIDDEN_AT],
             Agree::Hidden,
@@ -1911,37 +1912,39 @@ fn family(error: &Rejection) -> Option<Family> {
         // A type in a where predicate that names `Self`, in an item with generics (F121): the item
         // has a where predicate that names `Self` (`gen::names_self_in_where()`). The Leaker cannot
         // tell a predicate that constrains the generics from one that every type satisfies.
-        "UnprovableBound" if error.note.contains(SELF_PREDICATE_NOTE) => family_of(
+        "BoundCycle" if error.note.contains(SELF_PREDICATE_NOTE) => family_of(
             "a leaked type in a where predicate that names `Self`, in an item with generics",
             &[gen::TAG_SELF_IN_PREDICATE],
         ),
         // The bound of a generic that makes the cycle is one the item wrote: `Gen::note_bounds()`.
-        "UnprovableBound" => family_agreeing(
+        "BoundCycle" => family_agreeing(
             "a leaked type in a bound or where predicate that rustc cannot normalize",
             &[gen::TAG_BOUND_AT],
             Agree::Bound,
         ),
-        // The generics or the where clause of the impl write `Self` (`impl<T: AsRef<Self>> Rel<T>`).
-        "SelfInImplSelfType" => family_of(
-            "a type in the self type of an impl whose context depends on `Self` through a bound",
-            &[gen::TAG_IMPL_HEADER_SELF],
+        // The default of a parameter of a trait names `Self`.
+        "DefaultNeedsItself" => family_of(
+            "`Self` in the default of a parameter of a trait",
+            &[gen::TAG_SELF_IN_DEFAULT],
         ),
-        // The same fault in a struct, an enum or a union nested in `enter_generics`, analyzed without
-        // The same fault in a struct, an enum or a union nested in `enter_generics`, where the macro
-        // does not allow it (`nested_self_entries` off): the item wrote a type that names `Self`
-        // and a generic whose bound does (`gen::TAG_NESTED_SELF_BOUNDS`, put only there).
-        "NestedSelfInBounds" => family_of(
-            "a type that names the `Self` of a nested item and uses a generic whose bound names it, without nested_self_entries",
-            &[gen::TAG_NESTED_SELF_BOUNDS, gen::TAG_NESTED_SELF_TEXT],
+        // A glob import or a `macro_rules!` in a value that the Leaker reads.
+        "Unreadable" if error.message.starts_with("cannot analyze") => family_of(
+            "syntax in a value that the Leaker cannot read (a glob import, a macro_rules!)",
+            &[gen::TAG_UNREADABLE],
         ),
-        "SelfProjection" => family_of("`Self::A` where `Self` is a type", &[gen::TAG_SELF_ASSOC]),
-        "UnconstrainedLifetime" => family_agreeing(
+        "UnknownTrait" if error.message.starts_with("write `<Self as ") => {
+            family_of("`Self::A` where `Self` is a type", &[gen::TAG_SELF_ASSOC])
+        }
+        "UnconstrainedLifetime" if error.message.ends_with("(E0195)") => family_agreeing(
             "a lifetime of a method that only a leaked type keeps (E0195)",
             &[gen::TAG_LIFETIME_AT],
             Agree::Type,
         ),
-        "MaybeConst" => maybe_const_family(error),
-        "RelativePath" => relative_path_family(error),
+        "UnknownKind" => maybe_const_family(error),
+        // A path that the copy writes as written, for what keeps the type around it from being
+        // leaked whole (`use absolute path: '..'`).
+        "NotAType" | "ElidedLifetime" | "ImplTrait" | "Inferred" | "UnknownTrait"
+        | "UnconstrainedLifetime" | "Unreadable" => relative_path_family(error),
         _ => None,
     }
 }
@@ -1974,8 +1977,9 @@ fn maybe_const_family(error: &Rejection) -> Option<Family> {
     )
 }
 
-/// A relative path (`RelativePath`): which shapes of the item explain it is read from its tokens
-/// and its note.
+/// A relative path that the copy writes as written (the message `use absolute path: '..'`, with the
+/// reason of what keeps the type around it from being leaked whole): which shapes of the item
+/// explain it is read from its tokens and its note.
 fn relative_path_family(error: &Rejection) -> Option<Family> {
     // The tokens of the path: a bound with a binder starts with it (`for<'h>Fn(..)`).
     let text: String = error.tokens.replace(char::is_whitespace, "");
@@ -2100,27 +2104,10 @@ fn unexplained(tags: &std::collections::BTreeSet<String>, report: &Report) -> Ve
     }
     let mut problems = Vec::new();
     // The shapes of `self_bound_adts` (F41, F42) are accepted: no reason explains a rejection but a
-    // bare trait of the prelude, where the Leaker does not allow the prelude. With a type that names
-    // `Self` and the option off (`nested_self_in_bounds`) it must be rejected, by the reason of the
-    // shape: `NestedSelfInBounds`.
-    let nested_bounds = tags.contains(gen::TAG_NESTED_SELF_BOUNDS);
-    let must_accept = tags.contains(gen::TAG_SELF_BOUND_ADT) && !nested_bounds;
-    if nested_bounds
-        && !report
-            .rejections
-            .iter()
-            .any(|error| error.reason == "NestedSelfInBounds")
-        && !report
-            .rejections
-            .iter()
-            .any(|error| family(error).map_or(false, |f| f.name.starts_with("a bare trait")))
-    {
-        problems.push(
-            "SHOULD BE REJECTED WITH NestedSelfInBounds: a struct, enum or union nested in enter_generics \
-             without nested_self_entries, with a type that names `Self` and a generic whose bound does"
-                .to_string(),
-        );
-    }
+    // bare trait of the prelude, where the Leaker does not allow the prelude. That holds with a type
+    // that names `Self` too (`nested_self_in_bounds`, the error `NestedSelfInBounds` until it was
+    // removed: an entry for any type, with no error).
+    let must_accept = tags.contains(gen::TAG_SELF_BOUND_ADT);
     for error in &report.rejections {
         let family = family(error);
         if must_accept
@@ -2197,7 +2184,7 @@ fn accept_family(class: &'static str, name: &'static str, tags: &[&[&str]]) -> A
 /// their cause). The generator has put the shapes on the item (`tags`).
 ///
 /// - (i) `Self::A`, or `Self` as a type, in a predicate whose context has a bound that names a
-///   leaked type (`UnprovableBound`, the cause is the type): E0277. Only the cause is copied as
+///   leaked type (`BoundCycle`, the cause is the type): E0277. Only the cause is copied as
 ///   written, and the bound stays leaked. The item has a predicate that names `Self`
 ///   (`self_in_predicate`) and a bound that names a leaked type (`bound_cycle`, or `relative_std`).
 /// - (ii) The same cause with an alias bound (`T: Fn(<T as Iterator>::Item) -> u8` next to a bound
@@ -2213,8 +2200,8 @@ fn accept_families(code: &str, allowed: &[Rejection]) -> Vec<AcceptFamily> {
             error.reason == reason && error.kind == "Type" && matches(&tokens)
         })
     };
-    let self_assoc = cause("UnprovableBound", &|t| t.starts_with("Self::"));
-    let self_type = cause("UnprovableBound", &|t| t == "Self");
+    let self_assoc = cause("BoundCycle", &|t| t.starts_with("Self::"));
+    let self_type = cause("BoundCycle", &|t| t == "Self");
     let mut families = Vec::new();
     match code {
         "E0277" if self_assoc || self_type => {
@@ -2717,13 +2704,10 @@ struct ForcedCount {
 /// do, each with the tag that the item has when it writes it (`gen::TAG_*`), and what it is. The
 /// summary counts the items with each, accepted and rejected.
 const SHAPE_TAGS: &[(&str, &str)] = &[
-    (
-        gen::TAG_NESTED_SELF_BOUNDS,
-        "nested Self in a bound, option off",
-    ),
+    (gen::TAG_NESTED_SELF_BOUNDS, "nested Self in a bound"),
     (
         gen::TAG_NESTED_SELF_OPTION,
-        "nested Self in a bound, option on",
+        "nested Self in a bound, draw on",
     ),
     (gen::TAG_SELF_NO_MEANING, "Self in enter_generics"),
     (gen::TAG_SELF_IN_DEFAULT, "Self in a trait default"),
@@ -2845,7 +2829,7 @@ impl Expect {
 
 /// The forced shapes. The classification of `SHAPE_TAGS` (measured over the seeds 1 to 16, 60 cases;
 /// accepted/rejected of the items with the tag): forced, with no accepted item of the tag,
-/// `nested_self_in_bounds` (0/319), `self_in_default` (0/56) and
+/// `self_in_default` (0/56) and
 /// `unreadable_value` (with `values`) and `forced:value_path` (with `values`, 0/1420: the shape is
 /// the tag that the text of the item gives, `gen::forced_value_path()`, so it is on no item that
 /// the Leaker accepts; the plain tag `value_path`, with the discriminants, `Vec::new()` where the
@@ -2858,23 +2842,19 @@ impl Expect {
 /// another crate is written as it is) and `discriminant` (189/85: the constants of the Leaker's crate
 /// by an absolute path are written as they are); not forced, `self_without_meaning` (a `Self` that
 /// `enter_generics` gives no meaning is no error of the Leaker's: it was forced, 0/211, while it was
-/// the reason `SelfWithoutMeaning`; now only a relative path around it is, and the `PhantomData<*const
-/// Self>` that the shape adds has none), `nested_self_in_bounds_option` (315/11:
-/// the Leaker must accept it), `macro_call` (429/312: the Leaker's own macro by an absolute path is
+/// the reason `SelfWithoutMeaning`, and a relative path around it was an error until the reasons
+/// named the obstacle; now neither is, unless another fault keeps the type around it from being
+/// leaked whole), `nested_self_in_bounds` (it was forced, 0/319, while it was the reason
+/// `NestedSelfInBounds`: an entry for any type now, which the Leaker must accept) and
+/// `nested_self_in_bounds_option` (315/11: the macro option that took the risk is gone, the draw
+/// stays; the Leaker must accept it), `macro_call` (429/312: the Leaker's own macro by an absolute path is
 /// written as it is), `qualified_path` (509/174: `<T>::Item` is a generic's) and `wide_const`
 /// (6600/1947, no shape of its own that rejects).
 const FORCED: &[Forced] = &[
     Forced {
-        tag: gen::TAG_NESTED_SELF_BOUNDS,
-        shape: gen::TAG_NESTED_SELF_BOUNDS,
-        expect: &[Expect::reason("NestedSelfInBounds")],
-        in_body: false,
-        values: false,
-    },
-    Forced {
         tag: gen::TAG_SELF_IN_DEFAULT,
         shape: gen::TAG_SELF_IN_DEFAULT,
-        expect: &[Expect::reason("SelfInDefault")],
+        expect: &[Expect::reason("DefaultNeedsItself")],
         in_body: false,
         values: false,
     },
@@ -2883,8 +2863,8 @@ const FORCED: &[Forced] = &[
         tag: gen::FORCED_SELF_IN_TRAIT_PRED,
         shape: gen::TAG_SELF_IN_TRAIT_PRED,
         expect: &[
-            Expect::reason("SelfInTraitPredicate"),
-            Expect::reason("UnprovableBound")
+            Expect::reason("BoundCycle").note(TRAIT_PREDICATE_NOTE),
+            Expect::reason("BoundCycle")
                 .tokens("<Self>")
                 .tag(gen::TAG_BOUND_CYCLE),
         ],
@@ -2894,7 +2874,7 @@ const FORCED: &[Forced] = &[
     Forced {
         tag: gen::FORCED_IMPL_HEADER_SELF,
         shape: gen::TAG_IMPL_HEADER_SELF,
-        expect: &[Expect::reason("SelfInImplSelfType")],
+        expect: &[Expect::reason("BoundCycle").note(IMPL_SELF_TYPE_NOTE)],
         in_body: false,
         values: false,
     },
@@ -2905,24 +2885,31 @@ const FORCED: &[Forced] = &[
         in_body: true,
         values: false,
     },
+    // A macro in an expression of a type keeps the type from being leaked (`Unreadable`); in a
+    // value or a const argument of a bound the macro is no type (`NotAType`).
     Forced {
         tag: gen::FORCED_MACRO_PATH,
         shape: gen::TAG_MACRO_PATH,
-        expect: &[Expect::reason("RelativePath").cause("Macro")],
+        expect: &[
+            Expect::reason("Unreadable").cause("Macro"),
+            Expect::reason("NotAType").cause("Macro"),
+        ],
         in_body: false,
         values: false,
     },
     Forced {
         tag: gen::FORCED_ELIDED_ARG,
         shape: gen::TAG_ELIDED_ARG,
-        expect: &[Expect::reason("RelativePath").cause("Type").tokens("<'_>")],
+        expect: &[Expect::reason("ElidedLifetime")
+            .cause("Type")
+            .tokens("<'_>")],
         in_body: false,
         values: false,
     },
     Forced {
         tag: gen::FORCED_RELATIVE_DISCRIMINANT,
         shape: gen::TAG_DISCRIMINANT,
-        expect: &[Expect::reason("RelativePath").cause("Expr")],
+        expect: &[Expect::reason("NotAType").cause("Expr")],
         in_body: false,
         values: false,
     },
@@ -2934,12 +2921,8 @@ const FORCED: &[Forced] = &[
         tag: gen::FORCED_VALUE_PATH,
         shape: gen::FORCED_VALUE_PATH,
         expect: &[
-            Expect::reason("RelativePath")
-                .cause("Expr")
-                .note("body of `"),
-            Expect::reason("RelativePath")
-                .cause("Expr")
-                .note("value of `"),
+            Expect::reason("NotAType").cause("Expr").note("body of `"),
+            Expect::reason("NotAType").cause("Expr").note("value of `"),
         ],
         in_body: false,
         values: true,
@@ -5056,9 +5039,10 @@ mod checks {
         assert!(defaults().problems(&stats).is_empty());
     }
 
-    /// A relative path (`Reason::RelativePath`), as the Leaker reports every one.
+    /// A path written as written because it is no type (`Reason::NotAType`), as the Leaker reports
+    /// a trait.
     fn rejection(message: &str, tokens: &str) -> Rejection {
-        rejection_of("RelativePath", message, tokens)
+        rejection_of("NotAType", message, tokens)
     }
 
     fn rejection_of(reason: &str, message: &str, tokens: &str) -> Rejection {
@@ -5146,44 +5130,58 @@ mod checks {
         };
         assert_eq!(
             by_reason(
-                "SelfProjection",
+                "UnknownTrait",
                 "write `<Self as ::k::Tr>::A0` instead of `Self::A0` in `Wrap<Self::A0>`: the copy cannot tell",
                 "Wrap<Self::A0>"
             ),
             Some(vec![gen::TAG_SELF_ASSOC.to_string()])
         );
+        // Without the headline, the path written as written tells it.
         assert_eq!(
-            by_reason("SelfProjection", "any words", "Wrap<Self::A0>"),
+            by_reason("UnknownTrait", "any words", "Wrap<Self::A0>"),
             Some(vec![gen::TAG_SELF_ASSOC.to_string()])
         );
         assert_eq!(
             by_reason(
-                "UnprovableBound",
+                "BoundCycle",
                 "`Wrap<T>` is in a bound or where predicate, and a bound of its generics names a leaked type",
                 "Wrap < T >"
             ),
             Some(vec![gen::TAG_BOUND_AT.to_string()])
         );
         assert_eq!(
-            by_reason("UnprovableBound", "any words", "Wrap < T >"),
+            by_reason("BoundCycle", "any words", "Wrap < T >"),
             Some(vec![gen::TAG_BOUND_AT.to_string()])
         );
-        // `NestedSelfInBounds` is explained by its own shape.
+        // The kinds of `BoundCycle` that were reasons of their own are told by their notes.
+        let cycle = |note: &str| {
+            family(&Rejection {
+                note: note.to_string(),
+                ..rejection_of("BoundCycle", "any words", "X")
+            })
+            .map(|f| f.tags)
+        };
         assert_eq!(
-            family(&rejection_of("NestedSelfInBounds", "", "Wrap<Self, T>")).map(|f| f.tags),
-            Some(vec![
-                gen::TAG_NESTED_SELF_BOUNDS.to_string(),
-                gen::TAG_NESTED_SELF_TEXT.to_string()
-            ])
+            cycle(&format!(
+                "the copy writes it .., {} (`Self : Tr`)",
+                TRAIT_PREDICATE_NOTE
+            )),
+            Some(vec![gen::TAG_SELF_IN_TRAIT_PRED.to_string()])
         );
-        for reason in [
-            "SelfInTraitPredicate",
-            "SelfInImplSelfType",
-            "UnconstrainedLifetime",
-            "MaybeConst",
+        assert_eq!(
+            cycle(&format!("`Self` is `S<T>` .., {}", IMPL_SELF_TYPE_NOTE)),
+            Some(vec![gen::TAG_IMPL_HEADER_SELF.to_string()])
+        );
+        for (reason, message) in [
+            (
+                "UnconstrainedLifetime",
+                "`X` leaves the lifetime `'b` of the method unconstrained in the copy (E0195)",
+            ),
+            ("UnknownKind", ""),
+            ("DefaultNeedsItself", ""),
         ] {
             assert!(
-                family(&rejection_of(reason, "", "X")).is_some(),
+                family(&rejection_of(reason, message, "X")).is_some(),
                 "{}",
                 reason
             );
@@ -5192,16 +5190,22 @@ mod checks {
         // decides.
         assert_eq!(
             by_reason(
-                "SelfInDefault",
+                "DefaultNeedsItself",
                 "`Wrap<T>` is in a bound or where predicate, and a bound of its generics names a leaked type",
                 "Wrap < T >"
             ),
             Some(vec![gen::TAG_SELF_IN_DEFAULT.to_string()])
         );
-        // The reasons that nothing is generated for (`UnnameableSelf` needs an item nested in a scope
-        // that has a `Self` of its own and generics that bound it: no valid item is that, only a
-        // macro that nests scopes), and a reason nobody listed.
-        for reason in ["UnnameableSelf", "", "Strange"] {
+        // The reasons that nothing is generated for (`ConstWithoutSlot` needs a const parameter of
+        // an alias type), the names of the reasons that are gone, and a reason nobody listed.
+        for reason in [
+            "ConstWithoutSlot",
+            "UnnameableSelf",
+            "NestedSelfInBounds",
+            "RelativePath",
+            "",
+            "Strange",
+        ] {
             assert_eq!(by_reason(reason, "any words", "Self"), None, "{}", reason);
         }
         assert_eq!(tags_of("use absolute path: 'Strange'", "Strange"), None);
@@ -5221,7 +5225,7 @@ mod checks {
         };
         let bound = report(vec![
             rejection_of(
-                "UnprovableBound",
+                "BoundCycle",
                 "`Wrap<T>` is in a bound or where predicate",
                 "Wrap < T >",
             ),
@@ -5302,7 +5306,7 @@ mod checks {
                 "the copy writes it as a path through the Repeater, {} and must carry the predicate `super::base::B1<Self> : Default`",
                 SELF_PREDICATE_NOTE
             ),
-            reason: "UnprovableBound".to_string(),
+            reason: "BoundCycle".to_string(),
             kind: "Type".to_string(),
         };
         let report = rejected(vec![error.clone()]);
@@ -5351,7 +5355,7 @@ mod checks {
         g.tags().clone()
     }
 
-    /// An `UnprovableBound` as the Leaker reports it: the type in the predicate, and in the note
+    /// A `BoundCycle` as the Leaker reports it: the type in the predicate, and in the note
     /// the bound of its generics that makes the cycle.
     fn unprovable(tokens: &str, bound: &str) -> Rejection {
         Rejection {
@@ -5364,7 +5368,7 @@ mod checks {
                 "the bound `{}` of its generics names a type that is leaked too: the copy writes both as paths",
                 bound
             ),
-            reason: "UnprovableBound".to_string(),
+            reason: "BoundCycle".to_string(),
             kind: "Type".to_string(),
         }
     }
@@ -5432,7 +5436,7 @@ mod checks {
         assert_eq!(unexplained(&item_tags, &rejected(vec![error])).len(), 1);
     }
 
-    /// An `UnprovableBound` as the Leaker reports it for an entry whose context keeps a bound that
+    /// A `BoundCycle` as the Leaker reports it for an entry whose context keeps a bound that
     /// names its generic through a path that may be an alias of a projection: the type in the
     /// predicate, and in the note the generic and the bound.
     fn hidden(tokens: &str, generic: &str, bound: &str) -> Rejection {
@@ -5447,7 +5451,7 @@ mod checks {
                 g = generic,
                 b = bound
             ),
-            reason: "UnprovableBound".to_string(),
+            reason: "BoundCycle".to_string(),
             kind: "Type".to_string(),
         }
     }
@@ -5643,6 +5647,10 @@ mod checks {
     #[test]
     fn a_lifetime_that_a_path_holds_in_a_reference_is_tagged() {
         let error = |tokens: &str| Rejection {
+            message: format!(
+                "`{}` leaves the lifetime `'x` of the method unconstrained in the copy (E0195)",
+                tokens
+            ),
             tokens: tokens.to_string(),
             reason: "UnconstrainedLifetime".to_string(),
             kind: "Type".to_string(),
@@ -6203,12 +6211,12 @@ mod checks {
 
     /// The item with a forced path of a value that the Leaker accepts fails the run, and so does one
     /// that it rejects for another reason, even for a relative path in another value (the default of a
-    /// const parameter, a discriminant) or a `RelativePath` of another cause; one rejected for the
+    /// const parameter, a discriminant) or a `NotAType` of another cause; one rejected for the
     /// path in the body or the constant passes. Nothing is forced through `enter_impl`.
     #[test]
     fn an_accepted_item_with_a_forced_value_path_fails_and_a_rejected_one_passes() {
         let relative = |kind: &str, note: &str| Rejection {
-            reason: "RelativePath".to_string(),
+            reason: "NotAType".to_string(),
             kind: kind.to_string(),
             tokens: "crate :: base :: BLEN".to_string(),
             note: format!("it is in {}, which the copy writes as it is", note),
@@ -6245,7 +6253,7 @@ mod checks {
                 relative("Type", "the body of `m`"),
                 relative("Macro", "the body of `m`"),
                 error_of("Unreadable", "Unreadable", "use :: core :: mem :: * ;"),
-                error_of("UnprovableBound", "Type", "R1 < T >"),
+                error_of("BoundCycle", "Type", "R1 < T >"),
             ] {
                 let report = report_with(false, vec![wrong]);
                 let problems = forced_problems(&item, &report);
@@ -6257,7 +6265,7 @@ mod checks {
                 false,
                 vec![
                     relative("Expr", "the default of `N`"),
-                    error_of("UnprovableBound", "Type", "R1 < T >"),
+                    error_of("BoundCycle", "Type", "R1 < T >"),
                     relative("Expr", "the body of `m`"),
                 ],
             );
@@ -6295,7 +6303,7 @@ mod checks {
                 kind: "trait".to_string(),
                 accepted: false,
                 rejections: vec![Rejection {
-                    reason: "RelativePath".to_string(),
+                    reason: "NotAType".to_string(),
                     kind: "Expr".to_string(),
                     note: "it is in the body of `m`, which the copy writes as it is".to_string(),
                     ..Default::default()
@@ -6389,12 +6397,58 @@ mod checks {
         assert!(paths > 5, "{} items have a forced path of a value", paths);
     }
 
+    /// A `Self` that `enter_generics` gives no meaning is `()` under a relative head, which the
+    /// Referrer's crate may not resolve, and stays under an absolute one or under none.
+    #[test]
+    fn a_self_under_a_relative_head_is_replaced() {
+        for (text, expected) in [
+            ("RC<Self, 0>", "RC<(), 0>"),
+            (
+                "super::base::B1<RC<[Self], 3>>",
+                "super::base::B1<RC<[()], 3>>",
+            ),
+            (
+                "R2<[&'a crate::base::B0; 3], ::std::rc::Rc<Self>>",
+                "R2<[&'a crate::base::B0; 3], ::std::rc::Rc<()>>",
+            ),
+            (
+                "::core::mem::ManuallyDrop<super::base::B1<RC<[Self], 3>>>",
+                "::core::mem::ManuallyDrop<super::base::B1<RC<[()], 3>>>",
+            ),
+            ("Box<dyn Fn(&Self) -> u8>", "Box<dyn Fn(&()) -> u8>"),
+            ("RC<(u8, Self), 1>", "RC<(u8, ()), 1>"),
+            ("RC<Self, 0>: Clone", "RC<(), 0>: Clone"),
+            // Under an absolute head or under no path, `Self` stays.
+            (
+                "::core::marker::PhantomData<*const Self>",
+                "::core::marker::PhantomData<*const Self>",
+            ),
+            ("(Self, u8)", "(Self, u8)"),
+            ("&'a Self", "&'a Self"),
+            ("fn(Self) -> u8", "fn(Self) -> u8"),
+            (
+                "::std::boxed::Box<dyn ::core::ops::Fn(Self) -> R0>",
+                "::std::boxed::Box<dyn ::core::ops::Fn(Self) -> R0>",
+            ),
+            (
+                "for<'h> fn(&'h Self) -> RC<u8, 0>",
+                "for<'h> fn(&'h Self) -> RC<u8, 0>",
+            ),
+            // A name that holds the word is no `Self`.
+            ("RC<SelfLike, 0>", "RC<SelfLike, 0>"),
+        ] {
+            assert_eq!(gen::self_out_of_relative_heads(text), expected, "{}", text);
+        }
+    }
+
     /// The classification of `SHAPE_TAGS` into forced, forced in part and not forced.
     #[test]
     fn the_shape_tags_are_classified() {
-        assert_eq!(forced_class(gen::TAG_NESTED_SELF_BOUNDS), "forced");
-        // Not forced: a `Self` with no relative path around it has no error of the Leaker's.
+        assert_eq!(forced_class(gen::TAG_SELF_IN_DEFAULT), "forced");
+        // Not forced: a `Self` without meaning is no error of the Leaker's, and a nested `Self` in
+        // a bound is an entry for any type (both were errors of their own).
         assert_eq!(forced_class(gen::TAG_SELF_NO_MEANING), "not forced");
+        assert_eq!(forced_class(gen::TAG_NESTED_SELF_BOUNDS), "not forced");
         assert_eq!(
             forced_class(gen::TAG_SELF_IN_TRAIT_PRED),
             "forced in part (forced:self_in_trait_predicate)"
@@ -6423,32 +6477,35 @@ mod checks {
     /// rejects with no error that the shape needs; one rejected for the reason of the shape passes.
     #[test]
     fn an_accepted_forced_item_fails_and_a_rejected_one_passes() {
-        let nested = item_with("struct", "nested", &[gen::TAG_NESTED_SELF_BOUNDS]);
+        let default = item_with("trait", "", &[gen::TAG_SELF_IN_DEFAULT]);
         let accepted = report_with(true, Vec::new());
-        let problems = forced_problems(&nested, &accepted);
+        let problems = forced_problems(&default, &accepted);
         assert_eq!(problems.len(), 1);
         assert_eq!(problems[0].0, FORCED_ACCEPTED);
-        assert!(problems[0].1.contains(gen::TAG_NESTED_SELF_BOUNDS));
-        assert!(problems[0].1.contains("NestedSelfInBounds"));
+        assert!(problems[0].1.contains(gen::TAG_SELF_IN_DEFAULT));
+        assert!(problems[0].1.contains("DefaultNeedsItself"));
         assert!(problems[0].1.contains("accepted"));
 
         let right = report_with(
             false,
             vec![
-                error_of("RelativePath", "Type", "Rl"),
-                error_of("NestedSelfInBounds", "Type", "R1 < Self, T >"),
+                error_of("NotAType", "Type", "Rl"),
+                error_of("DefaultNeedsItself", "Type", "R1 < Self, T >"),
             ],
         );
-        assert!(forced_problems(&nested, &right).is_empty());
-        let wrong = report_with(false, vec![error_of("RelativePath", "Type", "Rl")]);
-        let problems = forced_problems(&nested, &wrong);
+        assert!(forced_problems(&default, &right).is_empty());
+        let wrong = report_with(false, vec![error_of("NotAType", "Type", "Rl")]);
+        let problems = forced_problems(&default, &wrong);
         assert_eq!(problems.len(), 1);
         assert_eq!(problems[0].0, FORCED_OTHER);
-        assert!(problems[0].1.contains("RelativePath"), "{}", problems[0].1);
-        // An item with no forced shape is not asked.
-        let plain = item_with("struct", "nested", &[gen::TAG_NESTED_SELF_OPTION]);
-        assert!(forced_problems(&plain, &accepted).is_empty());
-        assert!(forced_problems(&plain, &wrong).is_empty());
+        assert!(problems[0].1.contains("NotAType"), "{}", problems[0].1);
+        // An item with no forced shape is not asked: a nested `Self` in a bound is not forced any
+        // more (an entry for any type, with no error).
+        for tag in [gen::TAG_NESTED_SELF_BOUNDS, gen::TAG_NESTED_SELF_OPTION] {
+            let plain = item_with("struct", "nested", &[tag]);
+            assert!(forced_problems(&plain, &accepted).is_empty());
+            assert!(forced_problems(&plain, &wrong).is_empty());
+        }
     }
 
     /// What decides whether an error is the one that a shape needs: the cause, the tokens, the tags
@@ -6457,31 +6514,35 @@ mod checks {
     fn the_error_that_a_forced_shape_needs_is_told_by_its_cause_tokens_and_the_item() {
         // `Rl<'_>`: a relative path of the kind `Type` that holds the elided lifetime.
         let elided = item_with("trait", "", &[gen::FORCED_ELIDED_ARG]);
-        let ok = report_with(false, vec![error_of("RelativePath", "Type", "Rl < '_ >")]);
+        let ok = report_with(false, vec![error_of("ElidedLifetime", "Type", "Rl < '_ >")]);
         assert!(forced_problems(&elided, &ok).is_empty());
         for other in [
-            error_of("RelativePath", "Type", "Rl < 'x >"),
-            error_of("RelativePath", "Trait", "Rl < '_ >"),
-            error_of("MaybeConst", "Type", "Rl < '_ >"),
+            error_of("ElidedLifetime", "Type", "Rl < 'x >"),
+            error_of("ElidedLifetime", "Trait", "Rl < '_ >"),
+            error_of("UnknownKind", "Type", "Rl < '_ >"),
         ] {
             let report = report_with(false, vec![other]);
             assert_eq!(forced_problems(&elided, &report).len(), 1);
         }
-        // A bare macro: the cause is a macro; a constant: an expression.
+        // A bare macro: the cause is a macro, in a type (`Unreadable`) or a value (`NotAType`); a
+        // constant: an expression.
         let two = item_with("struct", "", &[gen::FORCED_MACRO_PATH]);
-        let report = report_with(false, vec![error_of("RelativePath", "Macro", "two !")]);
-        assert!(forced_problems(&two, &report).is_empty());
-        let report = report_with(false, vec![error_of("RelativePath", "Expr", "RLEN")]);
+        for reason in ["Unreadable", "NotAType"] {
+            let report = report_with(false, vec![error_of(reason, "Macro", "two !")]);
+            assert!(forced_problems(&two, &report).is_empty(), "{}", reason);
+        }
+        let report = report_with(false, vec![error_of("NotAType", "Expr", "RLEN")]);
         assert_eq!(forced_problems(&two, &report).len(), 1);
-        // A bound that names `Self` in the header of an impl: the reason is `SelfInImplSelfType`.
+        // A bound that names `Self` in the header of an impl: a `BoundCycle` whose note says that
+        // no type can be written for `Self` (it was `SelfInImplSelfType`).
         let header = report_with(
             false,
-            vec![error_of("SelfInImplSelfType", "Type", "S1_1 < T >")],
+            vec![Rejection {
+                note: format!("`Self` is `S1_1<T>` .., {}", IMPL_SELF_TYPE_NOTE),
+                ..error_of("BoundCycle", "Type", "S1_1 < T >")
+            }],
         );
-        let other = report_with(
-            false,
-            vec![error_of("UnprovableBound", "Type", "S1_1 < T >")],
-        );
+        let other = report_with(false, vec![error_of("BoundCycle", "Type", "S1_1 < T >")]);
         let impl_header = item_with("impl-inherent", "", &[gen::FORCED_IMPL_HEADER_SELF]);
         assert!(forced_problems(&impl_header, &header).is_empty());
         assert_eq!(forced_problems(&impl_header, &other).len(), 1);
@@ -6490,7 +6551,7 @@ mod checks {
         let predicate = report_with(
             false,
             vec![error_of(
-                "UnprovableBound",
+                "BoundCycle",
                 "Type",
                 "super :: base :: B1 < Self >",
             )],
@@ -6503,10 +6564,7 @@ mod checks {
         );
         assert_eq!(forced_problems(&plain, &predicate).len(), 1);
         assert!(forced_problems(&cyclic, &predicate).is_empty());
-        let elsewhere = report_with(
-            false,
-            vec![error_of("UnprovableBound", "Type", "Self :: A0")],
-        );
+        let elsewhere = report_with(false, vec![error_of("BoundCycle", "Type", "Self :: A0")]);
         assert_eq!(forced_problems(&cyclic, &elsewhere).len(), 1);
         // `enter_impl` visits the self type and the trait's arguments only: nothing is forced, even if
         // the item is accepted; `enter_trait` does not read bodies.
@@ -6551,7 +6609,7 @@ mod checks {
             rejections: if accepted {
                 Vec::new()
             } else {
-                vec![error_of("RelativePath", "Type", "Rl < '_ >")]
+                vec![error_of("ElidedLifetime", "Type", "Rl < '_ >")]
             },
             ..Default::default()
         };
@@ -6671,15 +6729,12 @@ mod checks {
                             .leaker
                             .lines()
                             .find(|line| line.contains(&format!("(id = {},", item.id)));
-                        // Half of the items have the option, if the feature is on, and the tag of
-                        // the type that names `Self` says which half.
-                        let option =
-                            attr.map_or(false, |a| a.contains("nested_self_entries = true,"));
-                        assert!(features.nested_self_entries || !option);
-                        assert!(!(option && item.tags.contains(gen::TAG_NESTED_SELF_BOUNDS)));
-                        assert!(!(!option && item.tags.contains(gen::TAG_NESTED_SELF_OPTION)));
-                        option_on += usize::from(option);
-                        option_off += usize::from(!option);
+                        // The macro option that took the risk of the error `NestedSelfInBounds` is
+                        // gone: no attribute has it. The draw stays (the items are the same), and
+                        // the tag of the type that names `Self` says which half it fell in.
+                        assert!(!attr.map_or(false, |a| a.contains("nested_self_entries")));
+                        option_on += usize::from(item.tags.contains(gen::TAG_NESTED_SELF_OPTION));
+                        option_off += usize::from(item.tags.contains(gen::TAG_NESTED_SELF_BOUNDS));
                     }
                 }
             }
@@ -6717,7 +6772,7 @@ mod checks {
         let rejected = Report {
             kind: "struct".into(),
             rejections: vec![rejection_of(
-                "UnprovableBound",
+                "BoundCycle",
                 "`Wrap<T>` is in a bound or where predicate, and a bound of its generics names a leaked type",
                 "Wrap < T >",
             )],
@@ -6975,8 +7030,8 @@ mod checks {
     /// `accept_families()` lists, on an item that has the shape.
     #[test]
     fn a_failure_of_an_accepted_copy_needs_a_documented_class_and_a_shape() {
-        let unprovable_assoc = allowed_report(vec![allowed("UnprovableBound", "Self :: A0")]);
-        let unprovable_self = allowed_report(vec![allowed("UnprovableBound", "Self")]);
+        let unprovable_assoc = allowed_report(vec![allowed("BoundCycle", "Self :: A0")]);
+        let unprovable_self = allowed_report(vec![allowed("BoundCycle", "Self")]);
         let classify = |tags_of: &[&str], codes: &[&str], report: &Report| {
             unexplained_accept(&tags(tags_of), codes, report)
         };
@@ -7575,7 +7630,7 @@ mod checks {
         // `acc` is not accepted as it is, and has the errors and what the macro wrote.
         let line = format!(
             "5|trait|acc|entries=3 positions=7 checked=2 twin=0\u{1e}{}",
-            "use absolute path: 'Rel'\u{1f}Rel\u{1f}a note\u{1f}RelativePath\u{1f}Type"
+            "use absolute path: 'Rel'\u{1f}Rel\u{1f}a note\u{1f}NotAType\u{1f}Type"
         );
         let (id, r) = parse_report(&line).unwrap();
         assert_eq!(id, 5);
@@ -7583,7 +7638,7 @@ mod checks {
         assert_eq!((r.entries, r.positions, r.checked), (3, 7, 2));
         assert_eq!(r.rejections.len(), 1);
         assert_eq!(r.rejections[0].tokens, "Rel");
-        assert_eq!(r.rejections[0].reason, "RelativePath");
+        assert_eq!(r.rejections[0].reason, "NotAType");
         assert_eq!(r.rejections[0].kind, "Type");
         assert!(r.rewrite_error.is_none());
         // The reason of the rejection is the messages, as for a rejected item.

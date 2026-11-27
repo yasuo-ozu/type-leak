@@ -32,7 +32,8 @@
 //! - an item with one offending path (`Prelude`, `Bound`, `Nested`),
 //! - an item with several (`Multi`): each is an error of its own, at its own path, in order,
 //! - a type with a relative path that names a `Self` where no scope declares it (`NoSelf`,
-//!   `Leaker::enter_generics()`): one for each type (rustc reports the `Self`), and
+//!   `Leaker::enter_generics()`): none (rustc reports the `Self` where it has no meaning; here the
+//!   macro passes the trait on, where it has one), and
 //! - a Referrer that a macro cannot read, because it was serialized by another version of
 //!   `type-leak` (`Tag*`), whatever it carries as the format tag, and
 //! - tokens that the compiler prints as `ty! (Self)` and `use inner::* ;` (`MacroInDefault`,
@@ -331,8 +332,8 @@ fn every_offending_path_is_an_error_of_its_own() {
     }
 
     // Every error of the fixture, and no other: the three single ones and the trait object in the
-    // second, the five of `Multi`, the two types around a `Self`, the four unreadable Referrers, and
-    // the three of the macro call and the statement.
+    // second, the five of `Multi`, the four unreadable Referrers, and the three of the macro call
+    // and the statement. The types around a `Self` without meaning have none.
     let mut expected = vec![
         error("use absolute path: 'Clone'", "2:20", &[], &[clone_help]),
         error(
@@ -352,18 +353,6 @@ fn every_offending_path_is_an_error_of_its_own() {
             "9:28",
             &[because, "`RelB<'_>` also depends on the type context"],
             &["write `RelA` with an absolute path (e.g. `::my_crate::RelA`)"],
-        ),
-        error(
-            "use absolute path: 'Wrap<Self>'",
-            "22:29",
-            &["it cannot be leaked as a whole because of `Self`"],
-            &["write `Wrap` with an absolute path (e.g. `::my_crate::Wrap`)"],
-        ),
-        error(
-            "use absolute path: 'Wrap<Self::Item>'",
-            "22:44",
-            &["it cannot be leaked as a whole because of `Self::Item`"],
-            &["write `Wrap` with an absolute path (e.g. `::my_crate::Wrap`)"],
         ),
         format_error("format 7", "33:1"),
         format_error("format 9", "39:1"),
@@ -392,8 +381,8 @@ fn every_offending_path_is_an_error_of_its_own() {
         ),
     ];
     // Not the "format 7" of the previous version, but the one that is, whatever the version is.
-    expected[6] = format_error(&format!("format {}", Referrer::FORMAT_VERSION - 1), "33:1");
-    expected[7] = format_error(&format!("format {}", Referrer::FORMAT_VERSION + 1), "39:1");
+    expected[4] = format_error(&format!("format {}", Referrer::FORMAT_VERSION - 1), "33:1");
+    expected[5] = format_error(&format!("format {}", Referrer::FORMAT_VERSION + 1), "39:1");
     expected.extend(expected_notes_of_multi);
     // The first lines of a nightly diagnostic differ, but not its headline, position and notes.
     let mut got = got;

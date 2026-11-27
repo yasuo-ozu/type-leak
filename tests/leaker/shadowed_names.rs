@@ -632,25 +632,16 @@ fn a_bound_that_names_self_is_decided_with_every_spelling() {
     );
     // A struct, an enum: `Self` in the bound of a generic that an entry of a field uses. As the
     // item itself, the Referrer writes `Self` as the Leaker's type, so it is fine. Nested in a
-    // scope, the copy has a `Self` of its own: an entry that does not name `Self` is for any type,
-    // and the copy passes its own; one that names it too is for the Leaker's type, which the bound
-    // does not hold for in the copy: rejected.
+    // scope, the copy has a `Self` of its own: an entry is for any type, and the copy passes its
+    // own, also where the entry names `Self` (what it needs of `Self` is a limitation of the
+    // Leaker, with no error).
     for source in [
         "pub struct S<T: AsRef<Self>>({Wrap}<T>);",
         "pub struct S<T>({Wrap}<T>) where T: AsRef<(Self, {Rl}<'static>)>;",
-    ] {
-        same_outcome_with_every_prefix(source, Scope::Nested, Expect::Accepted);
-        same_outcome_with_every_prefix(source, Scope::Intern, Expect::Accepted);
-    }
-    for source in [
         "pub struct S<T: AsRef<Self>>({Wrap}<Self>, {Wrap}<T>);",
         "pub enum E<T> where T: AsRef<Self> { A({Wrap}<Self>), B(T) }",
     ] {
-        same_outcome_with_every_prefix(
-            source,
-            Scope::Nested,
-            Expect::Rejected("has a generic whose bound mentions `Self`"),
-        );
+        same_outcome_with_every_prefix(source, Scope::Nested, Expect::Accepted);
         same_outcome_with_every_prefix(source, Scope::Intern, Expect::Accepted);
     }
     // Not so if `Self` is not in a bound that the environment proves (`Self: Sized`, `Vec<Self>:

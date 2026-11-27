@@ -507,8 +507,8 @@ pub fn leak_discard(
 
 /// Like `leak_strict`, but enters only the generics of the trait (`Leaker::enter_generics()`), where
 /// `Self` has no meaning, and visits the types of its methods: a type with a relative path that
-/// names `Self` is an error (`RelativePath`, a note at the `Self`), reported with
-/// `ErrorItem::emit()` (for tests/diagnostic.rs).
+/// names `Self` is no error (rustc reports a `Self` without meaning), and another error is reported
+/// with `ErrorItem::emit()` (for tests/diagnostic.rs).
 #[proc_macro_attribute]
 pub fn leak_generics(
     _attr: proc_macro::TokenStream,

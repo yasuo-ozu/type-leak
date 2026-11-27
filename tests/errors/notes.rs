@@ -461,9 +461,6 @@ enum Via {
     Item,
     /// The same, with the values read (`Leaker::check_values`).
     Values,
-    /// A where predicate on `T` of a trait: an impl nested in it has the entry `Rel<T>`, so the
-    /// predicate is copied, and its `Self` has no name there.
-    Predicate,
 }
 
 /// The rows: the rule of the text, how to analyze, the input, and the renderings that the texts of
@@ -601,80 +598,70 @@ const TIDY: &[(&str, Via, &str, &[&str])] = &[
         ],
     ),
     (
-        "a where predicate",
-        Via::Predicate,
-        "T: ::p::Tr<Self>",
-        &[
-            "the where predicate `T : ::p::Tr<Self>` mentions a `Self` which has no name here",
-            "the `Self` of the trait `Tr<'a, T>`,",
-            "write the where predicate `T : ::p::Tr<Self>` without `Self`,",
-        ],
-    ),
-    (
         "an absolute path with an argument in a predicate",
-        Via::Predicate,
-        "T: ::p::Tr<::p::Wrap<Rel>, Self>",
-        &["`T : ::p::Tr<::p::Wrap<Rel>, Self>`"],
+        Via::Item,
+        "struct S<T>(T) where T: ::p::Tr<::p::Wrap<Rel>, Rel<T>>;",
+        &["`T : ::p::Tr<::p::Wrap<Rel>, Rel<T>>`"],
     ),
     (
         "`Self::A` in a predicate",
-        Via::Predicate,
-        "T: ::p::Tr<Self::A>",
+        Via::Item,
+        "struct S<T>(T, Rel<T>) where T: ::p::Tr<Self::A>;",
         &["`T : ::p::Tr<Self::A>`", "because of `Self::A`"],
     ),
     (
         "`<Self as ::p::Tr>::A` in a predicate",
-        Via::Predicate,
-        "T: ::p::Tr<<Self as ::p::Tr>::A>",
+        Via::Item,
+        "struct S<T>(T) where T: ::p::Tr<<Self as ::p::Tr>::A>;",
         &["`T : ::p::Tr<<Self as ::p::Tr>::A>`"],
     ),
     (
         "a trait object in a predicate",
-        Via::Predicate,
-        "T: ::p::Tr<dyn ::core::fmt::Debug, Self>",
-        &["`T : ::p::Tr<dyn ::core::fmt::Debug, Self>`"],
+        Via::Item,
+        "struct S<T>(T) where T: ::p::Tr<dyn ::core::fmt::Debug, Rel<T>>;",
+        &["`T : ::p::Tr<dyn ::core::fmt::Debug, Rel<T>>`"],
     ),
     (
         "an elided lifetime and an absolute path in a predicate",
-        Via::Predicate,
-        "T: ::p::Tr<Other<'_, ::core::u8>, Self>",
-        &["`T : ::p::Tr<Other<'_, ::core::u8>, Self>`"],
+        Via::Item,
+        "struct S<T>(T) where T: ::p::Tr<Other<'_, ::core::u8>, Rel<T>>;",
+        &["`T : ::p::Tr<Other<'_, ::core::u8>, Rel<T>>`"],
     ),
     (
         "`->` in a predicate",
-        Via::Predicate,
-        "T: ::p::Tr<fn() -> ::p::X, Self>",
-        &["`T : ::p::Tr<fn () -> ::p::X, Self>`"],
+        Via::Item,
+        "struct S<T>(T) where T: ::p::Tr<fn() -> ::p::X, Rel<T>>;",
+        &["`T : ::p::Tr<fn () -> ::p::X, Rel<T>>`"],
     ),
     (
         "a binder and a Fn sugar in a predicate",
-        Via::Predicate,
-        "T: for<'a> ::core::ops::Fn(&'a u8) + ::p::Tr<Self>",
-        &["`T : for<'a> ::core::ops::Fn (&'a u8) + ::p::Tr<Self>`"],
+        Via::Item,
+        "struct S<T>(T) where T: for<'a> ::core::ops::Fn(&'a u8) + ::p::Tr<Rel<T>>;",
+        &["`T : ::p::Tr<Rel<T>> + for<'a> ::core::ops::Fn (&'a u8)`"],
     ),
     (
         "a binder inside the arguments before `::A` in a predicate",
-        Via::Predicate,
-        "T: ::p::Tr<Tr<dyn for<'a> Fn(&'a u8)>::A, Self>",
-        &["`T : ::p::Tr<Tr<dyn for<'a> Fn (&'a u8)>::A, Self>`"],
+        Via::Item,
+        "struct S<T>(T) where T: ::p::Tr<Tr<dyn for<'a> Fn(&'a u8)>::A, Rel<T>>;",
+        &["`T : ::p::Tr<Tr<dyn for<'a> Fn (&'a u8)>::A, Rel<T>>`"],
     ),
     (
         "a macro in a predicate",
-        Via::Predicate,
-        "T: ::p::Tr<m!(Self)>",
-        &["`T : ::p::Tr<m!(Self)>`"],
+        Via::Item,
+        "struct S<T>(T) where T: ::p::Tr<m!(Rel<T>)>;",
+        &["`T : ::p::Tr<m!(Rel<T>)>`"],
     ),
     (
         "`<` after a lifetime in a predicate",
-        Via::Predicate,
-        "T: ::p::Tr<I1<&'a <Self as Tr>::A>>",
+        Via::Item,
+        "struct S<T>(T) where T: ::p::Tr<I1<&'a <Self as Tr>::A>>;",
         &["`T : ::p::Tr<I1<&'a <Self as Tr>::A>>`"],
     ),
     (
         "`::` after the `>` of a type in a predicate",
-        Via::Predicate,
-        "T: ::p::Tr<Vec<&'_ u8>::Item, Self>",
-        &["`T : ::p::Tr<Vec<&'_ u8>::Item, Self>`"],
+        Via::Item,
+        "struct S<T>(T) where T: ::p::Tr<Vec<&'_ u8>::Item, Rel<T>>;",
+        &["`T : ::p::Tr<Vec<&'_ u8>::Item, Rel<T>>`"],
     ),
 ];
 
@@ -686,20 +673,6 @@ fn tidy_errors(via: Via, source: &str) -> Vec<ErrorItem> {
             common::errors_in(common::p_leaker(), |leaker| {
                 leaker.check_values = matches!(via, Via::Values);
                 common::intern_item(leaker, &item);
-            })
-        }
-        Via::Predicate => {
-            let mut generics: Generics = parse_quote!(<'a, T>);
-            generics.where_clause = Some(parse_str(&format!("where {}", source)).unwrap());
-            let tr: Ident = parse_quote!(Tr);
-            common::errors_in(common::p_leaker(), |leaker| {
-                leaker.enter_trait(&tr, &generics, |view| {
-                    view.visit_item(&parse_quote!(
-                        impl ::p::W for X {
-                            fn f(&self, x: Rel<T>) {}
-                        }
-                    ))
-                });
             })
         }
     }

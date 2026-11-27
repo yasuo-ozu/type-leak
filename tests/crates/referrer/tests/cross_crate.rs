@@ -745,20 +745,13 @@ fn every_item_kind_is_leaked_across_crates() {
         (9062, __tl_report_9062!(), ok("enum", 4, 4, 4)),
         (9063, __tl_report_9063!(), ok("trait", 5, 5, 5)),
         // structs, an enum and a union nested in a module, with a bound that names their own
-        // `Self` (`T: AsRef<Self>`), also in the where clause: the entry that does not name `Self`
-        // is for any type, and the copy passes its own; one that names it too is rejected
+        // `Self` (`T: AsRef<Self>`), also in the where clause: the entry is for any type, and the
+        // copy passes its own, also where it names `Self` too (9115)
         (9111, __tl_report_9111!(), ok("struct", 3, 3, 3)),
         (9112, __tl_report_9112!(), ok("struct", 1, 2, 2)),
         (9113, __tl_report_9113!(), ok("enum", 2, 1, 1)),
         (9114, __tl_report_9114!(), ok("union", 2, 2, 2)),
-        (
-            9115,
-            __tl_report_9115!(),
-            rejected(
-                "struct",
-                "`Wrap<Self>`names`Self`andhasagenericwhoseboundmentions`Self`",
-            ),
-        ),
+        (9115, __tl_report_9115!(), ok("struct", 2, 2, 2)),
         // the entry is in a bound of another generic, in a where predicate, keeps a lifetime, and
         // is for a `Self` that is outlived or bounded by `Sized`
         (9116, __tl_report_9116!(), ok("struct", 1, 2, 2)),
@@ -933,7 +926,7 @@ fn every_item_kind_is_leaked_across_crates() {
                 "`Guard9281<Self>`isinawherepredicatethatnames`Self`,inanitemwithgenerics",
             ),
         ),
-        // `Reason::UnsupportedConstType`: `N` has an alias for its type, so `Rel9284<N, Local9284>`
+        // `Reason::ConstWithoutSlot`: `N` has an alias for its type, so `Rel9284<N, Local9284>`
         // is no entry; `Local9284` in it and `Other9284` are (the Repeater's impl of the whole
         // failed, and the Leaker's crate did not build).
         (9284, __tl_report_9284!(), ok("trait", 2, 2, 2)),
@@ -1627,9 +1620,9 @@ fn accepted_conflicts_are_copied_as_written() {
         // `dyn PlainTr` is an entry (the path around it is allowed by the Leaker). Only `g`'s
         // parameter is compared (`f`'s has an elided lifetime, which a witness cannot name).
         (9185, __tl_report_9185!(), allowed("trait", 1, 2, 1)),
-        // (c) `Wrap<Self>`, where `Self` has no meaning, is copied as written, with an error for its
-        // path `Wrap`; `Rel` is the entry.
-        (9186, __tl_report_9186!(), allowed("struct", 1, 2, 2)),
+        // (c) `Wrap<Self>`, where `Self` has no meaning, is copied as written, with no error
+        // (rustc reports the `Self`); `Rel` is the entry.
+        (9186, __tl_report_9186!(), ok("struct", 1, 2, 2)),
         // (d) the same trait object in `f` and `g`: in `f` it is in the part that is copied as
         // written (the path with the elided lifetime), in `g` it is the entry. The Visitor finds
         // the entry by its tokens and its context, and must leave the part alone.
@@ -1655,29 +1648,26 @@ fn accepted_conflicts_are_copied_as_written() {
     );
     assert_eq!(
         errors(__tl_errors_9185!()),
-        [error("RelativePath", "Trait", "ElidedTr")]
+        [error("ElidedLifetime", "Trait", "ElidedTr")]
     );
-    assert_eq!(
-        errors(__tl_errors_9186!()),
-        [error("RelativePath", "Type", "Wrap<Self>")]
-    );
+    assert_eq!(__tl_errors_9186!(), "");
     assert_eq!(
         errors(__tl_errors_9187!()),
-        [error("RelativePath", "Trait", "SharedTr")]
+        [error("ElidedLifetime", "Trait", "SharedTr")]
     );
     assert_eq!(
         errors(__tl_errors_9188!()),
-        [error("UnprovableBound", "Type", "Wrap<Y>")]
+        [error("BoundCycle", "Type", "Wrap<Y>")]
     );
     assert_eq!(
         errors(__tl_errors_9189!()),
-        [error("RelativePath", "Trait", "SharedTr")]
+        [error("ElidedLifetime", "Trait", "SharedTr")]
     );
     // The report writes the closure's `|` as a space (its separator), which `squash()` drops.
     assert_eq!(
         errors(__tl_errors_9256!()),
         [error(
-            "RelativePath",
+            "Unreadable",
             "Type",
             "ConstHolder<LEN95,[u8;{let_f=0;3}],>"
         )]
@@ -1737,13 +1727,13 @@ fn errors_the_referrers_macro_allows_are_copied_as_written() {
         assert_eq!(reported(id, text), expected, "item {}: {}", id, text);
     }
 
-    // The errors of the Leaker's analysis: every one has the reason `RelativePath`.
+    // The errors of the Leaker's analysis: a trait is `NotAType`, `Held<'_>` is `ElidedLifetime`.
     let relative = |cause: &str, tokens: &[&str]| -> Vec<(String, String, String)> {
         tokens
             .iter()
             .map(|tokens| {
                 (
-                    "RelativePath".to_string(),
+                    "NotAType".to_string(),
                     cause.to_string(),
                     tokens.to_string(),
                 )
@@ -1762,7 +1752,7 @@ fn errors_the_referrers_macro_allows_are_copied_as_written() {
     explicit.insert(
         1,
         (
-            "RelativePath".to_string(),
+            "ElidedLifetime".to_string(),
             "Type".to_string(),
             "Held<'_>".to_string(),
         ),
@@ -2090,28 +2080,23 @@ fn errors_are_reported_item_by_item_through_a_macro() {
     }
     assert_eq!(SCOPE_ERRORS_MULTI_COMPILE_ERRORS, 3);
 
-    // `Self` where no scope declares it: rustc reports it. The Leaker reports the type around each
-    // mention for its relative path, at the type, with the note at the mention.
+    // `Self` where no scope declares it: rustc reports it, and the Leaker reports nothing for the
+    // type around it, unless something else keeps that type from being leaked (`'_`): then the
+    // error is for that, at the type, with a note at each.
     let without = rows(SCOPE_ERRORS_SELF_WITHOUT_MEANING);
-    assert_eq!(without.len(), 2);
-    let expected = [
-        ("useabsolutepath:'Wrap<Self>'", "Wrap<Self>", "Wrap", "Self"),
-        (
-            "useabsolutepath:'Rel<Self::Item>'",
-            "Rel<Self::Item>",
-            "Rel",
-            "Self::Item",
-        ),
-    ];
-    for (row, (message, tokens, source, mention)) in without.iter().zip(expected) {
-        assert_eq!(row.0, message);
-        assert_eq!(row.1, tokens);
-        assert!(row.2.starts_with(source), "{:?}", row.2);
-        assert_eq!(row.3.len(), 1);
-        assert_eq!(row.3[0].0, because(mention));
-        assert!(row.3[0].1.starts_with("Self"));
-    }
-    assert_eq!(SCOPE_ERRORS_SELF_WITHOUT_MEANING_COMPILE_ERRORS, 2);
+    assert_eq!(without.len(), 1);
+    let (message, tokens, source, notes) = &without[0];
+    assert_eq!(message, "useabsolutepath:'Wrap<'_,Self>'");
+    assert_eq!(tokens, "Wrap<'_,Self>");
+    assert!(source.starts_with("Wrap"), "{:?}", source);
+    assert_eq!(
+        notes,
+        &[
+            (because("'_"), "'_".to_string()),
+            (because("Self"), "Self".to_string())
+        ]
+    );
+    assert_eq!(SCOPE_ERRORS_SELF_WITHOUT_MEANING_COMPILE_ERRORS, 1);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2140,8 +2125,8 @@ fn an_optional_entry_that_holds_a_method_lifetime_is_copied_as_written() {
 /// (`+ 'static`) elsewhere in the same item. The copy compiles in the Referrer's crate only if the
 /// part is not rewritten. The conflicts are about `Self`: named by a predicate of the trait, and
 /// named by the bound of an impl whose self type holds the generic. The struct nested in a module
-/// whose bound names its `Self` (9198) is no part any more: it is an entry for any type, with the
-/// risk `NestedSelfInBounds`, which the accepted copy writes with its own type.
+/// whose bound names its `Self` (9198) is no part any more: it is an entry for any type, with no
+/// error, which the copy writes with its own type.
 #[test]
 fn parts_that_name_self_are_left_as_written() {
     use type_leak_test_leaker::kinds as l;
@@ -2151,7 +2136,7 @@ fn parts_that_name_self_are_left_as_written() {
     let table = [
         (9196, __tl_report_9196!(), allowed("trait", 1, 1, 1)),
         (9197, __tl_report_9197!(), allowed("impl-inherent", 1, 2, 2)),
-        (9198, __tl_report_9198!(), allowed("struct", 2, 2, 2)),
+        (9198, __tl_report_9198!(), ok("struct", 2, 2, 2)),
     ];
     for (id, text, expected) in table {
         assert_eq!(reported(id, text), expected, "item {}: {}", id, text);
@@ -2162,7 +2147,7 @@ fn parts_that_name_self_are_left_as_written() {
     assert_eq!(
         errors(__tl_errors_9196!()),
         [error(
-            "SelfInTraitPredicate",
+            "BoundCycle",
             "Type",
             "::type_leak_test_leaker::kinds::ObjOf<'a,Self,dynSharedTr>"
         )]
@@ -2170,18 +2155,11 @@ fn parts_that_name_self_are_left_as_written() {
     assert_eq!(
         errors(__tl_errors_9197!()),
         [
-            error("SelfInImplSelfType", "Type", obj),
-            error("UnprovableBound", "Type", "Self")
+            error("BoundCycle", "Type", obj),
+            error("BoundCycle", "Type", "Self")
         ]
     );
-    assert_eq!(
-        errors(__tl_errors_9198!()),
-        [error(
-            "NestedSelfInBounds",
-            "Type",
-            "::type_leak_test_leaker::kinds::ObjOf<'a,(Self,T),dynSharedTr>"
-        )]
-    );
+    assert_eq!(__tl_errors_9198!(), "");
 
     // The hosts implement the traits, with `ObjOf<'a, .., dyn SharedTr + 'a>` in the signature as
     // written, and the entry in `g`.
@@ -2190,17 +2168,14 @@ fn parts_that_name_self_are_left_as_written() {
 }
 
 /// F43: the impl nested in the scope of a trait, whose generic has a bound that names the `Self` of
-/// the trait, has a type with no context. It is copied as written, and the entry `dyn SharedTr` of
-/// the other type is replaced.
+/// the trait, has a type with no context. It is copied as written, with no error (Rust refuses such
+/// nesting, E0401), and the entry `dyn SharedTr` of the other type is replaced.
 #[test]
 fn a_part_with_no_context_is_left_as_written() {
     use type_leak_test_leaker::*;
     use type_leak_test_referrer::accepted as r;
 
-    assert_eq!(
-        __nested_report_9199!(),
-        "9199|entries=1|errors=UnnameableSelf"
-    );
+    assert_eq!(__nested_report_9199!(), "9199|entries=1|errors=");
     assert_eq!(
         squash(r::NESTED_9199_TYPES),
         squash(&format!(
@@ -2228,7 +2203,7 @@ fn a_type_copied_as_written_for_a_signature_is_left_in_a_signature_like_it_only(
     );
     assert_eq!(
         __shared_report_9203!(),
-        "9203|entries=2|errors=RelativePath"
+        "9203|entries=2|errors=ElidedLifetime"
     );
 
     // The copies of the traits are implementations of the Leaker's: rustc compares the signatures.
@@ -2257,7 +2232,7 @@ fn a_lifetime_that_another_input_keeps_breaks_the_elision_of_the_copy() {
 
     assert_eq!(
         __shared_report_9204!(),
-        "9204|entries=2|errors=RelativePath"
+        "9204|entries=2|errors=ElidedLifetime"
     );
 
     // The copy of the trait is an implementation of the Leaker's: rustc compares the signatures.
@@ -2345,7 +2320,7 @@ fn optional_entries_in_a_predicate_stay_as_written_beside_an_unrelated_error() {
     // The one error is the unrelated one, accepted by its cause: the bound copied as written.
     assert_eq!(
         errors(__tl_errors_9207!()),
-        [error("RelativePath", "Trait", "GenTr<Self::A0>")]
+        [error("NotAType", "Trait", "GenTr<Self::A0>")]
     );
 }
 
@@ -2523,7 +2498,7 @@ fn the_bindings_in_a_discriminant_and_in_the_default_of_a_const_parameter_are_lo
 }
 
 /// Flat recovery: a type whose own path conflicts is written as it is, and the types in it are
-/// leaked as usual. `Two<T, Leaf>` is a conflict (`SelfInImplSelfType` in an impl whose bound names
+/// leaked as usual. `Two<T, Leaf>` is a conflict (`BoundCycle` in an impl whose bound names
 /// `Self`), copied with `Two` as written, and `Leaf` in it is the entry that `g` has too: the
 /// Referrer's crate replaces it (`Two<T, <..>::Type>`).
 #[test]
@@ -2537,10 +2512,7 @@ fn a_type_whose_own_path_conflicts_is_written_as_it_is_and_the_types_in_it_are_l
             .map(|(reason, _, _)| reason)
             .collect()
     };
-    assert_eq!(
-        reasons(__tl_errors_9220!()),
-        ["SelfInImplSelfType", "UnprovableBound"]
-    );
+    assert_eq!(reasons(__tl_errors_9220!()), ["BoundCycle", "BoundCycle"]);
 }
 
 /// Flat recovery: the types in a type written as it is that hold the lifetime of a method are
@@ -2716,14 +2688,14 @@ fn const_generics_of_type_u64_and_u128_use_the_slots() {
 /// is, `Leaf` in it too, while `y: Leaf` is an entry: the host implements the trait only if the
 /// signature has the types of the original.
 ///
-/// 9261: the field names the `Self` of a nested struct and uses a generic whose bound names it
-/// (`NestedSelfInBounds`), and the type of the field needs `Clone` of its first parameter. The
-/// entry for any type would have an impl that does not prove it (E0277 in the Leaker's crate: the
-/// crate does not build if the macro takes the risk with `allow()` and not `ignore()`). The Leaker's
-/// macro removes the entry, so there is no impl, and the copy has the field as written, with the
-/// `Self` of the copy.
+/// 9261: the field names the `Self` of a nested struct and uses a generic whose bound names it, and
+/// the type of the field needs `Clone` of its first parameter. The entry for any type would have an
+/// impl that does not prove it (E0277 in the Leaker's crate, a limitation of the Leaker). The field
+/// writes the type with an absolute path, so it is no entry and has no impl, and the copy has the
+/// field as written, with the `Self` of the copy. (It was `ignore()` of the error of the risk,
+/// which is gone.)
 #[test]
-fn ignore_writes_a_whole_part_as_written_and_removes_the_entry_of_a_risk() {
+fn ignore_writes_a_whole_part_as_written_and_an_absolute_path_is_no_entry() {
     use type_leak_test_leaker::kinds as l;
     use type_leak_test_leaker::*;
     use type_leak_test_referrer::accepted as r;
@@ -2736,15 +2708,14 @@ fn ignore_writes_a_whole_part_as_written_and_removes_the_entry_of_a_risk() {
     assert_eq!(
         errors(__tl_errors_9260!()),
         [
-            error("RelativePath", "Type", "Two<Leaf,Held<'_>>"),
-            error("RelativePath", "Type", "Held<'_>")
+            error("ElidedLifetime", "Type", "Two<Leaf,Held<'_>>"),
+            error("ElidedLifetime", "Type", "Held<'_>")
         ]
     );
     fn ignored_flat<T: l::IgnoredFlat>() {}
     ignored_flat::<r::Host9260>();
 
-    // The entry of the risk is gone: one entry, `rel`, and its index is that of the entry that is
-    // left.
+    // One entry, `rel`.
     assert_reported!(9261, __tl_report_9261!(), ok("struct", 1, 2, 2));
     // The fields of the copy are the original types, with the `Self` of the copy: this compiles.
     #[allow(dead_code)]

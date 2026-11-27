@@ -531,9 +531,8 @@ fn forget_dropped(errors: &mut [ErrorItem]) {
 struct Ignoring {
     /// `dropped[ix]`: `errors[ix]` goes.
     dropped: Vec<bool>,
-    /// The errors by the part, the entry and the id that they have.
+    /// The errors by the part and the id that they have.
     by_part: HashMap<usize, Vec<usize>>,
-    by_entry: HashMap<usize, Vec<usize>>,
     by_id: HashMap<usize, Vec<usize>>,
     /// How many errors that stay have each id.
     present: HashMap<usize, usize>,
@@ -546,7 +545,6 @@ impl Ignoring {
         let mut ignoring = Ignoring {
             dropped: vec![false; errors.len()],
             by_part: HashMap::new(),
-            by_entry: HashMap::new(),
             by_id: HashMap::new(),
             present: HashMap::new(),
             ignored: false,
@@ -555,9 +553,6 @@ impl Ignoring {
             let link = &error.link;
             if let Some(part) = link.part {
                 ignoring.by_part.entry(part).or_default().push(ix);
-            }
-            if let Some(entry) = link.entry {
-                ignoring.by_entry.entry(entry).or_default().push(ix);
             }
             if let Some(id) = link.id {
                 ignoring.by_id.entry(id).or_default().push(ix);
@@ -580,12 +575,11 @@ impl Ignoring {
 
     /// Ignores `errors[at]`, which stays so far, and what goes with it.
     fn ignore(&mut self, errors: &[ErrorItem], referrer: &mut Referrer, at: usize) {
-        let (part, entry) = (errors[at].link.part, errors[at].link.entry);
-        // The errors about the same part, or entry, go together.
+        let part = errors[at].link.part;
+        // The errors about the same part go together.
         let mut together = vec![at];
         let empty = Vec::new();
         together.extend(part.map_or(&empty, |part| &self.by_part[&part]));
-        together.extend(entry.map_or(&empty, |entry| &self.by_entry[&entry]));
         together.sort_unstable();
         together.dedup();
         together.retain(|&ix| !self.dropped[ix]);
@@ -595,18 +589,14 @@ impl Ignoring {
             if let Some(part) = link.part {
                 referrer.make_whole(part);
             }
-            if let Some(entry) = link.entry {
-                referrer.remove(entry);
-            }
             inside.extend(link.inner.iter().copied());
         }
         for ix in together {
             self.drop(errors, ix);
         }
-        // An error about an entry inside the part stays: the entry may be used elsewhere.
         for id in inside {
             for ix in self.by_id.get(&id).cloned().unwrap_or_default() {
-                if !self.dropped[ix] && errors[ix].link.entry.is_none() {
+                if !self.dropped[ix] {
                     self.drop(errors, ix);
                 }
             }
@@ -675,7 +665,7 @@ impl LeakerResult {
     ///
     /// - The part may be larger than the cause: in `[u8; { let c = |a: u8| a; 3 }]`, the error is
     ///   about `u8`, and the copy writes the whole array as written.
-    /// - Allowing some errors does not make the copy compile ([`Reason::UnprovableBound`]).
+    /// - Allowing some errors does not make the copy compile ([`Reason::BoundCycle`]).
     /// - It changes no entry. An absolute path is never an error, so a rule for `::serde` here
     ///   changes nothing. To have the copy write a type of another crate as written, give
     ///   [`Rules::external_crates()`](crate::Rules::external_crates) to [`Leaker::with_rule()`].
@@ -700,14 +690,9 @@ impl LeakerResult {
     /// An entry that is also used at another place is still replaced there. You promise that the
     /// part compiles as written.
     ///
-    /// For the error of an entry ([`Reason::NestedSelfInBounds`]), it removes the entry instead.
-    /// The entry gets no impl ([`repeater_impls()`](LeakerResult::repeater_impls)),
-    /// [`Referrer::iter()`] skips it, and the copy writes its type as written. The other entries
-    /// keep their [`EntryId`]s, so you can call it before or after you write the impls.
+    /// It changes no entry, so you can call it before or after you write the impls.
     ///
     /// - An error about no part (a path in a value) is only dropped.
-    /// - An error about an entry inside the part stays: the entry may be used elsewhere, so ignore
-    ///   that error on its own.
     /// - If `error` is not one of the errors, nothing changes.
     /// - Call it before [`allow()`](LeakerResult::allow) for the same error.
     ///
@@ -749,24 +734,23 @@ impl LeakerResult {
     /// Calls `f` for each error that remains, in the order found, and ignores each error for which
     /// it returns `true`, as [`ignore()`](LeakerResult::ignore) does.
     ///
-    /// `f` is not called for the errors that go with an ignored one (about the same part or entry,
-    /// or inside its part).
+    /// `f` is not called for the errors that go with an ignored one (about the same part, or
+    /// inside its part).
     ///
     /// ```
     /// # use {syn::*, type_leak::*};
-    /// let item: Item = parse_quote!(
-    ///     struct N<T: ::core::convert::AsRef<Self>>(Rel2<Self, T>, Wrap<T>);
+    /// let item: ItemTrait = parse_quote!(
+    ///     trait Tr { fn f(&self, a: MyType<'_>, b: Other<impl ::p::Tr>); }
     /// );
     /// let mut leaker = Leaker::new();
-    /// leaker.enter_generics(&Generics::default(), |view| view.visit_item(&item));
+    /// leaker.intern_trait(&item);
     /// let result = leaker.result();
-    /// assert_eq!(result.errors()[0].reason, Reason::NestedSelfInBounds);
-    /// assert!(result.clone().finish().is_err());
+    /// assert_eq!(result.errors().len(), 2);
     ///
-    /// // The entry `Rel2<Self, T>` is removed, and the error with it.
-    /// let result = result.ignore_if(|error| error.reason == Reason::NestedSelfInBounds);
-    /// assert!(result.errors().is_empty());
-    /// assert_eq!(result.finish().unwrap().iter().count(), 1);
+    /// // `MyType<'_>` is written as written, and its error goes.
+    /// let result = result.ignore_if(|error| error.reason == Reason::ElidedLifetime);
+    /// assert_eq!(result.errors().len(), 1);
+    /// assert_eq!(result.errors()[0].reason, Reason::ImplTrait);
     /// ```
     pub fn ignore_if<F: FnMut(&ErrorItem) -> bool>(mut self, mut f: F) -> Self {
         // The errors that remain keep their order, and `f` sees each as if those dropped before
@@ -824,8 +808,7 @@ impl LeakerResult {
     /// Returns the Repeater impl of each entry, for crate A.
     ///
     /// Write one impl for every entry, next to the analyzed items. The impls come in the order of
-    /// [`Referrer::iter()`], so without the entries that [`ignore()`](LeakerResult::ignore)
-    /// removed. Each has its [`EntryId`] in [`RepeaterImpl::entry`].
+    /// [`Referrer::iter()`]. Each has its [`EntryId`] in [`RepeaterImpl::entry`].
     ///
     /// Give the `projection` of the same id that crate B gives to [`Projection::of()`], with the
     /// path of the Repeater module in crate A (`crate::__repeater`, the path that
@@ -919,10 +902,6 @@ fn check_links(referrer: &Referrer, errors: &[ErrorItem], spans: &[Span]) -> syn
             let message = format!("the part {} of an error is not one of the parts", part);
             return Err(syn::Error::new(*span, message));
         }
-        if let Some(entry) = link.entry.filter(|&entry| entry >= referrer.entry_count()) {
-            let message = format!("the entry {} of an error is not one of the entries", entry);
-            return Err(syn::Error::new(*span, message));
-        }
         if let Some(id) = link.id.filter(|&id| !ids.insert(id)) {
             let message = format!("the id {} is the id of another error", id);
             return Err(syn::Error::new(*span, message));
@@ -1002,7 +981,7 @@ impl LeakerResultError {
 /// let errors = leaker.result().finish().unwrap_err();
 /// let slice: &[ErrorItem] = &errors;
 /// assert_eq!(slice.len(), 1);
-/// assert_eq!(errors[0].reason, Reason::RelativePath);
+/// assert_eq!(errors[0].reason, Reason::ElidedLifetime);
 /// ```
 impl std::ops::Deref for LeakerResultError {
     type Target = [ErrorItem];
@@ -1040,7 +1019,7 @@ impl IntoIterator for LeakerResultError {
 /// let errors = leaker.result().finish().unwrap_err();
 /// let mut count = 0;
 /// for error in &errors {
-///     assert_eq!(error.reason, Reason::RelativePath);
+///     assert_eq!(error.reason, Reason::ElidedLifetime);
 ///     count += 1;
 /// }
 /// assert_eq!(count, 1);

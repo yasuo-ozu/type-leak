@@ -282,9 +282,8 @@ pub mod kinds {
     type_leak_test_leaker::__tl_prop_9152!(path = ::type_leak_test_leaker::kinds);
     type_leak_test_leaker::__tl_prop_9153!(path = ::type_leak_test_leaker::kinds);
     type_leak_test_leaker::__tl_prop_9154!(path = ::type_leak_test_leaker::kinds);
-    // A type that names the `Self` of such an item too (the `NestedSelfInBounds` risk, which the
-    // macro takes with `nested_self_entries = true`): the entry is for any type, and the copy
-    // passes its own.
+    // A type that names the `Self` of such an item too: the entry is for any type, and the copy
+    // passes its own (what the type needs of `Self` is a limitation of the Leaker, with no error).
     type_leak_test_leaker::__tl_prop_9161!(path = ::type_leak_test_leaker::kinds);
     type_leak_test_leaker::__tl_prop_9162!(path = ::type_leak_test_leaker::kinds);
     type_leak_test_leaker::__tl_prop_9163!(path = ::type_leak_test_leaker::kinds);
@@ -398,7 +397,7 @@ pub mod kinds {
     // rejected and expands to nothing, as the copy could not prove the predicate here (F121).
     type_leak_test_leaker::__tl_prop_9281!(path = ::type_leak_test_leaker::kinds);
     // A const whose type is an alias has no slot: the type that uses it is written as written,
-    // with the entry in it replaced (`Reason::UnsupportedConstType`).
+    // with the entry in it replaced (`Reason::ConstWithoutSlot`).
     type_leak_test_leaker::__tl_prop_9284!(path = ::type_leak_test_leaker::kinds);
     // The `Self` of an item in the default of a type parameter is the item's own (F102).
     type_leak_test_leaker::__tl_prop_9265!(path = ::type_leak_test_leaker::kinds);
@@ -492,7 +491,8 @@ pub mod accepted {
 
     type_leak_test_leaker::__tl_prop_9184!(path = ::type_leak_test_leaker::kinds, accept);
     type_leak_test_leaker::__tl_prop_9185!(path = ::type_leak_test_leaker::kinds, accept);
-    type_leak_test_leaker::__tl_prop_9186!(path = ::type_leak_test_leaker::kinds, accept);
+    // No error: `Self` without a meaning is rustc's (the copy is not an accepted one).
+    type_leak_test_leaker::__tl_prop_9186!(path = ::type_leak_test_leaker::kinds);
     type_leak_test_leaker::__tl_prop_9187!(path = ::type_leak_test_leaker::kinds, accept);
     type_leak_test_leaker::__tl_prop_9188!(path = ::type_leak_test_leaker::kinds, accept);
     type_leak_test_leaker::__tl_prop_9189!(path = ::type_leak_test_leaker::kinds, accept);
@@ -531,7 +531,8 @@ pub mod accepted {
     // Parts that name `Self` or have no context, found by the visitor (F43 to F45).
     type_leak_test_leaker::__tl_prop_9196!(path = ::type_leak_test_leaker::kinds, accept);
     type_leak_test_leaker::__tl_prop_9197!(path = ::type_leak_test_leaker::kinds, accept);
-    type_leak_test_leaker::__tl_prop_9198!(path = ::type_leak_test_leaker::kinds, accept);
+    // No error: the entry for any type names the struct's own `Self` (a limitation, no error).
+    type_leak_test_leaker::__tl_prop_9198!(path = ::type_leak_test_leaker::kinds);
     type_leak_test_leaker::__nested_apply_9199!(path = ::type_leak_test_leaker::kinds);
     // Flat recovery: the types in what is written as it is are entries.
     type_leak_test_leaker::__tl_prop_9220!(path = ::type_leak_test_leaker::kinds, accept);
@@ -540,9 +541,9 @@ pub mod accepted {
     type_leak_test_leaker::__tl_prop_9222!(path = ::type_leak_test_leaker::kinds, accept);
 
     // `LeakerResult::ignore()`: one call drops the error of `Two<Leaf, Held<'_>>` and the error
-    // inside it, and the copy writes the whole type as it is; the Leaker's macro removes the entry
-    // of the risk of `IgnoredEntry` (no impl), and the copy writes the field as it is, with the
-    // `Self` of the copy, which needs the `Clone` that its type has no bound for.
+    // inside it, and the copy writes the whole type as it is. `IgnoredEntry` writes its field with
+    // an absolute path: it is copied as written (no entry, no impl), with the `Self` of the copy,
+    // which needs the `Clone` that its type has no bound for.
     type_leak_test_leaker::__tl_prop_9260!(
         path = ::type_leak_test_leaker::kinds,
         accept,

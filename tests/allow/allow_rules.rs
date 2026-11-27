@@ -1969,81 +1969,47 @@ fn described(errors: &[ErrorItem]) -> Vec<(Reason, String)> {
 }
 
 #[test]
-fn a_type_around_a_self_without_meaning_is_accepted_by_its_path() {
-    // `Self` has no error: rustc reports it. The error of `Rel<Self>` is for its path `Rel`, so a
-    // rule that allows it accepts the error, and one on `Self` does not (F79's test in
-    // tests/findings/findings.rs).
-    let ty: Type = parse_quote!(Rel<Self>);
-    let self_ty = Cause::Type(parse_quote!(Self));
-    let accepts =
-        |causes: &[Cause], types: &[Type]| allowing(without_self(types), causes).finish().is_ok();
-    assert!(accepts(&[], &[parse_quote!(Self)]));
-    assert!(!accepts(&[], std::slice::from_ref(&ty)));
-    assert!(!accepts(
-        std::slice::from_ref(&self_ty),
-        std::slice::from_ref(&ty)
-    ));
-    assert!(accepts(&[Cause::Type(ty.clone())], &[ty]));
-    // `Self::Item` is no cause either: `Wrap` is.
-    let item: Type = parse_quote!(Wrap<Self::Item>);
-    let self_item = Cause::Type(parse_quote!(Self::Item));
-    assert!(!accepts(&[], std::slice::from_ref(&item)));
-    assert!(!accepts(&[self_item], std::slice::from_ref(&item)));
-    assert!(accepts(&[Cause::Type(item.clone())], &[item]));
+fn a_type_around_a_self_without_meaning_is_no_error() {
+    // `Self` has no meaning: rustc reports it in crate A, so the type around it, relative or not,
+    // is written as written with no error (F79's test in tests/findings/findings.rs).
+    let accepts = |types: &[Type]| without_self(types).finish().is_ok();
+    assert!(accepts(&[parse_quote!(Self)]));
+    assert!(accepts(&[parse_quote!(Rel<Self>)]));
+    assert!(accepts(&[parse_quote!(Wrap<Self::Item>)]));
 }
 
 #[test]
-fn a_self_without_meaning_is_reported_with_the_other_errors() {
-    let conflict_error = (Reason::RelativePath, "RelTr".to_string());
-    let self_error = (Reason::RelativePath, "Rel < Self >".to_string());
-    let self_cause = Cause::Type(parse_quote!(Rel<Self>));
-    // Two types, the conflict first, and one type that holds both, the one that names `Self` first
-    // (a conflict inside it is an error, too): the errors come in the order in which the analysis
-    // finds them. The conflict and the type that names `Self` are copied as written: what is left is
-    // the entries.
-    type Case = (Vec<Type>, [(Reason, String); 2], &'static [&'static str]);
+fn a_self_without_meaning_is_no_error_beside_the_other_errors() {
+    let conflict_error = (Reason::ElidedLifetime, "RelTr".to_string());
+    // Two types, the conflict first, and one type that holds both: only the conflict is an error.
+    // The conflict and the type that names `Self` are copied as written: what is left is the
+    // entries.
+    type Case = (Vec<Type>, &'static [&'static str]);
     let cases: [Case; 2] = [
-        (
-            vec![conflict(), parse_quote!(Rel<Self>)],
-            [conflict_error.clone(), self_error.clone()],
-            &[],
-        ),
+        (vec![conflict(), parse_quote!(Rel<Self>)], &[]),
         (
             vec![parse_quote!((Rel, Rel<Self>, ::p::W<'_, dyn RelTr>))],
-            [self_error.clone(), conflict_error.clone()],
             &["Rel"],
         ),
     ];
-    for (types, both, entries) in cases {
+    for (types, entries) in cases {
         let case = types
             .iter()
             .map(|ty| ty.to_token_stream().to_string())
             .collect::<Vec<_>>()
             .join(" ; ");
-        let left = |causes: &[Cause]| described(allowing(without_self(&types), causes).errors());
-        // Both are reported, in the order in which they were found.
-        assert_eq!(left(&[]), both, "{}", case);
-        let recovered = without_self(&types).recovered();
-        assert_eq!(common::type_texts(&recovered), entries, "{}", case);
-        // Accepting the conflict leaves the other.
+        let result = without_self(&types);
         assert_eq!(
-            left(&[rel_tr()]),
-            std::slice::from_ref(&self_error),
-            "{}",
-            case
-        );
-        // Accepting the type that names `Self` leaves the conflict, and only it.
-        assert_eq!(
-            left(std::slice::from_ref(&self_cause)),
+            described(result.errors()),
             std::slice::from_ref(&conflict_error),
             "{}",
             case
         );
-        // Accepting both accepts the scope, with the recovered Referrer.
+        let recovered = result.clone().recovered();
+        assert_eq!(common::type_texts(&recovered), entries, "{}", case);
+        // Accepting the conflict accepts the scope, with the recovered Referrer.
         assert_eq!(
-            allowing(without_self(&types), &[rel_tr(), self_cause.clone()])
-                .finish()
-                .unwrap(),
+            allowing(result, &[rel_tr()]).finish().unwrap(),
             recovered,
             "{}",
             case
@@ -2063,46 +2029,28 @@ fn entries_without_self(types: &[Type]) -> (Entries, Vec<(Reason, String)>) {
 
 /// A type with a relative path that names a `Self` without meaning is not an entry: its impl of
 /// the Repeater would read `Self` as its own implementor. The outermost such type is copied as
-/// written, with an error for its path, and the types in it that do not name `Self` are leaked as
-/// usual (`Rel` in `(Rel, Rel<Self>)`). A type with no relative path around the `Self` has no
-/// error.
+/// written, with no error (rustc reports the `Self`), and the types in it that do not name `Self`
+/// are leaked as usual (`Rel` in `(Rel, Rel<Self>)`).
 #[test]
 fn a_type_with_a_self_without_meaning_is_copied_as_written() {
-    // The type, the types left as entries, and the causes of the errors.
-    type Case = (Type, &'static [&'static str], &'static [&'static str]);
+    // The type, and the types left as entries.
+    type Case = (Type, &'static [&'static str]);
     let types: [Case; 8] = [
-        (parse_quote!(Rel<Self>), &[], &["Rel < Self >"]),
-        (parse_quote!((Rel, Rel<Self>)), &["Rel"], &["Rel < Self >"]),
-        (parse_quote!(::p::W<Rel, Self>), &["Rel"], &[]),
-        (parse_quote!(Rel<[Self; 2]>), &[], &["Rel < [Self ; 2] >"]),
-        (
-            parse_quote!(Vec<Rel<Self>>),
-            &[],
-            &["Vec < Rel < Self > >", "Rel < Self >"],
-        ),
-        (
-            parse_quote!(Wrap<Self::Item>),
-            &[],
-            &["Wrap < Self :: Item >"],
-        ),
-        (
-            parse_quote!(Wrap<m!(Self)>),
-            &[],
-            &["Wrap < m ! (Self) >", "m ! (Self)"],
-        ),
+        (parse_quote!(Rel<Self>), &[]),
+        (parse_quote!((Rel, Rel<Self>)), &["Rel"]),
+        (parse_quote!(::p::W<Rel, Self>), &["Rel"]),
+        (parse_quote!(Rel<[Self; 2]>), &[]),
+        (parse_quote!(Vec<Rel<Self>>), &[]),
+        (parse_quote!(Wrap<Self::Item>), &[]),
+        (parse_quote!(Wrap<m!(Self)>), &[]),
         // An optional entry: the Referrer may replace a path of another crate.
-        (parse_quote!(::p::X<Self>), &[], &[]),
+        (parse_quote!(::p::X<Self>), &[]),
     ];
-    for (ty, expected, causes) in &types {
+    for (ty, expected) in &types {
         let (entries, errors) = entries_without_self(std::slice::from_ref(ty));
         let expected: Entries = expected.iter().map(|ty| ty.to_string()).collect();
         assert_eq!(entries, expected, "{}", ty.to_token_stream());
-        // The only errors are those of the relative paths around `Self`.
-        let causes: Vec<(Reason, String)> = causes
-            .iter()
-            .map(|cause| (Reason::RelativePath, cause.to_string()))
-            .collect();
-        assert_eq!(errors, causes, "{}", ty.to_token_stream());
+        assert_eq!(errors, [], "{}", ty.to_token_stream());
     }
 }
 
@@ -2149,17 +2097,15 @@ fn an_entry_whose_bounds_name_a_self_without_meaning_is_copied_whole() {
             view.visit_type(&parse_quote!(::p::Opt<T>));
         });
         let result = leaker.result();
-        assert_eq!(
-            described(result.errors()),
-            [(Reason::RelativePath, "Rel < T >".into())]
-        );
+        // No error: rustc reports the `Self`.
+        assert_eq!(described(result.errors()), []);
         // `Rel<T>` would carry the bound with `Self`; `Other<U>` has nothing to do with it. The
-        // optional entry has the same bound, and no error: its path is absolute.
+        // optional entry has the same bound.
         let referrer = result.clone().recovered();
         assert_eq!(common::type_texts(&referrer), ["Other < U >".to_string()]);
-        // No entry has the tokens and the context of `Rel<T>`, so its part, which the error holds,
-        // changes nothing, and the visitor leaves it, and the optional entry, as written.
-        assert_eq!(common::parts_of(&referrer).len(), 1);
+        // No entry has the tokens and the context of `Rel<T>`, and no error is about it: no part.
+        // The visitor leaves it, and the optional entry, as written.
+        assert_eq!(common::parts_of(&referrer).len(), 0);
         let mut copy: Vec<Type> = vec![
             parse_quote!(Rel<T>),
             parse_quote!(Other<U>),
@@ -2188,7 +2134,7 @@ fn an_entry_whose_bounds_name_a_self_without_meaning_is_copied_whole() {
         });
     });
     let result = leaker.result();
-    assert_eq!(result.errors().len(), 1);
+    assert!(result.errors().is_empty());
     assert_eq!(
         common::type_texts(&result.recovered()),
         ["Other < U >".to_string()]
@@ -2202,7 +2148,7 @@ fn a_default_with_a_self_without_meaning_is_copied_whole() {
     let mut leaker = Leaker::new();
     leaker.enter_generics(&generics, |_| ());
     let result = leaker.result();
-    assert_eq!(result.errors().len(), 1);
+    assert!(result.errors().is_empty());
     assert_eq!(
         common::type_texts(&result.recovered()),
         ["Rel2".to_string()]
@@ -2212,7 +2158,7 @@ fn a_default_with_a_self_without_meaning_is_copied_whole() {
         view.enter_generics(&generics, |_| ());
     });
     let result = leaker.result();
-    assert_eq!(result.errors().len(), 1);
+    assert!(result.errors().is_empty());
     assert_eq!(
         common::type_texts(&result.recovered()),
         ["Rel2".to_string()]
@@ -2221,7 +2167,7 @@ fn a_default_with_a_self_without_meaning_is_copied_whole() {
 
 #[test]
 fn a_value_with_a_self_without_meaning_is_copied_whole() {
-    // With `check_values`: `Self` in a value is an error too, and a type there is an entry.
+    // With `check_values`: a type in a value is an entry, and one with `Self` is written as it is.
     let item: ItemFn = parse_quote!(
         fn f() {
             let a: Rel<Self> = Self::make();
@@ -2235,12 +2181,8 @@ fn a_value_with_a_self_without_meaning_is_copied_whole() {
         view.visit_item(&Item::Fn(item.clone()))
     });
     let result = leaker.result();
-    // `Self::make()` is no error: rustc reports it. The type `Rel<Self>` has the one error.
-    assert_eq!(
-        described(result.errors()),
-        [(Reason::RelativePath, "Rel < Self >".into())]
-    );
-    let (result, _) = allow_every_cause(result);
+    // `Self::make()` and `Rel<Self>` are no error: rustc reports the `Self`.
+    assert_eq!(described(result.errors()), []);
     assert_eq!(
         common::type_texts(&result.finish().unwrap()),
         ["Rel2".to_string()]
@@ -2313,7 +2255,7 @@ fn the_default_that_names_self_is_accepted_by_the_whole_default() {
     leaker.intern_trait(&item);
     let result = leaker.result();
     assert_eq!(result.errors().len(), 1);
-    assert_eq!(result.errors()[0].reason, Reason::SelfInDefault);
+    assert_eq!(result.errors()[0].reason, Reason::DefaultNeedsItself);
     assert_eq!(
         result.errors()[0].cause,
         Cause::Type(parse_quote!(Wrap<Self>))
@@ -2381,7 +2323,7 @@ fn accepting_self_in_a_predicate_leaves_the_bound_of_its_context_leaked() {
     let result = leaker.result();
     assert_eq!(
         described(result.errors()),
-        [(Reason::UnprovableBound, "Self :: A0".to_string())]
+        [(Reason::BoundCycle, "Self :: A0".to_string())]
     );
     let cause = result.errors()[0].cause.clone();
     assert_eq!(
@@ -2408,7 +2350,7 @@ fn accepting_a_predicate_in_an_impl_leaves_the_bound_of_its_context_leaked() {
     let result = leaker.result();
     assert_eq!(
         described(result.errors()),
-        [(Reason::UnprovableBound, "Self".to_string())]
+        [(Reason::BoundCycle, "Self".to_string())]
     );
     let cause = result.errors()[0].cause.clone();
     let entries = common::type_texts(&allowing(result, &[cause]).finish().unwrap());
@@ -2428,7 +2370,7 @@ fn accepting_a_predicate_in_an_impl_leaves_the_bound_of_its_context_leaked() {
     let result = leaker.result();
     assert_eq!(
         described(result.errors()),
-        [(Reason::UnprovableBound, "R1 < T >".to_string())]
+        [(Reason::BoundCycle, "R1 < T >".to_string())]
     );
     let cause = result.errors()[0].cause.clone();
     let entries = common::type_texts(&allowing(result, &[cause]).finish().unwrap());
@@ -2648,7 +2590,7 @@ fn no_built_in_flag_drops_an_error_whose_paths_it_does_not_allow() {
         trait Tr<T = Wrap<Self>> {}
     );
     let results = [
-        ("Self", without_self(&[parse_quote!(Rel<Self>)])),
+        ("Self", without_self(&[parse_quote!(Rel<'_, Self>)])),
         ("macro_rules! in a body", leaker.result()),
         (
             "Wrap<Self> in a default",
@@ -2876,7 +2818,7 @@ fn an_item_beside_the_conflict_in_the_same_context_is_still_replaced() {
 
 /// `a1` is an entry, and so is the `R1<Y>` in the bound of `ai`, but the copy cannot write it as a
 /// path through the Repeater there: rustc proves the bound `Y: Fn(R0)` of its generics in an
-/// environment where `R0` is not normalized yet (`UnprovableBound`). The same tokens in the same
+/// environment where `R0` is not normalized yet (`BoundCycle`). The same tokens in the same
 /// context, so the part differs from the entry by where it is.
 fn r1_in_a_bound() -> ItemTrait {
     parse_quote!(
@@ -2893,7 +2835,7 @@ fn a_part_in_a_bound_is_told_from_the_entry_with_the_same_tokens() {
     let item = r1_in_a_bound();
     assert_eq!(
         errors_of(common::std_config(), &item),
-        [(Reason::UnprovableBound, "R1 < Y >".to_string())]
+        [(Reason::BoundCycle, "R1 < Y >".to_string())]
     );
     let (referrer, context) = referrer_of(common::std_config(), &item);
     // `R0` and `R1<Y>` (in the context of the method, which holds `Y`).
@@ -2924,7 +2866,7 @@ fn a_part_in_a_bound_is_told_from_the_entry_with_the_same_tokens() {
 
 #[test]
 fn a_part_in_a_predicate_is_not_the_entry_outside_it() {
-    // `R1<Y>` in the where predicate is a conflict (`UnprovableBound`), whereas the argument is not.
+    // `R1<Y>` in the where predicate is a conflict (`BoundCycle`), whereas the argument is not.
     let item: ItemTrait = parse_quote!(
         trait Tr {
             fn m<Y: Clone>(&self, a1: R1<Y>)
@@ -2935,7 +2877,7 @@ fn a_part_in_a_predicate_is_not_the_entry_outside_it() {
     );
     assert_eq!(
         errors_of(common::std_config(), &item),
-        [(Reason::UnprovableBound, "R1 < Y >".to_string())]
+        [(Reason::BoundCycle, "R1 < Y >".to_string())]
     );
     let (referrer, context) = referrer_of(common::std_config(), &item);
     // No type around it owns a cause of the conflict: no anchor.
@@ -2961,17 +2903,14 @@ fn a_part_in_a_predicate_is_not_the_entry_outside_it() {
 #[test]
 fn a_self_without_meaning_and_a_signature_make_parts_that_are_copied_as_written() {
     // (1) `Self` has no meaning: the type that names it is copied as written instead of being an
-    // entry, with an error for its path.
+    // entry, with no error (rustc reports the `Self`).
     let mut leaker = Leaker::new();
     let (context, ()) = leaker.enter_generics(&Generics::default(), |view| {
         view.visit_type(&parse_quote!(Rel));
         view.visit_type(&parse_quote!(Wrap<Self>));
     });
     let result = leaker.result();
-    assert_eq!(
-        described(result.errors()),
-        [(Reason::RelativePath, "Wrap < Self >".to_string())]
-    );
+    assert_eq!(described(result.errors()), []);
     let referrer = result.recovered();
     let mut copy: Vec<Type> = vec![parse_quote!(Rel), parse_quote!(Wrap<Self>)];
     let mut visitor = common::visitor(&referrer, context, |_, ix, _| parse_quote!(Entry<#ix>))
@@ -3063,8 +3002,8 @@ fn a_bound_whose_trait_conflicts_is_a_part_with_the_types_in_it() {
     assert_eq!(
         errors_of(common::std_config(), &item),
         [
-            (Reason::RelativePath, "RelTrait < R0 >".to_string()),
-            (Reason::RelativePath, "Other < R0 >".to_string()),
+            (Reason::NotAType, "RelTrait < R0 >".to_string()),
+            (Reason::NotAType, "Other < R0 >".to_string()),
         ]
     );
     let (referrer, context) = referrer_of(common::std_config(), &item);
@@ -3141,7 +3080,7 @@ fn a_path_of_a_value_that_conflicts_is_written_as_it_is_and_the_types_in_it_are_
     };
     assert_eq!(
         described(leak().0.errors()),
-        [(Reason::RelativePath, "inner :: make :: < R0 >".to_string())]
+        [(Reason::NotAType, "inner :: make :: < R0 >".to_string())]
     );
     let (result, context) = leak();
     let referrer = result.recovered();

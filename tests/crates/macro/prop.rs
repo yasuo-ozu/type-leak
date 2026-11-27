@@ -99,18 +99,9 @@ pub(crate) struct Args {
     /// ([`ValueTypes`]), and the host of a trait has the default bodies and values of the copy, not
     /// `unimplemented!()` and a value of the type of the constant.
     bodies: bool,
-    /// The macro takes the risk of an entry that names the own `Self` of a nested item together with
-    /// a bound that does: it accepts the `NestedSelfInBounds` errors (`LeakerResult::allow()`). Else
-    /// they stay, and the item is rejected.
-    nested_self_entries: bool,
-    /// The macro removes the entry of a risk of that kind instead of taking it: it calls
-    /// `LeakerResult::ignore()` for each `NestedSelfInBounds` error, so the entry has no impl and the
-    /// copy writes its type as written (the declaration of the type may have a bound that the impl
-    /// cannot prove, E0277). Not drawn by the property test.
-    ignore_risks: bool,
     /// `TYPE_LEAK_PROP_IGNORE`: an item that `prop_leak_accept` accepts is accepted by
     /// `LeakerResult::ignore()` of every error, in turn ([`ignore_all()`]), not by `allow()`: the
-    /// Referrer that the macro emits has the parts whole and the entries of the risks removed.
+    /// Referrer that the macro emits has the parts whole.
     ignore: bool,
     /// `marker = "::path::Marker"`: no effect since the projection is a call of a macro (it chose the
     /// self type of the impls, `ImplSelf::Marker`, which is gone: an entry that names no `Self` has
@@ -154,8 +145,6 @@ impl Parse for Args {
             marker: None,
             values: false,
             bodies: false,
-            nested_self_entries: false,
-            ignore_risks: false,
             ignore: false,
             stages: false,
             accepted: false,
@@ -182,8 +171,6 @@ impl Parse for Args {
                 ("marker", Lit::Str(s)) => args.marker = Some(s.parse()?),
                 ("values", Lit::Bool(b)) => args.values = b.value,
                 ("bodies", Lit::Bool(b)) => args.bodies = b.value,
-                ("nested_self_entries", Lit::Bool(b)) => args.nested_self_entries = b.value,
-                ("ignore_risks", Lit::Bool(b)) => args.ignore_risks = b.value,
                 ("ignore", Lit::Bool(b)) => args.ignore = b.value,
                 ("stages", Lit::Bool(b)) => args.stages = b.value,
                 ("accepted", Lit::Bool(b)) => args.accepted = b.value,
@@ -208,8 +195,7 @@ impl Args {
         let primitive = self.primitive;
         let (redeclare, values) = (self.redeclare, self.values);
         let bodies = self.bodies;
-        let (nested_self_entries, accepted) = (self.nested_self_entries, self.accepted);
-        let (ignore_risks, ignore) = (self.ignore_risks, self.ignore);
+        let (accepted, ignore) = (self.accepted, self.ignore);
         let (stages, stage) = (self.stages, self.stage);
         let via = &self.via;
         let marker = self.marker.as_ref().map(|marker| {
@@ -223,7 +209,7 @@ impl Args {
             .map(|p| quote!(#p).to_string().replace(' ', ""))
             .collect::<Vec<_>>()
             .join(",");
-        quote!(id = #id, prelude = #prelude, scope = #scope, allow = #allow, #marker primitive = #primitive, redeclare = #redeclare, values = #values, bodies = #bodies, nested_self_entries = #nested_self_entries, ignore_risks = #ignore_risks, ignore = #ignore, stages = #stages, accepted = #accepted, stage = #stage, via = #via)
+        quote!(id = #id, prelude = #prelude, scope = #scope, allow = #allow, #marker primitive = #primitive, redeclare = #redeclare, values = #values, bodies = #bodies, ignore = #ignore, stages = #stages, accepted = #accepted, stage = #stage, via = #via)
     }
 
     /// The item is nested in `enter_generics` and has a `Self` of its own: the copy is wrapped in a
@@ -551,29 +537,7 @@ fn analyze_config<A: Allow>(
         (via, scope, _) => panic!("test macro: `via = {:?}` with the scope {:?}", via, scope),
     };
     let assertions = leaker.assertions();
-    let mut result = leaker.result();
-    if args.nested_self_entries {
-        // The risk of an entry for any type that names `Self`: the error stays otherwise.
-        let risks: Vec<Cause> = result
-            .errors()
-            .iter()
-            .filter(|error| error.reason == Reason::NestedSelfInBounds)
-            .map(|error| error.cause.clone())
-            .collect();
-        result = result.allow(move |cause: &Cause, _: Place| risks.contains(cause));
-    }
-    if args.ignore_risks {
-        // The entry of each risk is removed: no impl, and the copy writes the type as written.
-        let risks: Vec<ErrorItem> = result
-            .errors()
-            .iter()
-            .filter(|error| error.reason == Reason::NestedSelfInBounds)
-            .cloned()
-            .collect();
-        for risk in &risks {
-            result = result.ignore(risk);
-        }
-    }
+    let result = leaker.result();
     (result, context, assertions)
 }
 
