@@ -305,20 +305,7 @@ fn the_type_holding_the_binder_has_the_generics_it_uses() {
 #[test]
 fn the_binders_are_independent() {
     // Only the output of the binder declaring the lifetime counts, also if another one has the
-    // same name in turn.
-    let mut found = leaked(parse_quote! {
-        trait Tr {
-            fn f(&self, a: for<'x> fn(Rel<'x>) -> &'x u8, b: for<'x> fn(Rel<'x>));
-        }
-    });
-    found.sort();
-    assert_eq!(
-        found,
-        [
-            e("Rel < 'x >", "< 'x >"),
-            e("for < 'x > fn (Rel < 'x >) -> & 'x u8", "")
-        ]
-    );
+    // same name in turn (`the_copy_is_rewritten_to_the_type_holding_the_binder`).
     // The inner binder declares `'y`, and `'x` is the outer one's, whose output has no lifetime.
     assert_eq!(
         leaked(parse_quote! {
@@ -504,8 +491,11 @@ fn the_copy_is_rewritten_to_the_type_holding_the_binder() {
     let (referrer, context) = analyze_in(leaker(), &item).unwrap();
     // The entries are ordered by context and then by their tokens.
     assert_eq!(
-        common::type_texts(&referrer),
-        ["for < 'x > fn (Rel < 'x >) -> & 'x u8", "Rel < 'x >"]
+        common::entries_with_generics(&referrer),
+        [
+            e("for < 'x > fn (Rel < 'x >) -> & 'x u8", ""),
+            e("Rel < 'x >", "< 'x >")
+        ]
     );
     let mut copy = item.clone();
     syn::visit_mut::VisitMut::visit_item_trait_mut(
@@ -918,7 +908,7 @@ fn a_reference_to_a_trait_object_which_is_leaked_as_a_whole_does_not_anchor_the_
         );
     }
     // (The reference is leaked alone if the output does not mention the lifetime:
-    // `test_reduce_roots_reference_to_a_trait_object_in_other_places` in
+    // `reference_to_a_trait_object_in_other_places` in
     // tests/output/reduce_roots.rs.) A reference to a trait object which is not a cause stays in
     // the copy, and anchors `'x`.
     assert_eq!(

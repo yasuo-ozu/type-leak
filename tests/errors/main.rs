@@ -9,4 +9,3 @@ mod flat_errors;
 mod notes;
 mod referrer_errors;
 mod written_errors;
-mod written_paths;

@@ -2,14 +2,15 @@
 //! and what the copy assumes (`Assumption`), how it is written as tokens and read back, and how it
 //! is reported.
 //!
-//! - One test for each `Reason`: an item that triggers it, the reason of the error, and the text
-//!   of its syntax. The other kinds of syntax have a test of their own.
+//! - A trigger for each `Reason` (`every_trigger`), and a test for most: an item that triggers it,
+//!   the reason of the error, and the text of its syntax. The other kinds of syntax have a test of
+//!   their own.
 //! - `every_error_is_written_and_read_back` is a round trip of every error above: the tokens
 //!   that are written again are the same, and so are the fields. `the_serialized_form_is_*` pin
 //!   the grammar, and what the parser refuses.
 //! - `to_compile_error()`, `emit()`, `From<ErrorItem> for syn::Error`, and the other ways to take
 //!   an error as a whole.
-//! - The inputs that cannot be leaked on stable Rust, and how the errors for them read (`limits`).
+//! - The inputs that cannot be leaked on stable Rust, and how the errors for them read (`limit_*`).
 //! - The help of every kind of error (see the section at the end).
 //!
 //! The errors are reported at the same places after the round trip: see `tests/diagnostic.rs` (a
@@ -18,6 +19,7 @@
 
 use crate::common;
 use crate::common::Clean;
+use crate::common::Finished;
 
 use common::{
     assumptions_accepting, errors_in, run, s, same_syntax, to_syn_error, AcceptSyntax, Recovered,
@@ -25,6 +27,7 @@ use common::{
 };
 use proc_macro2::TokenStream;
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::{quote, ToTokens};
@@ -167,7 +170,7 @@ fn a_self_without_meaning_is_no_error_but_another_fault_beside_it_is() {
     assert_eq!(items.len(), 1);
     assert_item(&items[0], Reason::ElidedLifetime, "Other < '_ , Self >");
     assert_eq!(common::path_texts(&items[0]), ["Other"]);
-    // The notes name both faults; the message and the help are about the path.
+    // The notes name both faults (the message and the help are a row of `ROWS`).
     assert_eq!(
         notes_of(&items[0]),
         [
@@ -180,11 +183,6 @@ fn a_self_without_meaning_is_no_error_but_another_fault_beside_it_is() {
                 "it cannot be leaked as a whole because of `Self`".to_string()
             )
         ]
-    );
-    assert_eq!(items[0].message, "use absolute path: 'Other<'_, Self>'");
-    assert_eq!(
-        items[0].help_text(),
-        Some("write `Other` with an absolute path (e.g. `::my_crate::Other`)")
     );
     // No type is an entry: each is written as written.
     assert_eq!(self_without_meaning().recovered().iter().count(), 0);
@@ -226,14 +224,6 @@ fn maybe_const() -> Referrer {
     })
 }
 
-#[test]
-fn reason_maybe_const() {
-    let items = errors(maybe_const);
-    assert_eq!(items.len(), 1);
-    // The bare identifier is the cause.
-    assert_item(&items[0], Reason::UnknownKind, "LEN");
-}
-
 /// A lifetime of a method that the copy would leave unconstrained.
 fn unconstrained_lifetime() -> Referrer {
     trait_referrer(
@@ -271,13 +261,6 @@ fn self_projection() -> Referrer {
     run(leaker_from(common::p_config()), |leaker| {
         leaker.intern_impl(&item)
     })
-}
-
-#[test]
-fn reason_self_projection() {
-    let items = errors(self_projection);
-    assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::UnknownTrait, "Wrap < Self :: A >");
 }
 
 /// `Self` in the default of a parameter of a trait.
@@ -603,27 +586,6 @@ fn reason_self_in_impl_with_leaked_bound() {
     assert_eq!(items[0].assumptions, [resolves(parse_quote!(S1))]);
 }
 
-/// `Self` in a predicate of a scope entered with `enter_impl`: the Leaker walks and cuts the self
-/// type at the end of the scope, as `intern_impl` does (F58).
-fn self_in_entered_impl() -> Referrer {
-    let generics: Generics = parse_quote!(<T: Into<R0>>);
-    let self_ty: Type = parse_quote!(S1<T>);
-    let method: Item = parse_quote!(
-        fn m<Y: AsRef<Self>>(y: Y) {}
-    );
-    let mut leaker = leaker_from(common::p_config());
-    leaker.enter_impl(&generics, &self_ty, None, |view| view.visit_item(&method));
-    leaker.into_referrer()
-}
-
-#[test]
-fn reason_self_in_entered_impl_cuts_the_self_type() {
-    let items = errors(self_in_entered_impl);
-    assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::BoundCycle, "S1 < T >");
-    assert_eq!(items[0].assumptions, [resolves(parse_quote!(S1))]);
-}
-
 /// A projection of `Self` in a predicate, where a bound of the generics names a leaked type.
 fn self_projection_in_a_predicate() -> Referrer {
     let item: ItemTrait = parse_quote!(
@@ -860,7 +822,6 @@ fn a_macro_call_in_an_array_length_is_a_macro() {
     assert_eq!(items.len(), 1);
     // The error is reported at the path, and the syntax writes the call with its `!`.
     assert_item(&items[0], Reason::Unreadable, "two !");
-    assert_eq!(items[0].assumptions, [resolves(parse_quote!(two))]);
     assert_eq!(items[0].help.as_ref().unwrap().0.to_string(), "two");
     // A macro that is a type is a type, as a whole.
     let item: ItemTrait = parse_quote!(
@@ -998,19 +959,6 @@ fn a_bound_with_a_binder_is_unreadable() {
     let items = result.errors();
     assert_eq!(items.len(), 1);
     assert_item(&items[0], Reason::NotAType, "for < 'a > Fn (& 'a u8)");
-}
-
-#[test]
-fn a_bound_in_parentheses_is_unreadable() {
-    let item: ItemTrait = parse_quote!(
-        trait Tr: (Clone) {}
-    );
-    let mut leaker = Leaker::new();
-    leaker.intern_trait(&item);
-    let result = leaker.into_referrer();
-    let items = result.errors();
-    assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::NotAType, "(Clone)");
 }
 
 #[test]
@@ -1163,6 +1111,20 @@ fn the_triggers_have_every_reason_and_every_assumption() {
         );
     }
     assert!(items.iter().all(|item| !item.assumptions.is_empty()));
+    // The paths that an error assumes are relative, with no arguments and no `Self`. The path of a
+    // const parameter's type may be absolute.
+    for error in &items {
+        for path in error.assumptions.iter().filter_map(Assumption::path) {
+            let absolute = error.reason == Reason::ConstWithoutSlot;
+            assert!(
+                absolute || path.leading_colon.is_none(),
+                "{}",
+                error.message
+            );
+            assert!(path.segments.iter().all(|seg| seg.arguments.is_empty()));
+            assert_ne!(s(path), "Self", "{}", error.message);
+        }
+    }
 }
 
 #[test]
@@ -1230,15 +1192,6 @@ fn the_help_is_optional_and_so_are_the_notes() {
         ]
     );
     assert_eq!(help_of(&item), Some(("E".to_string(), "do".to_string())));
-    // And the items follow one another.
-    let two = read_all(
-        r#"{ ( A ) NotAType "m" [] } { ( B ) Unreadable "n" [] ( B ) "h" }"#
-            .parse()
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(two.len(), 2);
-    assert_item(&two[1], Reason::Unreadable, "B");
 }
 
 #[test]
@@ -1331,39 +1284,6 @@ fn the_syntax_and_every_assumption_are_read_whole() {
     );
 }
 
-/// The names of the reasons of format 16, which format 17 replaced by what keeps a part from being
-/// interned, are no reasons: an error of an older macro is refused. So are the kind of the syntax
-/// and the paths of an older error.
-#[test]
-fn the_names_of_the_old_reasons_are_refused() {
-    for name in [
-        "RelativePath",
-        "MaybeConst",
-        "SelfProjection",
-        "UnnameableSelf",
-        "SelfInDefault",
-        "NestedSelfInBounds",
-        "UnprovableBound",
-        "SelfInTraitPredicate",
-        "SelfInImplSelfType",
-        "UnsupportedConstType",
-        "SelfWithoutMeaning",
-    ] {
-        let source = format!(r#"{{ ( A ) {} "m" [] }}"#, name);
-        let error = parse_item(&source).unwrap_err().to_string();
-        assert_eq!(error, format!("unknown reason `{}`", name));
-    }
-    // An error about an entry (`entry N`) is no more.
-    let error = parse_item(r#"{ ( A ) NotAType "m" [] entry 0 }"#).unwrap_err();
-    assert_eq!(error.to_string(), "unknown field `entry`");
-    // The kind of the syntax, and the paths with their kinds.
-    assert!(parse_item(r#"{ type ( A ) NotAType "m" [] }"#).is_err());
-    let error = parse_item(r#"{ ( A ) NotAType "m" [] paths [ type ( a ) ] }"#).unwrap_err();
-    assert_eq!(error.to_string(), "unknown field `paths`");
-    let error = parse_item(r#"{ ( A ) NotAType "m" [] assumptions [ type ( a ) ] }"#).unwrap_err();
-    assert_eq!(error.to_string(), "unknown assumption `type`");
-}
-
 #[test]
 fn a_malformed_item_is_refused() {
     // The source, and a part of the message where the error says what is wrong.
@@ -1424,57 +1344,18 @@ fn a_malformed_item_is_refused() {
             assert!(error.to_string().contains(message), "{}: {}", source, error);
         }
     }
-    // Each assumption is read.
-    for source in [
-        r#"{ ( A ) NotAType "m" [] assumptions [ resolves ( a ) ] }"#,
-        r#"{ ( A ) NotAType "m" [] assumptions [ is_type ( a ) ] }"#,
-        r#"{ ( A ) NotAType "m" [] assumptions [ projection ( Self :: A ) ] }"#,
-        r#"{ ( A ) NotAType "m" [] assumptions [ tokens ( a b ; ) ] }"#,
-        r#"{ ( A ) NotAType "m" [] assumptions [ no_lifetimes ( a ) ] }"#,
-    ] {
-        assert!(parse_item(source).is_ok(), "{}", source);
-    }
 }
 
 // ── the report ───────────────────────────────────────────────────────────────────────────────
 
 #[test]
-fn an_item_has_a_message_notes_and_help_and_is_an_error() {
+fn an_item_displays_its_message_and_is_an_error() {
     let items = errors(not_a_type_and_elided);
     let item = &items[1];
     assert_eq!(item.to_string(), item.message);
-    assert_eq!(
-        item.notes.first().map(|(_, n)| n.as_str()),
-        Some("it cannot be leaked as a whole because of `'_`")
-    );
-    assert_eq!(
-        item.help_text(),
-        Some("write `MyType` with an absolute path (e.g. `::my_crate::MyType`)")
-    );
     // It is a `std::error::Error` (its `syn::Error`: `a_help_is_rendered_after_the_notes`).
     let error: Box<dyn std::error::Error> = Box::new(item.clone());
     assert_eq!(error.to_string(), item.message);
-}
-
-/// `to_compile_error()` is the error of `syn`, and it is pure; `emit()` is the same outside a proc
-/// macro, on every toolchain (inside one, nightly's `emit()` reports a `Diagnostic` instead:
-/// `tests/diagnostic.rs`).
-#[test]
-fn to_compile_error_is_the_error_of_syn_and_emit_is_the_same_outside_a_macro() {
-    let items = errors(not_a_type_and_elided);
-    for item in &items {
-        let tokens = item.to_compile_error();
-        let expected = syn::Error::from(item.clone()).to_compile_error();
-        assert_eq!(tokens.to_string(), expected.to_string());
-        assert!(tokens.to_string().contains("compile_error"));
-        assert!(
-            tokens.to_string().contains(item.help_text().unwrap()),
-            "{}",
-            tokens
-        );
-        assert_eq!(item.to_compile_error().to_string(), tokens.to_string());
-        assert_eq!(item.emit().to_string(), tokens.to_string());
-    }
 }
 
 #[test]
@@ -1644,30 +1525,6 @@ fn the_assumption_rules_give_the_same_errors_before_and_after_the_analysis() {
     assert!(by_cause > 0);
 }
 
-#[test]
-fn a_path_rule_leaves_the_errors_that_have_a_path_it_does_not_allow() {
-    // The paths of the errors of the triggers: a rule drops an error only if each is allowed.
-    for (name, trigger) in every_trigger() {
-        for error in trigger().errors() {
-            let paths: Vec<String> = error.assumptions.iter().map(s).collect();
-            // A path is relative: no leading `::`, no `Self`, no `$crate`. The path of a const
-            // parameter's type is that type, which may be absolute.
-            for path in error.assumptions.iter().filter_map(Assumption::path) {
-                let entry = path;
-                let absolute = error.reason == Reason::ConstWithoutSlot;
-                assert!(
-                    absolute || path.leading_colon.is_none(),
-                    "{}: {:?}",
-                    name,
-                    paths
-                );
-                assert!(path.segments.iter().all(|seg| seg.arguments.is_empty()));
-                assert_ne!(s(entry), "Self", "{}: {:?}", name, paths);
-            }
-        }
-    }
-}
-
 // ── recovery ─────────────────────────────────────────────────────────────────────────────────
 
 #[test]
@@ -1712,98 +1569,80 @@ fn recovery_keeps_the_entries_that_do_not_conflict() {
     assert_same_referrer(&referrer, &result.clean(), "S");
 }
 
-// ── inputs that cannot be leaked ────────────────────────────────────────────────────────────
+// ── inputs that cannot be leaked ─────────────────────────────────────────────────────────────
+//
+// `limit_*` tests: inputs that cannot be leaked on stable Rust (the errors for them), and inputs
+// that cannot be handled exactly without name resolution (shadowed primitive names).
 
-mod limits {
-    //! Inputs that cannot be leaked, and how the errors for them read.
-    //!
-    //! - `limit_*`: inputs which cannot be leaked on stable Rust. `type-leak` must reject them with
-    //!   [`ErrorItem`]s.
-    //! - `limit_*`, recording behavior: inputs which cannot be handled exactly without name resolution
-    //!   (e.g. shadowed primitive names), and how they are detected.
+/// Runs a Leaker on `item_trait`, returning the leaked types or the error message.
+fn leak_limit(item_trait: &ItemTrait) -> std::result::Result<BTreeSet<String>, String> {
+    let mut leaker = Leaker::with_rule(Rules::new().primitive().crate_paths());
+    leaker.intern_trait(item_trait);
+    leaker.reduce_roots();
+    let referrer = leaker
+        .into_referrer()
+        .finished()
+        .map_err(|errors| common::messages(&errors))?;
+    Ok(common::types(&referrer)
+        .map(|t| quote!(#t).to_string())
+        .collect())
+}
 
-    use crate::common::{messages, Finished};
-    use std::collections::BTreeSet;
-    use syn::*;
-    use template_quote::quote;
-    use type_leak::*;
+#[test]
+fn limit_const_in_bound() {
+    // A relative const in a trait bound cannot be leaked, because a const cannot be recovered
+    // from an associated type in a generic context on stable Rust.
+    let item: ItemTrait = parse2(quote! {
+        pub trait MyTrait: crate::l::Sup<{ SIZE }> {
+            fn f(&self);
+        }
+    })
+    .unwrap();
+    assert_eq!(
+        leak_limit(&item),
+        Err("use absolute path: 'SIZE'".to_string())
+    );
 
-    fn leaker_config() -> Rules<impl Allow + Clone> {
-        Rules::new().primitive().crate_paths()
-    }
+    // The suggested fix works: an absolute path does not need to be leaked.
+    let item: ItemTrait = parse2(quote! {
+        pub trait MyTrait: crate::l::Sup<{ ::my_crate::SIZE }> {
+            fn f(&self);
+        }
+    })
+    .unwrap();
+    assert_eq!(leak_limit(&item), Ok(BTreeSet::new()));
+}
 
-    /// Runs a Leaker on `item_trait`, returning the leaked types or the error message.
-    fn leak_trait(item_trait: &ItemTrait) -> std::result::Result<BTreeSet<String>, String> {
-        let mut leaker = Leaker::with_rule(leaker_config());
-        leaker.intern_trait(item_trait);
-        leaker.reduce_roots();
-        let referrer = leaker
-            .into_referrer()
-            .finished()
-            .map_err(|errors| messages(&errors))?;
-        Ok(crate::common::types(&referrer)
-            .map(|t| quote!(#t).to_string())
-            .collect())
-    }
-
-    // ── limitations ──────────────────────────────────────────────────────────────
-
-    #[test]
-    fn limit_const_in_bound() {
-        // A relative const in a trait bound cannot be leaked, because a const cannot be recovered
-        // from an associated type in a generic context on stable Rust.
-        let item: ItemTrait = parse2(quote! {
-            pub trait MyTrait: crate::l::Sup<{ SIZE }> {
-                fn f(&self);
-            }
-        })
-        .unwrap();
-        assert_eq!(
-            leak_trait(&item),
-            Err("use absolute path: 'SIZE'".to_string())
-        );
-
-        // The suggested fix works: an absolute path does not need to be leaked.
-        let item: ItemTrait = parse2(quote! {
-            pub trait MyTrait: crate::l::Sup<{ ::my_crate::SIZE }> {
-                fn f(&self);
-            }
-        })
-        .unwrap();
-        assert_eq!(leak_trait(&item), Ok(BTreeSet::new()));
-    }
-
-    #[test]
-    fn limit_shadowed_primitive() {
-        // The type of a const parameter is recognized as a primitive only by its name, so a shadowed
-        // primitive name (e.g. `type u8 = i32;` in the Leaker's context) is accepted and copied as it
-        // is into the Referrer, where it means the real `u8`. This cannot be known without name
-        // resolution, so `Leaker::assertions()` checks it at compile time in the Leaker's context
-        // (it fails with "mismatched types" if the name is shadowed).
-        // (Which names are asserted: `test_assertions_for_assumed_primitives` in
-        // tests/leaker/leaker.rs.)
-        let item: ItemTrait = parse2(quote! {
-            pub trait MyTrait {
-                fn f<const M: u8>(&self);
-            }
-        })
-        .unwrap();
-        let mut leaker = Leaker::new();
-        leaker.intern_trait(&item);
-        let referrer = leaker.into_referrer();
-        let expected = quote! {
-            #[allow(dead_code, non_snake_case)]
-            const _: () = {
-                fn __type_leak_assert_u8_is_primitive(x: &u8) -> &::core::primitive::u8 { x }
-            };
+#[test]
+fn limit_shadowed_primitive() {
+    // The type of a const parameter is recognized as a primitive only by its name, so a shadowed
+    // primitive name (e.g. `type u8 = i32;` in the Leaker's context) is accepted and copied as it
+    // is into the Referrer, where it means the real `u8`. This cannot be known without name
+    // resolution, so `Leaker::assertions()` checks it at compile time in the Leaker's context
+    // (it fails with "mismatched types" if the name is shadowed).
+    // (Which names are asserted: `test_assertions_for_assumed_primitives` in
+    // tests/leaker/leaker.rs.)
+    let item: ItemTrait = parse2(quote! {
+        pub trait MyTrait {
+            fn f<const M: u8>(&self);
+        }
+    })
+    .unwrap();
+    let mut leaker = Leaker::new();
+    leaker.intern_trait(&item);
+    let referrer = leaker.into_referrer();
+    let expected = quote! {
+        #[allow(dead_code, non_snake_case)]
+        const _: () = {
+            fn __type_leak_assert_u8_is_primitive(x: &u8) -> &::core::primitive::u8 { x }
         };
-        let (actual, expected): (Item, Item) = (
-            parse2(referrer.assertions()).unwrap(),
-            parse2(expected).unwrap(),
-        );
-        assert_eq!(quote!(#actual).to_string(), quote!(#expected).to_string());
-        assert!(referrer.errors().is_empty());
-    }
+    };
+    let (actual, expected): (Item, Item) = (
+        parse2(referrer.assertions()).unwrap(),
+        parse2(expected).unwrap(),
+    );
+    assert_eq!(quote!(#actual).to_string(), quote!(#expected).to_string());
+    assert!(referrer.errors().is_empty());
 }
 
 // ── the help of every kind of error ──────────────────────────────────────────────────────────

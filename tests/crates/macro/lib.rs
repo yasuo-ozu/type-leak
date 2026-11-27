@@ -34,6 +34,8 @@
 
 mod bare;
 mod cut;
+#[path = "../../common/helpers.rs"]
+mod helpers;
 mod prop;
 mod scope;
 mod shared;
@@ -48,15 +50,7 @@ use syn::*;
 use template_quote::{quote, ToTokens};
 use type_leak::*;
 
-/// The errors as one `syn::Error`, one for each in order. Panics if there is none.
-pub(crate) fn to_syn_error(items: &[ErrorItem]) -> Error {
-    let mut errors = items.iter().cloned().map(Error::from);
-    let mut combined = errors.next().expect("at least one error");
-    for error in errors {
-        combined.combine(error);
-    }
-    combined
-}
+pub(crate) use helpers::*;
 
 /// Arguments of `#[leak(..)]`.
 struct LeakArgs {
@@ -299,6 +293,11 @@ pub(crate) fn call_types(ty: &Type) -> Option<Vec<Type>> {
     })
 }
 
+/// Whether `ty` is a call of the projection macro.
+pub(crate) fn is_call(ty: &Type) -> bool {
+    call_types(ty).is_some()
+}
+
 /// Visits the types in the call that `ty` is with `visitor`, as it would visit the type that the
 /// call stands for (syn does not read the tokens of a macro), and writes the call back. Returns
 /// `false`, and does nothing, if `ty` is no call.
@@ -369,16 +368,6 @@ pub(crate) fn entries_in(ty: &Type) -> Vec<(u64, EntryId, Path)> {
     find.0
 }
 
-/// The rule that allows the paths that start with one of `prefixes` (`Assumption::starts_with()`):
-/// an `Assumption::Resolves` of a path without generic arguments, as the analysis asks about one.
-pub(crate) fn starts_with(prefixes: Vec<Path>) -> impl Fn(&Assumption) -> bool {
-    move |assumption: &Assumption| {
-        matches!(assumption, Assumption::Resolves(path)
-            if path.segments.iter().all(|seg| seg.arguments.is_none()))
-            && prefixes.iter().any(|prefix| assumption.starts_with(prefix))
-    }
-}
-
 /// Whether `path` is one of the std types that the generator writes in an output and that hide a
 /// lifetime, which the Leaker does not know (`::core::str::Split<char>`, `Lines`).
 fn hides_a_lifetime(path: &Path) -> bool {
@@ -391,13 +380,10 @@ fn hides_a_lifetime(path: &Path) -> bool {
 /// `Assumption::NoLifetimes` of a path that hides a lifetime: that promise is false, and a copy
 /// that relies on it does not compile.
 pub(crate) fn vouching(errors: &[ErrorItem]) -> impl Fn(&Assumption) -> bool + Clone {
-    let known: Vec<Assumption> = (errors.iter())
-        .flat_map(|error| error.assumptions.iter().cloned())
-        .filter(|assumption| {
-            !matches!(assumption, Assumption::NoLifetimes(path) if hides_a_lifetime(path))
-        })
-        .collect();
-    move |assumption: &Assumption| known.contains(assumption)
+    vouching_except(
+        errors,
+        |assumption| matches!(assumption, Assumption::NoLifetimes(path) if hides_a_lifetime(path)),
+    )
 }
 
 /// An entry that `after`, which is `before` after `assume()` of `rule`, lacks and that has a path
@@ -448,31 +434,12 @@ pub(crate) fn removed_unvouched(
     None
 }
 
-/// F128: the error of a `Self` whose host adds a lifetime to a signature whose output takes the one
-/// that a path hides (syntax `Self`, no assumption but `NoLifetimes`, not `BoundCycle`). No rule
-/// drops it if it has no assumption, and `finish()` reports it only where the visitor wrote a host
-/// there and could not name the lifetime, or named it assuming a path in the output hides none.
-pub(crate) fn written_by_host(error: &ErrorItem) -> bool {
-    (error.assumptions.iter()).all(|assumption| matches!(assumption, Assumption::NoLifetimes(_)))
-        && error.reason != Reason::BoundCycle
-        && error.syntax.to_string() == "Self"
-}
-
 /// Assumes the assumptions of every error that remains, and nothing else ([`vouching()`]). The
 /// errors are a flat list, so none is left but F128's ([`written_by_host()`]). Another error
 /// without an assumption, which no rule drops, is a panic (`ERROR WITHOUT ASSUMPTIONS`, which
 /// `tests/prop_cross_crate` reads).
 pub(crate) fn allow_every_cause(referrer: Referrer) -> Referrer {
-    if let Some(error) = referrer
-        .errors()
-        .iter()
-        .find(|error| error.assumptions.is_empty() && !written_by_host(error))
-    {
-        panic!(
-            "ERROR WITHOUT ASSUMPTIONS: no rule drops `{}`: {}",
-            error.syntax, error.message
-        );
-    }
+    assert_assumptions(&referrer);
     let rule = vouching(referrer.errors());
     let after = referrer.clone().assume(rule.clone());
     if let Some(entry) = removed_unvouched(&referrer, &after, &rule) {
@@ -496,27 +463,10 @@ pub(crate) fn recovered(referrer: Referrer) -> Referrer {
     referrer
 }
 
-/// `referrer.finished()`: the Referrer if no error remains, else the errors (`finish()`).
-pub(crate) trait Finished {
-    fn finished(self) -> std::result::Result<Referrer, ReferrerError>;
-}
-
-impl Finished for Referrer {
-    fn finished(self) -> std::result::Result<Referrer, ReferrerError> {
-        self.clone().finish().map(|()| self)
-    }
-}
-
 /// The errors of the Leaker, reported with `ErrorItem::emit()` (a `Diagnostic` on nightly), one by
 /// one.
 pub(crate) fn report(errors: &[ErrorItem]) -> TokenStream {
     errors.iter().map(ErrorItem::emit).collect()
-}
-
-/// The messages of the errors of the Leaker, one per line.
-pub(crate) fn messages(errors: &[ErrorItem]) -> String {
-    let messages: Vec<&str> = errors.iter().map(|item| item.message.as_str()).collect();
-    messages.join("\n")
 }
 
 /// Analyzes a trait without allowing any relative path, reporting the errors with
@@ -717,48 +667,6 @@ fn type_string(ty: &Type) -> String {
     quote!(#ty).to_string()
 }
 
-/// The name of a generic parameter, as `substitute_args()` asks for it.
-pub(crate) fn param_ident(param: &GenericParam) -> &Ident {
-    match param {
-        GenericParam::Lifetime(param) => &param.lifetime.ident,
-        GenericParam::Type(param) => &param.ident,
-        GenericParam::Const(param) => &param.ident,
-    }
-}
-
-/// What a use site answers for a name: the argument at the position of the parameter of that name
-/// in `params`, if `args` reach it.
-pub(crate) fn answers<'a>(
-    params: &'a Punctuated<GenericParam, Token![,]>,
-    args: &'a [GenericArgument],
-) -> impl Fn(&Ident) -> Option<GenericArgument> + 'a {
-    move |name| {
-        let at = params.iter().position(|param| param_ident(param) == name)?;
-        args.get(at).cloned()
-    }
-}
-
-/// `ty` written at a site that answers names with `f` and `Self` with `self_ty` (`None`: `Self`
-/// stays): `substitute_args()` on `ty` as an argument.
-pub(crate) fn substitute_type(
-    ty: &Type,
-    mut f: impl FnMut(&Ident) -> Option<GenericArgument>,
-    self_ty: Option<&Type>,
-) -> std::result::Result<Type, EncodeError> {
-    let mut arg = GenericArgument::Type(ty.clone());
-    substitute_args(std::iter::once(&mut arg), |name: &Ident| {
-        if name == "Self" {
-            self_ty.map(|ty| GenericArgument::Type(ty.clone()))
-        } else {
-            f(name)
-        }
-    })?;
-    match arg {
-        GenericArgument::Type(ty) => Ok(ty),
-        other => Err(EncodeError::UnexpectedArgument(Box::new(other))),
-    }
-}
-
 /// The context of the entry `ix`.
 pub(crate) fn entry_context(referrer: &Referrer, ix: EntryId) -> &Context {
     referrer.iter().find(|(id, _, _)| *id == ix).unwrap().2
@@ -837,7 +745,7 @@ pub fn check_leak(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
         allowed,
         item,
     } = parse_macro_input!(input as CheckLeakInput);
-    let mut leaker = Leaker::with_rule(Rules::new().primitive().or_if(starts_with(allowed)));
+    let mut leaker = Leaker::with_rule(Rules::new().primitive().or_if(starts_with_any(allowed)));
     match &item {
         Item::Trait(item) => leaker.intern_trait(item),
         Item::Struct(item) => leaker.intern_struct(item),
@@ -886,7 +794,7 @@ fn leak_impl(args: LeakArgs, item_trait: ItemTrait) -> Result<TokenStream> {
             .primitive()
             .prelude()
             .bare_types()
-            .or_if(starts_with(args.allow.clone().into_iter().collect())),
+            .or_if(starts_with_any(args.allow.clone().into_iter().collect())),
     );
     let context = leaker.intern_trait(&item_trait);
     leaker.reduce_roots();

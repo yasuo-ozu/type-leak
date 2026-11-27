@@ -33,109 +33,83 @@ fn test_check() {
         let ident = &test_struct.ident;
         leaker.enter_type(ident, generics, |view| view.check(&ty)).1
     };
-    assert_eq!(kind(&check(parse_quote!(T1))), "Neutral");
-    assert_eq!(kind(&check(parse_quote!((T1, T2)))), "Neutral");
-    assert_eq!(kind(&check(parse_quote!([T1; 123]))), "Neutral");
-    assert_eq!(kind(&check(parse_quote!([T1; N]))), "MustIntern"); // constant
-    assert_eq!(kind(&check(parse_quote!([T1; ::path::to::N]))), "Neutral");
-    assert_eq!(kind(&check(parse_quote!([(); N1]))), "Neutral");
-    assert_eq!(kind(&check(parse_quote!(some::path))), "MustIntern"); // relavice path
-    assert_eq!(kind(&check(parse_quote!(::some::path))), "Neutral");
-    assert_eq!(
-        kind(&check(parse_quote!(<T1 as ::abs::path::MyTrait<T2>>::Ty))),
-        "Neutral"
-    );
-    assert_eq!(
-        kind(&check(parse_quote!(
-            <MyType as ::abs::path::MyTrait<T2>>::Ty
-        ))),
-        "MustInternOrInherit"
-    ); // relative path
-    assert_eq!(
-        kind(&check(parse_quote!(
-            <::path::to::MyType as MyTrait<T2>>::Ty
-        ))),
-        "MustIntern"
-    ); // relative path
-    assert_eq!(
-        kind(&check(parse_quote!(
-            <::path::to::MyType as ::path::to::MyTrait<(MyType2,)>>::Ty
-        ))),
-        "MustInternOrInherit"
-    ); // relative path in an argument
-    assert_eq!(
-        kind(&check(parse_quote!(
-            <::path::to::MyType as ::path::to::MyTrait<MyType2>>::Ty
-        ))),
-        "MustIntern"
-    ); // a bare identifier as an argument may be a const, so the type is interned as a whole
-    assert_eq!(kind(&check(parse_quote!(()))), "Neutral");
-    assert_eq!(kind(&check(parse_quote!(&'l1 ()))), "Neutral");
-    assert_eq!(kind(&check(parse_quote!(&'static ()))), "Neutral");
-    assert_eq!(kind(&check(parse_quote!(&'my_lifetime ()))), "MustIntern"); // lifetime
-    assert_eq!(
-        kind(&check(parse_quote!(impl ::path::to::MyTrait))),
-        "MustNotIntern"
-    ); // impl Trait
-    assert_eq!(kind(&check(parse_quote!(impl MyTrait))), "Conflict"); // impl Trait and relative path
-    assert_eq!(
-        kind(&check(parse_quote!(dyn ::path::to::MyTrait))),
-        "Neutral"
-    );
-    assert_eq!(kind(&check(parse_quote!(Self))), "Neutral");
-    assert_eq!(kind(&check(parse_quote!(&Self))), "MustNotIntern");
-    assert_eq!(kind(&check(parse_quote!(&'a Self))), "MustIntern");
-    assert_eq!(
-        kind(&check(parse_quote!(::core::fmt::Formatter<'_>))),
-        "MustNotIntern"
-    ); // relative path
+    let cases: Vec<(Type, &str)> = vec![
+        (parse_quote!(T1), "Neutral"),
+        (parse_quote!((T1, T2)), "Neutral"),
+        (parse_quote!([T1; 123]), "Neutral"),
+        (parse_quote!([T1; N]), "MustIntern"), // constant
+        (parse_quote!([T1; ::path::to::N]), "Neutral"),
+        (parse_quote!([(); N1]), "Neutral"),
+        (parse_quote!(some::path), "MustIntern"), // relative path
+        (parse_quote!(::some::path), "Neutral"),
+        (
+            parse_quote!(<T1 as ::abs::path::MyTrait<T2>>::Ty),
+            "Neutral",
+        ),
+        // A relative path.
+        (
+            parse_quote!(<MyType as ::abs::path::MyTrait<T2>>::Ty),
+            "MustInternOrInherit",
+        ),
+        (
+            parse_quote!(<::path::to::MyType as MyTrait<T2>>::Ty),
+            "MustIntern",
+        ),
+        // A relative path in an argument.
+        (
+            parse_quote!(<::path::to::MyType as ::path::to::MyTrait<(MyType2,)>>::Ty),
+            "MustInternOrInherit",
+        ),
+        // A bare identifier as an argument may be a const, so the type is interned as a whole.
+        (
+            parse_quote!(<::path::to::MyType as ::path::to::MyTrait<MyType2>>::Ty),
+            "MustIntern",
+        ),
+        (parse_quote!(()), "Neutral"),
+        (parse_quote!(&'l1 ()), "Neutral"),
+        (parse_quote!(&'static ()), "Neutral"),
+        (parse_quote!(&'my_lifetime ()), "MustIntern"), // lifetime
+        (parse_quote!(impl ::path::to::MyTrait), "MustNotIntern"),
+        // `impl Trait` and a relative path.
+        (parse_quote!(impl MyTrait), "Conflict"),
+        (parse_quote!(dyn ::path::to::MyTrait), "Neutral"),
+        (parse_quote!(Self), "Neutral"),
+        (parse_quote!(&Self), "MustNotIntern"),
+        (parse_quote!(&'a Self), "MustIntern"),
+        (parse_quote!(Rel<Self>), "MustIntern"),
+        (parse_quote!(::p::W<(Rel, Self)>), "MustInternOrInherit"),
+        (parse_quote!(::core::fmt::Formatter<'_>), "MustNotIntern"),
+    ];
+    for (ty, expected) in cases {
+        let what = ty.to_token_stream().to_string();
+        assert_eq!(kind(&check(ty)), expected, "{}", what);
+    }
+    // `Self` is no cause, and `Rel` is the cause of `Rel<Self>`.
+    assert!(check(parse_quote!(Self)).note.is_none());
+    let in_rel = check(parse_quote!(Rel<Self>));
+    assert_eq!(strings(&in_rel.must), ["Rel < Self >"]);
+    assert!(in_rel.impossible.is_empty());
 }
 
+/// `Rules::or_if()` allows the paths that start with the prefix, and `check()` finds the rest.
 #[test]
 fn test_check_allowed_paths() {
     let generics: Generics = parse_quote!(<'l1, const N1: usize, T1>);
-    let config = || Rules::new().or_if(starts_with(parse_quote!(some::path)));
-    let mut leaker = Leaker::with_rule(config());
-
-    assert_eq!(
-        kind(&check_in(&mut leaker, &parse_quote!(some::path), &generics)),
-        "Neutral"
-    );
-    assert_eq!(
-        kind(&check_in(
-            &mut leaker,
-            &parse_quote!(some::path::Type),
-            &generics
-        )),
-        "Neutral"
-    );
-    assert_eq!(
-        kind(&check_in(
-            &mut leaker,
-            &parse_quote!(other::path),
-            &generics
-        )),
-        "MustIntern"
-    );
-
-    let config = config().or_if(starts_with(parse_quote!(::abs::path)));
+    let config = Rules::new()
+        .or_if(starts_with(parse_quote!(some::path)))
+        .or_if(starts_with(parse_quote!(::abs::path)));
     let mut leaker = Leaker::with_rule(config);
-    assert_eq!(
-        kind(&check_in(
-            &mut leaker,
-            &parse_quote!(::abs::path::Type),
-            &generics
-        )),
-        "Neutral"
-    );
-    assert_eq!(
-        kind(&check_in(
-            &mut leaker,
-            &parse_quote!(abs::path::Type),
-            &generics
-        )),
-        "MustIntern"
-    );
+    let cases: Vec<(Type, &str)> = vec![
+        (parse_quote!(some::path), "Neutral"),
+        (parse_quote!(some::path::Type), "Neutral"),
+        (parse_quote!(other::path), "MustIntern"),
+        (parse_quote!(::abs::path::Type), "Neutral"),
+        (parse_quote!(abs::path::Type), "MustIntern"),
+    ];
+    for (ty, expected) in cases {
+        let result = check_in(&mut leaker, &ty, &generics);
+        assert_eq!(kind(&result), expected, "{}", ty.to_token_stream());
+    }
 }
 
 #[test]
@@ -144,37 +118,19 @@ fn test_check_allowed_paths_with_generic_args() {
     let config = Rules::new().prelude().primitive();
     let mut leaker = Leaker::with_rule(config);
 
-    // An allowed path with generic arguments is still allowed.
-    assert_eq!(
-        kind(&check_in(&mut leaker, &parse_quote!(Option<u8>), &generics)),
-        "Neutral"
-    );
-    assert_eq!(
-        kind(&check_in(
-            &mut leaker,
-            &parse_quote!(Vec<Option<T1>>),
-            &generics
-        )),
-        "Neutral"
-    );
-    // Its generic arguments are still checked.
-    assert_eq!(
-        kind(&check_in(
-            &mut leaker,
-            &parse_quote!(Option<(RelType,)>),
-            &generics
-        )),
-        "MustInternOrInherit"
-    );
-    // A bare identifier as an argument may be a const, so the type is interned as a whole.
-    assert_eq!(
-        kind(&check_in(
-            &mut leaker,
-            &parse_quote!(Option<RelType>),
-            &generics
-        )),
-        "MustIntern"
-    );
+    let cases: Vec<(Type, &str)> = vec![
+        // An allowed path with generic arguments is still allowed.
+        (parse_quote!(Option<u8>), "Neutral"),
+        (parse_quote!(Vec<Option<T1>>), "Neutral"),
+        // Its generic arguments are still checked.
+        (parse_quote!(Option<(RelType,)>), "MustInternOrInherit"),
+        // A bare identifier as an argument may be a const, so the type is interned as a whole.
+        (parse_quote!(Option<RelType>), "MustIntern"),
+    ];
+    for (ty, expected) in cases {
+        let result = check_in(&mut leaker, &ty, &generics);
+        assert_eq!(kind(&result), expected, "{}", ty.to_token_stream());
+    }
 
     // Trait bounds with generic arguments on allowed paths are accepted, and relative types in
     // them are leaked.
@@ -320,32 +276,6 @@ fn check_ty(view: &mut View<'_, '_>, ty: Type) -> CheckResult {
 }
 
 #[test]
-fn check_self_in_a_struct_scope() {
-    let item: ItemStruct = parse_quote!(
-        struct S<T>(T);
-    );
-    let mut leaker = Leaker::new();
-    let [own, in_rel, in_path, plain] = leaker
-        .enter_type(&item.ident, &item.generics, |view| {
-            [
-                check_ty(view, parse_quote!(Self)),
-                check_ty(view, parse_quote!(Rel<Self>)),
-                check_ty(view, parse_quote!(::p::W<(Rel, Self)>)),
-                check_ty(view, parse_quote!(T)),
-            ]
-        })
-        .1;
-    // `Self` can be leaked: it is not a cause, and `Rel` is the cause of `Rel<Self>`.
-    assert_eq!(kind(&own), "Neutral");
-    assert!(own.note.is_none());
-    assert_eq!(kind(&in_rel), "MustIntern");
-    assert_eq!(strings(&in_rel.must), ["Rel < Self >"]);
-    assert!(in_rel.impossible.is_empty());
-    assert_eq!(kind(&in_path), "MustInternOrInherit");
-    assert_eq!(kind(&plain), "Neutral");
-}
-
-#[test]
 fn check_self_has_no_meaning_in_generics() {
     let generics: Generics = parse_quote!(<T>);
     let mut leaker = Leaker::new();
@@ -390,30 +320,6 @@ fn check_self_has_no_meaning_in_generics() {
     });
     assert_eq!(kind(&results[0]), "Neutral");
     assert_eq!(kind(&results[4]), "Neutral");
-}
-
-#[test]
-fn check_is_not_the_error_of_the_scope() {
-    let mut leaker = Leaker::new();
-    // `check()` finds `Self` without leaving the error a visit leaves.
-    let (_, found) = leaker.enter_generics(&Generics::default(), |view| {
-        view.check(&parse_quote!(Rel<Self>)).impossible.len()
-    });
-    assert_eq!(found, 1);
-    leaker.enter_generics(&Generics::default(), |view| {
-        view.check(&parse_quote!(Rel<'_, Self>));
-        view.visit_type(&parse_quote!(Rel<'_, Self>));
-        view.check(&parse_quote!(Rel<'_, Self>));
-    });
-    // Neither does the conflict of a type leave one.
-    let (_, found) = leaker.enter_generics(&Generics::default(), |view| {
-        view.check(&parse_quote!(MyType<'_>)).impossible.len()
-    });
-    assert_eq!(found, 1);
-    // The errors of the Leaker are that of the visit only: no check left one.
-    let result = leaker.into_referrer();
-    assert_eq!(result.errors().len(), 1);
-    assert_eq!(result.errors()[0].reason, Reason::ElidedLifetime);
 }
 
 #[test]

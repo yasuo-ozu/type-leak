@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use syn::*;
 use type_leak::*;
 
+use crate::common;
 use crate::common::Clean;
 
 /// One token of the matcher of an arm.
@@ -140,7 +141,7 @@ fn arms() -> Vec<Arm> {
                     assert_eq!(traits.len(), 1, "a digit arm names one trait");
                     let class = traits[0];
                     let want = format!("<$has$crate::__repeater::Repeater{}<$a,$k>>::Type", class);
-                    assert_eq!(compact(&body), want);
+                    assert_eq!(common::compact(&body), want);
                     let arm = Arm::Digits { matcher, class };
                     // The digits, the tail up to four tokens, then HOST, KEY and ARGS.
                     let fixed = arm.prefix().len();
@@ -204,11 +205,6 @@ fn call_digits(ty: &Type) -> Vec<u8> {
 fn trait_class(path: &Path) -> usize {
     let last = path.segments.last().unwrap().ident.to_string();
     last.strip_prefix("Repeater").unwrap().parse().unwrap()
-}
-
-/// Text without whitespace, so that tokens compare whatever their spacing.
-fn compact(tokens: impl ToTokens) -> String {
-    tokens.to_token_stream().to_string().replace(' ', "")
 }
 
 /// The base-6 digit strings, from `0 0 0 0` to `5 5 5 5`.
@@ -363,7 +359,7 @@ fn the_const_arms_write_the_slot_types_of_the_impls() {
         let body = arms
             .iter()
             .find_map(|arm| match arm {
-                Arm::Const { prim: p, body, .. } if p == prim => Some(compact(body)),
+                Arm::Const { prim: p, body, .. } if p == prim => Some(common::compact(body)),
                 _ => None,
             })
             .unwrap_or_else(|| panic!("an arm for `{}`", prim));
@@ -373,7 +369,7 @@ fn the_const_arms_write_the_slot_types_of_the_impls() {
         // The element of the tuple that holds the const: `..<(), 0, .., C3, Type = ()>`.
         let elem = elems
             .iter()
-            .map(compact)
+            .map(common::compact)
             .find(|elem| elem.contains(&format!(",{},", name)))
             .unwrap_or_else(|| panic!("an element for `{}`", name));
         assert_eq!(expanded, elem, "{}", prim);
@@ -387,7 +383,8 @@ fn the_const_arms_write_the_slot_types_of_the_impls() {
     for (name, prim) in names.iter().zip(prims.iter()) {
         let expected = format!("::a::__repeater_proj!(@const {} {}),", prim, name);
         assert!(
-            compact(&call).contains(&compact(expected.parse::<TokenStream>().unwrap())),
+            common::compact(&call)
+                .contains(&common::compact(&expected.parse::<TokenStream>().unwrap())),
             "{}: {}",
             prim,
             call.to_token_stream()

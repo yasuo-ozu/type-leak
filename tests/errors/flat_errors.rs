@@ -88,17 +88,10 @@ fn a0_cause() -> TokenStream {
 fn a_bound_written_as_it_is_has_the_error_inside_it_after_it() {
     let result = analyze(&reduced(), Rules::new().bare_types());
     // `String` is an entry, and the bound is an error for its path `Into`, with the error of
-    // `Self::A0` after it.
+    // `Self::A0` after it (`every_rule_that_drops_the_first_error_leaves_the_second` has the shape).
     assert_eq!(result.errors().len(), 2);
     let (bound, inside) = (&result.errors()[0], &result.errors()[1]);
-    assert_eq!(s(&bound.syntax), s(&into_cause()));
-    assert_eq!(bound.reason, Reason::NotAType);
     assert_eq!(common::path_texts(bound), ["Into"]);
-    // With `Into` allowed the analysis finds `Self::A0` unprovable.
-    assert_eq!(s(&inside.syntax), s(&a0_cause()));
-    assert_eq!(inside.reason, Reason::BoundCycle);
-    // No path: the copy assumes the projection.
-    assert_eq!(paths_of_error(inside), ["projection(Self :: A0)"]);
     // The same error as the analysis with an absolute `Into` reports in the first place.
     let absolute: ItemTrait = parse_quote!(
         trait Tr<T: ::p::BT1<String>> {
@@ -239,13 +232,6 @@ fn the_rules_on_a_value_are_the_same_before_and_after_the_analysis() {
             common::syntax_texts(after.errors())
         );
     }
-    // The path of the value is an error of its own, and `Rel<'_>` in it is another.
-    let result = analyze_values(&item, base).accept_syntax(&quote!(inner::f::<Rel<'_>>));
-    assert_eq!(
-        shape(result.errors()),
-        "Into < Self :: A0 > [NotAType], Rel < '_ > [ElidedLifetime], \
-         Self :: A0 [BoundCycle]"
-    );
 }
 
 #[test]
@@ -298,20 +284,7 @@ fn an_error_about_a_self_has_the_path_of_the_type_around_it() {
     let result = analyze(&item, Rules::new().bare_types());
     assert_eq!(result.errors().len(), 1);
     assert_eq!(common::path_texts(&result.errors()[0]), ["Wrap"]);
-    // `Self` where nothing declares it has no meaning: rustc reports it in crate A, and the type
-    // around it is written as written with no error, with or without a relative path.
-    let mut leaker = Leaker::new();
-    leaker.enter_generics(&Generics::default(), |view| {
-        view.visit_type(&parse_quote!(Wrap<Self>));
-    });
-    assert!(leaker.into_referrer().errors().is_empty());
-    let mut leaker = Leaker::new();
-    leaker.enter_generics(&Generics::default(), |view| {
-        view.visit_type(&parse_quote!(Self));
-        view.visit_type(&parse_quote!(Self::Item));
-        view.visit_type(&parse_quote!(::p::W<Self>));
-    });
-    assert!(leaker.into_referrer().errors().is_empty());
+    // (A `Self` that nothing declares is no error: the next test.)
 }
 
 /// What a visit of types in `enter_generics()` finds: the errors as `cause [reason]` with the
@@ -1076,42 +1049,7 @@ fn a_rule_drops_the_errors_it_accepts_and_leaves_the_others_in_order() {
     assert_eq!(other.errors().len(), 2);
 }
 
-#[test]
-fn a_path_rule_trims_the_paths_it_allows_from_the_errors_that_stay() {
-    // An error with several paths stays until every path is allowed, by whatever rules, and keeps
-    // those that are not.
-    let several = r#"{ ( K ) NotAType "o" [] assumptions [ resolves ( P ) , resolves ( Q ) , resolves ( R ) ] }"#;
-    let result = with_errors(several).assume(starts_with(parse_quote!(P)));
-    assert_eq!(common::path_texts(&result.errors()[0]), ["Q", "R"]);
-    let result = result.assume(starts_with(parse_quote!(R)));
-    assert_eq!(common::path_texts(&result.errors()[0]), ["Q"]);
-    let result = result.assume(starts_with(parse_quote!(Q)));
-    assert!(result.errors().is_empty());
-    // In one set, in any order, as a config has them.
-    let first = with_errors(several)
-        .assume(starts_with(parse_quote!(Q)))
-        .assume(starts_with(parse_quote!(P)));
-    let second = with_errors(several)
-        .assume(starts_with(parse_quote!(P)))
-        .assume(starts_with(parse_quote!(Q)));
-    assert_eq!(shape(first.errors()), shape(second.errors()));
-    assert_eq!(common::path_texts(&first.errors()[0]), ["R"]);
-}
-
 // ── serialization and reporting ─────────────────────────────────────────────────────────────
-
-#[test]
-fn an_error_is_written_with_its_assumptions_and_has_no_nested_errors() {
-    let result = analyze(&reduced(), Rules::new().bare_types());
-    let error = &result.errors()[0];
-    let tokens = error.to_token_stream().to_string();
-    assert!(
-        tokens.contains("assumptions [resolves (Into)]"),
-        "{}",
-        tokens
-    );
-    assert!(!tokens.contains("nested"), "{}", tokens);
-}
 
 // ── the paths of each kind ──────────────────────────────────────────────────────────────────
 

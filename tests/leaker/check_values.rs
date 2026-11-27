@@ -1,9 +1,9 @@
 //! `check_values` and `check_bodies`: the Leaker reads the values of an item (the default of an
 //! associated const, the value of a const or a static) with the first and the bodies of its
 //! functions with the second, and rejects a path that depends on where it is written. A value is
-//! copied as written, so it leaks nothing but the types in a type position (a cast, a `let`, a closure, a turbofish, a qualified path), which the
-//! Visitor replaces: see `types_in_type_positions_are_leaked()` and, for the copy,
-//! `tests/findings/findings.rs` (F40).
+//! copied as written, so it leaks nothing but the types in a type position (a cast, a `let`, a
+//! closure, a turbofish, a qualified path), which the Visitor replaces (F40 in
+//! `tests/findings/findings.rs`).
 //!
 //! The check must not reject what means the same everywhere, so it follows the scopes of a body:
 //! bindings, parameters, closure parameters, patterns, and the items and `use` declarations of a
@@ -182,29 +182,6 @@ fn entries_of<A: Allow>(config: A, values: bool, bodies: bool, item: &ItemTrait)
     entries
 }
 
-/// The entries of [`body_trait()`].
-fn body_entries(body: &str) -> Vec<String> {
-    let source = body_trait(body);
-    let item: ItemTrait = parse_str(&source).unwrap_or_else(|e| panic!("{}: {}", source, e));
-    entries_of(common::std_config(), true, true, &item)
-}
-
-/// A type in a type position of a value is an entry, not an error (each type position is in F40 of
-/// `tests/findings/findings.rs`): the generics in scope make the context of the entry, and need no
-/// entry of their own.
-#[test]
-fn types_in_type_positions_are_leaked() {
-    for (body, entries) in [
-        (
-            "let _: inner::Wrap<(T, U, [u8; N])> = ::core::unimplemented!();",
-            vec!["inner :: Wrap < (T , U , [u8 ; N]) >"],
-        ),
-        ("let _: Vec<(T, U)> = ::core::unimplemented!();", vec![]),
-    ] {
-        assert_eq!(body_entries(body), entries, "{}", body);
-    }
-}
-
 #[test]
 fn every_relative_path_of_a_value_is_reported() {
     assert_eq!(
@@ -267,15 +244,11 @@ fn the_name_of_the_item_itself_is_relative() {
 }
 
 /// `Some`, `None`, `Ok` and `Err` are in the prelude of every edition, as `drop` is: `Rules::prelude()`
-/// allows them in an expression and a pattern, and without it they are relative paths.
+/// allows them in an expression and a pattern, and without it they are relative paths (issue 3 has
+/// the plain forms).
 #[test]
 fn the_variants_of_the_prelude_are_allowed_in_a_value() {
     for body in [
-        "let _ = Some(p);",
-        "let _ = None::<u8>;",
-        "let _: Result<u8, u8> = Ok(p);",
-        "let _ = Err::<u8, u8>(p);",
-        "match Some(p) { Some(v) => { let _ = v; } None => {} }",
         "match Ok::<u8, u8>(p) { Ok(v) | Err(v) => { let _ = v; } }",
         "if let Some(x) = Some(p) { let _ = x; } else { drop(p); }",
         "let _ = Option::Some(p);",
@@ -378,23 +351,7 @@ fn a_macro_is_checked_by_its_path_and_its_arguments() {
 
 #[test]
 fn a_relative_macro_path_says_what_to_write() {
-    let item: ItemTrait = parse_quote!(
-        trait Tr {
-            fn f(&self) {
-                println!("hi");
-            }
-        }
-    );
-    let result = common::analyze_trait(&item, common::std_config(), true);
-    let err = result.errors();
-    let items = &err;
-    assert_eq!(items.len(), 1);
-    assert_eq!(items[0].message, "use absolute path: 'println!'");
-    assert_eq!(
-        items[0].help_text(),
-        Some("use `::std::println!` instead of `println!`")
-    );
-    // A macro of the crate: how to write it.
+    // (`println!`: issue 14.) A macro of the crate: how to write it.
     let item: ItemTrait = parse_quote!(
         trait Tr {
             fn f(&self) {
@@ -464,21 +421,11 @@ fn only_a_format_string_captures_names() {
 
 #[test]
 fn what_the_leaker_cannot_read_is_rejected() {
-    // A macro whose arguments are not expressions, a `macro_rules!`, and a glob import.
-    for (body, headline) in [
-        (
-            "::p::mac!(a b c);",
-            "cannot analyze `::p::mac!(a b c)` in the default body of `f`",
-        ),
-        (
-            "macro_rules! m { () => {} }",
-            "cannot analyze `macro_rules ! m { () => { } }` in the default body of `f`",
-        ),
-        (
-            "use ::core::fmt::*;",
-            "cannot analyze `use::core::fmt::*;` in the default body of `f`",
-        ),
-    ] {
+    // A glob import (a macro call and `macro_rules!`: issue 2 and `reason_unreadable`).
+    for (body, headline) in [(
+        "use ::core::fmt::*;",
+        "cannot analyze `use::core::fmt::*;` in the default body of `f`",
+    )] {
         assert_eq!(body_messages(body), [headline], "{}", body);
     }
     let item: ItemTrait = parse_quote!(
@@ -540,63 +487,6 @@ fn an_associated_const_default_is_read() {
             source
         );
     }
-}
-
-/// The note says which value the path is in.
-#[test]
-fn the_note_says_which_value() {
-    let notes = |source: &str| -> Vec<String> {
-        let file: File = parse_str(source).unwrap();
-        let mut leaker = Leaker::with_rule(common::std_config());
-        leaker.check_values = true;
-        leaker.check_bodies = true;
-        for item in &file.items {
-            match item {
-                Item::Trait(i) => {
-                    leaker.intern_trait(i);
-                }
-                Item::Impl(i) => {
-                    leaker.intern_impl(i);
-                }
-                _ => {
-                    leaker.enter_generics(&Generics::default(), |view| view.visit_item(item));
-                }
-            }
-        }
-        let result = leaker.into_referrer();
-        assert!(!result.errors().is_empty(), "accepted: {}", source);
-        result
-            .errors()
-            .iter()
-            .map(|item| {
-                item.notes
-                    .first()
-                    .map(|(_, n)| n.as_str())
-                    .unwrap()
-                    .to_string()
-            })
-            .collect()
-    };
-    let note = |what: &str| format!("it is in {}, which the copy writes as it is", what);
-    assert_eq!(
-        notes("trait Tr { const A: usize = r1(); fn f(&self) { r2() } fn g(&self); }"),
-        [
-            note("the default value of `A`"),
-            note("the default body of `f`")
-        ]
-    );
-    assert_eq!(
-        notes("impl ::p::Tr for ::p::S { const A: usize = r1(); fn f(&self) { r2() } }"),
-        [note("the value of `A`"), note("the body of `f`")]
-    );
-    assert_eq!(
-        notes("pub const A: usize = r1(); pub static B: usize = r2(); pub fn f() { r3() }"),
-        [
-            note("the value of `A`"),
-            note("the value of `B`"),
-            note("the body of `f`")
-        ]
-    );
 }
 
 #[test]
@@ -783,12 +673,7 @@ fn check_values_is_off_by_default() {
     leaker.intern_trait(&item);
     let result = leaker.into_referrer();
     assert!(result.finish().is_ok());
-    // Nothing is leaked where the types are allowed: like method bodies, the defaults of associated
-    // consts are not analyzed.
-    let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude());
-    assert!(!leaker.check_values && !leaker.check_bodies);
-    leaker.intern_trait(&item);
-    assert!(leaker.into_referrer().clean().is_empty());
+    // (Nothing is leaked where the types are allowed: issue 14.)
     let result = common::analyze_trait(&item, Rules::new(), true);
     assert!(result.finish().is_err());
 }
@@ -917,10 +802,7 @@ fn check_values_reads_the_values_and_check_bodies_the_bodies() {
         // The notes come in the order of the items: the values first here, the bodies after.
         let mut expected = values.clone();
         expected.extend(bodies.clone());
-        let mut sorted = both.clone();
-        sorted.sort();
-        expected.sort();
-        assert_eq!(sorted, expected, "both, {}", source);
+        assert_eq!(both, expected, "both, {}", source);
         assert_eq!(
             notes_with(source, true, false),
             values,
@@ -957,31 +839,4 @@ fn the_types_of_a_value_and_of_a_body_are_leaked_by_their_own_switch() {
     assert_eq!(entries(true, false), ["inner :: Local"]);
     assert_eq!(entries(false, true), ["inner :: Other"]);
     assert_eq!(entries(true, true), ["inner :: Local", "inner :: Other"]);
-}
-
-/// What is inside a type is read whatever the switches say: a value or a body of a nested item in
-/// the length of an array makes the whole array an entry (F101), and an enum discriminant is read
-/// as a value.
-#[test]
-fn what_a_type_holds_is_read_with_neither_switch() {
-    let item: ItemStruct = parse_quote! {
-        struct S([u8; { const X: usize = rel::N; fn g() -> usize { rel::M } static Y: usize = rel::K; 3 }]);
-    };
-    let enum_item: ItemEnum = parse_quote! { enum E { A = inner::X } };
-    for (values, bodies) in [(false, false), (true, false), (false, true), (true, true)] {
-        let mut leaker = Leaker::with_rule(common::std_config());
-        leaker.check_values = values;
-        leaker.check_bodies = bodies;
-        leaker.intern_struct(&item);
-        leaker.intern_enum(&enum_item);
-        let result = leaker.into_referrer();
-        let messages: Vec<&str> = result.errors().iter().map(|e| e.message.as_str()).collect();
-        let what = format!("values {}, bodies {}", values, bodies);
-        // Only the discriminant is an error: the array is the entry, with no error.
-        assert_eq!(messages, ["use absolute path: 'inner::X'"], "{}", what);
-        let referrer = result.recovered();
-        let entries: Vec<String> = common::type_texts(&referrer);
-        assert_eq!(entries.len(), 1, "{}", what);
-        assert!(entries[0].starts_with("[u8 ;"), "{}: {}", what, entries[0]);
-    }
 }

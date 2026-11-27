@@ -254,21 +254,7 @@ fn an_associated_item_of_self_in_a_bound_names_the_generics() {
             "replace `Self::A` with `<Self as ::p::Tr>::A`",
         )
     );
-    // Not in an impl of a trait.
-    let item: ItemStruct = parse_quote!(
-        struct S<T: ::p::Tr<Self::A>>(Rel<T>);
-    );
-    let mut leaker = common::p_leaker();
-    leaker.intern_struct(&item);
-    let result = leaker.into_referrer();
-    let err = result.errors();
-    let items = shown(err);
-    assert!(!items.is_empty());
-    assert_eq!(
-        items[0].message,
-        "write `<Self as SomeTrait>::A` instead of `Self::A` in a bound of the generics of \
-         `Rel<T>`: the copy cannot tell which trait `A` comes from"
-    );
+    // (Not in an impl of a trait: a row of `ROWS` in error_items.rs.)
 }
 
 /// `Self::A` in a predicate of a method, in an impl of a trait whose bound names a leaked type:
@@ -480,16 +466,6 @@ const TIDY: &[(&str, Via, &str, &[&str])] = &[
             "instead of `Self::A` in `Rel<Self::A>`:",
             "because of `Self::A`",
             "replace `Self::A` with `<Self as SomeTrait>::A`,",
-        ],
-    ),
-    (
-        "`Self::A0` and a Fn sugar in a bound",
-        Via::Item,
-        "trait Tr { type A0; fn m<X>(&self) where X: Fn(&Self::A0) -> u8, Rel<X>: Default; }",
-        &[
-            "a bound of its generics names `Self::A0`",
-            "the bound `X : Fn (&Self::A0) -> u8` of its generics",
-            "write the bound without `Self::A0`,",
         ],
     ),
     (

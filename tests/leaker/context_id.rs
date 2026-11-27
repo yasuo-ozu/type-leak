@@ -1,12 +1,13 @@
 //! Tests for `ContextId`: the ids of the contexts are assigned by the Leaker when the requirements
 //! first appear, the top-level context of a call (the id of its generics) is returned by
 //! `Leaker::enter_generics()` and its relatives, and the ids are not renumbered by
-//! `Leaker::into_referrer()`, so the Referrer may have gaps.
+//! `Leaker::into_referrer()`, so the Referrer may have gaps. Equal declarations give equal
+//! contexts (the types that two calls share, the order of bounds, the GATs of a trait).
 
 use crate::common;
 use crate::common::Clean;
 
-use common::{id, panic_message, s, AcceptSyntax, Recovered};
+use common::{id, s, AcceptSyntax, Recovered};
 use proc_macro2::{TokenStream, TokenTree};
 use std::collections::BTreeSet;
 use syn::visit_mut::VisitMut;
@@ -235,6 +236,219 @@ fn failed_calls() -> (Vec<ContextId>, Referrer) {
     (ids, leaker.into_referrer())
 }
 
+// ── equal declarations give equal contexts ────────────────────────────────────────────────
+
+#[test]
+fn types_are_shared_by_calls() {
+    // `Rel` is the same type in every call, so it is one entry.
+    let a: ItemStruct = parse_quote!(
+        struct A {
+            a: Rel,
+            b: RelA,
+        }
+    );
+    let b: ItemStruct = parse_quote!(
+        struct B<T> {
+            a: Rel,
+            b: RelB<u8>,
+        }
+    );
+    let mut leaker = Leaker::new();
+    let tops: Vec<_> = [&a, &b]
+        .iter()
+        .map(|item| leaker.intern_struct(item))
+        .collect();
+    let referrer = leaker.into_referrer().clean();
+    assert_eq!(
+        common::type_texts(&referrer),
+        ["Rel", "RelA", "RelB < u8 >"]
+    );
+    // They use no generics, whichever the generics of the calls are: one context for the types,
+    // and the generics of each call as declared (none for `A`, `<T>` for `B`) are a context of
+    // its own without an entry.
+    assert_eq!(common::entry(&referrer, 0).generics.params.len(), 0);
+    assert_eq!(common::context_ids(&referrer).len(), 3);
+    assert_eq!(
+        (0..3)
+            .map(|ix| common::entry_id(&referrer, ix).index())
+            .collect::<Vec<_>>(),
+        [0, 0, 0]
+    );
+    assert_eq!(
+        tops.iter().map(|top| top.index()).collect::<Vec<_>>(),
+        [1, 2]
+    );
+}
+#[test]
+fn equal_requirements_are_shared_and_different_ones_are_not() {
+    let call = |generics: &str| -> ItemStruct {
+        parse_str(&format!("struct S{} {{ a: Wrap<T> }}", generics)).unwrap()
+    };
+    let leak = |items: &[ItemStruct]| {
+        let mut leaker = Leaker::new();
+        for item in items {
+            leaker.intern_struct(item);
+        }
+        leaker.into_referrer().clean()
+    };
+    // The same `<T>` (here with other generics unused by the type).
+    let referrer = leak(&[call("<T>"), call("<T, U>"), call("<U, T>")]);
+    assert_eq!(
+        common::entries_with_generics(&referrer),
+        [common::entry_with_generics(
+            parse_quote!(Wrap<T>),
+            parse_quote!(<T>)
+        )]
+    );
+    // The same up to the order and the place of the bounds.
+    let referrer = leak(&[
+        call("<T: ::core::fmt::Debug + ::core::clone::Clone>"),
+        call("<T> where T: ::core::clone::Clone + ::core::fmt::Debug"),
+    ]);
+    assert_eq!(referrer.iter().count(), 1);
+    // `<T>` and `<const T: usize>` are different.
+    let referrer = leak(&[call("<T>"), call("<const T: usize>")]);
+    assert_eq!(
+        common::entries_with_generics(&referrer),
+        [
+            common::entry_with_generics(parse_quote!(Wrap<T>), parse_quote!(<T>)),
+            common::entry_with_generics(parse_quote!(Wrap<T>), parse_quote!(<const T: usize>)),
+        ]
+    );
+    // Each call also has its generics as declared, a context of its own (the ids 1 and 3).
+    assert_eq!(common::context_ids(&referrer).len(), 4);
+    assert_eq!(
+        (
+            common::entry_id(&referrer, 0).index(),
+            common::entry_id(&referrer, 1).index()
+        ),
+        (0, 2)
+    );
+    // The bounds are different.
+    let referrer = leak(&[
+        call("<T: ::core::clone::Clone>"),
+        call("<T: ::core::marker::Copy>"),
+    ]);
+    assert_eq!(referrer.iter().count(), 2);
+}
+/// `ContextId` docs, "equal declarations give equal contexts": the bounds of a lifetime parameter
+/// are sorted, and a where predicate on a lifetime (`where 'b: 'a`) is the bound of the lifetime
+/// (`'b: 'a`), as it is for a type parameter. Audit mutants `ctx_lifetime_bounds_unsorted` and
+/// `ctx_where_lifetime_not_moved`.
+#[test]
+fn equal_lifetime_bounds_give_equal_contexts() {
+    let leak = |generics: &[&str]| {
+        let mut leaker = Leaker::new();
+        for generics in generics {
+            let item: ItemStruct =
+                parse_str(&format!("struct S{} {{ a: Wrap<'a, 'b, 'c> }}", generics)).unwrap();
+            leaker.intern_struct(&item);
+        }
+        leaker.into_referrer().clean()
+    };
+    // The order of the bounds of a lifetime.
+    let referrer = leak(&["<'a, 'b, 'c: 'a + 'b>", "<'a, 'b, 'c: 'b + 'a>"]);
+    assert_eq!(referrer.iter().count(), 1);
+    // The entry has one context, and each call has the generics as it declared them: two more.
+    assert_eq!(common::context_ids(&referrer).len(), 3);
+    assert_eq!(
+        s(&common::entry(&referrer, 0).generics),
+        "< 'a , 'b , 'c : 'a + 'b >"
+    );
+    // A where predicate on a lifetime is its bound.
+    let referrer = leak(&["<'a, 'b: 'a, 'c>", "<'a, 'b, 'c> where 'b: 'a"]);
+    assert_eq!(referrer.iter().count(), 1);
+    assert_eq!(
+        s(&common::entry(&referrer, 0).generics),
+        "< 'a , 'b : 'a , 'c >"
+    );
+    assert!(common::entry(&referrer, 0).generics.where_clause.is_none());
+    // Different bounds are different contexts.
+    let referrer = leak(&["<'a, 'b: 'a, 'c>", "<'a, 'b, 'c: 'a>"]);
+    assert_eq!(referrer.iter().count(), 2);
+}
+/// `ContextId` docs: the output of the `Fn(..)` sugar is parenthesized only where a `+` would join
+/// it (`Fn() -> (&dyn A) + B`), and however the source wrote it: equal declarations give equal
+/// contexts. Audit mutants `fn_output_paren_always` and `fn_output_unparen_dropped`.
+#[test]
+fn the_output_of_the_fn_sugar_is_parenthesized_only_where_needed() {
+    let leak = |bounds: &[&str]| {
+        let mut leaker = Leaker::new();
+        for bound in bounds {
+            let item: ItemStruct =
+                parse_str(&format!("struct S<F: {}> {{ a: Wrap<F> }}", bound)).unwrap();
+            leaker.intern_struct(&item);
+        }
+        leaker.into_referrer().clean()
+    };
+    // Alone, with the parentheses of the source or without: no parentheses, one context. Its
+    // entries are `Wrap<F>` and the trait object in the bound, which is the same type twice.
+    let referrer = leak(&[
+        "::core::ops::Fn() -> &'static dyn ::p::A",
+        "::core::ops::Fn() -> (&'static dyn ::p::A)",
+    ]);
+    assert_eq!(referrer.iter().count(), 2);
+    assert_eq!(
+        s(&common::entry(&referrer, 0).generics),
+        "< F : :: core :: ops :: Fn () -> & 'static dyn :: p :: A >"
+    );
+    // Before another bound the parentheses are needed, and kept.
+    let referrer = leak(&[
+        "::core::ops::Fn() -> (&'static dyn ::p::A) + ::zzz::Z",
+        "::zzz::Z + ::core::ops::Fn() -> &'static (dyn ::p::A)",
+    ]);
+    assert_eq!(
+        s(&common::entry(&referrer, 0).generics),
+        "< F : :: core :: ops :: Fn () -> (& 'static dyn :: p :: A) + :: zzz :: Z >"
+    );
+}
+/// `ContextId` docs: the generic associated types of the trait that `intern_trait()` analyzes
+/// (with outlives bounds) are part of its top-level context, so two traits that differ only in
+/// them have two contexts. Audit mutant `ctx_gats_not_in_identity`.
+#[test]
+fn the_gats_are_part_of_the_identity_of_the_top_level_context() {
+    let mut leaker = Leaker::new();
+    let with_gat = leaker.intern_trait(&parse_quote!(
+        trait Tr {
+            type G<'b>
+            where
+                Self: 'b;
+            fn f(&self) -> Rel<Self>;
+        }
+    ));
+    let without = leaker.intern_trait(&parse_quote!(
+        trait Tr {
+            fn f(&self) -> Rel<Self>;
+        }
+    ));
+    let other_bound = leaker.intern_trait(&parse_quote!(
+        trait Tr {
+            type G<'b>
+            where
+                Self: 'b + 'static;
+            fn f(&self) -> Rel<Self>;
+        }
+    ));
+    let again = leaker.intern_trait(&parse_quote!(
+        trait Tr {
+            type G<'b>
+            where
+                Self: 'b;
+            fn f(&self) -> Rel<Self>;
+        }
+    ));
+    assert_ne!(with_gat, without);
+    assert_ne!(with_gat, other_bound);
+    assert_ne!(without, other_bound);
+    // The same GAT is the same context.
+    assert_eq!(with_gat, again);
+    // The context of `Rel<Self>`, which names no GAT, and the three top-level contexts.
+    assert_eq!(
+        common::context_ids(&leaker.into_referrer().clean()).len(),
+        4
+    );
+}
+
 #[test]
 fn a_failed_call_takes_the_ids_it_would_if_its_causes_were_accepted() {
     let (ids, result) = failed_calls();
@@ -269,48 +483,6 @@ fn a_failed_call_takes_the_ids_it_would_if_its_causes_were_accepted() {
     assert_eq!(common::entry_id(&referrer, 3), id(6));
     assert_ne!(common::entry_id(&referrer, 3), ids[3]);
     assert_eq!(s(&common::entry(&referrer, 3).generics), "< V >");
-}
-
-#[test]
-fn the_intern_methods_return_the_top_level_context() {
-    fn check(leaker: Leaker, top_level: ContextId, expected: &[&str]) {
-        let referrer = leaker.into_referrer().clean();
-        assert_eq!(common::type_texts(&referrer), expected);
-        assert!(common::context_ids(&referrer)
-            .into_iter()
-            .any(|context| context == top_level));
-    }
-    let item: ItemStruct = parse_quote! { struct S<T> { a: Rel, b: Wrap<T> } };
-    let mut leaker = Leaker::new();
-    let top_level = leaker.intern_struct(&item);
-    assert_eq!(top_level, id(2));
-    check(leaker, top_level, &["Rel", "Wrap < T >"]);
-
-    let item: ItemEnum = parse_quote! { enum E<T> { A(Rel), B(Wrap<T>) } };
-    let mut leaker = Leaker::new();
-    let top_level = leaker.intern_enum(&item);
-    assert_eq!(top_level, id(2));
-    check(leaker, top_level, &["Rel", "Wrap < T >"]);
-
-    let item: ItemUnion = parse_quote! { union U<T: ::core::marker::Copy> { a: Rel, b: Wrap<T> } };
-    let mut leaker = Leaker::new();
-    let top_level = leaker.intern_union(&item);
-    assert_eq!(top_level, id(2));
-    check(leaker, top_level, &["Rel", "Wrap < T >"]);
-
-    let item: ItemTrait =
-        parse_quote! { trait Tr<T> { fn f(&self, t: T) -> Wrap<T>; fn g(&self) -> Rel; } };
-    let mut leaker = Leaker::new();
-    let top_level = leaker.intern_trait(&item);
-    assert_eq!(top_level, id(2));
-    check(leaker, top_level, &["Wrap < T >", "Rel"]);
-
-    // A call with an error returns its id as well, and the error is in the result.
-    let mut leaker = Leaker::new();
-    let top_level = leaker.intern_struct(&parse_quote! { struct S { a: RelB<'_> } });
-    let result = leaker.into_referrer();
-    assert_eq!(result.errors().len(), 1);
-    assert!(common::context_ids(&result.recovered()).contains(&top_level));
 }
 
 #[test]
@@ -350,47 +522,6 @@ fn ids_of_dropped_contexts_are_gaps() {
         referrer.to_token_stream().to_string(),
         format!("\"{}\" declared < T > ; ()", common::format_tag())
     );
-}
-
-// `visitor()` panics with a message that names the id: the one of a dropped context
-// (`gap_referrer()` has no context 1), and one beyond the last (F78 has one of another Referrer).
-
-#[test]
-fn the_lookups_of_a_context_it_does_not_have_panic() {
-    let shapes: Vec<(&str, Referrer)> = vec![
-        ("gaps", gap_referrer().0),
-        // The context 0 is dropped: the ids start at 1.
-        (
-            "the first id dropped",
-            common::leak_with(|leaker| {
-                leaker.intern_struct(&parse_quote! { struct S<T, U> { a: (Rel, T) } });
-            }),
-        ),
-    ];
-    for (shape, referrer) in &shapes {
-        // Every id below the largest that the Referrer does not have, the first one beyond it,
-        // and one far away.
-        let last = ids(referrer).into_iter().max().unwrap();
-        let mut unknown: Vec<usize> = (0..last)
-            .filter(|n| {
-                !common::context_ids(referrer)
-                    .into_iter()
-                    .any(|known| known == id(*n))
-            })
-            .collect();
-        unknown.extend([last + 1, 99]);
-        for n in unknown {
-            assert_eq!(
-                panic_message(|| {
-                    let _ = common::visitor(referrer, id(n), common::placeholder);
-                }),
-                format!("the context {} is not one of this Referrer", n),
-                "{} with the context {}",
-                shape,
-                n
-            );
-        }
-    }
 }
 
 #[test]

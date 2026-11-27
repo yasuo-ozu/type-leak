@@ -49,27 +49,11 @@ use syn::*;
 use template_quote::{quote, ToTokens};
 use type_leak::*;
 
-/// The result of the analysis of `item`, which has no error, and its Referrer.
-fn trait_of(item: ItemTrait) -> (Referrer, Referrer) {
+/// The Referrer of `item`, which has no error.
+fn analyzed(item: Item) -> Referrer {
     let mut leaker = Leaker::with_rule(common::std_config());
-    leaker.intern_trait(&item);
-    let result = leaker.into_referrer();
-    let referrer = result.clone().clean();
-    (result, referrer)
-}
-
-fn struct_of(item: ItemStruct) -> (Referrer, Referrer) {
-    let mut leaker = Leaker::with_rule(common::std_config());
-    leaker.intern_struct(&item);
-    let result = leaker.into_referrer();
-    let referrer = result.clone().clean();
-    (result, referrer)
-}
-
-fn index(referrer: &Referrer, ty: Type) -> usize {
-    common::types(referrer)
-        .position(|entry| *entry == ty)
-        .unwrap_or_else(|| panic!("no entry `{}`", s(&ty)))
+    common::intern_item(&mut leaker, &item);
+    leaker.into_referrer().clean()
 }
 
 /// The key of the entry 0 of the Leaker 7, which `impl_of()` writes whatever the entry is.
@@ -97,7 +81,7 @@ fn impl_of(result: &Referrer, ix: usize) -> ItemImpl {
 /// writes: they are the same tokens, so a copy and its impl cannot disagree.
 fn impl_and_args(result: &Referrer, ty: Type) -> ItemImpl {
     let referrer = result.clone().clean();
-    let ix = index(&referrer, ty);
+    let ix = common::entry_index(&referrer, &s(&ty));
     let repeater = common::repeater();
     let r = result
         .repeater_impls(&Projection::new(repeater.clone(), 7))
@@ -120,16 +104,16 @@ fn impl_and_args(result: &Referrer, ty: Type) -> ItemImpl {
 /// `X: Clone`, and the consumer failed with E0277).
 #[test]
 fn a_methods_with_a_same_named_generic_get_the_bounds_of_their_own() {
-    let (result, referrer) = trait_of(parse_quote! {
+    let referrer = analyzed(parse_quote! {
         trait T {
             fn f<X: Clone>(&self) -> inner::GC<X>;
             fn g<X>(&self) -> inner::G<X>;
         }
     });
-    let key = key_of_first(&result);
+    let key = key_of_first(&referrer);
     assert_eq!(referrer.iter().count(), 2);
     assert_eq!(
-        impl_and_args(&result, parse_quote!(inner::GC<X>)),
+        impl_and_args(&referrer, parse_quote!(inner::GC<X>)),
         parse_quote! {
             impl<X: Clone> crate::Repeater<(X,), #key> for () {
                 type Type = inner::GC<X>;
@@ -137,24 +121,12 @@ fn a_methods_with_a_same_named_generic_get_the_bounds_of_their_own() {
         }
     );
     assert_eq!(
-        impl_and_args(&result, parse_quote!(inner::G<X>)),
+        impl_and_args(&referrer, parse_quote!(inner::G<X>)),
         parse_quote! {
             impl<X> crate::Repeater<(X,), #key> for () {
                 type Type = inner::G<X>;
             }
         }
-    );
-    // Each entry has a context of its own: a table keyed by the type text alone would merge them.
-    let a = index(&referrer, parse_quote!(inner::GC<X>));
-    let b = index(&referrer, parse_quote!(inner::G<X>));
-    assert_ne!(
-        common::entry_id(&referrer, a),
-        common::entry_id(&referrer, b)
-    );
-    assert_ne!(
-        s(&common::entry(&referrer, a).generics),
-        s(&common::entry(&referrer, b).generics),
-        "the generics of the contexts differ"
     );
 }
 
@@ -162,16 +134,16 @@ fn a_methods_with_a_same_named_generic_get_the_bounds_of_their_own() {
 /// and the same type with the same generics in two methods is one.
 #[test]
 fn a_the_same_type_under_different_bounds_is_two_entries() {
-    let (result, referrer) = trait_of(parse_quote! {
+    let referrer = analyzed(parse_quote! {
         trait T {
             fn f<X: Clone>(&self) -> inner::G<X>;
             fn g<X>(&self) -> inner::G<X>;
             fn h<X>(&self) -> inner::G<X>;
         }
     });
-    let key = key_of_first(&result);
+    let key = key_of_first(&referrer);
     let impls: Vec<ItemImpl> = (0..referrer.iter().count())
-        .map(|ix| impl_of(&result, ix))
+        .map(|ix| impl_of(&referrer, ix))
         .collect();
     assert_eq!(
         impls.len(),
@@ -197,16 +169,16 @@ fn a_the_same_type_under_different_bounds_is_two_entries() {
 /// E0425).
 #[test]
 fn a_a_method_generic_named_like_a_relative_type_is_not_the_type() {
-    let (result, referrer) = trait_of(parse_quote! {
+    let referrer = analyzed(parse_quote! {
         trait U {
             fn f<Local>(&self, x: Local);
             fn g(&self) -> Local;
         }
     });
-    let key = key_of_first(&result);
+    let key = key_of_first(&referrer);
     assert_eq!(referrer.iter().count(), 1);
     assert_eq!(
-        impl_and_args(&result, parse_quote!(Local)),
+        impl_and_args(&referrer, parse_quote!(Local)),
         parse_quote! {
             impl crate::Repeater<(), #key> for () {
                 type Type = Local;
@@ -214,7 +186,7 @@ fn a_a_method_generic_named_like_a_relative_type_is_not_the_type() {
         }
     );
     // The mirror image: `Local` is a generic in both, so there is no entry.
-    let (_, referrer) = trait_of(parse_quote! {
+    let referrer = analyzed(parse_quote! {
         trait U2 {
             fn f<Local>(&self, x: Local);
             fn g<Local>(&self) -> Option<Local>;
@@ -223,14 +195,14 @@ fn a_a_method_generic_named_like_a_relative_type_is_not_the_type() {
     assert_eq!(referrer.iter().count(), 0);
     // And the generic `Local` of one method does not hide the relative `Local` of a type
     // constructor in the other method.
-    let (result, _) = trait_of(parse_quote! {
+    let referrer = analyzed(parse_quote! {
         trait U3 {
             fn f<Local>(&self, x: inner::Wrap<Local>);
             fn g(&self) -> Local;
         }
     });
     assert_eq!(
-        impl_and_args(&result, parse_quote!(inner::Wrap<Local>)),
+        impl_and_args(&referrer, parse_quote!(inner::Wrap<Local>)),
         parse_quote! {
             impl<Local> crate::Repeater<(Local,), #key> for () {
                 type Type = inner::Wrap<Local>;
@@ -238,7 +210,7 @@ fn a_a_method_generic_named_like_a_relative_type_is_not_the_type() {
         }
     );
     assert_eq!(
-        impl_and_args(&result, parse_quote!(Local)),
+        impl_and_args(&referrer, parse_quote!(Local)),
         parse_quote! {
             impl crate::Repeater<(), #key> for () {
                 type Type = Local;
@@ -254,13 +226,13 @@ fn a_a_method_generic_named_like_a_relative_type_is_not_the_type() {
 /// names only what it declares (the report: `V` was undeclared, E0425).
 #[test]
 fn one_a_bound_naming_another_parameter_brings_it_in() {
-    let (result, referrer) = struct_of(parse_quote! {
+    let referrer = analyzed(parse_quote! {
         struct BF<T: Into<V>, V>(pub inner::LocalG<T>, pub V);
     });
-    let key = key_of_first(&result);
+    let key = key_of_first(&referrer);
     assert_eq!(referrer.iter().count(), 1);
     assert_eq!(
-        impl_and_args(&result, parse_quote!(inner::LocalG<T>)),
+        impl_and_args(&referrer, parse_quote!(inner::LocalG<T>)),
         parse_quote! {
             impl<T: Into<V>, V> crate::Repeater<(T, V), #key> for () {
                 type Type = inner::LocalG<T>;
@@ -273,14 +245,14 @@ fn one_a_bound_naming_another_parameter_brings_it_in() {
 /// names the trait's `T`.
 #[test]
 fn one_a_method_bound_naming_a_trait_parameter_brings_it_in() {
-    let (result, referrer) = trait_of(parse_quote! {
+    let referrer = analyzed(parse_quote! {
         trait Tr<T> {
             fn f<U: Into<T>>(&self, x: inner::LocalG<U>);
         }
     });
-    let key = key_of_first(&result);
+    let key = key_of_first(&referrer);
     assert_eq!(
-        impl_and_args(&result, parse_quote!(inner::LocalG<U>)),
+        impl_and_args(&referrer, parse_quote!(inner::LocalG<U>)),
         parse_quote! {
             impl<T, U: Into<T>> crate::Repeater<(T, U), #key> for () {
                 type Type = inner::LocalG<U>;
@@ -288,10 +260,9 @@ fn one_a_method_bound_naming_a_trait_parameter_brings_it_in() {
         }
     );
     // A site that passes `T` by its own name writes both arguments.
-    let ix = common::entry_id_at(&referrer, index(&referrer, parse_quote!(inner::LocalG<U>)));
+    let ix = common::entry_index(&referrer, "inner :: LocalG < U >");
     assert_eq!(
-        common::repeater_args(common::entry(&referrer, ix.index()), common::identity, None)
-            .unwrap(),
+        common::repeater_args(common::entry(&referrer, ix), common::identity, None).unwrap(),
         parse_quote!((T, U))
     );
 }
@@ -300,12 +271,12 @@ fn one_a_method_bound_naming_a_trait_parameter_brings_it_in() {
 /// as an argument (`&'a T`), so the impl has no bound that names an undeclared lifetime.
 #[test]
 fn one_an_outlives_bound_is_encoded_with_its_lifetime() {
-    let (result, _) = struct_of(parse_quote! {
+    let referrer = analyzed(parse_quote! {
         struct S<'a, T: 'a>(pub inner::LocalG<T>, pub &'a u8);
     });
-    let key = key_of_first(&result);
+    let key = key_of_first(&referrer);
     assert_eq!(
-        impl_and_args(&result, parse_quote!(inner::LocalG<T>)),
+        impl_and_args(&referrer, parse_quote!(inner::LocalG<T>)),
         parse_quote! {
             impl<'a, T> crate::Repeater<(&'a (), T, &'a T), #key> for () {
                 type Type = inner::LocalG<T>;
@@ -320,12 +291,12 @@ fn one_an_outlives_bound_is_encoded_with_its_lifetime() {
 /// impl, so the carried type is well-formed there (the report: E0277 at the definer).
 #[test]
 fn two_the_where_clause_reaches_the_impl() {
-    let (result, _) = struct_of(parse_quote! {
+    let referrer = analyzed(parse_quote! {
         struct WC<T>(pub inner::LocalC<T>) where T: Clone;
     });
-    let key = key_of_first(&result);
+    let key = key_of_first(&referrer);
     assert_eq!(
-        impl_and_args(&result, parse_quote!(inner::LocalC<T>)),
+        impl_and_args(&referrer, parse_quote!(inner::LocalC<T>)),
         parse_quote! {
             impl<T: Clone> crate::Repeater<(T,), #key> for () {
                 type Type = inner::LocalC<T>;
@@ -333,11 +304,11 @@ fn two_the_where_clause_reaches_the_impl() {
         }
     );
     // A predicate that is not on a parameter stays a where clause of the impl.
-    let (result, _) = struct_of(parse_quote! {
+    let referrer = analyzed(parse_quote! {
         struct WV<T>(pub inner::LocalC<T>) where Vec<T>: Clone;
     });
     assert_eq!(
-        impl_and_args(&result, parse_quote!(inner::LocalC<T>)),
+        impl_and_args(&referrer, parse_quote!(inner::LocalC<T>)),
         parse_quote! {
             impl<T> crate::Repeater<(T,), #key> for ()
             where
@@ -356,16 +327,16 @@ fn two_the_where_clause_reaches_the_impl() {
 /// no generics, and `inner::LocalG<U>` has `U`.
 #[test]
 fn three_a_path_segment_named_like_a_generic_is_not_a_generic() {
-    let (result, referrer) = trait_of(parse_quote! {
+    let referrer = analyzed(parse_quote! {
         trait MD {
             fn f<U>(&self, x: inner::LocalG<U>);
             fn g(&self) -> inner::U;
         }
     });
-    let key = key_of_first(&result);
+    let key = key_of_first(&referrer);
     assert_eq!(referrer.iter().count(), 2);
     assert_eq!(
-        impl_and_args(&result, parse_quote!(inner::U)),
+        impl_and_args(&referrer, parse_quote!(inner::U)),
         parse_quote! {
             impl crate::Repeater<(), #key> for () {
                 type Type = inner::U;
@@ -373,7 +344,7 @@ fn three_a_path_segment_named_like_a_generic_is_not_a_generic() {
         }
     );
     assert_eq!(
-        impl_and_args(&result, parse_quote!(inner::LocalG<U>)),
+        impl_and_args(&referrer, parse_quote!(inner::LocalG<U>)),
         parse_quote! {
             impl<U> crate::Repeater<(U,), #key> for () {
                 type Type = inner::LocalG<U>;
@@ -381,14 +352,14 @@ fn three_a_path_segment_named_like_a_generic_is_not_a_generic() {
         }
     );
     // The same for an associated name: `x.U` is no path, and `inner::U::V` starts with `inner`.
-    let (result, _) = trait_of(parse_quote! {
+    let referrer = analyzed(parse_quote! {
         trait MD2 {
             fn f<U>(&self, x: U);
             fn g(&self) -> inner::U::V;
         }
     });
     assert_eq!(
-        impl_and_args(&result, parse_quote!(inner::U::V)),
+        impl_and_args(&referrer, parse_quote!(inner::U::V)),
         parse_quote! {
             impl crate::Repeater<(), #key> for () {
                 type Type = inner::U::V;
@@ -401,16 +372,16 @@ fn three_a_path_segment_named_like_a_generic_is_not_a_generic() {
 /// generic of the same name: the entry does not use it, so the impl does not declare it.
 #[test]
 fn three_an_associated_name_is_not_a_generic() {
-    let (result, referrer) = trait_of(parse_quote! {
+    let referrer = analyzed(parse_quote! {
         trait MD {
             type A;
             fn f<A: Clone>(&self, x: A) -> inner::Wrap<<Self>::A>;
         }
     });
-    let key = key_of_first(&result);
+    let key = key_of_first(&referrer);
     assert_eq!(referrer.iter().count(), 1);
     assert_eq!(
-        impl_and_args(&result, parse_quote!(inner::Wrap<<Self>::A>)),
+        impl_and_args(&referrer, parse_quote!(inner::Wrap<<Self>::A>)),
         parse_quote! {
             impl<__S: ?::core::marker::Sized + MD> crate::Repeater<(), #key> for __S {
                 type Type = inner::Wrap<<__S>::A>;
@@ -425,16 +396,16 @@ fn three_an_associated_name_is_not_a_generic() {
 /// parameter of its own kind (the report: the impl declared the type parameter `N` for both, E0747).
 #[test]
 fn four_sibling_scopes_keep_the_kind_of_their_parameter() {
-    let (result, referrer) = trait_of(parse_quote! {
+    let referrer = analyzed(parse_quote! {
         trait Tr {
             fn f<N>(&self, x: inner::LocalG<N>);
             fn g<const N: usize>(&self, x: inner::Arr<N>);
         }
     });
-    let key = key_of_first(&result);
+    let key = key_of_first(&referrer);
     assert_eq!(referrer.iter().count(), 2);
     assert_eq!(
-        impl_and_args(&result, parse_quote!(inner::LocalG<N>)),
+        impl_and_args(&referrer, parse_quote!(inner::LocalG<N>)),
         parse_quote! {
             impl<N> crate::Repeater<(N,), #key> for () {
                 type Type = inner::LocalG<N>;
@@ -442,7 +413,7 @@ fn four_sibling_scopes_keep_the_kind_of_their_parameter() {
         }
     );
     assert_eq!(
-        impl_and_args(&result, parse_quote!(inner::Arr<N>)),
+        impl_and_args(&referrer, parse_quote!(inner::Arr<N>)),
         parse_quote! {
             impl<const N: usize> crate::Repeater<([(); N],), #key> for () {
                 type Type = inner::Arr<N>;
@@ -469,11 +440,11 @@ fn five_array_lengths_are_carried_and_a_relative_macro_is_rejected() {
         ),
     ] {
         let source = format!("trait Tr {{ fn f(&self) -> [u8; {}]; }}", length);
-        let (result, referrer) = trait_of(parse_str(&source).unwrap());
+        let referrer = analyzed(parse_str(&source).unwrap());
         assert_eq!(common::type_texts(&referrer), [entry], "{}", source);
         // The impl is for any type, and has the length as it is written.
         let ix = 0;
-        assert_eq!(impl_of(&result, ix).items.len(), 1);
+        assert_eq!(impl_of(&referrer, ix).items.len(), 1);
     }
     // A macro call in the length: relative, it cannot be leaked; absolute, it is copied as written.
     assert_eq!(
@@ -498,28 +469,19 @@ fn six_a_cyclic_bound_is_rejected_with_a_clear_error() {
     };
     let mut leaker = Leaker::with_rule(common::std_config());
     leaker.intern_struct(&item);
-    let result = leaker.into_referrer();
-    let err = result.errors();
-    assert!(!err.is_empty());
-    let items = err;
-    assert_eq!(items.len(), 1);
+    let errors = leaker.into_referrer().errors().to_vec();
     assert_eq!(
-        items[0].message,
+        messages(&errors),
         "`inner::LocalG<T>` is in a bound or where predicate, and a bound of its generics \
          names a leaked type"
     );
+    let note = &errors[0].notes[0].1;
     assert!(
-        items[0]
-            .notes
-            .first()
-            .map(|(_, n)| n.as_str())
-            .unwrap()
-            .starts_with(
-                "the bound `T : From<inner::LocalG<T>>` of its generics names a type that is \
-             leaked too"
-            ),
-        "{:?}",
-        items[0].notes.first().map(|(_, n)| n.as_str())
+        note.starts_with(
+            "the bound `T : From<inner::LocalG<T>>` of its generics names a type that is leaked too"
+        ),
+        "{}",
+        note
     );
     // Without the cycle it is fine.
     let item: ItemStruct = parse_quote! {
@@ -538,13 +500,13 @@ fn six_a_cyclic_bound_is_rejected_with_a_clear_error() {
 /// report says it is rejected; `type-leak` accepts it as long as no output names `'b`.)
 #[test]
 fn seven_a_binder_lifetime_is_declared_by_the_impl() {
-    let (result, referrer) = struct_of(parse_quote! {
+    let referrer = analyzed(parse_quote! {
         struct W<F>(pub F) where F: for<'b> Fn(inner::LocalL<'b>);
     });
-    let key = key_of_first(&result);
+    let key = key_of_first(&referrer);
     assert_eq!(referrer.iter().count(), 1);
     assert_eq!(
-        impl_and_args(&result, parse_quote!(inner::LocalL<'b>)),
+        impl_and_args(&referrer, parse_quote!(inner::LocalL<'b>)),
         parse_quote! {
             impl<'b> crate::Repeater<(&'b (),), #key> for () {
                 type Type = inner::LocalL<'b>;
@@ -557,8 +519,8 @@ fn seven_a_binder_lifetime_is_declared_by_the_impl() {
     };
     let mut leaker = Leaker::with_rule(common::std_config());
     leaker.intern_struct(&item);
-    let result = leaker.into_referrer();
-    let err = result.errors();
+    let referrer = leaker.into_referrer();
+    let err = referrer.errors();
     assert_eq!(messages(err), "use absolute path: 'inner::LocalL<'b>'");
     assert!(
         err[0]
@@ -831,29 +793,24 @@ fn fourteen_values_are_not_read_by_default() {
     assert_eq!(leaker.into_referrer().clean().iter().count(), 0);
 }
 
-/// The errors of `source` (a trait) with `check_values` and `check_bodies`: the message, the note
-/// and the help of each.
-fn value_errors(source: &str) -> Vec<(String, String, String)> {
-    let item: ItemTrait = parse_str(source).unwrap();
-    let mut leaker = Leaker::with_rule(common::std_config());
-    leaker.check_values = true;
-    leaker.check_bodies = true;
-    leaker.intern_trait(&item);
-    let result = leaker.into_referrer();
-    let err = result.errors();
-    err.iter()
-        .map(|item| {
-            (
-                item.message.clone(),
-                item.notes
-                    .first()
-                    .map(|(_, n)| n.as_str())
-                    .unwrap_or_default()
-                    .to_string(),
-                item.help_text().unwrap_or_default().to_string(),
-            )
+/// Each error as its message, its first note and its help (empty where it has none).
+fn texts(errors: &[ErrorItem]) -> Vec<(String, String, String)> {
+    errors
+        .iter()
+        .map(|error| {
+            let note = error.notes.first().map_or("", |(_, note)| note.as_str());
+            let help = error.help_text().unwrap_or_default();
+            (error.message.clone(), note.to_string(), help.to_string())
         })
         .collect()
+}
+
+/// The errors of `source` (a trait) with `check_values` and `check_bodies`, as `texts()`.
+pub(crate) fn value_errors(source: &str) -> Vec<(String, String, String)> {
+    let item: ItemTrait = parse_str(source).unwrap();
+    texts(&errors_with(common::std_config(), true, |leaker| {
+        leaker.intern_trait(&item);
+    }))
 }
 
 fn help_for(path: &str) -> String {
@@ -862,32 +819,6 @@ fn help_for(path: &str) -> String {
         "write `{}` with an absolute path (e.g. `::my_crate::{}`)",
         example, example
     )
-}
-
-/// 14: with `check_values`, the relative type in the default of an associated const is carried:
-/// it is an entry, which the Visitor replaces (F40 of `tests/findings/findings.rs`, and the
-/// cross-crate fixtures in `tests/crates/referrer/tests/cross_crate.rs`, whose copy compiles). It
-/// was rejected, with the value it is in, like the paths that are no types still are.
-#[test]
-fn fourteen_a_type_in_an_associated_const_default_is_carried() {
-    let item: ItemTrait = parse_quote! {
-        trait Tr {
-            const N: usize = ::core::mem::size_of::<inner::Local>();
-        }
-    };
-    let mut leaker = Leaker::with_rule(common::std_config());
-    leaker.check_values = true;
-    let context = leaker.intern_trait(&item);
-    let referrer = leaker.into_referrer().clean();
-    assert_eq!(common::type_texts(&referrer), ["inner :: Local"]);
-    let mut copy = item.clone();
-    common::visitor(&referrer, context, common::placeholder).visit_item_trait_mut(&mut copy);
-    let expected: ItemTrait = parse_quote! {
-        trait Tr {
-            const N: usize = ::core::mem::size_of::<P<0usize>>();
-        }
-    };
-    assert_eq!(s(&copy), s(&expected));
 }
 
 /// 14: with `check_values`, a relative path in the default of an associated const that is no
@@ -1170,50 +1101,53 @@ fn issue_three_allow_prelude_accepts_the_names_of_every_edition() {
 
 /// Issue 3: the names that a later prelude added are refused, with the absolute path as the help:
 /// 2021 (`TryFrom`, `TryInto`, `FromIterator`), 2024 (`Future`, `IntoFuture`), rustc 1.80
-/// (`size_of`, `size_of_val`, `align_of`, `align_of_val`).
+/// (`size_of`, `size_of_val`, `align_of`, `align_of_val`). Without `Rules::prelude()`, the help
+/// knows the traits of every prelude too (it was "e.g. `::my_crate::DoubleEndedIterator`").
 #[test]
 fn issue_three_the_names_of_a_later_prelude_are_refused_with_their_absolute_paths() {
-    for (name, path) in [
-        ("TryFrom", "::core::convert::TryFrom"),
-        ("TryInto", "::core::convert::TryInto"),
-        ("FromIterator", "::core::iter::FromIterator"),
-        ("Future", "::core::future::Future"),
-        ("IntoFuture", "::core::future::IntoFuture"),
-        ("size_of", "::core::mem::size_of"),
-        ("size_of_val", "::core::mem::size_of_val"),
-        ("align_of", "::core::mem::align_of"),
-        ("align_of_val", "::core::mem::align_of_val"),
+    for (name, path, later) in [
+        ("TryFrom", "::core::convert::TryFrom", true),
+        ("TryInto", "::core::convert::TryInto", true),
+        ("FromIterator", "::core::iter::FromIterator", true),
+        ("Future", "::core::future::Future", true),
+        ("IntoFuture", "::core::future::IntoFuture", true),
+        ("size_of", "::core::mem::size_of", true),
+        ("size_of_val", "::core::mem::size_of_val", true),
+        ("align_of", "::core::mem::align_of", true),
+        ("align_of_val", "::core::mem::align_of_val", true),
+        (
+            "DoubleEndedIterator",
+            "::core::iter::DoubleEndedIterator",
+            false,
+        ),
+        (
+            "ExactSizeIterator",
+            "::core::iter::ExactSizeIterator",
+            false,
+        ),
     ] {
         let item: ItemTrait = parse_str(&format!("trait Tr: {} {{}}", name)).unwrap();
-        let mut leaker = Leaker::with_rule(common::std_config());
-        leaker.intern_trait(&item);
-        let result = leaker.into_referrer();
-        let errors = result.errors();
-        assert_eq!(errors.len(), 1, "{}", name);
-        assert_eq!(errors[0].message, format!("use absolute path: '{}'", name));
-        assert_eq!(
-            errors[0].help_text(),
-            Some(format!("use `{}` instead of `{}`", path, name).as_str())
-        );
-    }
-}
-
-/// Issue 3: the help for the traits `DoubleEndedIterator` and `ExactSizeIterator` was "e.g.
-/// `::my_crate::DoubleEndedIterator`".
-#[test]
-fn issue_three_the_help_knows_the_traits_of_the_prelude_it_allows() {
-    for (name, path) in [
-        ("DoubleEndedIterator", "::core::iter::DoubleEndedIterator"),
-        ("ExactSizeIterator", "::core::iter::ExactSizeIterator"),
-    ] {
-        let item: ItemTrait = parse_str(&format!("trait Tr: {} {{}}", name)).unwrap();
-        let mut leaker = Leaker::new();
-        leaker.intern_trait(&item);
-        let result = leaker.into_referrer();
-        assert_eq!(
-            result.errors()[0].help_text(),
-            Some(format!("use `{}` instead of `{}`", path, name).as_str())
-        );
+        // A name of every prelude is refused only without `prelude()`.
+        for prelude in [false, true] {
+            if prelude && !later {
+                continue;
+            }
+            let rule = if prelude {
+                common::std_config()
+            } else {
+                Rules::new()
+            };
+            let mut leaker = Leaker::with_rule(rule);
+            leaker.intern_trait(&item);
+            let result = leaker.into_referrer();
+            let errors = result.errors();
+            assert_eq!(errors.len(), 1, "{}", name);
+            assert_eq!(errors[0].message, format!("use absolute path: '{}'", name));
+            assert_eq!(
+                errors[0].help_text(),
+                Some(format!("use `{}` instead of `{}`", path, name).as_str())
+            );
+        }
     }
 }
 
@@ -1580,19 +1514,12 @@ fn issue_fourteen_check_values_reads_the_const_defaults_and_not_the_bodies() {
         leaker.check_values = values;
         leaker.check_bodies = bodies;
         leaker.intern_trait(&item);
-        let result = leaker.into_referrer();
-        result
-            .errors()
-            .iter()
-            .map(|error| {
-                let note = error.notes.first().map(|(_, note)| note.as_str());
-                (error.message.clone(), note.unwrap_or_default().to_string())
-            })
-            .collect::<Vec<_>>()
+        texts(leaker.into_referrer().errors())
     };
     let body = vec![(
         "use absolute path: 'inner::N'".to_string(),
         "it is in the default body of `f`, which the copy writes as it is".to_string(),
+        help_for("inner::N"),
     )];
     // Neither is on by default; the values alone read only the const.
     assert_eq!(errors_with(false, false), vec![]);

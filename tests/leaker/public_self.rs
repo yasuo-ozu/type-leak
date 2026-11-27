@@ -16,12 +16,7 @@ use type_leak::{ContextId, Leaker, Projection, Referrer, RepeaterImpl, Rules, Se
 /// allowed.
 fn leak(item: &Item) -> (Leaker<Rules>, ContextId) {
     let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude());
-    let top_level = match item {
-        Item::Struct(i) => leaker.intern_struct(i),
-        Item::Enum(i) => leaker.intern_enum(i),
-        Item::Union(i) => leaker.intern_union(i),
-        _ => unreachable!("a struct, an enum or a union"),
-    };
+    let top_level = common::intern_item(&mut leaker, item);
     (leaker, top_level)
 }
 

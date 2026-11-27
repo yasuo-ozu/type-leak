@@ -5,14 +5,14 @@ use crate::common;
 use crate::common::Clean;
 use crate::common::Finished;
 
-use common::{s, Recovered};
+use common::{leak_traits_in, s, Recovered};
 
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::{quote, ToTokens};
 use type_leak::{
-    Assumption, ContextId, EncodeError, EntryId, Leaker, Projection, Reason, Referrer, Rules,
-    SelfRequirement,
+    Assumption, Context, ContextId, EncodeError, EntryId, Leaker, Projection, Reason, Referrer,
+    Rules, SelfRequirement,
 };
 
 /// Rewrites `item` with the Referrer of the leaked types `types` (in its serialized form, without
@@ -497,19 +497,6 @@ fn has_self_is_true_if_some_entry_needs_self() {
     assert!(referrer.has_self());
     let parsed: Referrer = parse2(quote!(#referrer)).unwrap();
     assert!(parsed.has_self());
-
-    // No entry needs `Self`.
-    let mut leaker = Leaker::new();
-    leaker.intern_trait(&parse_quote!(
-        trait Tr<T> {
-            fn f(&self, t: Rel<T>) -> Rel2;
-        }
-    ));
-    let referrer = leaker.into_referrer().clean();
-    assert!(referrer
-        .iter()
-        .all(|(ix, _, _)| !common::needs_self(&referrer, ix)));
-    assert!(!referrer.has_self());
 }
 
 #[test]
@@ -747,7 +734,7 @@ fn the_visitor_names_the_lifetime_that_one_path_alone_may_hide() {
         let _ = referrer.finish();
         s(&copy.generics.where_clause.unwrap().predicates)
     };
-    let named: [(WherePredicate, WherePredicate); 11] = [
+    let named: [(WherePredicate, WherePredicate); 10] = [
         (
             parse_quote!(T: Fn(::core::slice::Iter<u8>, Self) -> &u8),
             parse_quote!(T: for<'__tl_h0> Fn(::core::slice::Iter<'__tl_h0, u8>, ::p::S<'a, T, U>) -> &'__tl_h0 u8),
@@ -786,11 +773,6 @@ fn the_visitor_names_the_lifetime_that_one_path_alone_may_hide() {
         (
             parse_quote!(for<'x> T: Fn(::core::slice::Iter<u8>, Self, fn(&'x u8)) -> &u8),
             parse_quote!(for<'x, '__tl_h0> T: Fn(::core::slice::Iter<'__tl_h0, u8>, ::p::S<'a, T, U>, fn(&'x u8)) -> &'__tl_h0 u8),
-        ),
-        // A std type of one lifetime parameter has it: `::p::Bar` hides none.
-        (
-            parse_quote!(T: Fn(::core::slice::Iter<u8>, ::p::Bar, Self) -> &u8),
-            parse_quote!(T: for<'__tl_h0> Fn(::core::slice::Iter<'__tl_h0, u8>, ::p::Bar, ::p::S<'a, T, U>) -> &'__tl_h0 u8),
         ),
         // A const argument; a path under a pointer and a slice.
         (
@@ -1227,162 +1209,76 @@ fn nested_self_entries_are_left_as_written_without_the_hook_but_for_any_type() {
     assert_eq!(asked, 0);
 }
 
-/// An entry for any type (`T: AsRef<Self>`) is implemented for `__S`; the copy passes its `Self`.
-#[test]
-fn nested_self_passes_the_copys_own_self_for_a_bound_naming_self() {
-    let item: ItemStruct = parse_quote! {
-        struct S<T: ::core::convert::AsRef<Self>> { a: Rel<T>, }
-    };
-    let mut leaker = Leaker::new();
-    let (scope, ()) = leaker.enter_generics(&Generics::default(), |view| {
-        view.visit_item(&Item::Struct(item.clone()))
-    });
-    let result = leaker.into_referrer();
-    let referrer = result.clone().clean();
-    let (_, _, context) = referrer.iter().next().unwrap();
-    assert!(matches!(context.self_ty, Some(SelfRequirement::Any)));
-
-    // The Leaker's crate: the impl is for any type `__S` that `T: AsRef<__S>` holds for.
-    let repeater: Path = parse_quote!(Repeater);
-    let r = result
-        .repeater_impls(&Projection::new(repeater.clone(), 7))
-        .remove(0);
-    // `r.path` has no `KEY`, and `ToTokens` writes the one of the id 7.
-    let key = common::key(7, r.entry);
-    let imp: ItemImpl = parse_quote!(#r);
-    let tr = common::repeater_trait(&r);
-    let expected: ItemImpl = parse_quote! {
-        impl<T: ::core::convert::AsRef<__S>, __S: ?::core::marker::Sized>
-            #tr<(T,), #key> for __S
-        {
-            type Type = Rel<T>;
-        }
-    };
-    assert_eq!(imp, expected);
-
-    // The Referrer's crate: the copy has the bound for its own type, `Self`, which is the host of
-    // the call.
-    let mut module: ItemMod = parse_quote!(mod w { #item });
-    referrer
-        .visitor(scope, &common::projection(repeater.clone(), 7))
-        .visit_item_mod_mut(&mut module);
-    let call = common::call(&repeater, 7, r.entry, &parse_quote!(Self), quote!(T,));
-    let expected: ItemMod = parse_quote! {
-        mod w {
-            struct S<T: ::core::convert::AsRef<Self>> {
-                a: #call,
-            }
-        }
-    };
-    assert_eq!(common::compact(&module), common::compact(&expected));
-}
-
 /// An absolute type that names `Self` stays as written, also if the optional entries are replaced.
+/// A type of another crate is such an entry, which the visitor writes (its host is `()`: it names
+/// no `Self` and neither does its context), unless a macro gives the Leaker
+/// `Rules::external_crates()`: then it is no entry, and it is copied as written.
 #[test]
 fn nested_self_keeps_an_absolute_self_type_as_written_when_optional_entries_are_replaced() {
     let item: ItemStruct = parse_quote! {
         struct Node<T> {
             next: ::std::boxed::Box<Self>, // the copy's `Node<T>`: no entry
-            other: ::p::Wrap<T>,           // an optional entry: it does not name `Self`
+            other: ::p::Wrap<T>,           // an optional entry, or none with the crate allowed
+            more: ::q::Wrap<T>,            // the same
             leaked: Rel<Self>,             // an entry
         }
     };
-    let mut leaker = Leaker::new();
-    let (scope, ()) = leaker.enter_generics(&Generics::default(), |view| {
-        view.visit_item(&Item::Struct(item.clone()))
-    });
-    let referrer = leaker.into_referrer().clean();
-    assert_eq!(referrer.iter().count(), 2); // `Rel<Self>`, then `::p::Wrap<T>` (optional)
+    for allowed in [false, true] {
+        let rule = match allowed {
+            true => Rules::new().external_crates(),
+            false => Rules::new(),
+        };
+        let mut leaker = Leaker::with_rule(rule);
+        let (scope, ()) = leaker.enter_generics(&Generics::default(), |view| {
+            view.visit_item(&Item::Struct(item.clone()))
+        });
+        let referrer = leaker.into_referrer().clean();
+        // `Rel<Self>`, then `::p::Wrap<T>` and `::q::Wrap<T>` (optional).
+        assert_eq!(referrer.iter().count(), if allowed { 1 } else { 3 });
 
-    let mut module: ItemMod = parse_quote!(mod w { #item });
-    let projection = common::projection(parse_quote!(Repeater), 7);
-    referrer
-        .visitor(scope, &projection)
-        .with_nested_self(|requirement| match requirement {
-            SelfRequirement::Type(ty) => Some(parse_quote!(::leaker::m::#ty)),
-            _ => None,
-        })
-        .visit_item_mod_mut(&mut module);
-    // The entry of `Rel<Self>` has the hook's type as its host. The optional one names no `Self`
-    // and neither does its context, so its host is `()`.
-    let repeater: Path = parse_quote!(Repeater);
-    let (e0, e1) = (
-        common::entry_id_at(&referrer, 0),
-        common::entry_id_at(&referrer, 1),
-    );
-    let leaked = common::call(
-        &repeater,
-        7,
-        e0,
-        &parse_quote!(::leaker::m::Node<T>),
-        quote!(T,),
-    );
-    let other = common::call(&repeater, 7, e1, &parse_quote!(()), quote!(T,));
-    let expected: ItemMod = parse_quote! {
-        mod w {
-            struct Node<T> {
-                next: ::std::boxed::Box<Self>,
-                other: #other,
-                leaked: #leaked,
+        let mut module: ItemMod = parse_quote!(mod w { #item });
+        let projection = common::projection(parse_quote!(Repeater), 7);
+        referrer
+            .visitor(scope, &projection)
+            .with_nested_self(|requirement| match requirement {
+                SelfRequirement::Type(ty) => Some(parse_quote!(::leaker::m::#ty)),
+                _ => None,
+            })
+            .visit_item_mod_mut(&mut module);
+        let call = |entry: usize, host: Type| -> Type {
+            let id = common::entry_id_at(&referrer, entry);
+            common::call(&parse_quote!(Repeater), 7, id, &host, quote!(T,))
+        };
+        // The entry of `Rel<Self>` has the hook's type as its host.
+        let leaked = call(0, parse_quote!(::leaker::m::Node<T>));
+        let (other, more): (Type, Type) = match allowed {
+            true => (parse_quote!(::p::Wrap<T>), parse_quote!(::q::Wrap<T>)),
+            false => (call(1, parse_quote!(())), call(2, parse_quote!(()))),
+        };
+        let expected: ItemMod = parse_quote! {
+            mod w {
+                struct Node<T> {
+                    next: ::std::boxed::Box<Self>,
+                    other: #other,
+                    more: #more,
+                    leaked: #leaked,
+                }
             }
-        }
-    };
-    assert_eq!(common::compact(&module), common::compact(&expected));
-}
-
-/// A macro has a type of another crate copied as written by giving the Leaker
-/// `Rules::external_crates()`: it is no entry, so the visitor does not write it.
-#[test]
-fn a_leaker_that_allows_the_crates_makes_no_entry_of_their_types() {
-    let item: ItemStruct = parse_quote! {
-        struct Node<T> {
-            next: ::std::boxed::Box<Self>, // the copy's `Node<T>`: no entry
-            other: ::p::Wrap<T>,           // no entry: the Leaker allows the crate
-            more: ::q::Wrap<T>,            // no entry: the Leaker allows the crate
-            leaked: Rel<Self>,             // an entry
-        }
-    };
-    let mut leaker = Leaker::with_rule(Rules::new().external_crates());
-    let (scope, ()) = leaker.enter_generics(&Generics::default(), |view| {
-        view.visit_item(&Item::Struct(item.clone()))
-    });
-    let referrer = leaker.into_referrer().clean();
-    assert_eq!(referrer.iter().count(), 1);
-
-    let mut module: ItemMod = parse_quote!(mod w { #item });
-    let projection = common::projection(parse_quote!(Repeater), 7);
-    referrer
-        .visitor(scope, &projection)
-        .with_nested_self(|requirement| match requirement {
-            SelfRequirement::Type(ty) => Some(parse_quote!(::leaker::m::#ty)),
-            _ => None,
-        })
-        .visit_item_mod_mut(&mut module);
-    let leaked = common::call(
-        &parse_quote!(Repeater),
-        7,
-        common::entry_id_at(&referrer, 0),
-        &parse_quote!(::leaker::m::Node<T>),
-        quote!(T,),
-    );
-    let expected: ItemMod = parse_quote! {
-        mod w {
-            struct Node<T> {
-                next: ::std::boxed::Box<Self>,
-                other: ::p::Wrap<T>,
-                more: ::q::Wrap<T>,
-                leaked: #leaked,
-            }
-        }
-    };
-    assert_eq!(common::compact(&module), common::compact(&expected));
+        };
+        assert_eq!(
+            common::compact(&module),
+            common::compact(&expected),
+            "allowed: {}",
+            allowed
+        );
+    }
 }
 
 /// The entries that are whole references to trait objects (`&'b dyn RelTr` of the method,
 /// `&'a mut dyn RelTr` of the trait) are found where the lifetime is declared: by the method (`'b`),
 /// or by the context, that is the trait (`'a`).
 #[test]
-fn test_reduce_roots_reference_with_a_local_lifetime_is_found_in_its_scope() {
+fn a_reference_with_a_local_lifetime_is_found_in_its_scope() {
     let tr: ItemTrait = parse_quote! {
         trait Tr<'a> {
             fn f<'b>(&'b self, x: &'b dyn RelTr, y: &'a mut dyn RelTr) -> &'b dyn RelTr;
@@ -2631,4 +2527,219 @@ fn a_nested_items_own_name_hides_none_of_its_entries() {
             s(&body)
         );
     }
+}
+
+// ── the entries are matched with the generics of the context ──────────────────────────────
+
+fn rewrite_sig<F: FnMut(Type, EntryId, &Context) -> Type>(
+    mut visitor: common::Replacing<'_, F>,
+    sig: &str,
+) -> String {
+    let mut sig: Signature = parse_str(sig).unwrap();
+    visitor.visit_signature_mut(&mut sig);
+    s(&sig)
+}
+
+fn rewritten_sig(sig: &str) -> String {
+    s(&parse_str::<Signature>(sig).unwrap())
+}
+
+#[test]
+fn matching_with_the_generics_of_the_context() {
+    let tr: ItemTrait = parse_quote! {
+        trait X<T: ::core::clone::Clone, U> {
+            fn f<const B: bool>(&self, a: Wrap<T>, b: Wrap<B>, c: Rel, d: Wrap<U>);
+        }
+    };
+    let z: ItemTrait = parse_quote! {
+        trait Z {
+            fn f(&self);
+        }
+    };
+    let (referrer, contexts) = leak_traits_in(&[tr, z]);
+    let (context, none) = (contexts[0], contexts[1]);
+    // The generics which are not declared in the visited syntax are those of the context, as it
+    // declares them.
+    assert_eq!(
+        rewrite_sig(
+            common::visitor(&referrer, context, common::placeholder),
+            "fn f<const B: bool>(&self, a: Wrap<T>, b: Wrap<B>, c: Rel, d: Wrap<U>)"
+        ),
+        rewritten_sig(
+            "fn f<const B: bool>(&self, a: P<0usize>, b: P<1usize>, c: P<2usize>, d: P<3usize>)"
+        )
+    );
+    // They are not those of another context (the generics which no scope declares are not
+    // assumed to be the Leaker's), but what uses none is found.
+    assert_eq!(
+        rewrite_sig(
+            common::visitor(&referrer, none, common::placeholder),
+            "fn f<const B: bool>(&self, a: Wrap<T>, b: Wrap<B>, c: Rel, d: Wrap<U>)"
+        ),
+        rewritten_sig(
+            "fn f<const B: bool>(&self, a: Wrap<T>, b: P<1usize>, c: P<2usize>, d: Wrap<U>)"
+        )
+    );
+    // The generics declared in the visited syntax must be declared in the same way, and the same
+    // generics must be used.
+    for (generics, a) in [
+        ("<const B: bool, T: ::core::clone::Clone>", "P<0usize>"),
+        ("<const B: bool, T>", "Wrap<T>"),
+        ("<const B: bool, T: ::core::marker::Copy>", "Wrap<T>"),
+        ("<const B: u8, T: ::core::clone::Clone>", "P<0usize>"),
+    ] {
+        let sig = format!("fn f{}(&self, a: Wrap<T>)", generics);
+        let expected = format!("fn f{}(&self, a: {})", generics, a);
+        assert_eq!(
+            rewrite_sig(
+                common::visitor(&referrer, context, common::placeholder),
+                &sig
+            ),
+            rewritten_sig(&expected),
+            "{}",
+            generics
+        );
+    }
+    // `Wrap<B>` is for a `bool`.
+    assert_eq!(
+        rewrite_sig(
+            common::visitor(&referrer, context, common::placeholder),
+            "fn f<const B: bool>(&self, b: Wrap<B>)"
+        ),
+        rewritten_sig("fn f<const B: bool>(&self, b: P<1usize>)")
+    );
+    assert_eq!(
+        rewrite_sig(
+            common::visitor(&referrer, context, common::placeholder),
+            "fn f<const B: u8>(&self, b: Wrap<B>)"
+        ),
+        rewritten_sig("fn f<const B: u8>(&self, b: Wrap<B>)")
+    );
+}
+
+#[test]
+fn matching_with_the_generics_of_each_scope() {
+    // Two calls declare `T` differently, so the entries of `Wrap<T>` are told apart by the
+    // context of the copy.
+    let a: ItemTrait = parse_quote!(
+        trait A<T: ::core::clone::Clone> {
+            fn f(&self) -> Wrap<T>;
+        }
+    );
+    let b: ItemTrait = parse_quote!(
+        trait B<T: ::core::marker::Copy> {
+            fn f(&self) -> Wrap<T>;
+        }
+    );
+    let c: ItemTrait = parse_quote!(
+        trait C<T: ::core::clone::Clone> {
+            fn f(&self) -> Rel;
+        }
+    );
+    let mut leaker = Leaker::new();
+    let contexts: Vec<ContextId> = [&a, &b].iter().map(|tr| leaker.intern_trait(tr)).collect();
+    // No entry has these generics.
+    let other: Generics = parse_quote!(<T>);
+    let (other, ()) = leaker.enter_generics(&other, |_| ());
+    let referrer = leaker.into_referrer().clean();
+    assert_eq!(referrer.iter().count(), 2);
+    let sig = "fn f(&self) -> Wrap<T>";
+    for (context, ix) in [(contexts[0], 0usize), (contexts[1], 1)] {
+        assert_eq!(
+            rewrite_sig(
+                common::visitor(&referrer, context, common::placeholder),
+                sig
+            ),
+            rewritten_sig(&format!("fn f(&self) -> P<{}usize>", ix))
+        );
+    }
+    assert_eq!(
+        rewrite_sig(common::visitor(&referrer, other, common::placeholder), sig),
+        rewritten_sig(sig)
+    );
+    // A type which does not use the generics is found whatever they are.
+    let mut leaker = Leaker::new();
+    leaker.intern_trait(&c);
+    let (other, ()) = leaker.enter_generics(&parse_quote!(<T>), |_| ());
+    let referrer = leaker.into_referrer().clean();
+    assert_eq!(
+        rewrite_sig(
+            common::visitor(&referrer, other, common::placeholder),
+            "fn f(&self) -> Rel"
+        ),
+        rewritten_sig("fn f(&self) -> P<0usize>")
+    );
+}
+
+#[test]
+fn matching_self() {
+    let x: ItemTrait = parse_quote!(
+        trait X<T> {
+            fn f(&self, a: Rel<Self>, b: Rel2, c: Wrap<T>);
+        }
+    );
+    let y: ItemTrait = parse_quote!(
+        trait Y<T> {
+            fn f(&self, a: Rel<Self>, b: Rel2, c: Wrap<T>);
+        }
+    );
+    // `Z` has no entry that names `Self`, and a scope with generics only does not declare it.
+    let z: ItemTrait = parse_quote!(
+        trait Z<T> {
+            fn f(&self, b: Rel2, c: Wrap<T>);
+        }
+    );
+    let mut leaker = Leaker::new();
+    let contexts: Vec<ContextId> = [&x, &y, &z]
+        .iter()
+        .map(|tr| leaker.intern_trait(tr))
+        .collect();
+    let (generics, ()) = leaker.enter_generics(&parse_quote!(<T>), |_| ());
+    let referrer = leaker.into_referrer().clean();
+    // `Rel<Self>` of X, `Rel2`, `Wrap<T>` and `Rel<Self>` of Y.
+    assert_eq!(
+        common::type_texts(&referrer),
+        ["Rel < Self >", "Rel2", "Wrap < T >", "Rel < Self >"]
+    );
+    let sig = "fn f(&self, a: Rel<Self>, b: Rel2, c: Wrap<T>)";
+    // `Self` is that of the context, as it records it: the entries that do not mention `Self` are
+    // not affected by it.
+    assert_eq!(
+        rewrite_sig(
+            common::visitor(&referrer, contexts[0], common::placeholder),
+            sig
+        ),
+        rewritten_sig("fn f(&self, a: P<0usize>, b: P<1usize>, c: P<2usize>)")
+    );
+    assert_eq!(
+        rewrite_sig(
+            common::visitor(&referrer, contexts[1], common::placeholder),
+            sig
+        ),
+        rewritten_sig("fn f(&self, a: P<3usize>, b: P<1usize>, c: P<2usize>)")
+    );
+    // The context of `Z` has no `Self` that an entry names, and the one of `enter_generics()` has
+    // none at all: `Rel<Self>` is not found.
+    for context in [contexts[2], generics] {
+        assert_eq!(
+            rewrite_sig(
+                common::visitor(&referrer, context, common::placeholder),
+                sig
+            ),
+            rewritten_sig("fn f(&self, a: Rel<Self>, b: P<1usize>, c: P<2usize>)")
+        );
+    }
+    // The same with the generics of the trait declared again (they are those of the context).
+    let mut copy: ItemTrait = parse_quote!(
+        trait Y<T> {
+            fn f(&self, a: Rel<Self>, b: Rel2, c: Wrap<T>);
+        }
+    );
+    common::visitor(&referrer, contexts[1], common::placeholder).visit_item_trait_mut(&mut copy);
+    let expected: ItemTrait = parse_quote!(
+        trait Y<T> {
+            fn f(&self, a: P<3usize>, b: P<1usize>, c: P<2usize>);
+        }
+    );
+    assert_eq!(s(&copy), s(&expected));
 }

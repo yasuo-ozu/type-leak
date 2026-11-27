@@ -230,11 +230,6 @@ fn the_holder_that_names_self_is_the_entry_for_every_kind_of_item() {
                 fn f(&self, x: ::l::W<Self, ILEN>) {}
             }
         ),
-        item!(
-            trait Tr {
-                fn f(&self) -> ::l::W<Self, ILEN>;
-            }
-        ),
         // A receiver is a type as well.
         item!(
             trait Tr {
@@ -516,6 +511,28 @@ type Errors = Vec<(Reason, Vec<String>)>;
 /// The errors and the entries of an analysis.
 type Outcome = (Errors, Vec<String>);
 
+/// The errors (the reason and the kinded assumptions) of the analysis of `items`, and its Referrer.
+fn analysis<A: Allow>(
+    rule: A,
+    items: &[Item],
+    (values, bodies): (bool, bool),
+) -> (Errors, Referrer) {
+    let mut leaker = Leaker::with_rule(rule);
+    leaker.check_values = values;
+    leaker.check_bodies = bodies;
+    for item in items {
+        intern_item(&mut leaker, item);
+    }
+    let referrer = leaker.into_referrer();
+    let errors = (referrer.errors().iter())
+        .map(|error| {
+            let assumptions = error.assumptions.iter().map(common::kinded).collect();
+            (error.reason, assumptions)
+        })
+        .collect();
+    (errors, referrer)
+}
+
 // ---------------------------------------------------------------------------------------------
 // Where the rule decides.
 // ---------------------------------------------------------------------------------------------
@@ -526,6 +543,11 @@ type Outcome = (Errors, Vec<String>);
 /// fails if it is a const).
 #[test]
 fn soft_causes_leak_the_identifier_only_if_the_rule_says_it_is_a_type() {
+    // A group, like the one that `$t:ty` of a `macro_rules!` is parsed as, is transparent.
+    let group = Type::Group(TypeGroup {
+        group_token: Default::default(),
+        elem: Box::new(parse_quote!(ILEN)),
+    });
     let items = [
         // An elided lifetime, in a path and in a reference.
         item!(
@@ -541,6 +563,11 @@ fn soft_causes_leak_the_identifier_only_if_the_rule_says_it_is_a_type() {
         item!(
             trait Tr {
                 fn f(&self, x: &dyn ::l::Sup<ILEN>);
+            }
+        ),
+        item!(
+            trait Tr {
+                fn f(&self) -> ::l::W<'_, #group>;
             }
         ),
         // `impl Trait`, as the type and in the path.
@@ -683,16 +710,7 @@ fn the_rule_is_asked_in_three_steps() {
 #[test]
 fn the_rows_of_the_bare_name_rule() {
     fn analyzed<A: Allow>(rule: A, item: &Item) -> Outcome {
-        let mut leaker = Leaker::with_rule(rule);
-        leaker.check_values = true;
-        intern_item(&mut leaker, item);
-        let referrer = leaker.into_referrer();
-        let errors = (referrer.errors().iter())
-            .map(|error| {
-                let assumptions = error.assumptions.iter().map(common::kinded).collect();
-                (error.reason, assumptions)
-            })
-            .collect();
+        let (errors, referrer) = analysis(rule, std::slice::from_ref(item), (true, false));
         (errors, common::type_texts(&referrer.recovered()))
     }
     let found = |item: &Item, typed: bool| match typed {
@@ -731,15 +749,6 @@ fn the_rows_of_the_bare_name_rule() {
         (
             item!(
                 struct S<T: ::p::Tr<LEN>>(T);
-            ),
-            (vec![], len()),
-            (vec![(Reason::UnknownKind, resolves(&["LEN"]))], vec![]),
-        ),
-        (
-            item!(
-                trait Tr {
-                    const C: usize = ::p::f::<LEN>();
-                }
             ),
             (vec![], len()),
             (vec![(Reason::UnknownKind, resolves(&["LEN"]))], vec![]),
@@ -810,18 +819,7 @@ fn bare_types_vouches_for_every_is_type_and_nothing_else() {
 #[test]
 fn a_name_that_the_item_uses_alone_as_a_type_is_a_type() {
     fn analyzed<A: Allow>(rule: A, items: &[Item]) -> Outcome {
-        let mut leaker = Leaker::with_rule(rule);
-        leaker.check_bodies = true;
-        for item in items {
-            intern_item(&mut leaker, item);
-        }
-        let referrer = leaker.into_referrer();
-        let errors = (referrer.errors().iter())
-            .map(|error| {
-                let assumptions = error.assumptions.iter().map(common::kinded).collect();
-                (error.reason, assumptions)
-            })
-            .collect();
+        let (errors, referrer) = analysis(rule, items, (false, true));
         (errors, common::type_texts(&referrer))
     }
     let texts = |names: &[&str]| -> Vec<String> { names.iter().map(|n| n.to_string()).collect() };

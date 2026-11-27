@@ -4,9 +4,12 @@
 //! what is still written. The drop guard panics if a visited copy writes an error and nobody calls
 //! `finish()`.
 
-use crate::common;
+use crate::common::{self, is_call, syntax_texts, vouching, written_by_host};
 
-use proc_macro2::{Delimiter, TokenStream, TokenTree};
+#[path = "../common/scan.rs"]
+mod scan;
+
+use proc_macro2::TokenStream;
 use quote::{quote, ToTokens};
 use std::path::Path as FsPath;
 use syn::visit::Visit;
@@ -35,226 +38,18 @@ impl<'ast> Visit<'ast> for Gather {
     }
 }
 
-/// What crate B's macro often cuts from a copy: the defaults of the parameters, the default bodies
-/// and values of a trait, the bodies and values of an impl.
-fn cut(item: &Item) -> Item {
-    fn cut_generics(generics: &mut Generics) {
-        for param in generics.params.iter_mut() {
-            match param {
-                GenericParam::Type(param) => {
-                    param.default = None;
-                    param.eq_token = None;
-                }
-                GenericParam::Const(param) => {
-                    param.default = None;
-                    param.eq_token = None;
-                }
-                GenericParam::Lifetime(_) => (),
-            }
-        }
-    }
-    let mut item = item.clone();
-    match &mut item {
-        Item::Struct(i) => cut_generics(&mut i.generics),
-        Item::Enum(i) => cut_generics(&mut i.generics),
-        Item::Union(i) => cut_generics(&mut i.generics),
-        Item::Trait(i) => {
-            cut_generics(&mut i.generics);
-            for item in i.items.iter_mut() {
-                match item {
-                    TraitItem::Fn(f) if f.default.is_some() => {
-                        f.default = None;
-                        f.semi_token = Some(Default::default());
-                    }
-                    TraitItem::Const(c) => c.default = None,
-                    TraitItem::Type(t) => t.default = None,
-                    _ => (),
-                }
-            }
-        }
-        Item::Impl(i) => {
-            for item in i.items.iter_mut() {
-                match item {
-                    ImplItem::Fn(f) => f.block = parse_quote!({ todo!() }),
-                    ImplItem::Const(c) => c.expr = parse_quote!(todo!()),
-                    _ => (),
-                }
-            }
-        }
-        _ => (),
-    }
-    item
-}
-
-/// The text of each token, with the delimiters of a group, an identifier without `r#`.
-fn flatten(tokens: &TokenStream, out: &mut Vec<String>) {
-    for tree in tokens.clone() {
-        match tree {
-            TokenTree::Group(group) => {
-                let (open, close) = match group.delimiter() {
-                    Delimiter::Parenthesis => ("(", ")"),
-                    Delimiter::Brace => ("{", "}"),
-                    Delimiter::Bracket => ("[", "]"),
-                    Delimiter::None => ("", ""),
-                };
-                if !open.is_empty() {
-                    out.push(open.to_string());
-                }
-                flatten(&group.stream(), out);
-                if !close.is_empty() {
-                    out.push(close.to_string());
-                }
-            }
-            TokenTree::Ident(ident) => out.push(ident.unraw_text()),
-            TokenTree::Punct(punct) => out.push(punct.as_char().to_string()),
-            TokenTree::Literal(literal) => out.push(literal.to_string()),
-        }
-    }
-}
-
-trait UnrawText {
-    fn unraw_text(&self) -> String;
-}
-
-impl UnrawText for proc_macro2::Ident {
-    fn unraw_text(&self) -> String {
-        let text = self.to_string();
-        text.strip_prefix("r#").map_or(text.clone(), str::to_string)
-    }
-}
-
-fn flat(tokens: &impl ToTokens) -> Vec<String> {
-    let mut out = Vec::new();
-    flatten(&tokens.to_token_stream(), &mut out);
-    out
-}
-
-/// `needle` occurs in `hay`; for a relative path (`path`), not right after `::` or `$`.
-fn occurs(hay: &[String], needle: &[String], path: bool) -> bool {
-    if needle.is_empty() || needle.len() > hay.len() {
-        return false;
-    }
-    let relative = path && needle[0] != ":";
-    (0..=hay.len() - needle.len()).any(|at| {
-        hay[at..at + needle.len()] == *needle
-            && !(relative
-                && at > 0
-                && (hay[at - 1] == "$" || (at > 1 && hay[at - 1] == ":" && hay[at - 2] == ":")))
-    })
-}
-
-/// The names of a path, `::` first for an absolute one.
-fn names(path: &Path) -> Vec<String> {
-    let mut out = Vec::new();
-    if path.leading_colon.is_some() {
-        out.push("::".to_string());
-    }
-    out.extend(path.segments.iter().map(|seg| seg.ident.unraw_text()));
-    out
-}
-
-/// What a final copy writes, read by its own scan (not the visitor's hooks): its paths by their
-/// names, the traits of its qualified paths, the roots of its `use` items, the tokens of its macros
-/// and attributes, and all its tokens. The calls of the projection macro are left out: the visitor
-/// wrote them.
-struct Written {
-    paths: Vec<Vec<String>>,
-    macro_tokens: Vec<String>,
-    all: Vec<String>,
-}
-
-impl Written {
-    fn of(copy: &Item) -> Self {
-        struct WithoutCalls;
-        impl VisitMut for WithoutCalls {
-            fn visit_type_mut(&mut self, i: &mut Type) {
-                if common::call_of(i).is_some() {
-                    *i = parse_quote!(());
-                    return;
-                }
-                syn::visit_mut::visit_type_mut(self, i)
-            }
-        }
-        struct Paths(Vec<Vec<String>>, Vec<String>);
-        impl<'ast> Visit<'ast> for Paths {
-            fn visit_path(&mut self, i: &'ast Path) {
-                self.0.push(names(i));
-                syn::visit::visit_path(self, i)
-            }
-            fn visit_type_path(&mut self, i: &'ast TypePath) {
-                if let Some(qself) = &i.qself {
-                    self.push_trait(&i.path, qself.position);
-                }
-                syn::visit::visit_type_path(self, i)
-            }
-            fn visit_expr_path(&mut self, i: &'ast ExprPath) {
-                if let Some(qself) = &i.qself {
-                    self.push_trait(&i.path, qself.position);
-                }
-                syn::visit::visit_expr_path(self, i)
-            }
-            fn visit_macro(&mut self, i: &'ast Macro) {
-                flatten(&i.tokens, &mut self.1);
-                self.1.push(";".into());
-                syn::visit::visit_macro(self, i)
-            }
-            fn visit_attribute(&mut self, i: &'ast Attribute) {
-                flatten(&i.meta.to_token_stream(), &mut self.1);
-                self.1.push(";".into());
-            }
-            fn visit_use_tree(&mut self, i: &'ast UseTree) {
-                match i {
-                    UseTree::Path(p) => self.0.push(vec![p.ident.unraw_text()]),
-                    UseTree::Name(n) => self.0.push(vec![n.ident.unraw_text()]),
-                    _ => (),
-                }
-                syn::visit::visit_use_tree(self, i)
-            }
-            // A name in a pattern that is no binding (a capital, with no `ref`, `mut` or `@`).
-            fn visit_pat_ident(&mut self, i: &'ast PatIdent) {
-                let name = i.ident.unraw_text();
-                let capital = name.chars().next().map_or(false, char::is_uppercase);
-                if capital && i.by_ref.is_none() && i.mutability.is_none() && i.subpat.is_none() {
-                    self.0.push(vec![name]);
-                }
-                syn::visit::visit_pat_ident(self, i)
-            }
-        }
-        impl Paths {
-            fn push_trait(&mut self, path: &Path, position: usize) {
-                let mut names = names(path);
-                names.truncate(usize::from(path.leading_colon.is_some()) + position);
-                self.0.push(names);
-            }
-        }
-        let mut copy = copy.clone();
-        WithoutCalls.visit_item_mut(&mut copy);
-        let mut paths = Paths(Vec::new(), Vec::new());
-        paths.visit_item(&copy);
-        Written {
-            paths: paths.0,
-            macro_tokens: paths.1,
-            all: flat(&copy),
-        }
-    }
-
-    /// Returns `true` if the copy writes one of the assumptions of `error` as written, or the error
-    /// has none but F128's, which a copy without a host never writes.
-    fn writes(&self, error: &ErrorItem) -> bool {
-        if common::written_by_host(error) {
-            return false;
-        }
-        error.assumptions.is_empty()
-            || error.assumptions.iter().any(|assumption| match assumption {
-                Assumption::Resolves(path) | Assumption::IsType(path) => {
-                    let want = names(path);
-                    self.paths.contains(&want) || occurs(&self.macro_tokens, &flat(path), true)
-                }
-                Assumption::ProjectionResolves(ty) => occurs(&self.all, &flat(ty), false),
-                Assumption::SameTokens(tokens) => occurs(&self.all, &flat(tokens), false),
-                _ => true,
-            })
-    }
+/// The items of the Leaker's crate of the cross-crate tests (the fixtures); none where the
+/// published package has no tests/crates/.
+fn fixture_items() -> Option<Vec<Item>> {
+    let path = FsPath::new(env!("CARGO_MANIFEST_DIR")).join("tests/crates/leaker/lib.rs");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => panic!("{}: {}", path.display(), e),
+    };
+    let mut gather = Gather::default();
+    gather.visit_file(&parse_file(&text).unwrap());
+    Some(gather.0)
 }
 
 /// The Referrer of the analysis of `item`, read back from its tokens each time: each has a record
@@ -311,19 +106,15 @@ struct Counts {
 /// written as written elsewhere.
 #[test]
 fn the_cut_copies_of_the_fixtures_report_every_error_that_they_still_write() {
-    let path = FsPath::new(env!("CARGO_MANIFEST_DIR")).join("tests/crates/leaker/lib.rs");
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
-        Err(e) => panic!("{}: {}", path.display(), e),
+    let items = match fixture_items() {
+        Some(items) => items,
+        None => return,
     };
-    let mut gather = Gather::default();
-    gather.visit_file(&parse_file(&text).unwrap());
     let mut counts = Counts::default();
     let mut problems = Vec::new();
     let mut extras = Vec::new();
     for values in [false, true] {
-        for item in &gather.0 {
+        for item in &items {
             let mut leaker = Leaker::with_rule(Rules::new().primitive());
             leaker.check_values = values;
             leaker.check_bodies = values;
@@ -348,9 +139,9 @@ fn the_cut_copies_of_the_fixtures_report_every_error_that_they_still_write() {
                     common::s(item)
                 ));
             }
-            let (copy, reported) = analyzed.visit(&cut(item));
+            let (copy, reported) = analyzed.visit(&scan::cut_item(item));
             counts.cut_reported += reported.len();
-            let written = Written::of(&copy);
+            let written = scan::Written::of(&copy);
             for error in &analyzed.errors {
                 let is_reported = reported.contains(error);
                 if written.writes(error) && !is_reported {
@@ -598,22 +389,6 @@ fn analyze(row: &Row) -> (Analyzed, Item) {
     (Analyzed::of(leaker, &item), item)
 }
 
-fn syntax_texts(errors: &[ErrorItem]) -> Vec<String> {
-    errors
-        .iter()
-        .map(|error| error.syntax.to_string())
-        .collect()
-}
-
-/// A rule that vouches for each assumption of `errors`.
-fn vouching(errors: &[ErrorItem]) -> impl Fn(&Assumption) -> bool {
-    let assumptions: Vec<Assumption> = errors
-        .iter()
-        .flat_map(|error| error.assumptions.clone())
-        .collect();
-    move |assumption: &Assumption| assumptions.contains(assumption)
-}
-
 /// For each producer of errors: the whole copy reports every error; the cut copy reports only what
 /// it still writes (`Ok` if everything at fault was cut); `assume()` after visiting drops what it
 /// vouches for.
@@ -640,7 +415,7 @@ fn the_cut_copies_report_what_they_still_write() {
                 syntax_texts(&reported)
             ));
         }
-        let (_, reported) = analyzed.visit(&cut(&item));
+        let (_, reported) = analyzed.visit(&scan::cut_item(&item));
         if syntax_texts(&reported) != row.cut {
             failures.push(format!(
                 "{}: the cut copy reports {:?}",
@@ -651,7 +426,7 @@ fn the_cut_copies_report_what_they_still_write() {
         // `assume()` after the visit: the rule that vouches for what the copy writes leaves
         // nothing, and the Referrer drops without a panic.
         let referrer = analyzed.referrer();
-        let mut copy = cut(&item);
+        let mut copy = scan::cut_item(&item);
         referrer
             .visitor(analyzed.context, common::test_projection())
             .visit_item_mut(&mut copy);
@@ -1339,4 +1114,36 @@ fn an_error_without_assumptions_arms_the_drop_guard() {
     visit(&referrer);
     assert_eq!(referrer.finish().unwrap_err().len(), 1);
     drop(analyzed.referrer());
+}
+
+/// The paths of the errors are the relative paths that the copy writes as written: `assume()` of an
+/// error promises that they resolve in the Referrer's crate, so no path may be missing, and a path
+/// that an error lists must be written (`common::path_problems()`). Over the fixtures, under the
+/// rules that leave the most relative paths to the errors.
+#[test]
+fn the_errors_of_the_fixtures_list_every_relative_path_that_the_copy_writes() {
+    let items = match fixture_items() {
+        Some(items) => items,
+        None => return,
+    };
+    assert!(items.len() > 200, "{} items", items.len());
+    let mut with_errors = 0;
+    for item in &items {
+        for rule in [
+            Rules::new().primitive().prelude(),
+            Rules::new().primitive().prelude().external_crates(),
+        ] {
+            assert_eq!(
+                common::path_problems(rule.clone(), item),
+                Vec::<String>::new(),
+                "{}",
+                common::s(item)
+            );
+            let mut leaker = Leaker::with_rule(rule);
+            common::intern_item(&mut leaker, item);
+            with_errors += usize::from(!leaker.into_referrer().errors().is_empty());
+        }
+    }
+    // A fifth of the analyses have errors under these rules, so the check is not empty.
+    assert!(with_errors > 100, "{} analyses with errors", with_errors);
 }

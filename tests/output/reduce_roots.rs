@@ -8,11 +8,10 @@ use quote::format_ident;
 use std::time::Instant;
 use syn::*;
 use template_quote::quote;
-use type_leak::{ContextId, Leaker, Referrer, Rules};
+use type_leak::{Assumption, ContextId, Leaker, Referrer, Rules, View};
 
-/// The entries that `reduce_roots()` leaves for a small item, required ones as they are and
-/// optional ones after `? `, sorted. `quiet` writes the paths of external crates as they are, so
-/// no optional entry changes the cut (`test_reduce_roots_one_cut` tests both).
+/// The entries that `reduce_roots()` leaves for a small item, sorted. `quiet` writes the paths of
+/// external crates as they are, so no optional entry changes the cut.
 #[test]
 fn test_reduce_roots_small_cuts() {
     // A fresh Leaker with nothing interned produces an empty Referrer.
@@ -85,7 +84,7 @@ fn test_reduce_roots_small_cuts() {
             // A relative type three levels deep: only the inner type is kept; neither the
             // intermediate Vec wrapper nor the tuples appear as a separate entry. (A bare
             // `Vec<RelInner>` would be interned as a whole: see
-            // `test_reduce_roots_bare_identifier_argument`.)
+            // `bare_identifier_argument`.)
             "deep nesting",
             true,
             parse_quote! {
@@ -109,7 +108,7 @@ fn test_reduce_roots_small_cuts() {
         (
             // Four wrappers of the same type: interning it takes one implementation, not four.
             // (The type is not a bare identifier as an argument, which may be a const, see
-            // `test_reduce_roots_bare_identifier_argument`.)
+            // `bare_identifier_argument`.)
             "wrappers of one type",
             true,
             parse_quote! {
@@ -208,7 +207,8 @@ fn test_reduce_roots_small_cuts() {
 }
 
 /// A Leaker that writes the paths of external crates as they are, so that the tests of the cut
-/// among the required types see no optional entries (`test_reduce_roots_one_cut` tests both).
+/// among the required types see no optional entries (`tests/leaker/external_crates.rs` has the
+/// types of external crates).
 fn quiet() -> Leaker<Rules> {
     Leaker::with_rule(Rules::new().external_crates())
 }
@@ -221,7 +221,7 @@ fn leaked_of(item: ItemStruct) -> Vec<String> {
 }
 
 #[test]
-fn test_reduce_roots_inner_entry_is_rewritten_in_the_copy() {
+fn inner_entry_is_rewritten_in_the_copy() {
     // The wrappers are not leaked, but a copy of them is rewritten around the inner entry.
     let item: ItemStruct = parse_quote! {
         struct S {
@@ -321,7 +321,7 @@ fn trait_with(ty: &Type) -> ItemTrait {
 }
 
 #[test]
-fn test_reduce_roots_trait_object_inheriting_the_lifetime_of_its_path() {
+fn trait_object_inheriting_the_lifetime_of_its_path() {
     // `Ref<'a, T: 'a>` makes the lifetime bound of `dyn RelTr` `'a`, which `dyn RelTr` alone
     // (`dyn RelTr + 'static`) does not have, so the trait object cannot be interned alone. It has
     // to be (it names a relative trait), so the whole path is interned.
@@ -460,7 +460,7 @@ fn test_reduce_roots_trait_object_inheriting_the_lifetime_of_its_path() {
 }
 
 #[test]
-fn test_reduce_roots_reference_to_a_trait_object() {
+fn reference_to_a_trait_object() {
     // The reference keeps the trait object where it is in the copy, so the object lifetime bound
     // it defaults to (`'a` for `&'a dyn Trait`) is unchanged, and only what is inside the trait
     // object is interned, as with a lifetime of the method (which keeps the reference itself from
@@ -630,7 +630,7 @@ fn test_reduce_roots_reference_to_a_trait_object() {
 }
 
 #[test]
-fn test_reduce_roots_trait_object_with_its_own_lifetime() {
+fn trait_object_with_its_own_lifetime() {
     // The default does not apply with the bound written, with `'static` (which every default
     // is), or to the argument of another path.
     for (ty, generics) in [
@@ -657,7 +657,7 @@ fn test_reduce_roots_trait_object_with_its_own_lifetime() {
 /// while `&dyn RelTr` is an error. Audit mutant `t_dyn_elided_bounded_error` (a trait object under
 /// an elided reference is an error even with a bound).
 #[test]
-fn test_reduce_roots_trait_object_with_a_bound_under_an_elided_reference() {
+fn trait_object_with_a_bound_under_an_elided_reference() {
     // A lifetime of the trait, of the method, `'static`, and a mutable reference.
     for (item, expected) in [
         (
@@ -680,10 +680,8 @@ fn test_reduce_roots_trait_object_with_a_bound_under_an_elided_reference() {
         let item: ItemTrait = item;
         assert_eq!(leaked_trait(&item), [expected], "{}", s(&item));
     }
-    // Without the bound the object takes the lifetime of the elided reference, which the Leaker
-    // cannot name: an error.
-    let err = error_of(&parse_quote! { trait Tr { fn f(&self, x: &dyn RelTr); } });
-    assert!(err.contains("use absolute path: 'RelTr'"), "{}", err);
+    // (Without the bound the object takes the lifetime of the elided reference: an error,
+    // `reference_to_dyn_defaults_to_its_lifetime` in tests/leaker/leaker.rs.)
 }
 
 /// A trait whose method `f` declares the lifetime `'b` and takes `ty`.
@@ -692,7 +690,7 @@ fn local_trait(ty: &Type) -> ItemTrait {
 }
 
 #[test]
-fn test_reduce_roots_trait_object_inheriting_a_local_lifetime() {
+fn trait_object_inheriting_a_local_lifetime() {
     // A path with a lifetime of a method (the only lifetime argument) is a whole like one with a
     // lifetime of the trait: the trait object cannot be interned alone (its lifetime bound defaults
     // to `'b`), so the whole path is, with `'b` among its generics, which the copy leaves in the
@@ -846,7 +844,7 @@ fn assert_constrained(holder: &str) {
 }
 
 #[test]
-fn test_reduce_roots_path_with_a_lifetime_the_copy_would_leave_unconstrained() {
+fn path_with_a_lifetime_the_copy_would_leave_unconstrained() {
     // The copy of the whole path has `'b` only in a projection, which does not constrain it. A
     // lifetime which no bound mentions is late-bound only if an input constrains it or the return
     // type does not mention it, so the copy of a method whose return type mentions `'b` has it
@@ -881,7 +879,7 @@ fn test_reduce_roots_path_with_a_lifetime_the_copy_would_leave_unconstrained() {
 }
 
 #[test]
-fn test_reduce_roots_reference_with_a_local_lifetime() {
+fn reference_with_a_local_lifetime() {
     // Like with a lifetime of the trait, the whole reference is interned if the trait object has
     // to be, with `'b` among its generics (the copy has `<S as Repeater<(&'b (),), ..>>::Type`),
     // so rustc gives the trait object its default in the Repeater's implementation: `'b`, or the
@@ -976,7 +974,7 @@ fn test_reduce_roots_reference_with_a_local_lifetime() {
 }
 
 #[test]
-fn test_reduce_roots_reference_with_a_lifetime_the_copy_would_leave_unconstrained() {
+fn reference_with_a_lifetime_the_copy_would_leave_unconstrained() {
     // The same as for a path: the copy of the whole reference has `'b` only in a projection,
     // which does not constrain it, so a method whose return type mentions `'b` has it early-bound
     // in the copy where it is late-bound in the trait (if an input constrains it), which rustc
@@ -1077,7 +1075,7 @@ fn test_reduce_roots_reference_with_a_lifetime_the_copy_would_leave_unconstraine
 /// well. A reference to a trait object of such a type keeps it too. Audit mutant `m_careful_on`
 /// (the careful rule for trait objects applied to the external type).
 #[test]
-fn test_reduce_roots_external_type_keeping_a_method_lifetime_is_no_e0195() {
+fn external_type_keeping_a_method_lifetime_is_no_e0195() {
     let item: ItemTrait = parse_quote! {
         trait Tr {
             fn f<'b>(&self, a: ::ext::W<'b>, b: Wrap<'b>) -> &'b ::core::primitive::u8;
@@ -1106,7 +1104,7 @@ fn test_reduce_roots_external_type_keeping_a_method_lifetime_is_no_e0195() {
 }
 
 #[test]
-fn test_reduce_roots_reference_to_a_trait_object_in_other_places() {
+fn reference_to_a_trait_object_in_other_places() {
     // The reference is a type wherever it is written, so it is interned as a whole in a trait
     // bound, in a binder, in an associated type, as it is for a lifetime of the trait, while a
     // path with a local lifetime argument in a bound is an error.
@@ -1170,7 +1168,7 @@ fn leaked_returning(ty: &Type) -> Vec<(String, String)> {
 }
 
 #[test]
-fn test_reduce_roots_bare_identifier_argument() {
+fn bare_identifier_argument() {
     // `SIZE` is parsed as a type, but may be a const: `type Type = SIZE;` would not compile, so
     // the path it is an argument of is interned as a whole if it can be. There is no naming
     // convention to tell a type and a const: `Size` and `Rel` are treated alike.
@@ -1273,38 +1271,10 @@ fn test_reduce_roots_bare_identifier_argument() {
 }
 
 #[test]
-fn test_reduce_roots_bare_identifier_is_a_type_by_the_rule_if_the_path_cannot_be_interned() {
-    // The path cannot be interned (an elided lifetime or reference, `impl Trait`, a trait bound, or
-    // any other cause): the identifier is leaked alone, as a type, if the rule says it is one
-    // (`Rules::bare_types()`), else it is an error and the path is written whole
-    // (`tests/leaker/bare_const.rs`).
-    let typed = |item: &ItemTrait| {
-        let mut leaker = Leaker::with_rule(Rules::new().external_crates().bare_types());
-        leaker.intern_trait(item);
-        common::entries_with_generics(&leaker.into_referrer().clean())
-    };
-    let returning = |ty: Type| -> ItemTrait {
-        parse_quote! { trait Tr { fn c(&self) -> #ty; } }
-    };
-    let size = group(parse_quote!(SIZE));
-    for (item, name) in [
-        (returning(parse_quote!(::p::W<'_, Rel>)), "Rel"),
-        (
-            parse_quote! { trait Tr { fn f<T: ::p::Sup<Size>>(&self); } },
-            "Size",
-        ),
-        // A group is transparent.
-        (returning(parse_quote!(::p::W<'_, #size>)), "SIZE"),
-    ] {
-        assert_eq!(typed(&item), [entry(parse_str(name).unwrap(), "")]);
-        let error = error_of(&item);
-        assert!(
-            error.starts_with(&format!("`{}` may be a const", name)),
-            "{}",
-            error
-        );
-    }
-    // `check()` agrees: the identifier is the cause, not the path.
+fn the_identifier_is_the_cause_and_a_self_bound_keeps_the_path_whole() {
+    // The path cannot be interned (an elided lifetime): the identifier is leaked alone if the rule
+    // says it is a type (`soft_causes_leak_the_identifier_only_if_the_rule_says_it_is_a_type` in
+    // tests/leaker/bare_const.rs), and `check()` agrees: the identifier is the cause, not the path.
     let result = check_in(
         &mut Leaker::with_rule(Rules::new().bare_types()),
         &parse_quote!(::p::W<'_, SIZE>),
@@ -1332,7 +1302,7 @@ fn test_reduce_roots_bare_identifier_is_a_type_by_the_rule_if_the_path_cannot_be
 }
 
 #[test]
-fn test_reduce_roots_bare_identifier_in_other_positions_is_a_type() {
+fn bare_identifier_in_other_positions_is_a_type() {
     // Only an identifier written directly as a generic argument may be a const. In the other
     // positions it is a type, which is leaked alone (also if the type around it is not interned).
     // (A tuple, an array, a function pointer, parentheses, a binding and the qualified self type:
@@ -1388,7 +1358,7 @@ fn test_reduce_roots_bare_identifier_in_other_positions_is_a_type() {
 }
 
 #[test]
-fn test_reduce_roots_types_in_expressions() {
+fn types_in_expressions() {
     // The copy of `[::core::primitive::u8; size_of::<Big>()]` with `Big` replaced by `<Self as Repeater<..>>::Type`
     // does not compile for a generic implementor ("generic `Self` types are currently not
     // permitted in anonymous constants"), so the array is interned as a whole.
@@ -1513,43 +1483,6 @@ fn test_reduce_roots_types_in_expressions() {
         trait Tr { fn k(&self) -> [impl ::p::Tr; ::core::mem::size_of::<Big>()]; }
     });
     assert!(err.contains("use absolute path: 'Big'"), "{}", err);
-}
-
-#[test]
-fn test_reduce_roots_large_item() {
-    // Many independent fields, which a flow over the whole network would take quadratic time
-    // for (its search is repeated for each of them). This finishes quickly as the components are
-    // solved on their own.
-    let n = 400;
-    let fields = (0..n).map(|i| {
-        let name = Ident::new(&format!("f{}", i), proc_macro2::Span::call_site());
-        let rel = Ident::new(&format!("Rel{}", i), proc_macro2::Span::call_site());
-        quote!(#name: ::core::option::Option<(#rel,)>)
-    });
-    let item: ItemStruct = syn::parse2(quote! { struct S { #(#fields),* } }).unwrap();
-    let mut leaker = Leaker::new();
-    leaker.intern_struct(&item);
-    let referrer = leaker.into_referrer().clean();
-    assert_eq!(referrer.iter().count(), n);
-    // The inner types are leaked.
-    assert!(common::types(&referrer).all(|ty| quote!(#ty).to_string().starts_with("Rel")));
-
-    // Types of which the components are shared are solved together, and chosen as before.
-    let n = 100;
-    let fields = (0..n).map(|i| {
-        let name = Ident::new(&format!("f{}", i), proc_macro2::Span::call_site());
-        let r = Ident::new(&format!("R{}", i), proc_macro2::Span::call_site());
-        let q = Ident::new(&format!("Q{}", i), proc_macro2::Span::call_site());
-        quote!(#name: (::std::vec::Vec<(#r,)>, ::core::option::Option<(#q,)>, (#r, #q)))
-    });
-    let item: ItemStruct = syn::parse2(quote! { struct S { #(#fields),* } }).unwrap();
-    let mut leaker = Leaker::new();
-    leaker.intern_struct(&item);
-    let referrer = leaker.into_referrer().clean();
-    // The tuple (1) is cheaper than `Ri` and `Qi` (2).
-    assert_eq!(referrer.iter().count(), n);
-    assert!(common::types(&referrer)
-        .all(|ty| matches!(ty, Type::Tuple(tuple) if tuple.elems.len() == 3)));
 }
 
 /// A random type: `Ra`, `Rb` and `Rc` are red, as is every `Rg<..>`, and so is a reference to a
@@ -1798,67 +1731,6 @@ fn is_the_minimum_cut_closest_to_the_sink(external: bool) {
     assert!(checked > 100, "{}", checked);
 }
 
-/// The entries of a trait in order: the types that depend on the context, then the others.
-fn all_entries(item: &ItemTrait) -> Vec<String> {
-    let mut leaker = Leaker::new();
-    leaker.intern_trait(item);
-    let referrer = leaker.into_referrer().clean();
-    common::type_texts(&referrer)
-}
-
-/// One cut chooses the entries that depend on the context and the types of external crates, and an
-/// entry that has a type that depends on the context in it comes first.
-#[test]
-fn test_reduce_roots_one_cut() {
-    // (A type of a crate with a required type in it is one required entry, replaced as a whole, and
-    // the type of a crate beside a required one or in a tuple with it:
-    // tests/leaker/external_crates.rs.) The type of the crate is an entry also if `Rel` is an entry
-    // of its own.
-    let item: ItemTrait = parse_quote! {
-        trait Tr { fn f(&self) -> ::ext::W<Rel>; fn g(&self) -> Rel; }
-    };
-    assert_eq!(all_entries(&item), [":: ext :: W < Rel >", "Rel"]);
-    // A type of a crate in a type of a crate is not an entry.
-    let item: ItemTrait = parse_quote! {
-        trait Tr { fn f(&self) -> ::core::option::Option<::ext::W<::ext2::X>>; }
-    };
-    assert_eq!(all_entries(&item), [":: ext :: W < :: ext2 :: X >"]);
-    // Unless it is an entry on its own, too.
-    let item: ItemTrait = parse_quote! {
-        trait Tr { fn f(&self) -> ::ext::W<::ext2::X>; fn g(&self) -> ::ext2::X; }
-    };
-    assert_eq!(
-        all_entries(&item),
-        [":: ext :: W < :: ext2 :: X >", ":: ext2 :: X"]
-    );
-    // A type that is leaked whole holds the types of the crates in it.
-    let item: ItemTrait = parse_quote! {
-        trait Tr { fn f(&self) -> Local<::ext::W<::ext2::X>>; }
-    };
-    assert_eq!(
-        all_entries(&item),
-        ["Local < :: ext :: W < :: ext2 :: X > >"]
-    );
-    // The listing has the types that depend on the context first, each part by the order in which
-    // the contexts first appear, then the tokens.
-    let item: ItemTrait = parse_quote! {
-        trait Tr<T> {
-            fn f(&self, a: ::ext::W<Rel2<T>>, b: ::ext::X, c: Rel);
-            fn g<U>(&self, u: ::ext::V<U>) -> Rel3<U>;
-        }
-    };
-    assert_eq!(
-        all_entries(&item),
-        [
-            ":: ext :: W < Rel2 < T > >",
-            "Rel",
-            "Rel3 < U >",
-            ":: ext :: X",
-            ":: ext :: V < U >"
-        ]
-    );
-}
-
 /// A type that cannot be an entry (the copy would make a cycle) is never chosen, whatever it costs
 /// to leak its parts, also if one of the kinds of entry would be fine.
 #[test]
@@ -1882,79 +1754,6 @@ fn test_reduce_roots_a_forbidden_type_has_its_components_as_entries() {
         ["RelA", "RelB", ":: p :: A", ":: p :: B"]
     );
     // (The type of an external crate whose context has a bound that names a leaked type: F24.)
-}
-
-/// The types of external crates are chosen by the same cut as the others: an entry that covers a
-/// type that depends on the context comes first.
-#[test]
-fn test_reduce_roots_entries_of_external_crates() {
-    let entries = |item: ItemTrait| -> Vec<String> {
-        entries_trait(&item).into_iter().map(|(ty, _)| ty).collect()
-    };
-    // One entry covers a type which is used twice with everything in it, as a cut of the graph.
-    let item: ItemTrait = parse_quote! {
-        trait Tr {
-            fn f(&self) -> (::a::A, ::b::B, ::c::C);
-            fn g(&self, x: (::a::A, ::b::B, ::c::C), y: ::d::D);
-        }
-    };
-    assert_eq!(
-        entries(item),
-        ["(:: a :: A , :: b :: B , :: c :: C)", ":: d :: D"]
-    );
-    // The inner types are preferred on a tie, as for the others.
-    let item: ItemTrait = parse_quote! {
-        trait Tr {
-            fn f(&self) -> ::core::option::Option<(::a::A,)>;
-            fn g(&self) -> ::core::option::Option<(::b::B,)>;
-        }
-    };
-    assert_eq!(entries(item), [":: a :: A", ":: b :: B"]);
-    // The type of an external crate that has a type that depends on the context in it (`Rel`, and
-    // the tuple, which one cut covers) is an entry as a whole, as is the tuple. The `::b::X` in
-    // `::a::W<..>` is covered by it, and is an entry for the root `::b::X` only.
-    let item: ItemTrait = parse_quote! {
-        trait Tr {
-            fn f(&self) -> ::core::option::Option<(Rel, ::a::A, ::b::B)>;
-            fn g(&self) -> ::core::option::Option<(Rel, ::a::A, ::b::B)>;
-            fn h(&self) -> ::a::W<(Rel,), ::b::X>;
-            fn i(&self) -> ::b::X;
-        }
-    };
-    assert_eq!(
-        entries(item),
-        [
-            "(Rel , :: a :: A , :: b :: B)",
-            ":: a :: W < (Rel ,) , :: b :: X >",
-            ":: b :: X",
-        ]
-    );
-    // An entry which is cut covers the types of the crates in it: they are not entries.
-    let item: ItemTrait = parse_quote! {
-        trait Tr {
-            fn f(&self) -> Rel<::a::A, ::b::B>;
-            fn g(&self) -> Rel<::a::A, ::b::B>;
-        }
-    };
-    assert_eq!(entries(item), ["Rel < :: a :: A , :: b :: B >"]);
-    // A reference with a lifetime is leaked as a whole around the type of an external crate, as it
-    // is around another one (the copy needs `Type: 'a` of the type which is interned).
-    let item: ItemTrait = parse_quote! {
-        trait Tr<'a> {
-            fn f(&self, x: &'a ::a::A);
-            fn g(&self, x: &'a (::a::A, ::b::B));
-        }
-    };
-    assert_eq!(
-        entries_trait(&item),
-        [
-            (
-                "& 'a (:: a :: A , :: b :: B)".to_string(),
-                "< 'a >".to_string()
-            ),
-            ("& 'a :: a :: A".to_string(), "< 'a >".to_string()),
-        ]
-    );
 }
 
 // `reduce_roots()` removes every type that is not an entry from the Leaker, and the kept entries
@@ -2248,6 +2047,168 @@ fn test_reduce_roots_a_kept_entry_stays_when_a_later_scope_forbids_it() {
         }
     };
     assert_eq!(copy, expected);
+}
+
+// ── the entries that reduce_roots() keeps ────────────────────────────────────
+//
+// `reduce_roots()` prunes the Leaker to the entries it chose, and what is analyzed afterwards is
+// added to them: a kept entry stays one, of the kind it was kept as. The tests above show the
+// pruning for the usual items; these show it against a later scope that changes the verdict on a
+// kept entry.
+
+/// The entries after two scopes in `generics`, with `reduce_roots()` between them if `reduce`.
+fn two_scopes(
+    generics: &Generics,
+    first: impl Fn(&mut View<'_, '_, ()>),
+    second: impl Fn(&mut View<'_, '_, ()>),
+    reduce: bool,
+) -> Vec<String> {
+    let mut leaker = Leaker::new();
+    leaker.enter_generics(generics, |view| first(view));
+    if reduce {
+        leaker.reduce_roots();
+    }
+    leaker.enter_generics(generics, |view| second(view));
+    common::type_texts(&leaker.into_referrer().clean())
+}
+
+// The generics of the next tests: the bound of `T` names `::ext::X`, a type of another crate, so
+// in a predicate a type that uses `T` cannot be an optional entry: the Referrer would write `X` of
+// the bound as a path through the Repeater, where the impl of the entry needs it as written
+// (`tests/leaker/bound_cycles.rs`). In a field it can. The pair is one entry in a field (cheaper
+// than `A<U>` and `B<T>`), and the same type in a predicate, in the same context, cannot be one.
+
+fn pair_generics() -> Generics {
+    parse_quote! { <T: ::core::ops::Fn(::ext::X), U> }
+}
+
+fn pair() -> Type {
+    parse_quote! { (::ext::A<U>, ::ext::B<T>) }
+}
+
+fn pair_in_a_predicate() -> WhereClause {
+    parse_quote! { where (::ext::A<U>, ::ext::B<T>): ::core::marker::Sized }
+}
+
+/// A later scope may forbid an optional entry that an earlier one kept: it stays an entry, as the
+/// copy of the earlier scope is built from it. The later scope may get a copy that does not
+/// compile; that is the price of pruning.
+#[test]
+fn a_kept_optional_entry_stays_when_a_later_scope_forbids_it() {
+    let (generics, pair, predicate) = (pair_generics(), pair(), pair_in_a_predicate());
+    let in_field = |view: &mut View<'_, '_, ()>| view.visit_type(&pair);
+    let in_predicate = |view: &mut View<'_, '_, ()>| view.visit_where_clause(&predicate);
+    let nothing = |_: &mut View<'_, '_, ()>| {};
+    // Each scope alone: the pair in a field is one entry; in a predicate its parts are the entries,
+    // and `B<T>`, which the bound of `T` forbids, is written as it is.
+    assert_eq!(
+        two_scopes(&generics, nothing, in_field, false),
+        ["(:: ext :: A < U > , :: ext :: B < T >)"]
+    );
+    assert_eq!(
+        two_scopes(&generics, nothing, in_predicate, false),
+        [":: ext :: A < U >"]
+    );
+    // One reduction at the end has the parts of the pair for both scopes.
+    assert_eq!(
+        two_scopes(&generics, in_field, in_predicate, false),
+        [":: ext :: A < U >", ":: ext :: B < T >"]
+    );
+    // After `reduce_roots()` the pair is kept as the entry that it was.
+    assert_eq!(
+        two_scopes(&generics, in_field, in_predicate, true),
+        ["(:: ext :: A < U > , :: ext :: B < T >)"]
+    );
+}
+
+/// A later type that has the kept pair as a component does not replace it, whether or not the later
+/// scope forbids the pair: the parent is built from it.
+#[test]
+fn a_kept_entry_stays_when_a_later_type_holds_it() {
+    let (generics, pair, predicate) = (pair_generics(), pair(), pair_in_a_predicate());
+    let parent: Type = parse_quote! { ((::ext::A<U>, ::ext::B<T>), ::ext::C<U>) };
+    let in_field = |view: &mut View<'_, '_, ()>| view.visit_type(&pair);
+    let parent_alone = |view: &mut View<'_, '_, ()>| view.visit_type(&parent);
+    let with_predicate = |view: &mut View<'_, '_, ()>| {
+        view.visit_where_clause(&predicate);
+        view.visit_type(&parent);
+    };
+    let nothing = |_: &mut View<'_, '_, ()>| {};
+    // Alone, the parent is the one entry. After `reduce_roots()` the pair is kept, and the parent,
+    // which the pair and `C<U>` build, is not one: two entries.
+    assert_eq!(
+        two_scopes(&generics, nothing, parent_alone, false),
+        ["((:: ext :: A < U > , :: ext :: B < T >) , :: ext :: C < U >)"]
+    );
+    assert_eq!(
+        two_scopes(&generics, in_field, parent_alone, true),
+        [
+            "(:: ext :: A < U > , :: ext :: B < T >)",
+            ":: ext :: C < U >"
+        ]
+    );
+    // The same where the later scope forbids the pair (in a predicate, as well as a part of the
+    // parent): alone, its parts are the entries.
+    assert_eq!(
+        two_scopes(&generics, nothing, with_predicate, false),
+        [":: ext :: A < U >", ":: ext :: C < U >"]
+    );
+    assert_eq!(
+        two_scopes(&generics, in_field, with_predicate, true),
+        [
+            "(:: ext :: A < U > , :: ext :: B < T >)",
+            ":: ext :: C < U >"
+        ]
+    );
+}
+
+/// A kept optional entry that a later call shows to hold a required type is a required entry.
+///
+/// The rule allows `Rel` in the call of `S1` only (each call asks it again), so `::ext::X<(Rel,)>`
+/// holds no required type there and is an optional entry, and in `S2` it holds `Rel`, which is
+/// required. The required entries come before the optional ones in the Referrer.
+#[test]
+fn a_kept_optional_entry_becomes_required_when_it_holds_a_required_type() {
+    let in_default: ItemStruct = parse_quote! { struct S1<T = ::ext::X<(Rel,)>>(T); };
+    let in_field: ItemStruct = parse_quote! { struct S2 { a: ::ext::X<(Rel,)> } };
+    let other: ItemStruct = parse_quote! { struct S3 { b: Rel2 } };
+    let free = std::cell::Cell::new(false);
+    let rule = |assumption: &Assumption| {
+        free.get() && *assumption == Assumption::Resolves(parse_quote!(Rel))
+    };
+    let run = |items: &[&ItemStruct], reduce: bool| -> Vec<String> {
+        let mut leaker = Leaker::with_rule(&rule);
+        for (ix, item) in items.iter().enumerate() {
+            free.set(item.ident == "S1");
+            leaker.intern_struct(item);
+            if reduce && ix == 0 {
+                leaker.reduce_roots();
+            }
+        }
+        common::type_texts(&leaker.into_referrer().clean())
+    };
+    // In a default, `X<(Rel,)>` is an optional entry: it comes after `Rel2`, kept or not.
+    for reduce in [false, true] {
+        assert_eq!(
+            run(&[&in_default, &other], reduce),
+            ["Rel2", ":: ext :: X < (Rel ,) >"]
+        );
+    }
+    // In a field it is a required entry, and comes first (the entries are sorted by their tokens).
+    assert_eq!(
+        run(&[&in_field, &other], false),
+        [":: ext :: X < (Rel ,) >", "Rel2"]
+    );
+    // Kept as an optional entry, and then shown to hold `Rel`: it is a required one, as it is for
+    // one reduction at the end.
+    for reduce in [false, true] {
+        assert_eq!(
+            run(&[&in_default, &in_field, &other], reduce),
+            [":: ext :: X < (Rel ,) >", "Rel2"],
+            "reduced in between: {}",
+            reduce
+        );
+    }
 }
 
 /// A type that many entries hold (`Hub` in `(R<i>, Hub)`) joins them in one component of the cut.

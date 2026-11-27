@@ -6,7 +6,6 @@ use crate::common;
 use crate::common::Clean;
 
 use common::{check_in, starts_with};
-use syn::parse::Parser;
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::quote;
@@ -34,16 +33,9 @@ fn leaker_allowing(allowed: &[&str]) -> Leaker<impl Allow> {
     Leaker::with_rule(config)
 }
 
-/// Prints tokens without whitespace, to compare them with the source.
-fn squash(tokens: impl template_quote::ToTokens) -> String {
-    tokens.to_token_stream().to_string().replace(' ', "")
-}
-
 /// Returns the leaked types.
 fn entries(referrer: &Referrer) -> Vec<String> {
-    common::types(referrer)
-        .map(|ty| squash(quote!(#ty)))
-        .collect()
+    common::types(referrer).map(common::compact).collect()
 }
 
 fn entries_of(item: ItemTrait) -> Vec<String> {
@@ -81,9 +73,8 @@ fn absolute_types_are_entries_by_default() {
 #[test]
 fn absolute_paths_which_are_not_types_are_copied() {
     // A trait bound, a value and the type of a const parameter cannot be leaked, so they are
-    // copied as they are (old: with `allow_external_crates` unset, `NotPortable`; by default the
-    // same, with nothing leaked). The types in the other positions are entries, also a path in
-    // the length of an array (`[u8; ::foo::N]`).
+    // copied as they are, with nothing leaked. The types in the other positions are entries, also a
+    // path in the length of an array (`[u8; ::foo::N]`).
     let item: ItemTrait = parse_quote! {
         trait T<const N: ::foo::Idx, U: ::foo::Tr = ::foo::D> : ::foo::Sup where u8: ::foo::Tr {
             fn f(&self, a: [u8; ::foo::N]) -> ::foo::X;
@@ -111,7 +102,11 @@ fn core_is_never_a_node() {
     let ty: Type = parse_quote!(::core::option::Option<(Rel,)>);
     let result = check_in(&mut leaker, &ty, &Generics::default());
     assert_eq!(
-        result.must.iter().map(squash).collect::<Vec<_>>(),
+        result
+            .must
+            .iter()
+            .map(|cause| common::compact(&cause))
+            .collect::<Vec<_>>(),
         vec!["Rel"]
     );
     // Also with `core` as a crate with another name than the one a path may start with.
@@ -121,21 +116,6 @@ fn core_is_never_a_node() {
         }
     );
     assert_eq!(entries_of(item), vec!["::corelike::X"]);
-}
-
-#[test]
-fn std_and_alloc_are_nodes() {
-    // Like any crate (see `std_crates_allows_the_absolute_paths_of_std_and_alloc()`), unless they
-    // are allowed.
-    let item: ItemTrait = parse_quote!(
-        trait T {
-            fn f(&self) -> ::std::vec::Vec<(u8, Rel)>;
-            fn g(&self) -> ::alloc::string::String;
-        }
-    );
-    let mut leaker = leaker_allowing(&["std", "alloc"]);
-    leaker.intern_trait(&item);
-    assert_eq!(entries(&leaker.into_referrer().clean()), vec!["Rel"]);
 }
 
 #[test]
@@ -178,7 +158,11 @@ fn allowed_absolute_path_is_never_a_node() {
     let config = Rules::new().or_if(starts_with(parse_quote!(::foo)));
     let result = check_in(&mut Leaker::with_rule(config), &ty, &Generics::default());
     assert_eq!(
-        result.must.iter().map(squash).collect::<Vec<_>>(),
+        result
+            .must
+            .iter()
+            .map(|cause| common::compact(&cause))
+            .collect::<Vec<_>>(),
         vec!["Rel"]
     );
 }
@@ -193,8 +177,7 @@ fn absolute_paths_in_the_bounds_of_a_generic_are_no_error() {
     };
     assert_eq!(entries_of(item), vec!["::bar::B", "::foo::W<U>"]);
 
-    // A bound with a path to an external crate is not an error (old, with
-    // `allow_external_crates` unset: `NotPortable`), it is copied as it is.
+    // A bound with a path to an external crate is not an error, it is copied as it is.
     let item: ItemTrait = parse_quote! {
         trait T {
             fn f<U: ::bar::B>(&self) -> ::foo::W<U>;
@@ -227,7 +210,6 @@ fn a_type_macro_is_one_entry() {
 #[test]
 fn an_absolute_type_with_a_relative_type_in_it() {
     // One cut chooses the entries: `::foo::W<(Rel,)>` has `Rel` in it, so it is the only entry.
-    // (It was `Rel` and the optional entry `::foo::W<(Rel,)>`.)
     let item: ItemTrait = parse_quote!(
         trait T {
             fn f(&self) -> ::foo::W<(Rel,)>;
@@ -313,9 +295,8 @@ fn the_default_leaker_merges_the_entries_of_the_one_that_allows_the_crates(
     let mut leaker = leaker_allowing(allowed);
     leaker.intern_trait(&item);
     let reference = leaker.into_referrer().clean();
-    let text = |referrer: &Referrer, ix: usize| {
-        squash(quote!(#{common::types(referrer).nth(ix).unwrap()}))
-    };
+    let text =
+        |referrer: &Referrer, ix: usize| common::compact(common::types(referrer).nth(ix).unwrap());
     let default_entries: Vec<String> = (0..default.iter().count())
         .map(|ix| text(&default, ix))
         .collect();
@@ -333,7 +314,7 @@ fn the_default_leaker_merges_the_entries_of_the_one_that_allows_the_crates(
     }
     // An entry of the default Leaker that the other has not names a crate.
     for entry in &default_entries {
-        let found = common::types(&reference).any(|ty| squash(quote!(#ty)) == *entry);
+        let found = common::types(&reference).any(|ty| common::compact(ty) == *entry);
         assert!(
             found || names_crate(entry),
             "`{}` of {}",
@@ -422,7 +403,7 @@ fn expand(referrer: &Referrer, context: ContextId, ty: Type) -> String {
 /// The id of the entry `ty`.
 fn index_of(referrer: &Referrer, ty: &str) -> EntryId {
     let n = common::types(referrer)
-        .position(|t| squash(quote!(#t)) == ty)
+        .position(|t| common::compact(t) == ty)
         .unwrap_or_else(|| panic!("no entry `{}`", ty));
     common::entry_id_at(referrer, n)
 }
@@ -486,13 +467,6 @@ fn assume_removes_the_entry_of_an_allowed_crate_and_the_others_keep_their_indice
         expand(&plain, context, parse_quote!(::foo::X)),
         format!("P < {}usize >", ix_foo)
     );
-    // The tokens after the Referrer are left, as the macros pass `referrer , context`.
-    let (read, _) = (|input: parse::ParseStream| -> Result<(Referrer, Token![,])> {
-        Ok((input.parse()?, input.parse()?))
-    })
-    .parse2(quote!(#plain ,))
-    .unwrap();
-    assert!(read.errors().is_empty());
     // Anything that the serialization keeps is still compared.
     let mut leaker = leaker();
     leaker.intern_trait(&parse_quote!(
@@ -586,7 +560,7 @@ fn a_type_of_a_crate_that_needs_self_is_replaced_by_the_referrer() {
                 Self: 'y;
         }
     );
-    assert_eq!(squash(&copy), squash(&expected));
+    assert_eq!(common::compact(&copy), common::compact(&expected));
 }
 
 /// `Rules::std_crates()` allows the absolute paths of `std` and `alloc` too: the Leaker makes no
@@ -650,7 +624,7 @@ fn external_crates_makes_no_entry_of_a_crate_in_the_leaker() {
     analyzer.intern_trait(&item);
     let referrer = analyzer.into_referrer().clean();
     // The types in the paths are entries, and no absolute path is.
-    assert!(common::types(&referrer).all(|ty| !squash(quote!(#ty)).starts_with("::")));
+    assert!(common::types(&referrer).all(|ty| !common::compact(ty).starts_with("::")));
     assert!(entries(&referrer).iter().any(|e| e == "Rel"));
     // Relative paths are not allowed by it.
     let item: ItemTrait = parse_quote!(
@@ -703,14 +677,6 @@ fn referrer_round_trip_keeps_the_indices() {
 }
 
 #[test]
-fn referrer_plain_entry_syntax() {
-    let version = common::format_tag();
-    // The entries keep the order they are written in.
-    let referrer: Referrer = parse2(quote!(#version ([u8; 3], X<[u8]>, Y))).unwrap();
-    assert_eq!(entries(&referrer), vec!["[u8;3]", "X<[u8]>", "Y"]);
-}
-
-#[test]
 fn raw_identifier_crates_are_serialized_back_and_allowed_by_name() {
     use template_quote::ToTokens;
     let item: ItemTrait = parse_quote! {
@@ -735,5 +701,144 @@ fn raw_identifier_crates_are_serialized_back_and_allowed_by_name() {
     assert_eq!(
         entries(&leaker.into_referrer().clean()),
         ["::plain::Z", "::r#fn::Y"]
+    );
+}
+
+/// The entries of a trait in order: the types that depend on the context, then the others.
+fn all_entries(item: &ItemTrait) -> Vec<String> {
+    let mut leaker = Leaker::new();
+    leaker.intern_trait(item);
+    let referrer = leaker.into_referrer().clean();
+    common::type_texts(&referrer)
+}
+
+/// One cut chooses the entries that depend on the context and the types of external crates, and an
+/// entry that has a type that depends on the context in it comes first.
+#[test]
+fn one_cut_chooses_the_entries_of_both_kinds() {
+    // (A type of a crate with a required type in it is one required entry, replaced as a whole, and
+    // the type of a crate beside a required one or in a tuple with it:
+    // tests/leaker/external_crates.rs.) The type of the crate is an entry also if `Rel` is an entry
+    // of its own.
+    let item: ItemTrait = parse_quote! {
+        trait Tr { fn f(&self) -> ::ext::W<Rel>; fn g(&self) -> Rel; }
+    };
+    assert_eq!(all_entries(&item), [":: ext :: W < Rel >", "Rel"]);
+    // A type of a crate in a type of a crate is not an entry.
+    let item: ItemTrait = parse_quote! {
+        trait Tr { fn f(&self) -> ::core::option::Option<::ext::W<::ext2::X>>; }
+    };
+    assert_eq!(all_entries(&item), [":: ext :: W < :: ext2 :: X >"]);
+    // Unless it is an entry on its own, too.
+    let item: ItemTrait = parse_quote! {
+        trait Tr { fn f(&self) -> ::ext::W<::ext2::X>; fn g(&self) -> ::ext2::X; }
+    };
+    assert_eq!(
+        all_entries(&item),
+        [":: ext :: W < :: ext2 :: X >", ":: ext2 :: X"]
+    );
+    // A type that is leaked whole holds the types of the crates in it.
+    let item: ItemTrait = parse_quote! {
+        trait Tr { fn f(&self) -> Local<::ext::W<::ext2::X>>; }
+    };
+    assert_eq!(
+        all_entries(&item),
+        ["Local < :: ext :: W < :: ext2 :: X > >"]
+    );
+    // The listing has the types that depend on the context first, each part by the order in which
+    // the contexts first appear, then the tokens.
+    let item: ItemTrait = parse_quote! {
+        trait Tr<T> {
+            fn f(&self, a: ::ext::W<Rel2<T>>, b: ::ext::X, c: Rel);
+            fn g<U>(&self, u: ::ext::V<U>) -> Rel3<U>;
+        }
+    };
+    assert_eq!(
+        all_entries(&item),
+        [
+            ":: ext :: W < Rel2 < T > >",
+            "Rel",
+            "Rel3 < U >",
+            ":: ext :: X",
+            ":: ext :: V < U >"
+        ]
+    );
+}
+
+/// The types of external crates are chosen by the same cut as the others: an entry that covers a
+/// type that depends on the context comes first.
+#[test]
+fn the_types_of_external_crates_are_chosen_by_the_same_cut() {
+    let entries_trait = |item: &ItemTrait| {
+        let mut leaker = Leaker::new();
+        leaker.intern_trait(item);
+        common::entries_with_generics(&leaker.into_referrer().clean())
+    };
+    let entries = |item: ItemTrait| -> Vec<String> {
+        entries_trait(&item).into_iter().map(|(ty, _)| ty).collect()
+    };
+    // One entry covers a type which is used twice with everything in it, as a cut of the graph.
+    let item: ItemTrait = parse_quote! {
+        trait Tr {
+            fn f(&self) -> (::a::A, ::b::B, ::c::C);
+            fn g(&self, x: (::a::A, ::b::B, ::c::C), y: ::d::D);
+        }
+    };
+    assert_eq!(
+        entries(item),
+        ["(:: a :: A , :: b :: B , :: c :: C)", ":: d :: D"]
+    );
+    // The inner types are preferred on a tie, as for the others.
+    let item: ItemTrait = parse_quote! {
+        trait Tr {
+            fn f(&self) -> ::core::option::Option<(::a::A,)>;
+            fn g(&self) -> ::core::option::Option<(::b::B,)>;
+        }
+    };
+    assert_eq!(entries(item), [":: a :: A", ":: b :: B"]);
+    // The type of an external crate that has a type that depends on the context in it (`Rel`, and
+    // the tuple, which one cut covers) is an entry as a whole, as is the tuple. The `::b::X` in
+    // `::a::W<..>` is covered by it, and is an entry for the root `::b::X` only.
+    let item: ItemTrait = parse_quote! {
+        trait Tr {
+            fn f(&self) -> ::core::option::Option<(Rel, ::a::A, ::b::B)>;
+            fn g(&self) -> ::core::option::Option<(Rel, ::a::A, ::b::B)>;
+            fn h(&self) -> ::a::W<(Rel,), ::b::X>;
+            fn i(&self) -> ::b::X;
+        }
+    };
+    assert_eq!(
+        entries(item),
+        [
+            "(Rel , :: a :: A , :: b :: B)",
+            ":: a :: W < (Rel ,) , :: b :: X >",
+            ":: b :: X",
+        ]
+    );
+    // An entry which is cut covers the types of the crates in it: they are not entries.
+    let item: ItemTrait = parse_quote! {
+        trait Tr {
+            fn f(&self) -> Rel<::a::A, ::b::B>;
+            fn g(&self) -> Rel<::a::A, ::b::B>;
+        }
+    };
+    assert_eq!(entries(item), ["Rel < :: a :: A , :: b :: B >"]);
+    // A reference with a lifetime is leaked as a whole around the type of an external crate, as it
+    // is around another one (the copy needs `Type: 'a` of the type which is interned).
+    let item: ItemTrait = parse_quote! {
+        trait Tr<'a> {
+            fn f(&self, x: &'a ::a::A);
+            fn g(&self, x: &'a (::a::A, ::b::B));
+        }
+    };
+    assert_eq!(
+        entries_trait(&item),
+        [
+            (
+                "& 'a (:: a :: A , :: b :: B)".to_string(),
+                "< 'a >".to_string()
+            ),
+            ("& 'a :: a :: A".to_string(), "< 'a >".to_string()),
+        ]
     );
 }

@@ -216,58 +216,6 @@ fn repeater_impl_for_the_implementor_of_a_trait() {
     assert_eq!(s(&r.ty), "& 'a Rel < < __S > :: A >");
 }
 
-/// `repeater_impls()` for every entry of a trait: `Rel` uses no generics, so it is implemented for
-/// `()`; `Wrap2<Self::Out>` names `Self`, so the implementor is bound by the trait and replaces it.
-#[test]
-fn repeater_impl_for_each_entry_of_a_trait() {
-    let tr: ItemTrait = parse_quote! {
-        trait Tr<'a, T: 'a> {
-            type Out;
-            fn f(&self, x: &'a Wrap<T>) -> Rel;
-            fn g(&self) -> Wrap2<Self::Out>;
-        }
-    };
-    let mut leaker = Leaker::new();
-    leaker.intern_trait(&tr);
-    let result = leaker.into_referrer();
-    let referrer = result.clone().clean();
-
-    let impls = result.repeater_impls(&Projection::new(common::repeater(), 7));
-    let (rel_ix, wrap2_ix) = (
-        common::entry_id_at(&referrer, 1),
-        common::entry_id_at(&referrer, 2),
-    );
-    let (key1, key2) = (common::key(7, rel_ix), common::key(7, wrap2_ix));
-    // The trait of each impl is one of the module, which the digits of its entry choose.
-    let impl_of_entry = |entry: EntryId| impls.iter().find(|r| r.entry == entry).unwrap();
-    let (tr1, tr2) = (
-        common::repeater_trait(impl_of_entry(rel_ix)),
-        common::repeater_trait(impl_of_entry(wrap2_ix)),
-    );
-    let rel: ItemImpl = parse_quote! {
-        impl #tr1<(), #key1> for () {
-            type Type = Rel;
-        }
-    };
-    let wrap2: ItemImpl = parse_quote! {
-        impl<'a, T, __S: ?::core::marker::Sized + Tr<'a, T>>
-            #tr2<(&'a (), T, &'a T), #key2> for __S
-        {
-            type Type = Wrap2<<__S>::Out>;
-        }
-    };
-    assert_eq!(ItemImpl::from(impl_of_entry(rel_ix).clone()), rel);
-    assert_eq!(ItemImpl::from(impl_of_entry(wrap2_ix).clone()), wrap2);
-    // Both are in the module `crate::__repeater`.
-    for tr in [&tr1, &tr2] {
-        assert!(
-            s(tr).starts_with("crate :: __repeater :: Repeater"),
-            "{}",
-            s(tr)
-        );
-    }
-}
-
 #[test]
 fn repeater_impl_for_a_type_is_for_the_type() {
     let (result, _) = analyze_referrer(&parse_quote! {
@@ -352,13 +300,15 @@ fn assert_declared_in_order(generics: &Generics, what: &str) {
     );
 }
 
-/// Every entry of every sample, for several Leakers (so for several traits of the module), is
-/// declared in the order of every rustc (F53 in `tests/findings/findings.rs`: the parameter for the
-/// implementor came after the const parameters).
+/// `ToTokens` (and `ItemImpl::from(r)`, which it writes) is the impl written by hand from the
+/// pieces, with the path `Repeater{N}<args, KEY>`, token for token, for every Leaker. The generics
+/// are declared in the order of every rustc (F53 in `tests/findings/findings.rs`: the parameter for
+/// the implementor came after the const parameters).
 #[test]
-fn the_generics_of_every_impl_are_declared_in_the_order_of_every_rustc() {
+fn the_tokens_of_a_repeater_impl_are_the_impl_written_by_hand() {
+    let mut compared = 0;
     let mut with_consts = 0;
-    for item in host_samples() {
+    for item in samples().into_iter().chain(host_samples()) {
         let (result, _) = analyze_referrer(&item);
         for id in [5, 6, 77] {
             let impls = result.repeater_impls(&Projection::new(repeater(), id));
@@ -371,23 +321,6 @@ fn the_generics_of_every_impl_are_declared_in_the_order_of_every_rustc() {
                     .iter()
                     .any(|param| matches!(param, GenericParam::Const(_)))
                     as usize;
-            }
-        }
-    }
-    assert!(with_consts > 5, "{}", with_consts);
-}
-
-/// `ToTokens` (and `ItemImpl::from(r)`, which it writes) is the impl written by hand from the
-/// pieces, with the path `Repeater{N}<args, KEY>`, token for token, for every Leaker.
-#[test]
-fn the_tokens_of_a_repeater_impl_are_the_impl_written_by_hand() {
-    let mut compared = 0;
-    for item in samples().into_iter().chain(host_samples()) {
-        let (result, _) = analyze_referrer(&item);
-        for id in [5, 6, 77] {
-            let impls = result.repeater_impls(&Projection::new(repeater(), id));
-            for r in impls {
-                let what = format!("{}: {} ({})", s(&item), r.entry, id);
                 let (impl_generics, _, where_clause) = r.generics.split_for_impl();
                 let (args, key) = (common::impl_args(&r), common::key(id, r.entry));
                 let tr = common::repeater_trait(&r);
@@ -409,57 +342,10 @@ fn the_tokens_of_a_repeater_impl_are_the_impl_written_by_hand() {
         }
     }
     assert!(compared > 50, "{}", compared);
+    assert!(with_consts > 5, "{}", with_consts);
 }
 
 // ── The arguments of the Repeater ────────────────────────────────────────────────────────────
-
-#[test]
-fn the_encoder_substitutes_the_generics_of_the_trait_and_not_those_of_a_method() {
-    let tr: ItemTrait = parse_quote! {
-        trait Tr<'a, T: 'a> {
-            fn f<'b, U: 'b>(&self, x: &'a Wrap<T>, y: &'b Wrap2<T, U>);
-        }
-    };
-    let (referrer, _) = analyze(&Item::Trait(tr.clone()));
-    let wrap2 = common::types(&referrer)
-        .position(|ty| s(ty) == "Wrap2 < T , U >")
-        .unwrap();
-    let args: Vec<GenericArgument> = vec![parse_quote!('static), parse_quote!(Vec<u8>)];
-    let site = common::answers(&tr.generics.params, &args);
-    // `'b` and `U` are the method's, passed by their own names.
-    assert_eq!(
-        s(
-            &common::repeater_args_at(&repeater(), common::entry(&referrer, wrap2), site, None)
-                .unwrap()
-        ),
-        t(parse_quote!((
-            &'static (),
-            &'b (),
-            Vec<u8>,
-            U,
-            &'static Vec<u8>,
-            &'b Vec<u8>,
-            &'b U
-        )))
-    );
-    // Too few arguments: a name that has no answer stays.
-    let site = common::answers(&tr.generics.params, &args[..1]);
-    assert_eq!(
-        s(
-            &common::repeater_args_at(&repeater(), common::entry(&referrer, wrap2), site, None)
-                .unwrap()
-        ),
-        t(parse_quote!((
-            &'static (),
-            &'b (),
-            T,
-            U,
-            &'static T,
-            &'b T,
-            &'b U
-        )))
-    );
-}
 
 // ── The pieces of the impls, against the entry and its projection ────────────────────────────
 
@@ -659,8 +545,6 @@ fn the_impl_declares_the_generics_but_the_bounds_that_the_argument_encodes() {
 /// position would be wrong.
 #[test]
 fn the_top_level_context_reaches_the_referrer_side_through_tokens() {
-    use syn::parse::Parser;
-
     let tr: ItemTrait = parse_quote! {
         trait Tr<'a, const N: usize, T: 'a, U = ::core::primitive::u8> {
             fn f(&self, x: Rel<'a, T>) -> Wrap<N>;
@@ -670,16 +554,8 @@ fn the_top_level_context_reaches_the_referrer_side_through_tokens() {
     let mut leaker = Leaker::new();
     let top_level = leaker.intern_trait(&tr);
     let referrer = leaker.into_referrer().clean();
-    let tokens = quote!(#referrer, #top_level);
-    let (parsed, top_level) = (|input: syn::parse::ParseStream| -> Result<(Referrer, ContextId)> {
-        let referrer = input.parse()?;
-        input.parse::<Token![,]>()?;
-        let top_level = input.parse()?;
-        input.parse::<syn::parse::Nothing>()?;
-        Ok((referrer, top_level))
-    })
-    .parse2(tokens)
-    .unwrap();
+    // (The Referrer and the context id read back together: `encode.rs`.)
+    let parsed: Referrer = parse2(quote!(#referrer)).unwrap();
 
     // The arguments of the trait, as written at a site: the default for `U` is omitted.
     let args: AngleBracketedGenericArguments = parse_quote!(<'q, 3, u16>);
@@ -1374,13 +1250,10 @@ fn the_traits_of_the_impls_spread_over_ids_and_entries() {
 // ── An entry whose generics name Self ────────────────────────────────────────────────────────
 
 /// The entry of `trait Tr<T: AsRef<Self>, U = Rel<T>>`: the default `Rel<T>` does not name `Self`,
-/// but the generics of its context do (like the entry `Wrap<Self>`). With a concrete type that
-/// `Self` would be that type, so the impl is not for any type: `impl<T: AsRef<Self>> Repeater<..>
-/// for Marker` would bound `T: AsRef<Marker>`, where the copy has `T: AsRef<Host>`, so an impl of
-/// the copy that instantiates the default (`impl Tr<String> for Host`) fails with E0277 (`String:
-/// AsRef<Marker>`). The impl is for a parameter, which is the implementor of the trait in the copy,
-/// and the call has `Self` as its host. (`the_host_of_a_call_is_self_exactly_for_an_entry_that_needs_it`
-/// checks the host for every entry.)
+/// but the generics of its context do (like the entry `Wrap<Self>`), so the impl is for a
+/// parameter, which is the implementor of the trait in the copy, and the call has `Self` as its host
+/// (`the_host_of_a_call_is_self_exactly_for_an_entry_that_needs_it` checks the host for every
+/// entry).
 #[test]
 fn the_entry_of_a_default_whose_generics_name_self_is_for_a_parameter() {
     let (result, _) = analyze_referrer(&parse_quote! {

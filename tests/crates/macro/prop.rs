@@ -331,7 +331,7 @@ impl Rule {
         match self {
             Rule::Prelude => result.assume(Rules::new().prelude()),
             Rule::Crate => result.assume(Rules::new().crate_paths()),
-            Rule::Path => result.assume(crate::starts_with(vec![base_path()])),
+            Rule::Path => result.assume(crate::starts_with_any(vec![base_path()])),
             Rule::StdCrates => result.assume(Rules::new().std_crates()),
         }
     }
@@ -403,7 +403,7 @@ fn config_of(args: &Args, rule: Option<Rule>) -> impl Allow {
     // leaked one alone would write `type Type = RLEN` (E0573).
     let bare_types = args.bare_types;
     let mut config = Rules::new()
-        .or_if(crate::starts_with(args.allow.clone()))
+        .or_if(crate::starts_with_any(args.allow.clone()))
         .or_if(move |assumption: &Assumption| {
             bare_types
                 && matches!(assumption, Assumption::IsType(path) if !is_generator_const(path))
@@ -420,7 +420,7 @@ fn config_of(args: &Args, rule: Option<Rule>) -> impl Allow {
     if rule == Some(Rule::StdCrates) {
         config = config.std_crates();
     }
-    let path_rule = crate::starts_with(vec![base_path()]);
+    let path_rule = crate::starts_with_any(vec![base_path()]);
     config.or_if(move |assumption: &Assumption| rule == Some(Rule::Path) && path_rule(assumption))
 }
 

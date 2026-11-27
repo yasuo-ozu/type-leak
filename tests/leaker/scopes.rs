@@ -14,19 +14,6 @@ use syn::*;
 use template_quote::{quote, ToTokens};
 use type_leak::{Allow, ContextId, ErrorItem, Leaker, Referrer, Rules, View};
 
-/// The result of the calls `f` makes on a new Leaker.
-fn recorded(f: impl FnOnce(&mut Leaker)) -> Referrer {
-    let mut leaker = Leaker::new();
-    f(&mut leaker);
-    leaker.into_referrer()
-}
-
-/// Runs `f`, which panics, as the closure around it catches the panic.
-fn caught(f: impl FnOnce()) {
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
-    assert!(result.is_err());
-}
-
 /// The kinds of the scopes with a layer around their generics, and the generics alone.
 const KINDS: [&str; 6] = ["struct", "enum", "union", "impl", "trait", "generics"];
 
@@ -157,7 +144,8 @@ fn the_whole_item_methods_are_scopes_of_the_item() {
 
 #[test]
 fn the_entry_points_of_the_view() {
-    let generics: Generics = parse_quote!(<T: ::p::Bound<Rel>>);
+    let mut generics: Generics = parse_quote!(<T: ::p::Bound<Rel>>);
+    generics.where_clause = Some(parse_quote!(where T: ::p::Tr<Rel6>));
     let mut leaker = Leaker::with_rule(Rules::new().bare_types());
     leaker.enter_generics(&generics, |view| {
         // A type.
@@ -169,8 +157,8 @@ fn the_entry_points_of_the_view() {
         // A path at the root (`Visit::visit_path()`): it is not checked nor leaked, its
         // arguments are.
         view.visit_path(&parse_quote!(::p::Tr::<Rel5>));
-        // A where clause and a bound.
-        view.visit_where_clause(&parse_quote!(where T: ::p::Tr<Rel6>));
+        // The where clause of the generics of the scope, and a bound.
+        view.visit_where_clause(generics.where_clause.as_ref().unwrap());
         view.visit_type_param_bound(&parse_quote!(::p::Tr<Rel7>));
         // An item, whose generics are local ones.
         view.visit_item(&parse_quote!(
@@ -185,7 +173,10 @@ fn the_entry_points_of_the_view() {
     assert_eq!(
         entries(&referrer),
         [
-            e("Rel2 < T >", "< T : :: p :: Bound < Rel > >"),
+            e(
+                "Rel2 < T >",
+                "< T : :: p :: Bound < Rel > + :: p :: Tr < Rel6 > >"
+            ),
             e("Rel11", ""),
             e("Rel3", ""),
             e("Rel4", ""),
@@ -197,27 +188,6 @@ fn the_entry_points_of_the_view() {
             e("Rel10 < W >", "< W >"),
         ]
     );
-}
-
-/// Each `visit_*` method of the `View` analyzes one kind of syntax with the scope's generics.
-#[test]
-fn view_visit_methods_analyze_each_kind_of_syntax() {
-    let mut generics: Generics = parse_quote!(<T: ::p::Bound<Rel1>>);
-    generics.where_clause = Some(parse_quote!(where T: ::p::Other<Rel2>));
-    let mut leaker = Leaker::with_rule(Rules::new().bare_types());
-    leaker.enter_generics(&generics, |view| {
-        view.visit_type(&parse_quote!(Wrap<T>)); // a type
-        let arguments = PathArguments::AngleBracketed(parse_quote!(<Rel3>));
-        view.visit_path_arguments(&arguments); // the arguments of a path resolved elsewhere
-        if let Some(GenericParam::Type(param)) = generics.params.first() {
-            for bound in &param.bounds {
-                view.visit_type_param_bound(bound); // a bound
-            }
-        }
-        view.visit_where_clause(generics.where_clause.as_ref().unwrap()); // a where clause
-    });
-    // `Wrap<T>`, `Rel3`, `Rel1` and `Rel2`.
-    assert_eq!(leaker.into_referrer().clean().iter().count(), 4);
 }
 
 /// `View::visit_item()` gives a nested struct its own generics next to those around it.
@@ -272,7 +242,7 @@ fn self_has_no_meaning_in_generics_and_in_the_items_that_do_not_declare_it() {
     // which declare it have a `Self` of their own: `nested_items_have_a_self_of_their_own` in
     // tests/leaker/requirements.rs).
     let nested = |items: Vec<Item>| {
-        recorded(|leaker| {
+        common::run(Leaker::new(), |leaker| {
             leaker.enter_generics(&Generics::default(), |view| {
                 for item in &items {
                     view.visit_item(item);
@@ -548,7 +518,7 @@ fn a_panic_after_a_recovery_rolls_back_the_scope_and_what_it_recovered() {
     let mut leaker = Leaker::new();
     leaker.enter_generics(&Generics::default(), |view| {
         view.visit_type(&parse_quote!(Kept));
-        caught(|| {
+        common::panic_message(|| {
             let _ = view.enter_generics(&parse_quote!(<T>), |view| {
                 view.visit_type(&parse_quote!(RelLost<T>));
                 let _ = view.enter_generics(&Generics::default(), |view| {
@@ -778,7 +748,7 @@ fn self_in_the_generics_of_a_scope_which_has_none_keeps_the_types_that_use_them_
         let text = s(generics);
         // On the Leaker, with nothing visited: nothing is reported, the default neither (rustc
         // reports its `Self`).
-        let result = recorded(|leaker| {
+        let result = common::run(Leaker::new(), |leaker| {
             leaker.enter_generics(generics, |_| ());
         });
         assert_eq!(paths_of(result.errors()), Vec::<&str>::new(), "{}", text);
@@ -786,7 +756,7 @@ fn self_in_the_generics_of_a_scope_which_has_none_keeps_the_types_that_use_them_
         // keeps it from being leaked. A default is no bound: the type that uses the parameter is an
         // entry, and the default is written as written.
         let has_default = s(generics).contains("= Rel < Self >");
-        let result = recorded(|leaker| {
+        let result = common::run(Leaker::new(), |leaker| {
             leaker.enter_generics(generics, |view| {
                 view.visit_type(user);
                 view.visit_type(&parse_quote!(Rel));
@@ -801,7 +771,7 @@ fn self_in_the_generics_of_a_scope_which_has_none_keeps_the_types_that_use_them_
         assert_eq!(entries(&result.recovered()), left, "{}", text);
         // In a scope nested in one which has no `Self` either, with the type visited: the one
         // around goes on, with its entry.
-        let result = recorded(|leaker| {
+        let result = common::run(Leaker::new(), |leaker| {
             leaker.enter_generics(&Generics::default(), |view| {
                 view.enter_generics(generics, |view| view.visit_type(user));
                 view.visit_type(&parse_quote!(Rel));
@@ -812,26 +782,26 @@ fn self_in_the_generics_of_a_scope_which_has_none_keeps_the_types_that_use_them_
         // The scopes which declare `Self` have a meaning for it, so they are fine. A default that
         // names it is an error in a trait (its entry needs the trait), and no error in a struct or
         // an impl (rustc refuses it there, E0735).
-        let result = recorded(|leaker| {
+        let result = common::run(Leaker::new(), |leaker| {
             leaker.enter_type(&common::ident("S"), generics, |_| ());
         });
         assert!(result.errors().is_empty(), "{}", text);
-        let result = recorded(|leaker| {
+        let result = common::run(Leaker::new(), |leaker| {
             leaker.enter_trait(&common::ident("Tr"), generics, |_| ());
         });
         assert_eq!(result.errors().is_empty(), *declared_ok, "{}", text);
-        let result = recorded(|leaker| {
+        let result = common::run(Leaker::new(), |leaker| {
             leaker.enter_impl(generics, &parse_quote!(::p::W), None, |_| ());
         });
         assert!(result.errors().is_empty(), "{}", text);
         // The generics nested in one of them keep it.
-        let result = recorded(|leaker| {
+        let result = common::run(Leaker::new(), |leaker| {
             leaker.enter_trait(&common::ident("Tr"), &Generics::default(), |view| {
                 view.enter_generics(generics, |_| ());
             });
         });
         assert_eq!(result.errors().is_empty(), *declared_ok, "{}", text);
-        let result = recorded(|leaker| {
+        let result = common::run(Leaker::new(), |leaker| {
             leaker.enter_type(&common::ident("S"), &Generics::default(), |view| {
                 view.enter_generics(generics, |_| ());
             });
@@ -903,7 +873,7 @@ fn a_nested_item_has_a_self_of_its_own() {
         );
         // In the other scopes.
         for scope in 0..3 {
-            let result = recorded(|leaker| match scope {
+            let result = common::run(Leaker::new(), |leaker| match scope {
                 0 => {
                     leaker.enter_type(&common::ident("S"), &Generics::default(), |view| {
                         view.visit_item(item)
@@ -1161,6 +1131,16 @@ fn outcome(errors: &[ErrorItem]) -> String {
     }
 }
 
+/// `name: outcome (entries)` of what `run` does on a new Leaker.
+fn line(name: String, run: &dyn Fn(&mut Leaker)) -> String {
+    let mut leaker = Leaker::new();
+    run(&mut leaker);
+    let result = leaker.into_referrer();
+    let outcome = outcome(result.errors());
+    let count = result.recovered().iter().count();
+    format!("{}: {} ({})", name, outcome, count)
+}
+
 /// Everything the Referrer says of the contexts of the entries and of the entries, with the ids
 /// the calls returned. A context that no entry has (a scope's with no entry in it) is not seen, but
 /// for its id, which the ids of the others skip.
@@ -1228,16 +1208,37 @@ fn root_item(kind: &str) -> String {
 #[test]
 fn the_outermost_scope_of_an_item_returns_the_generics_context() {
     // A struct, an enum and a union declare the same `Self`, and the same contexts.
-    for kind in ["struct", "enum", "union"] {
-        pin(&format!("root_item {}", kind), &root_item(kind), ROOT_ITEM);
+    for (kind, self_ty, declared) in [
+        (
+            "struct",
+            "Self = S < 'a , T , U >",
+            "Self = S < 'a , T , U >",
+        ),
+        ("enum", "Self = S < 'a , T , U >", "Self = S < 'a , T , U >"),
+        (
+            "union",
+            "Self = S < 'a , T , U >",
+            "Self = S < 'a , T , U >",
+        ),
+        (
+            "impl",
+            "Self = :: p :: W < 'a , T , U >",
+            "Self = :: p :: W < 'a , T , U >",
+        ),
+        ("trait", "Self: S < 'a , T , U >", "Self : S < 'a , T , U >"),
+    ] {
+        let expected = ROOT_ITEM
+            .replace("{self}", self_ty)
+            .replace("{declared}", declared);
+        pin(&format!("root_item {}", kind), &root_item(kind), &expected);
     }
-    pin("root_item impl", &root_item("impl"), ROOT_ITEM_IMPL);
-    pin("root_item trait", &root_item("trait"), ROOT_ITEM_TRAIT);
 }
 
+/// The scopes of the items, with `{self}` and `{declared}` for what the item declares as `Self`, in
+/// its context and in its declaration.
 const ROOT_ITEM: &str = r#"
 id top = 3
-context 0: < 'a , T : :: p :: Tr < Self > , U > ; Self = S < 'a , T , U >
+context 0: < 'a , T : :: p :: Tr < Self > , U > ; {self}
 context 1: < 'a , U : 'a > ; -
 context 2:  ; -
 entry 0: Rel < Self , T > in 0
@@ -1246,33 +1247,7 @@ entry 2: Rel0 in 2
 entry 3: Rel3 in 2
 entry 4: Rel4 in 2
 entry 5: Rel5 in 2
-top declared < 'a , T : :: p :: Tr < Self > , U = Rel0 > ; Self = S < 'a , T , U > ; ()
-"#;
-const ROOT_ITEM_IMPL: &str = r#"
-id top = 3
-context 0: < 'a , T : :: p :: Tr < Self > , U > ; Self = :: p :: W < 'a , T , U >
-context 1: < 'a , U : 'a > ; -
-context 2:  ; -
-entry 0: Rel < Self , T > in 0
-entry 1: Rel2 < & 'a U > in 1
-entry 2: Rel0 in 2
-entry 3: Rel3 in 2
-entry 4: Rel4 in 2
-entry 5: Rel5 in 2
-top declared < 'a , T : :: p :: Tr < Self > , U = Rel0 > ; Self = :: p :: W < 'a , T , U > ; ()
-"#;
-const ROOT_ITEM_TRAIT: &str = r#"
-id top = 3
-context 0: < 'a , T : :: p :: Tr < Self > , U > ; Self: S < 'a , T , U >
-context 1: < 'a , U : 'a > ; -
-context 2:  ; -
-entry 0: Rel < Self , T > in 0
-entry 1: Rel2 < & 'a U > in 1
-entry 2: Rel0 in 2
-entry 3: Rel3 in 2
-entry 4: Rel4 in 2
-entry 5: Rel5 in 2
-top declared < 'a , T : :: p :: Tr < Self > , U = Rel0 > ; Self : S < 'a , T , U > ; ()
+top declared < 'a , T : :: p :: Tr < Self > , U = Rel0 > ; {declared} ; ()
 "#;
 
 /// The ids of several scopes in one: the generics of a scope as declared are a context of its own,
@@ -1436,7 +1411,6 @@ fn a_failing_scope_of_an_item_or_generics_keeps_its_corrected_referrer() {
     assert!(result.errors().is_empty());
     let ok = dump(&result, &ids);
     pin("failing ok", &ok, FAILING_OK);
-    let mut errors = Vec::new();
     let mut kept = String::new();
     for kind in KINDS {
         let (result, ids) = failing(kind, true);
@@ -1451,10 +1425,9 @@ fn a_failing_scope_of_an_item_or_generics_keeps_its_corrected_referrer() {
         assert!(accepted.errors().is_empty(), "{}", kind);
         assert_eq!(dump(&accepted, &ids), left, "{}", kind);
         assert_ne!(left, ok, "{}", kind);
-        errors.push(messages(result.errors()));
+        // The errors are returned once: the type, and the default of the generics.
+        assert_eq!(messages(result.errors()), BAD_ERRORS, "{}", kind);
     }
-    // The errors are returned once: the type, and the default of the generics.
-    pin("failing errors", &errors.join("\n--\n"), FAILING_ERRORS);
     pin("failing kept", &kept, FAILING_KEPT);
 }
 
@@ -1486,25 +1459,8 @@ entry 1: RelK in 3
 entry 2: RelA < Self , A > in 4
 entry 3: RelC < Self , C > in 5
 "#;
-const FAILING_ERRORS: &str = r#"
-use absolute path: 'Bad1<'_>'
-use absolute path: 'Bad<'_, A>'
---
-use absolute path: 'Bad1<'_>'
-use absolute path: 'Bad<'_, A>'
---
-use absolute path: 'Bad1<'_>'
-use absolute path: 'Bad<'_, A>'
---
-use absolute path: 'Bad1<'_>'
-use absolute path: 'Bad<'_, A>'
---
-use absolute path: 'Bad1<'_>'
-use absolute path: 'Bad<'_, A>'
---
-use absolute path: 'Bad1<'_>'
-use absolute path: 'Bad<'_, A>'
-"#;
+/// The errors of one failing scope: the type, and the default of the generics.
+const BAD_ERRORS: &str = "use absolute path: 'Bad1<'_>'\nuse absolute path: 'Bad<'_, A>'";
 
 /// A failing outermost scope keeps its corrected Referrer: the ids and the Referrer are the same
 /// whatever is accepted afterwards. The errors of the calls are in one list, in the order of the
@@ -1536,27 +1492,12 @@ fn a_failing_outermost_scope_of_each_kind_keeps_its_corrected_referrer() {
     // scope inside and the contexts of the entries of the first.
     assert_eq!(ids, [3, 3, 3, 5, 7, 8]);
     assert_eq!(later.index(), 9);
-    pin(
-        "outermost errors",
-        &messages(result.errors()),
-        OUTERMOST_ERRORS,
+    assert_eq!(
+        messages(result.errors()),
+        [BAD_ERRORS; 6].join("\n"),
+        "outermost errors"
     );
 }
-
-const OUTERMOST_ERRORS: &str = r#"
-use absolute path: 'Bad1<'_>'
-use absolute path: 'Bad<'_, A>'
-use absolute path: 'Bad1<'_>'
-use absolute path: 'Bad<'_, A>'
-use absolute path: 'Bad1<'_>'
-use absolute path: 'Bad<'_, A>'
-use absolute path: 'Bad1<'_>'
-use absolute path: 'Bad<'_, A>'
-use absolute path: 'Bad1<'_>'
-use absolute path: 'Bad<'_, A>'
-use absolute path: 'Bad1<'_>'
-use absolute path: 'Bad<'_, A>'
-"#;
 
 // ── a panic in a scope ───────────────────────────────────────────────────────────────────────
 
@@ -1567,7 +1508,7 @@ fn panicking(outer: &str, kind: &str, panic: bool, mention_self: bool) -> String
     let body = |view: &mut View| {
         view.visit_type(&parse_quote!(Rel<T>));
         if panic {
-            caught(|| {
+            common::panic_message(|| {
                 let body = |view: &mut View| {
                     view.visit_type(&parse_quote!(RelU<Self, U>));
                     view.enter_generics(&Generics::default(), |_| ());
@@ -1697,14 +1638,7 @@ fn a_scope_of_an_item_adds_no_scope_of_its_own() {
     let b: Generics = parse_quote!(<'b>);
     let none = Generics::default();
     let mut lines = Vec::new();
-    let mut check = |name: String, run: &dyn Fn(&mut Leaker)| {
-        let mut leaker = Leaker::new();
-        run(&mut leaker);
-        let result = leaker.into_referrer();
-        let outcome = outcome(result.errors());
-        let count = result.recovered().iter().count();
-        lines.push(format!("{}: {} ({})", name, outcome, count));
-    };
+    let mut check = |name: String, run: &dyn Fn(&mut Leaker)| lines.push(line(name, run));
     for kind in ["struct", "impl", "trait", "generics"] {
         check(format!("{} of the generics", kind), &|l| {
             enter!(l, kind, &b, |v| as_item(v, &sig));
@@ -1766,14 +1700,7 @@ generics of the generics, signature: `RelTr` leaves the lifetime `'b` of the met
 #[test]
 fn self_in_the_generics_of_a_scope() {
     let mut lines = Vec::new();
-    let mut check = |name: String, run: &dyn Fn(&mut Leaker)| {
-        let mut leaker = Leaker::new();
-        run(&mut leaker);
-        let result = leaker.into_referrer();
-        let outcome = outcome(result.errors());
-        let count = result.recovered().iter().count();
-        lines.push(format!("{}: {} ({})", name, outcome, count));
-    };
+    let mut check = |name: String, run: &dyn Fn(&mut Leaker)| lines.push(line(name, run));
     let none = Generics::default();
     let mut bound: Generics = parse_quote!(<'a, T: ::p::Tr<Self>>);
     bound.where_clause = Some(parse_quote!(where Self: 'a));

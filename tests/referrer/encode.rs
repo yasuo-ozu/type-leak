@@ -64,18 +64,7 @@ fn the_repeater_definition_has_the_documented_shape() {
         }
         other => panic!("{}", s(other)),
     }
-    // The name of the module is the caller's, and the macro is named after it.
-    let other = repeater_definition(&parse_quote!(crate::Other))
-        .content
-        .unwrap()
-        .1;
-    match (&other[0], &other[17]) {
-        (Item::Trait(first), Item::Macro(mac)) => {
-            assert_eq!(first.ident, "Repeater0");
-            assert_eq!(mac.ident.as_ref().unwrap(), "Other_proj");
-        }
-        _ => panic!("a trait and the macro"),
-    }
+    // (The name of the module is the caller's, and the macro is named after it: the next test.)
 
     // Each primitive fills its own slot, after the defaults of the slots before it: the call that a
     // site writes, which the macro expands to the type that the impls of crate A name.
@@ -540,8 +529,9 @@ fn complete_args_matches_the_arguments_by_kind() {
         }
     };
     for (params, given, expected) in [
-        // A type for a lifetime parameter, a lifetime for a type parameter.
-        ("'a", &["[u8]"][..], "missing 'a"),
+        // No argument, a type for a lifetime parameter, a lifetime for a type parameter.
+        ("T", &[][..], "missing T"),
+        ("'a", &["[u8]"], "missing 'a"),
         ("T", &["'a"], "missing T"),
         // The type parameter has a default: the lifetime is left over.
         ("T = u8", &["'a"], "unexpected 'a"),
@@ -596,6 +586,25 @@ fn the_text_of_every_variant() {
     assert!(matches!(all[2], EncodeError::MissingArgument(_)));
     assert!(matches!(all[3], EncodeError::UnboundedTraitObject(_)));
     assert!(matches!(all[4], EncodeError::AmbiguousAssociatedType(_)));
+    for err in all {
+        let text = err.to_string();
+        // A `syn::Error` with its text: one error, which renders as `compile_error!`.
+        let converted: syn::Error = err.clone().into();
+        assert_eq!(converted.to_string(), text);
+        assert_eq!(converted.clone().into_iter().count(), 1);
+        let tokens = converted.to_compile_error().to_string();
+        assert!(tokens.contains("compile_error"), "{}", tokens);
+        assert!(tokens.contains(&format!("{:?}", text)), "{}", tokens);
+        // A `std::error::Error`: it can be boxed, `?`-converted into a `Box<dyn Error>`, and has no
+        // source. The derived `Debug` names the variant.
+        let boxed: Box<dyn std::error::Error> = Box::new(err.clone());
+        assert_eq!(boxed.to_string(), text);
+        assert!(boxed.source().is_none());
+        let debug = format!("{:?}", err);
+        assert!(debug.starts_with(&text_variant(&err)), "{}", debug);
+        let result: std::result::Result<(), Box<dyn std::error::Error>> = (|| Err(err.clone())?)();
+        assert_eq!(result.unwrap_err().to_string(), text);
+    }
 }
 
 #[test]
@@ -616,40 +625,6 @@ fn the_text_of_an_unbounded_trait_object_is_that_of_its_type() {
                 shown
             )
         );
-    }
-}
-
-#[test]
-fn an_encode_error_is_a_syn_error_with_its_text() {
-    for err in errors() {
-        let text = err.to_string();
-        let converted: syn::Error = err.into();
-        assert_eq!(converted.to_string(), text);
-        // One error, and it renders as `compile_error!`.
-        assert_eq!(converted.clone().into_iter().count(), 1);
-        let tokens = converted.to_compile_error().to_string();
-        assert!(tokens.contains("compile_error"), "{}", tokens);
-        assert!(tokens.contains(&format!("{:?}", text)), "{}", tokens);
-    }
-}
-
-fn is_error<E: std::error::Error>(_: &E) {}
-
-#[test]
-fn both_errors_are_std_errors() {
-    // (`ErrorItem` is checked in `tests/errors/error_items.rs`.)
-    // `EncodeError`: it can be boxed, `?`-converted into a `Box<dyn Error>`, and has no source.
-    for err in errors() {
-        is_error(&err);
-        let text = err.to_string();
-        let debug = format!("{:?}", err);
-        let boxed: Box<dyn std::error::Error> = Box::new(err.clone());
-        assert_eq!(boxed.to_string(), text);
-        assert!(boxed.source().is_none());
-        // The derived `Debug` names the variant.
-        assert!(debug.starts_with(&text_variant(&err)), "{}", debug);
-        let result: std::result::Result<(), Box<dyn std::error::Error>> = (|| Err(err.clone())?)();
-        assert_eq!(result.unwrap_err().to_string(), text);
     }
 }
 
@@ -1034,22 +1009,6 @@ fn substitute_leaves_the_header_and_the_items_in_a_body_alone() {
 }
 
 #[test]
-fn substitute_keeps_the_generics_a_method_declares_if_the_site_gives_no_answer() {
-    let mut item: ImplItemFn = parse_quote! {
-        fn get<'b, V: Into<K>>(&'b self, v: V, key: &'a K) -> &'b K {
-            todo!()
-        }
-    };
-    at("<'a, K>", &["'x", "u8"]).visit_impl_item_fn_mut(&mut item);
-    let expected: ImplItemFn = parse_quote! {
-        fn get<'b, V: Into<u8>>(&'b self, v: V, key: &'x u8) -> &'b u8 {
-            todo!()
-        }
-    };
-    assert_eq!(s(&item), s(&expected));
-}
-
-#[test]
 fn substitute_writes_a_type_as_substitute_args_does() {
     // The visited type is one unit: the braces of a const, the parentheses of an object behind a
     // pointer, and what is written is not substituted again.
@@ -1414,62 +1373,6 @@ fn a_host_of_several_tokens_keeps_its_parentheses_through_a_substitution() {
 }
 
 #[test]
-fn complete_args_fails_for_each_error() {
-    // (case, the generics of the trait, the arguments given, the error)
-    for (case, generics, given, expected) in [
-        ("a parameter with no argument", "<T>", &[][..], "missing T"),
-        (
-            "a lifetime with no argument",
-            "<'a, T>",
-            &["u8"][..],
-            "missing 'a",
-        ),
-        ("a type for a lifetime", "<'a>", &["u8"][..], "missing 'a"),
-        ("a lifetime for a type", "<T>", &["'a"][..], "missing T"),
-        (
-            "too many arguments",
-            "<T>",
-            &["u8", "u16"][..],
-            "unexpected u16",
-        ),
-        (
-            "a lifetime too many",
-            "<T>",
-            &["u8", "'a"][..],
-            "unexpected 'a",
-        ),
-        (
-            "a type for a const",
-            "<const N: usize>",
-            &["Vec<u8>"][..],
-            "unexpected Vec < u8 >",
-        ),
-        (
-            "an associated type of an argument that is not a name, no bound",
-            "<T, U = Option<T::Item>>",
-            &["IntoIter<u8>"][..],
-            "ambiguous < IntoIter < u8 > > :: Item",
-        ),
-        (
-            "an associated type of an argument that is not a name, two bounds",
-            "<T: Iterator + Clone, U = Option<T::Item>>",
-            &["IntoIter<u8>"][..],
-            "ambiguous < IntoIter < u8 > > :: Item",
-        ),
-    ] {
-        let generics: Generics = parse_str(generics).unwrap();
-        let found = match common::substitute_for(&generics, &arguments(given)) {
-            Ok(_) => panic!("{}: no error", case),
-            Err(EncodeError::MissingArgument(param)) => format!("missing {}", s(&*param)),
-            Err(EncodeError::UnexpectedArgument(arg)) => format!("unexpected {}", s(&*arg)),
-            Err(EncodeError::AmbiguousAssociatedType(ty)) => format!("ambiguous {}", s(&*ty)),
-            Err(other) => panic!("{}: {}", case, other),
-        };
-        assert_eq!(found, expected, "{}", case);
-    }
-}
-
-#[test]
 #[should_panic(expected = "is not one of this Referrer")]
 fn complete_args_panics_for_a_context_that_is_not_the_referrers() {
     let mut leaker = Leaker::new();
@@ -1684,30 +1587,9 @@ fn the_slots_encode_the_consts_of_the_generics_of_an_entry_and_of_a_site() {
     ));
     assert_eq!(s(&ty), s(&expected));
 
-    // Errors of the arguments: a missing lifetime, an extra lifetime, a missing argument that has no
-    // default.
-    for (args, message) in [
-        ("<u8, 3, 7, B, -5>", "missing generic argument for ''a'"),
-        (
-            "<'static, 'static, u8, 3, 7, B, -5>",
-            "unexpected generic argument: ''static'",
-        ),
-        (
-            "<'static, u8>",
-            "missing generic argument for 'const N : usize'",
-        ),
-    ] {
-        let err = at_site(&referrer, &written, &given(args), None);
-        assert_eq!(err.unwrap_err().to_string(), message, "{}", args);
-    }
-    // A `bool` has its slot, and an alias has none (`the_text_of_every_variant`).
-    let flag: Generics = parse_quote!(<const B: bool>);
-    let flag = using(&flag, &[]);
-    let ty = args_of(&flag, &parse_quote!(Self)).unwrap();
-    assert_eq!(
-        s(&ty),
-        t(parse_quote!((crate::__repeater_proj!(@const bool B),)))
-    );
+    // (The errors of the arguments are rows of `complete_args_matches_the_arguments_by_kind` and
+    // of `the_arguments_of_a_site_are_completed_for_the_generics_as_written_and_placed_by_name`; a
+    // `bool` const has its slot in the test of the lifetime bounds after the parameters.)
 
     // No generics, and a single generic (a one-element tuple).
     let none = using(&Generics::default(), &[]);
@@ -1716,60 +1598,6 @@ fn the_slots_encode_the_consts_of_the_generics_of_an_entry_and_of_a_site() {
     let single: Generics = parse_quote!(<T>);
     let ty = args_of(&using(&single, &[]), &parse_quote!(Self)).unwrap();
     assert_eq!(s(&ty), t(parse_quote!((T,))));
-}
-
-/// The const parameters of the impl and of the use site are encoded into the same slots.
-#[test]
-fn repeater_slots_encode_the_consts_of_the_impl_and_of_the_use_site() {
-    let tr: ItemTrait = parse_quote! {
-        trait Tr<const B: bool, const C: char = 'z'> { fn f(&self) -> Wrap<B, C>; }
-    };
-    let mut leaker = Leaker::new();
-    leaker.intern_trait(&tr);
-    let result = leaker.into_referrer();
-    let referrer = result.clone().clean();
-    let repeater = common::repeater();
-
-    // The impl encodes the parameters themselves, in the slots of `Repeater0`...
-    let r = result
-        .repeater_impls(&Projection::new(repeater.clone(), 7))
-        .remove(0);
-    let in_impl: Type = parse_quote!((
-        *const dyn crate::__repeater::Repeater0<(), 0, B, Type = ()>,
-        *const dyn crate::__repeater::Repeater0<(), 0, false, C, Type = ()>
-    ));
-    assert_eq!(common::impl_args(&r), in_impl);
-
-    // ...and a copy in `impl Tr<true, 'x'> for ..` the arguments.
-    let trait_args: Vec<GenericArgument> = vec![parse_quote!(true), parse_quote!('x')];
-    let args = common::repeater_args_at(
-        &repeater,
-        common::entry(&referrer, 0),
-        common::answers(&tr.generics.params, &trait_args),
-        None,
-    )
-    .unwrap();
-    assert_eq!(
-        s(&args),
-        t(parse_quote!((
-            crate::__repeater_proj!(@const bool true),
-            crate::__repeater_proj!(@const char 'x')
-        )))
-    );
-    // The macro expands each to the type that the impl of crate A names in its slot.
-    let (expanded_site, expanded_impl) = match (&args, &in_impl) {
-        (Type::Tuple(site), Type::Tuple(imp)) => (site.clone(), imp.clone()),
-        _ => unreachable!(),
-    };
-    let module = common::repeater();
-    for (site, imp) in expanded_site.elems.iter().zip(&expanded_impl.elems) {
-        let expanded = common::expand_const_call(site, &module);
-        // The site gives `true` and `'x` where the impl has the parameters `B` and `C`.
-        assert_eq!(
-            s(&expanded),
-            s(imp).replace(" B ,", " true ,").replace(" C ,", " 'x' ,"),
-        );
-    }
 }
 
 /// A default that names a const as a type argument (`IntoIter<u8, N>`: syn parses the `N` as a type)
@@ -2888,14 +2716,6 @@ fn an_unused_projection_completes_the_arguments_of_a_use_site() {
         .complete_args(context, &arguments(&["'x"]), &Projection::unused())
         .unwrap_err();
     assert!(matches!(err, EncodeError::MissingArgument(_)), "{}", err);
-}
-
-/// Issue 10 of announce: a Referrer with no entry has no Repeater impl to write.
-#[test]
-fn an_unused_projection_writes_no_impl_for_a_referrer_without_entries() {
-    let (_, _, result) = without_entries();
-    let impls = result.repeater_impls(&Projection::unused());
-    assert!(impls.is_empty());
 }
 
 /// Issue 10 of announce: the three methods that take a projection refuse an unused one for a

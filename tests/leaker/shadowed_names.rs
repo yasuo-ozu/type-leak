@@ -281,28 +281,6 @@ fn the_context_of_a_path_named_like_a_generic_has_only_what_the_type_names() {
     }
 }
 
-/// `impl<U> S<U> { fn f(b: crate::U) {} }` with the exact copy: both the self type and the argument
-/// are replaced, each by its own entry.
-#[test]
-fn the_copy_of_an_impl_has_the_entry_of_the_path_named_like_a_generic() {
-    for path in ["crate::U", "self::U"] {
-        let item: ItemImpl =
-            parse_str(&format!("impl<U> S<U> {{ fn f(b: {}) {{}} }}", path)).unwrap();
-        let mut leaker = Leaker::with_rule(common::std_config());
-        let context = leaker.intern_impl(&item);
-        let referrer = through_tokens(leaker.into_referrer().clean());
-        let self_ty = index(&referrer, "S < U >", "< U >");
-        let arg = index(&referrer, path, "");
-        let mut copy = item.clone();
-        replace(&referrer, context, |visitor| {
-            visitor.visit_item_impl_mut(&mut copy)
-        });
-        let expected: ItemImpl =
-            parse_quote!(impl<U> Replaced<#self_ty> { fn f(b: Replaced<#arg>) {} });
-        assert_eq!(copy, expected);
-    }
-}
-
 /// The fragments of an impl of a macro that resolves the trait by its name (`coinduction`): the
 /// arguments of the trait are visited in `enter_impl(..)`, and written by the visitor.
 #[test]
@@ -451,17 +429,8 @@ fn unprefixed(text: &str) -> String {
 fn outcome(item: &Item, scope: Scope) -> Outcome {
     let mut leaker = Leaker::with_rule(common::std_config());
     match (scope, item) {
-        (Scope::Intern, Item::Struct(i)) => {
-            leaker.intern_struct(i);
-        }
-        (Scope::Intern, Item::Enum(i)) => {
-            leaker.intern_enum(i);
-        }
-        (Scope::Intern, Item::Trait(i)) => {
-            leaker.intern_trait(i);
-        }
-        (Scope::Intern, Item::Impl(i)) => {
-            leaker.intern_impl(i);
+        (Scope::Intern, _) => {
+            common::intern_item(&mut leaker, item);
         }
         (Scope::Nested, _) => {
             leaker.enter_generics(&Generics::default(), |view| view.visit_item(item));
@@ -547,14 +516,10 @@ fn same_outcome_with_every_prefix(source: &str, scope: Scope, expect: Expect) {
     }
 }
 
-/// The repro of the property test (seed 4, case 75): an enum whose where predicate names `Self`
-/// and a relative type, and whose field uses the generic of that predicate. Nested in a scope,
-/// the copy declares an enum of its own: the bound holds for it, and the Repeater's impl of the
-/// field's type used to be for the Leaker's enum, which has not the bound in the copy's crate
-/// (E0277 in the Referrer's crate). It was rejected for that, whatever the spelling of the relative
-/// type (`self::Rl` was thought to slip past a check that the bare `Rl` did not: the bare
-/// spelling failed in the same way). The entry is for any type now (`SelfRequirement::Any`), and
-/// the copy passes its own: accepted with every spelling.
+/// An enum whose where predicate names `Self` and a relative type, and whose field uses the generic
+/// of that predicate. Nested in a scope, the copy declares an enum of its own, for which the bound
+/// holds. The entry is for any type (`SelfRequirement::Any`), and the copy passes its own:
+/// accepted with every spelling of the relative type.
 #[test]
 fn a_nested_enum_whose_bound_names_self_is_accepted_with_every_spelling_of_a_relative_type() {
     let source = "pub enum E<'a, T: ::core::marker::Send + 'a, const V: usize = 3>

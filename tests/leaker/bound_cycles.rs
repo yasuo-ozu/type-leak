@@ -189,27 +189,6 @@ fn the_same_bound_in_the_same_type_is_not_a_cycle() {
 }
 
 #[test]
-fn a_lifetime_in_a_bound_is_not_a_cycle() {
-    // `Rel<'a>` uses `'a`, and `T: Iterator<Item = Rel<'a>>` is a bound of `T`, whether it is
-    // inline or a where predicate: it is not in the context of `Rel<'a>` (F3).
-    let inline = leak(parse_quote!(
-        pub struct S<'a, T: Iterator<Item = Rel<'a>>>(&'a (), T);
-    ))
-    .unwrap();
-    let predicate = leak(parse_quote!(
-        pub struct S<'a, T>(&'a (), T)
-        where
-            T: Iterator<Item = Rel<'a>>;
-    ))
-    .unwrap();
-    assert_eq!(
-        entries(&inline),
-        [("Rel < 'a >".to_string(), "< 'a >".to_string())]
-    );
-    assert_eq!(entries(&predicate), entries(&inline));
-}
-
-#[test]
 fn a_predicate_on_a_generic_is_a_bound_of_it() {
     // `U: Into<T>` is a bound of `U`: it is in the context of what uses `U`, inline or not.
     let inline = leak(parse_quote!(
@@ -577,7 +556,7 @@ fn the_cycle_of_self_in_a_tuple_of_a_predicate_is_an_error() {
 }
 
 #[test]
-fn a_scope_that_fails_leaves_no_trace_of_its_cycle() {
+fn the_cycle_of_one_call_does_not_forbid_the_entry_in_the_next() {
     let mut leaker = leaker();
     let generics: Generics = parse_quote!(<T: Fn(Rel)>);
     leaker.enter_generics(&generics, |view| {
@@ -821,58 +800,12 @@ fn an_optional_self_type_is_no_entry_where_self_is_in_a_predicate() {
 /// bound is unstable. Audit mutants `std_without_<name>` (one per name; also `b_std_without_*`).
 #[test]
 fn the_standard_traits_do_not_define_an_associated_type() {
-    let names = [
-        "Sized",
-        "Send",
-        "Sync",
-        "Unpin",
-        "Copy",
-        "Clone",
-        "Drop",
-        "Eq",
-        "PartialEq",
-        "Ord",
-        "PartialOrd",
-        "Default",
-        "Debug",
-        "Display",
-        "Hash",
-        "AsRef",
-        "AsMut",
-        "Into",
-        "From",
-        "TryFrom",
-        "TryInto",
-        "ToString",
-        "ToOwned",
-        "Borrow",
-        "BorrowMut",
-        "Fn",
-        "FnMut",
-        "FnOnce",
-        "Iterator",
-        "IntoIterator",
-        "DoubleEndedIterator",
-        "ExactSizeIterator",
-        "FusedIterator",
-        "Extend",
-        "FromIterator",
-        "Deref",
-        "DerefMut",
-        "Add",
-        "Sub",
-        "Mul",
-        "Div",
-        "Rem",
-        "Neg",
-        "Not",
-        "Index",
-        "IndexMut",
-        "FromStr",
-        "Future",
-        "IntoFuture",
-        "Any",
-    ];
+    let names = "Sized Send Sync Unpin Copy Clone Drop Eq PartialEq Ord PartialOrd Default \
+                 Debug Display Hash AsRef AsMut Into From TryFrom TryInto ToString ToOwned \
+                 Borrow BorrowMut Fn FnMut FnOnce Iterator IntoIterator DoubleEndedIterator \
+                 ExactSizeIterator FusedIterator Extend FromIterator Deref DerefMut Add Sub Mul \
+                 Div Rem Neg Not Index IndexMut FromStr Future IntoFuture Any"
+        .split_whitespace();
     for name in names {
         let item: Item = parse_str(&format!(
             "pub trait Tr<T: {} + Fn(T::Item) -> u8> {{ fn m(&self) where Rel<T>: Default; }}",

@@ -1,3 +1,9 @@
+//! Helpers of the root tests. Each test binary uses a part, so dead code is allowed.
+#![allow(dead_code)]
+
+mod helpers;
+pub use helpers::*;
+
 use proc_macro2::{TokenStream, TokenTree};
 use std::collections::BTreeSet;
 use syn::parse::{ParseStream, Parser};
@@ -6,28 +12,24 @@ use syn::*;
 use template_quote::{quote, ToTokens};
 use type_leak::{
     substitute_args, Allow, Assumption, CheckResult, Context, ContextId, EncodeError, EntryId,
-    ErrorItem, Leaker, Projection, Referrer, ReferrerError, RepeaterImpl, Rules, SelfRequirement,
+    ErrorItem, Leaker, Projection, Reason, Referrer, RepeaterImpl, Rules, SelfRequirement,
     Substitute, View, Visitor,
 };
 
 /// The tokens of `x`, as text.
-#[allow(dead_code)]
 pub fn s(x: &impl ToTokens) -> String {
     quote!(#x).to_string()
 }
 
-/// The messages of the errors, one per line.
-#[allow(dead_code)]
-pub fn messages(errors: &[ErrorItem]) -> String {
+/// The reasons and the syntax of the errors, as text.
+pub fn described(errors: &[ErrorItem]) -> Vec<(Reason, String)> {
     errors
         .iter()
-        .map(|item| item.message.as_str())
-        .collect::<Vec<_>>()
-        .join("\n")
+        .map(|error| (error.reason, error.syntax.to_string()))
+        .collect()
 }
 
 /// The leaked types with their generics (and where clause), in the order of the Referrer.
-#[allow(dead_code)]
 pub fn entries_with_generics(referrer: &Referrer) -> Vec<(String, String)> {
     referrer
         .iter()
@@ -37,7 +39,6 @@ pub fn entries_with_generics(referrer: &Referrer) -> Vec<(String, String)> {
 }
 
 /// The message of the panic of `f`.
-#[allow(dead_code)]
 pub fn panic_message(f: impl FnOnce()) -> String {
     let payload =
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).expect_err("it did not panic");
@@ -51,7 +52,6 @@ pub fn panic_message(f: impl FnOnce()) -> String {
 }
 
 /// Converts the types of a `Referrer` to a `BTreeSet<String>` for order-independent comparison.
-#[allow(dead_code)]
 pub fn finish_as_strings<A: Allow>(leaker: Leaker<A>) -> BTreeSet<String> {
     let referrer = leaker.into_referrer().clean();
     referrer
@@ -61,20 +61,17 @@ pub fn finish_as_strings<A: Allow>(leaker: Leaker<A>) -> BTreeSet<String> {
 }
 
 /// The types of the entries, by index (`Referrer::iter()` gives them with their contexts).
-#[allow(dead_code)]
 pub fn types(referrer: &Referrer) -> impl Iterator<Item = &Type> {
     referrer.iter().map(|(_, ty, _)| ty)
 }
 
 /// The leaked types, as text, in the order of the Referrer.
-#[allow(dead_code)]
 pub fn type_texts(referrer: &Referrer) -> Vec<String> {
     types(referrer).map(s).collect()
 }
 
 /// What `Self` means in the context of an entry, as text: `-` (nothing), `Self: Tr` (the implementor of
 /// a trait), `Self = T` (a type) or `Self pub = T` (a `pub` item's own type).
-#[allow(dead_code)]
 pub fn self_text(context: &Context) -> String {
     match context.self_ty.as_ref() {
         None => "-".to_string(),
@@ -86,13 +83,11 @@ pub fn self_text(context: &Context) -> String {
 }
 
 /// What `Self` means in the `ix`-th entry ([`self_text()`]).
-#[allow(dead_code)]
 pub fn self_of(referrer: &Referrer, ix: usize) -> String {
     self_text(entry(referrer, ix))
 }
 
 /// What `Self` means in each entry ([`self_text()`]).
-#[allow(dead_code)]
 pub fn selfs(referrer: &Referrer) -> Vec<String> {
     referrer
         .iter()
@@ -101,13 +96,11 @@ pub fn selfs(referrer: &Referrer) -> Vec<String> {
 }
 
 /// The tag of the format of a serialized Referrer, which it starts with (as text, without quotes).
-#[allow(dead_code)]
 pub fn format_tag() -> String {
     format!("type-leak-format-{}", Referrer::FORMAT_VERSION)
 }
 
 /// The path of the Repeater module of the tests that write an impl.
-#[allow(dead_code)]
 pub fn repeater() -> Path {
     parse_quote!(crate::__repeater)
 }
@@ -115,7 +108,6 @@ pub fn repeater() -> Path {
 /// The path of the trait that the impl `r` is in (`MODULE::Repeater{N}`): `r.path` without its
 /// arguments. The class `N` comes from the digits of the hash of the id and the entry, so a test
 /// reads it from the impl and never computes it.
-#[allow(dead_code)]
 pub fn repeater_trait(r: &RepeaterImpl) -> Path {
     let mut path = r.path.clone();
     let last = path.segments.last_mut().expect("the path has a segment");
@@ -131,7 +123,6 @@ pub fn repeater_trait(r: &RepeaterImpl) -> Path {
 /// The tuple type `args` (`projection_args()`, or the arguments at a site) with each const call
 /// expanded to the slot that the impl of crate A names ([`expand_const_call()`]), so that it
 /// compares with the arguments of an impl.
-#[allow(dead_code)]
 pub fn expand_const_args(args: &Type, module: &Path) -> Type {
     match args {
         Type::Tuple(tuple) => {
@@ -148,7 +139,6 @@ pub fn expand_const_args(args: &Type, module: &Path) -> Type {
 /// The impl `imp` with its trait `MODULE::Repeater{N}` written as `plain` (with the arguments of
 /// the trait): `MODULE::Repeater{N}` is the trait that the digits of the entry choose, so a table of
 /// impls names it by the one name. Panics if the trait is not one of the module `module`.
-#[allow(dead_code)]
 pub fn with_plain_repeater(mut imp: ItemImpl, module: &Path, plain: &Path) -> ItemImpl {
     let (_, path, _) = imp.trait_.as_mut().expect("an impl of a trait");
     let last = path
@@ -175,26 +165,22 @@ pub fn with_plain_repeater(mut imp: ItemImpl, module: &Path, plain: &Path) -> It
 }
 
 /// A type written as it is printed, to compare with an encoding.
-#[allow(dead_code)]
 pub fn t(ty: Type) -> String {
     s(&ty)
 }
 
 /// The generic arguments of `texts`, parsed.
-#[allow(dead_code)]
 pub fn arguments(texts: &[&str]) -> Vec<GenericArgument> {
     texts.iter().map(|text| parse_str(text).unwrap()).collect()
 }
 
 /// The assumptions of an error, as text (the path of an `Assumption::Resolves`).
-#[allow(dead_code)]
 pub fn path_texts(error: &ErrorItem) -> Vec<String> {
     error.assumptions.iter().map(s).collect()
 }
 
 /// The parts that the Referrer carries, as it serializes them after the format tag: `KIND (CAUSE)
 /// CONTEXT [whole] [sig (MARK)] [predicate] [self_type] [in (TYPE) CONTEXT]`, one string for each.
-#[allow(dead_code)]
 pub fn parts_of(referrer: &Referrer) -> Vec<String> {
     let mut tokens = template_quote::ToTokens::to_token_stream(referrer)
         .into_iter()
@@ -222,25 +208,21 @@ pub fn parts_of(referrer: &Referrer) -> Vec<String> {
 
 /// The config of most tests: primitive types and the names of the standard prelude are allowed,
 /// and bare names are types.
-#[allow(dead_code)]
 pub fn std_config() -> Rules {
     Rules::new().primitive().prelude().bare_types()
 }
 
 /// [`std_config()`] without `bare_types()`: a bare name in generic arguments may be a const.
-#[allow(dead_code)]
 pub fn strict_config() -> Rules {
     Rules::new().primitive().prelude()
 }
 
 /// A Leaker with [`std_config()`].
-#[allow(dead_code)]
 pub fn std_leaker() -> Leaker<Rules> {
     Leaker::with_rule(std_config())
 }
 
 /// A Leaker that allows the paths `allowed` (and what [`std_config()`] allows).
-#[allow(dead_code)]
 pub fn leaker_with(allowed: &[Path]) -> Leaker<impl Allow> {
     let allowed = allowed.to_vec();
     let config = std_config().or_if(move |assumption: &Assumption| {
@@ -250,7 +232,6 @@ pub fn leaker_with(allowed: &[Path]) -> Leaker<impl Allow> {
 }
 
 /// Like [`leaker_with()`], with the paths as text.
-#[allow(dead_code)]
 pub fn leaker_allowing(allowed: &[&str]) -> Leaker<impl Allow> {
     let allowed: Vec<Path> = allowed
         .iter()
@@ -260,13 +241,11 @@ pub fn leaker_allowing(allowed: &[&str]) -> Leaker<impl Allow> {
 }
 
 /// An entry as the pair of its type and its generics, as text.
-#[allow(dead_code)]
 pub fn e(ty: &str, generics: &str) -> (String, String) {
     (ty.to_string(), generics.to_string())
 }
 
 /// The index of the entry whose type is `text` (as `s()` prints it).
-#[allow(dead_code)]
 pub fn entry_index(referrer: &Referrer, text: &str) -> usize {
     types(referrer)
         .position(|ty| s(ty) == text)
@@ -274,19 +253,16 @@ pub fn entry_index(referrer: &Referrer, text: &str) -> usize {
 }
 
 /// An entry as the pair of its type and its generics (with the where clause), as text.
-#[allow(dead_code)]
 pub fn entry_with_generics(ty: Type, generics: Generics) -> (String, String) {
     (s(&ty), s(&quote!(#generics #{&generics.where_clause})))
 }
 
 /// An identifier with the span of the call site.
-#[allow(dead_code)]
 pub fn ident(name: &str) -> Ident {
     Ident::new(name, proc_macro2::Span::call_site())
 }
 
 /// Rewrites each leaked type to `P<index>` (the index has no suffix): the `replace` of a visitor.
-#[allow(dead_code)]
 pub fn placeholder_unsuffixed(_: Type, ix: EntryId, _: &Context) -> Type {
     let ix = proc_macro2::Literal::usize_unsuffixed(ix.index());
     parse_quote!(P<#ix>)
@@ -294,43 +270,36 @@ pub fn placeholder_unsuffixed(_: Type, ix: EntryId, _: &Context) -> Type {
 
 /// Rewrites each leaked type to `P<ix>` (the index has the suffix `usize`): the `replace` of a
 /// visitor.
-#[allow(dead_code)]
 pub fn placeholder(_: Type, ix: EntryId, _: &Context) -> Type {
     parse_quote!(P<#ix>)
 }
 
 /// The syntax of the errors, as text.
-#[allow(dead_code)]
 pub fn syntax_texts(errors: &[ErrorItem]) -> Vec<String> {
     errors.iter().map(|error| s(&error.syntax)).collect()
 }
 
 /// The generics with their where clause, as text.
-#[allow(dead_code)]
 pub fn with_where(generics: &Generics) -> String {
     format!("{} {}", s(generics), s(&generics.where_clause))
 }
 
 /// The config of the property test: [`std_config()`] and the paths of `::p` are allowed.
-#[allow(dead_code)]
 pub fn p_config() -> Rules<impl Allow + Clone> {
     std_config().or_if(starts_with(parse_quote!(::p)))
 }
 
 /// [`p_config()`] without `bare_types()`.
-#[allow(dead_code)]
 pub fn strict_p_config() -> Rules<impl Allow + Clone> {
     strict_config().or_if(starts_with(parse_quote!(::p)))
 }
 
 /// A Leaker with [`p_config()`].
-#[allow(dead_code)]
 pub fn p_leaker() -> Leaker<impl Allow> {
     Leaker::with_rule(p_config())
 }
 
 /// The Referrer of a new Leaker that `f` analyzes with. Panics if there is an error.
-#[allow(dead_code)]
 pub fn leak_with(f: impl FnOnce(&mut Leaker)) -> Referrer {
     let mut leaker = Leaker::new();
     f(&mut leaker);
@@ -338,7 +307,6 @@ pub fn leak_with(f: impl FnOnce(&mut Leaker)) -> Referrer {
 }
 
 /// Runs `analyze` on `leaker` and returns its Referrer.
-#[allow(dead_code)]
 pub fn run<A: Allow, R>(
     mut leaker: Leaker<A>,
     analyze: impl FnOnce(&mut Leaker<A>) -> R,
@@ -348,7 +316,6 @@ pub fn run<A: Allow, R>(
 }
 
 /// The errors that `leaker` has after `analyze` ran on it.
-#[allow(dead_code)]
 pub fn errors_in<A: Allow, R>(
     leaker: Leaker<A>,
     analyze: impl FnOnce(&mut Leaker<A>) -> R,
@@ -357,36 +324,22 @@ pub fn errors_in<A: Allow, R>(
 }
 
 /// The `EntryId` of the `n`-th entry, counted from 0 (`Referrer::iter()` gives it).
-#[allow(dead_code)]
 pub fn entry_id_at(referrer: &Referrer, n: usize) -> EntryId {
     referrer.iter().nth(n).expect("no such entry").0
 }
 
 /// The context of the `ix`-th entry (`Referrer::iter()` gives it with the type).
-#[allow(dead_code)]
 pub fn entry(referrer: &Referrer, ix: usize) -> &Context {
     referrer.iter().nth(ix).expect("no such entry").2
 }
 
-/// The name of a generic parameter, as `substitute_args()` asks for it.
-#[allow(dead_code)]
-fn param_ident(param: &GenericParam) -> &Ident {
-    match param {
-        GenericParam::Lifetime(param) => &param.lifetime.ident,
-        GenericParam::Type(param) => &param.ident,
-        GenericParam::Const(param) => &param.ident,
-    }
-}
-
 /// The projection through the Repeater module at `path` for the Leaker `id`: for the tests where
 /// only the path, the id and the key matter.
-#[allow(dead_code)]
 pub fn projection(path: Path, id: u64) -> Projection {
     Projection::new(path, id)
 }
 
 /// The `KEY` of the Repeater for `entry` of the Leaker `id`.
-#[allow(dead_code)]
 pub fn key(id: u64, entry: EntryId) -> u128 {
     projection(parse_quote!(__repeater), id).key(entry)
 }
@@ -399,13 +352,12 @@ thread_local! {
 /// The projection that the tests give to `Referrer::visitor()`: the Repeater module at
 /// `crate::__repeater`, the id 0. It is leaked (one for each thread), so a visitor may borrow it as
 /// long as a test needs.
-#[allow(dead_code)]
 pub fn test_projection() -> &'static Projection {
     PROJECTION.with(|projection| *projection)
 }
 
 /// A call of the projection macro that a copy writes for an entry (`Projection::of()`), in parts.
-#[allow(dead_code, clippy::large_enum_variant)]
+#[allow(clippy::large_enum_variant)]
 pub enum Call {
     /// `D0 D1 D2 D3 HOST KEY (ARGS)`: `host` is the type in the token tree HOST (the parentheses
     /// that make a longer type one tree are taken off, `()` stays).
@@ -459,7 +411,6 @@ fn parse_call(input: ParseStream) -> syn::Result<Call> {
 
 /// The call of the projection macro that `ty` is (a macro whose last name ends in `_proj`), else
 /// `None`.
-#[allow(dead_code)]
 pub fn call_of(ty: &Type) -> Option<Call> {
     let Type::Macro(TypeMacro { mac }) = ty else {
         return None;
@@ -477,10 +428,14 @@ pub fn call_of(ty: &Type) -> Option<Call> {
     mac.parse_body_with(parse_call).ok()
 }
 
+/// Whether `ty` is a call of the projection macro (`call_of()` reads it).
+pub fn is_call(ty: &Type) -> bool {
+    call_of(ty).is_some()
+}
+
 /// The entry of a call of the projection macro that the visitor wrote,
 /// `CRATE::MODULE_proj!(D0 D1 D2 D3 HOST KEY (ARGS))` (the entry is in the low half of the
 /// `KEY`, `Projection::key()`). `None` for another type, a const slot too.
-#[allow(dead_code)]
 pub fn written_entry(ty: &Type) -> Option<EntryId> {
     match call_of(ty)? {
         Call::Entry { key, .. } => {
@@ -497,7 +452,6 @@ pub fn written_entry(ty: &Type) -> Option<EntryId> {
 /// the node that the visitor visited, with the method that visited it.
 ///
 /// With `host` (`Visitor::with_self()`), `Self` in the type of the entry is the host.
-#[allow(dead_code)]
 struct Replace<'r, F> {
     referrer: &'r Referrer,
     replace: F,
@@ -534,7 +488,6 @@ impl<F: FnMut(Type, EntryId, &Context) -> Type> syn::visit_mut::VisitMut for Rep
 }
 
 /// `Self` is the host, where it is a type of its own.
-#[allow(dead_code)]
 struct HostForSelf<'a>(&'a Type);
 
 impl syn::visit_mut::VisitMut for HostForSelf<'_> {
@@ -554,14 +507,12 @@ impl syn::visit_mut::VisitMut for HostForSelf<'_> {
 ///
 /// It forwards the methods of `VisitMut` that the tests call, and `with_outer_generics()`,
 /// `with_self()` and `with_nested_self()`.
-#[allow(dead_code)]
 pub struct Replacing<'r, F, N = fn(&SelfRequirement) -> Option<Type>> {
     visitor: Option<Visitor<'r, N>>,
     replace: Replace<'r, F>,
 }
 
 /// [`Replacing`] for the entries of `referrer`, in the scope `context`.
-#[allow(dead_code)]
 pub fn visitor<'r, F: FnMut(Type, EntryId, &Context) -> Type>(
     referrer: &'r Referrer,
     context: ContextId,
@@ -575,14 +526,12 @@ pub fn visitor<'r, F: FnMut(Type, EntryId, &Context) -> Type>(
 
 impl<'r, F, N: FnMut(&SelfRequirement) -> Option<Type>> Replacing<'r, F, N> {
     /// `Visitor::with_outer_generics()`.
-    #[allow(dead_code)]
     pub fn with_outer_generics(mut self) -> Self {
         self.visitor = self.visitor.take().map(Visitor::with_outer_generics);
         self
     }
 
     /// `Visitor::with_self()`, which must not fail here.
-    #[allow(dead_code)]
     pub fn with_self(mut self, host: Type) -> Self {
         let visitor = self.visitor.take().expect("the visitor");
         self.visitor = Some(visitor.with_self(host.clone()).expect("a host that fits"));
@@ -591,7 +540,6 @@ impl<'r, F, N: FnMut(&SelfRequirement) -> Option<Type>> Replacing<'r, F, N> {
     }
 
     /// `Visitor::with_nested_self()`.
-    #[allow(dead_code)]
     pub fn with_nested_self<M: FnMut(&SelfRequirement) -> Option<Type>>(
         self,
         hook: M,
@@ -644,7 +592,6 @@ impl<F: FnMut(Type, EntryId, &Context) -> Type, N: FnMut(&SelfRequirement) -> Op
 /// `repeater_definition()` gets) expands the const call `call` (`CRATE::MODULE_proj!(@const PRIM
 /// VALUE)`) to: the body of the arm for `PRIM`, with the value for `$v` and `crate` for `$crate`,
 /// so that its trait is `module::Repeater0`. Any other type is returned as it is.
-#[allow(dead_code)]
 pub fn expand_const_call(call: &Type, module: &Path) -> Type {
     let (prim, value) = match call_of(call) {
         Some(Call::Const { prim, value }) => (prim, value),
@@ -708,7 +655,6 @@ pub fn expand_const_call(call: &Type, module: &Path) -> Type {
 /// The base-6 digits of the hash of the Leaker `id` and the entry, the least significant first: the
 /// splitmix64 of `id + entry * 0x9E3779B97F4A7C15`, written here from the format (the call of
 /// `Projection::of()` has them in its brackets).
-#[allow(dead_code)]
 pub fn digits(id: u64, entry: EntryId) -> [u8; 4] {
     const GOLDEN: u64 = 0x9E37_79B9_7F4A_7C15;
     let mut z = id
@@ -728,7 +674,6 @@ pub fn digits(id: u64, entry: EntryId) -> [u8; 4] {
 /// The path of the projection macro of the module at `module`, written from the format: the macro is
 /// at the root of crate A, so it is the first name of `module` (if it has more than one) and
 /// `NAME_proj`, with `NAME` the last name of `module`.
-#[allow(dead_code)]
 pub fn macro_path(module: &Path) -> Path {
     let last = module.segments.last().expect("a path has a name");
     let name = Ident::new(&format!("{}_proj", last.ident), last.ident.span());
@@ -746,7 +691,6 @@ pub fn macro_path(module: &Path) -> Path {
 /// from [`macro_path()`]. `args` are the elements of `ARGS`, each with a comma after it, as the call
 /// has them. `host` is put in parentheses unless it is one token tree already (`()`, a one-name
 /// path).
-#[allow(dead_code)]
 pub fn call(module: &Path, id: u64, entry: EntryId, host: &Type, args: TokenStream) -> Type {
     let mac = macro_path(module);
     let digits = digits(id, entry).map(proc_macro2::Literal::u8_unsuffixed);
@@ -757,7 +701,6 @@ pub fn call(module: &Path, id: u64, entry: EntryId, host: &Type, args: TokenStre
 
 /// The tokens of the host `host` of a call as one token tree: `()` and a path of one name as they
 /// are, any other type in parentheses.
-#[allow(dead_code)]
 pub fn host_tree(host: &Type) -> TokenStream {
     match host {
         Type::Tuple(tuple) if tuple.elems.is_empty() => quote!(#host),
@@ -774,14 +717,12 @@ pub fn host_tree(host: &Type) -> TokenStream {
 
 /// The tokens of `x` as text without whitespace: calls and what they hold compare equal whatever
 /// the spacing of their tokens (`> >` or `>>`).
-#[allow(dead_code)]
 pub fn compact(x: &impl ToTokens) -> String {
     s(x).replace(' ', "")
 }
 
 /// Whether the entry `ix` needs `Self`: the call that `Projection::of()` writes for it has `Self`
 /// as its host, where the others have `()`.
-#[allow(dead_code)]
 pub fn needs_self(referrer: &Referrer, ix: EntryId) -> bool {
     let (_, _, context) = referrer
         .iter()
@@ -796,7 +737,6 @@ pub fn needs_self(referrer: &Referrer, ix: EntryId) -> bool {
 /// What the Repeater at `repeater` makes of a const `value` of the type `ty`: the slot of the
 /// entry `Wrap<{ N }>` of the scope `<const N: ty>`, as written at a site that gives `N` the
 /// `value`.
-#[allow(dead_code)]
 pub fn slot(repeater: &Path, value: &Expr, ty: &Type) -> std::result::Result<Type, EncodeError> {
     let mut leaker = Leaker::new();
     leaker.enter_generics(&parse_quote!(<const N: u8>), |view| {
@@ -823,26 +763,11 @@ pub fn slot(repeater: &Path, value: &Expr, ty: &Type) -> std::result::Result<Typ
 }
 
 /// A site where every generic is passed by its own name (the scope of the analysis).
-#[allow(dead_code)]
 pub fn identity(_: &Ident) -> Option<GenericArgument> {
     None
 }
 
-/// What a site answers for a name: the argument at the position of the parameter of that name in
-/// `params`, if `args` reach it. Pass it to `substitute_args()`.
-#[allow(dead_code)]
-pub fn answers<'a>(
-    params: &'a Punctuated<GenericParam, Token![,]>,
-    args: &'a [GenericArgument],
-) -> impl Fn(&Ident) -> Option<GenericArgument> + 'a {
-    move |name| {
-        let at = params.iter().position(|param| param_ident(param) == name)?;
-        args.get(at).cloned()
-    }
-}
-
 /// The argument that passes `param` on by its own name.
-#[allow(dead_code)]
 pub fn own_name_arg(param: &GenericParam) -> GenericArgument {
     match param {
         GenericParam::Lifetime(param) => GenericArgument::Lifetime(param.lifetime.clone()),
@@ -859,7 +784,6 @@ pub fn own_name_arg(param: &GenericParam) -> GenericArgument {
 
 /// The arguments for `generics` at a site that answers names with `f`: the generics as arguments,
 /// each by its own name, substituted (`substitute_args()`).
-#[allow(dead_code)]
 pub fn generic_args(
     generics: &Generics,
     f: impl FnMut(&Ident) -> Option<GenericArgument>,
@@ -869,31 +793,8 @@ pub fn generic_args(
     Ok(args)
 }
 
-/// `ty` written at a site that answers names with `f` and `Self` with `self_ty` (`None`: `Self`
-/// stays): `substitute_args()` on `ty` as an argument.
-#[allow(dead_code)]
-pub fn substitute_type(
-    ty: &Type,
-    mut f: impl FnMut(&Ident) -> Option<GenericArgument>,
-    self_ty: Option<&Type>,
-) -> std::result::Result<Type, EncodeError> {
-    let mut arg = GenericArgument::Type(ty.clone());
-    substitute_args(std::iter::once(&mut arg), |name: &Ident| {
-        if name == "Self" {
-            self_ty.map(|ty| GenericArgument::Type(ty.clone()))
-        } else {
-            f(name)
-        }
-    })?;
-    match arg {
-        GenericArgument::Type(ty) => Ok(ty),
-        other => Err(EncodeError::UnexpectedArgument(Box::new(other))),
-    }
-}
-
 /// `ARGS` of the call `CRATE::MODULE_proj!(D0 D1 D2 D3 HOST KEY (ARGS))` as the tuple type `(ARGS)`, the
 /// argument of the Repeater (a single element has a comma after it).
-#[allow(dead_code)]
 pub fn projection_args(projection: &Type) -> Type {
     match call_of(projection) {
         Some(Call::Entry { args, .. }) => {
@@ -912,7 +813,6 @@ pub fn projection_args(projection: &Type) -> Type {
 
 /// The host that a call `CRATE::MODULE_proj!(D0 D1 D2 D3 HOST KEY (ARGS))` is written for: the type
 /// of `HOST` (without the parentheses that make it one token tree).
-#[allow(dead_code)]
 pub fn projection_self(projection: &Type) -> Type {
     match call_of(projection) {
         Some(Call::Entry { host, .. }) => host,
@@ -920,19 +820,7 @@ pub fn projection_self(projection: &Type) -> Type {
     }
 }
 
-/// The errors as one `syn::Error`, one for each in order. Panics if there is none.
-#[allow(dead_code)]
-pub fn to_syn_error(items: &[ErrorItem]) -> syn::Error {
-    let mut errors = items.iter().cloned().map(syn::Error::from);
-    let mut combined = errors.next().expect("at least one error");
-    for error in errors {
-        combined.combine(error);
-    }
-    combined
-}
-
 /// The first argument of the Repeater in the path of an impl, `ARGS` of `Repeater<ARGS>`.
-#[allow(dead_code)]
 pub fn impl_args(r: &RepeaterImpl) -> Type {
     match &r
         .path
@@ -953,7 +841,6 @@ pub fn impl_args(r: &RepeaterImpl) -> Type {
 /// answers names with `f`: the one of `Projection::of()` (the generics of the context by their own
 /// names, encoded), with the site substituted (`substitute_args()`). `self_ty` is what `Self: 'a`
 /// names (`None`: `Self`).
-#[allow(dead_code)]
 pub fn repeater_args(
     context: &Context,
     f: impl FnMut(&Ident) -> Option<GenericArgument>,
@@ -963,7 +850,6 @@ pub fn repeater_args(
 }
 
 /// Like [`repeater_args()`], for the Repeater at the path `repeater`.
-#[allow(dead_code)]
 pub fn repeater_args_at(
     repeater: &Path,
     context: &Context,
@@ -981,7 +867,6 @@ pub fn repeater_args_at(
 
 /// Replaces the leaked types in the type `ty`, which is inside the scope `context`, with what
 /// `replace` makes of each entry: the visitor of `context` on the type.
-#[allow(dead_code)]
 pub fn expand(
     referrer: &Referrer,
     context: ContextId,
@@ -996,7 +881,6 @@ pub fn expand(
 /// The trait `tr` as the Referrer's crate visits it to write a copy at `context`, where `replace`
 /// writes the entries: only its generics are visited, so the defaults of its parameters are the
 /// entries written (step 1 of the recipe of `Referrer::visitor()`).
-#[allow(dead_code)]
 pub fn visited_trait(
     referrer: &Referrer,
     context: ContextId,
@@ -1023,7 +907,6 @@ pub fn visited_trait(
 /// completed by `Referrer::complete_args()` (the Repeater is `Repeater`, the id `0`, and a leaked
 /// type in a default is `<Self as Repeater<..>>::Type`). Each parameter is read back by writing its
 /// own name through the `Substitute`.
-#[allow(dead_code)]
 pub fn completed_args<'a>(
     referrer: &Referrer,
     context: ContextId,
@@ -1040,7 +923,6 @@ pub fn completed_args<'a>(
 }
 
 /// Like [`completed_args()`], for another `projection`.
-#[allow(dead_code)]
 pub fn completed_args_for<'a>(
     referrer: &Referrer,
     context: ContextId,
@@ -1064,7 +946,6 @@ pub fn completed_args_for<'a>(
 /// The `Substitute` for an impl of an item that declares `generics`, given the arguments `given`
 /// (`Referrer::complete_args()`): the scope is `enter_generics()` of a Leaker that writes every
 /// relative path as it is, so a default has no entry and is what it says.
-#[allow(dead_code)]
 pub fn substitute_for(
     generics: &Generics,
     given: &[GenericArgument],
@@ -1082,7 +963,6 @@ pub fn substitute_for(
 /// The arguments for the generics `generics` as an impl of an item that declares them has them:
 /// `given` completed as [`substitute_for()`] does it, each parameter read back by writing its own
 /// name through the `Substitute`.
-#[allow(dead_code)]
 pub fn complete_generics(
     generics: &Generics,
     given: &[GenericArgument],
@@ -1104,13 +984,10 @@ pub fn complete_generics(
 /// `Referrer::visitor()`): one `substitute_args()` pass for each type, generic argument,
 /// expression and lifetime that it visits (what a visited type holds is substituted with it, not
 /// again). The first error is kept in `error`.
-#[allow(dead_code)]
 pub struct Written<F> {
     f: F,
     pub error: Option<EncodeError>,
 }
-
-#[allow(dead_code)]
 impl<F: FnMut(&Ident) -> Option<GenericArgument>> Written<F> {
     pub fn new(f: F) -> Self {
         Written { f, error: None }
@@ -1165,13 +1042,11 @@ impl<F: FnMut(&Ident) -> Option<GenericArgument>> syn::visit_mut::VisitMut for W
 }
 
 /// The context id with the number `n`.
-#[allow(dead_code)]
 pub fn id(n: usize) -> ContextId {
     parse_str(&n.to_string()).unwrap()
 }
 
 /// The context ids that a Referrer writes in its serialized form ([`serialized_ids()`]).
-#[allow(dead_code)]
 pub struct SerializedIds {
     /// The contexts that the tokens declare, in the order of their first group.
     pub declared: Vec<ContextId>,
@@ -1188,7 +1063,6 @@ pub struct SerializedIds {
 /// with a `;` at the top level of the tokens), then the entries `( Type, .. )`. A group with no
 /// `# id` is for the id after that of the group before. A declared context has a group of entries
 /// only. The errors (`@ [..]`) may follow. It panics with the tokens for any other shape.
-#[allow(dead_code)]
 pub fn serialized_ids(referrer: &Referrer) -> SerializedIds {
     let tokens = template_quote::ToTokens::to_token_stream(referrer);
     let read = read_serialized_ids(tokens.clone()).unwrap_or_else(|error| {
@@ -1208,7 +1082,6 @@ pub fn serialized_ids(referrer: &Referrer) -> SerializedIds {
 
 /// The reader of [`serialized_ids()`], on tokens: it fails for a shape it does not know, and for
 /// tokens after the groups.
-#[allow(dead_code)]
 pub fn read_serialized_ids(tokens: TokenStream) -> syn::Result<SerializedIds> {
     parse_serialized_ids.parse2(tokens)
 }
@@ -1300,7 +1173,6 @@ fn parse_serialized_ids(input: ParseStream) -> syn::Result<SerializedIds> {
 
 /// The ids of the contexts of the Referrer, in ascending order: those that its serialized form
 /// declares ([`serialized_ids()`]), also those with no entry.
-#[allow(dead_code)]
 pub fn context_ids(referrer: &Referrer) -> Vec<ContextId> {
     let mut ids = serialized_ids(referrer).declared;
     ids.sort();
@@ -1309,7 +1181,6 @@ pub fn context_ids(referrer: &Referrer) -> Vec<ContextId> {
 
 /// The id of the context of the `ix`-th entry, as the serialized form of the Referrer says
 /// ([`serialized_ids()`]). `Referrer::iter()` gives the context, not its id.
-#[allow(dead_code)]
 pub fn entry_id(referrer: &Referrer, ix: usize) -> ContextId {
     match serialized_ids(referrer).entries.get(ix) {
         Some(context) => *context,
@@ -1320,7 +1191,6 @@ pub fn entry_id(referrer: &Referrer, ix: usize) -> ContextId {
 /// Analyzes `item` with the `intern_*` of its kind (a struct, an enum, a union, a trait or an
 /// impl). A `mod` stands for the items it holds, nested in a scope of no generics: each has its
 /// own `Self`. Panics for another item.
-#[allow(dead_code)]
 pub fn intern_item<A: Allow>(leaker: &mut Leaker<A>, item: &Item) -> ContextId {
     match item {
         Item::Struct(item) => leaker.intern_struct(item),
@@ -1342,7 +1212,6 @@ pub fn intern_item<A: Allow>(leaker: &mut Leaker<A>, item: &Item) -> ContextId {
 }
 
 /// The word that names the variant of an assumption.
-#[allow(dead_code)]
 pub fn assumption_kind(assumption: &Assumption) -> &'static str {
     match assumption {
         Assumption::Resolves(_) => "resolves",
@@ -1355,13 +1224,11 @@ pub fn assumption_kind(assumption: &Assumption) -> &'static str {
 }
 
 /// An assumption as `kind(tokens)`.
-#[allow(dead_code)]
 pub fn kinded(assumption: &Assumption) -> String {
     format!("{}({})", assumption_kind(assumption), s(assumption))
 }
 
 /// What an error says: the headline, the tokens, the notes and the help.
-#[allow(dead_code)]
 #[derive(Debug, PartialEq, Eq)]
 pub struct Shown {
     pub message: String,
@@ -1369,8 +1236,6 @@ pub struct Shown {
     pub notes: Vec<String>,
     pub help: String,
 }
-
-#[allow(dead_code)]
 impl Shown {
     pub fn new(message: &str, tokens: &str, notes: &[&str], help: &str) -> Self {
         Self {
@@ -1383,7 +1248,6 @@ impl Shown {
 }
 
 /// What each of the errors says: the headline, the tokens, the notes and the help.
-#[allow(dead_code)]
 pub fn shown(err: &[ErrorItem]) -> Vec<Shown> {
     err.iter()
         .map(|item| Shown {
@@ -1400,7 +1264,6 @@ pub fn shown(err: &[ErrorItem]) -> Vec<Shown> {
 
 /// Interns the items `items` of a trait `Tr` with the generics `generics` (e.g. `fn f(&self) ->
 /// Rel<Self>;`). The errors are those of `Leaker::into_referrer()`.
-#[allow(dead_code)]
 pub fn intern_fns<A: Allow>(
     leaker: &mut Leaker<A>,
     generics: &Generics,
@@ -1414,7 +1277,6 @@ pub fn intern_fns<A: Allow>(
 /// Analyzes the types of the function `sig`, which is itself the analyzed item, in a scope that
 /// declares its generics: its inputs, its output and its where clause (see `View`). The function
 /// has no receiver.
-#[allow(dead_code)]
 pub fn visit_function<A: Allow>(view: &mut View<'_, '_, A>, sig: &Signature) {
     for input in &sig.inputs {
         if let FnArg::Typed(arg) = input {
@@ -1431,34 +1293,16 @@ pub fn visit_function<A: Allow>(view: &mut View<'_, '_, A>, sig: &Signature) {
 
 /// Checks `ty` in a scope that declares the generics `generics` and nothing else (see
 /// `View::check()`). `Self` has no meaning there.
-#[allow(dead_code)]
 pub fn check_in<A: Allow>(leaker: &mut Leaker<A>, ty: &Type, generics: &Generics) -> CheckResult {
     leaker.enter_generics(generics, |view| view.check(ty)).1
 }
 
-/// The path of an `Assumption::Resolves` without generic arguments, as the analysis asks about
-/// one.
-#[allow(dead_code)]
-pub fn bare_path(assumption: &Assumption) -> Option<&Path> {
-    match assumption {
-        Assumption::Resolves(path) if path.segments.iter().all(|seg| seg.arguments.is_none()) => {
-            Some(path)
-        }
-        _ => None,
-    }
-}
-
-/// The rule that vouches for the paths that start with `prefix`: an `Assumption::Resolves` of a
-/// path without generic arguments, as the analysis asks about one (`Assumption::starts_with()`).
-#[allow(dead_code)]
+/// The rule that vouches for the paths that start with `prefix` ([`starts_with_any()`]).
 pub fn starts_with(prefix: Path) -> impl Fn(&Assumption) -> bool + Clone {
-    move |assumption: &Assumption| {
-        bare_path(assumption).is_some() && assumption.starts_with(&prefix)
-    }
+    starts_with_any(vec![prefix])
 }
 
 /// Analyzes the trait `item` with `config`; `check_values` reads the values too.
-#[allow(dead_code)]
 pub fn analyze_trait<A: Allow>(item: &ItemTrait, config: A, check_values: bool) -> Referrer {
     let mut leaker = Leaker::with_rule(config);
     leaker.check_values = check_values;
@@ -1468,19 +1312,16 @@ pub fn analyze_trait<A: Allow>(item: &ItemTrait, config: A, check_values: bool) 
 }
 
 /// Analyzes the trait `item` with `config`.
-#[allow(dead_code)]
 pub fn analyze<A: Allow>(item: &ItemTrait, config: A) -> Referrer {
     analyze_trait(item, config, false)
 }
 
 /// [`analyze()`] with `check_values`: the values are read too.
-#[allow(dead_code)]
 pub fn analyze_values<A: Allow>(item: &ItemTrait, config: A) -> Referrer {
     analyze_trait(item, config, true)
 }
 
 /// The syntax of the errors of the Referrer, as text.
-#[allow(dead_code)]
 pub fn syntax_of(result: &Referrer) -> Vec<String> {
     syntax_texts(result.errors())
 }
@@ -1488,7 +1329,6 @@ pub fn syntax_of(result: &Referrer) -> Vec<String> {
 /// The assumptions of the errors of `errors` whose syntax has the tokens of `syntax`: a rule that
 /// vouches for them drops those errors. None if there is no such error: a rule that changes
 /// nothing.
-#[allow(dead_code)]
 pub fn assumptions_accepting(errors: &[ErrorItem], syntax: &impl ToTokens) -> Vec<Assumption> {
     errors
         .iter()
@@ -1499,14 +1339,12 @@ pub fn assumptions_accepting(errors: &[ErrorItem], syntax: &impl ToTokens) -> Ve
 
 /// Returns `true` if `a` and `b` have the same tokens, apart from spans and spacing (as two
 /// `Assumption::SameTokens` are compared).
-#[allow(dead_code)]
 pub fn same_syntax(a: &impl ToTokens, b: &impl ToTokens) -> bool {
     Assumption::SameTokens(a.to_token_stream()) == Assumption::SameTokens(b.to_token_stream())
 }
 
 /// The rule that vouches for the assumptions of the errors of `errors` whose syntax is `syntax`
 /// (`assumptions_accepting()`, [`vouching()`]).
-#[allow(dead_code)]
 pub fn accepting(
     errors: &[ErrorItem],
     syntax: &impl ToTokens,
@@ -1520,7 +1358,6 @@ pub fn accepting(
 }
 
 /// `referrer.accept_syntax(&syntax)`: `referrer.assume(accepting(referrer.errors(), &syntax))`.
-#[allow(dead_code)]
 pub trait AcceptSyntax {
     fn accept_syntax(self, syntax: &impl ToTokens) -> Self;
 }
@@ -1532,36 +1369,14 @@ impl AcceptSyntax for Referrer {
     }
 }
 
-/// F128: the error of a `Self` whose host adds a lifetime to a signature whose output takes the one
-/// that a path hides (syntax `Self`, no assumption but `NoLifetimes`, not `BoundCycle`). No rule
-/// drops it if it has no assumption, and `finish()` reports it only where a visitor wrote a host
-/// there and could not name the lifetime, or named it assuming a path in the output hides none.
-#[allow(dead_code)]
-pub fn written_by_host(error: &ErrorItem) -> bool {
-    (error.assumptions.iter()).all(|assumption| matches!(assumption, Assumption::NoLifetimes(_)))
-        && error.reason != type_leak::Reason::BoundCycle
-        && s(&error.syntax) == "Self"
-}
-
-/// Panics if an error of `referrer` has no assumption but F128's ([`written_by_host()`]): no rule
-/// drops it, and only a change of the item clears it. An item analyzed whole gives none (F127).
-#[allow(dead_code)]
-#[track_caller]
-pub fn assert_assumptions(referrer: &Referrer) {
-    if let Some(error) = (referrer.errors().iter())
-        .find(|error| error.assumptions.is_empty() && !written_by_host(error))
-    {
-        panic!(
-            "ERROR WITHOUT ASSUMPTIONS: no rule drops `{}`: {}",
-            error.syntax, error.message
-        );
-    }
+/// The rule that vouches for exactly the assumptions of `errors`, and for nothing else.
+pub fn vouching(errors: &[ErrorItem]) -> impl Fn(&Assumption) -> bool + Clone {
+    vouching_except(errors, |_| false)
 }
 
 /// Assumes every error that remains, until none does but F128's, and returns how many rounds it
 /// took: each by its assumptions ([`vouching()`]). The errors are a flat list, so one round is
 /// enough. Panics for another error without an assumption ([`assert_assumptions()`]).
-#[allow(dead_code)]
 #[track_caller]
 pub fn assume_every_cause(mut referrer: Referrer) -> (Referrer, usize) {
     let mut rounds = 0;
@@ -1576,20 +1391,10 @@ pub fn assume_every_cause(mut referrer: Referrer) -> (Referrer, usize) {
     (referrer, rounds)
 }
 
-/// The rule that vouches for exactly the assumptions of `errors`, and for nothing else.
-#[allow(dead_code)]
-pub fn vouching(errors: &[ErrorItem]) -> impl Fn(&Assumption) -> bool + Clone {
-    let known: Vec<Assumption> = (errors.iter())
-        .flat_map(|error| error.assumptions.iter().cloned())
-        .collect();
-    move |assumption: &Assumption| known.contains(assumption)
-}
-
 /// `referrer.recovered()`: the Referrer after `assume()` of exactly the assumptions of its errors
 /// ([`vouching()`]): the part of each is copied as written, and an entry whose paths are all
 /// vouched goes. An error that no rule drops (it has no assumption) is a panic
 /// ([`assert_assumptions()`]), and so is an error left.
-#[allow(dead_code)]
 pub trait Recovered {
     fn recovered(self) -> Referrer;
 }
@@ -1610,7 +1415,6 @@ impl Recovered for Referrer {
 /// `referrer.kept()`: the Referrer with its errors, which [`Recovered`] must drop all. It assumes
 /// nothing, so every entry stays, and the copy writes the part of each error as written. A test
 /// that visits it ends with `let _ = referrer.finish();`.
-#[allow(dead_code)]
 pub trait Kept {
     fn kept(self) -> Referrer;
 }
@@ -1623,22 +1427,8 @@ impl Kept for Referrer {
     }
 }
 
-/// `referrer.finished()`: the Referrer if no error remains, else the errors (`finish()`), as the
-/// tests that read the Referrer after a check of its errors rely on.
-#[allow(dead_code)]
-pub trait Finished {
-    fn finished(self) -> std::result::Result<Referrer, ReferrerError>;
-}
-
-impl Finished for Referrer {
-    fn finished(self) -> std::result::Result<Referrer, ReferrerError> {
-        self.clone().finish().map(|()| self)
-    }
-}
-
 /// `referrer.clean()`: the Referrer, which must have no error (`finish()` is `Ok`), as the tests
 /// that read its entries rely on.
-#[allow(dead_code)]
 pub trait Clean {
     fn clean(self) -> Referrer;
 }
@@ -1655,7 +1445,6 @@ impl Clean for Referrer {
 
 /// One of the rules that a config and `assume()` can be given, so that a test can give the same rule
 /// to either.
-#[allow(dead_code)]
 #[derive(Clone)]
 pub enum Rule {
     /// The assumptions that accept the errors of a syntax (`assumptions_accepting()`).
@@ -1679,8 +1468,6 @@ impl Allow for Rule {
         }
     }
 }
-
-#[allow(dead_code)]
 impl Rule {
     /// Analyzes the trait `item` with `config` and the rule given to the config: it is applied
     /// during the analysis. `check_values` reads the values too.
@@ -1705,7 +1492,6 @@ impl Rule {
 const ENTRY_NAME: &str = "__TlEntry";
 
 /// The text of `path` without arguments (`a::B`), the way an error lists a relative path.
-#[allow(dead_code)]
 pub fn path_name(path: &Path) -> String {
     path.segments
         .iter()
@@ -1974,7 +1760,6 @@ impl<'ast> syn::visit::Visit<'ast> for LeakedAlone<'_> {
 /// The paths are compared by name, without arguments, so one entry and one written path of the
 /// same name hide each other. Bodies and values are not read (`check_values` and `check_bodies`
 /// are off), and a path that the item declares (a binding of a block) is no relative path.
-#[allow(dead_code)]
 pub fn path_problems<A: Allow + Clone>(rule: A, item: &Item) -> Vec<String> {
     check_paths(rule, item, false)
 }
@@ -1982,7 +1767,6 @@ pub fn path_problems<A: Allow + Clone>(rule: A, item: &Item) -> Vec<String> {
 /// [`path_problems()`] and a third check: a bare identifier that an entry replaces as a generic
 /// argument of a type, which the rule does not vouch to be a type (`Assumption::IsType`). It may be
 /// a const, so its holder is written whole (see "Bare identifiers and consts" in `Leaker`).
-#[allow(dead_code)]
 pub fn strict_path_problems<A: Allow + Clone>(rule: A, item: &Item) -> Vec<String> {
     check_paths(rule, item, true)
 }
@@ -2068,4 +1852,14 @@ fn check_paths<A: Allow + Clone>(rule: A, item: &Item, bare: bool) -> Vec<String
         }
     }
     problems
+}
+
+/// Like `leak_traits()`, with the top-level context of each trait: the scope of its copy.
+pub fn leak_traits_in(traits: &[ItemTrait]) -> (Referrer, Vec<ContextId>) {
+    let mut leaker = Leaker::new();
+    let contexts = traits
+        .iter()
+        .map(|item| leaker.intern_trait(item))
+        .collect();
+    (leaker.into_referrer().clean(), contexts)
 }

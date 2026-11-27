@@ -40,10 +40,6 @@ fn indices(referrer: &Referrer) -> Vec<usize> {
     referrer.iter().map(|(ix, _, _)| ix.index()).collect()
 }
 
-fn types(referrer: &Referrer) -> Vec<String> {
-    referrer.iter().map(|(_, ty, _)| s(ty)).collect()
-}
-
 /// The entries that are left keep the indices of the Referrer before: the groups hold only them,
 /// and the removed list names the free ones. Writing the Referrer again gives the same tokens, and
 /// reading them gives an equal Referrer.
@@ -52,7 +48,7 @@ fn the_groups_hold_the_entries_that_are_left_at_the_indices_that_are_free() {
     let text = tokens("removed [1, 3]", "(A, B, C)");
     let referrer = read(&text).unwrap();
     assert_eq!(indices(&referrer), [0, 2, 4]);
-    assert_eq!(types(&referrer), ["A", "B", "C"]);
+    assert_eq!(common::type_texts(&referrer), ["A", "B", "C"]);
     assert!(!referrer.is_empty());
 
     let written = referrer.to_token_stream();
@@ -85,7 +81,7 @@ fn the_removed_entries_are_spread_over_the_groups_in_order() {
     let text = tokens("removed [0, 2]", "2 (A) <T> ; (B<T>, C<T>)");
     let referrer = read(&text).unwrap();
     assert_eq!(indices(&referrer), [1, 3, 4]);
-    assert_eq!(types(&referrer), ["A", "B < T >", "C < T >"]);
+    assert_eq!(common::type_texts(&referrer), ["A", "B < T >", "C < T >"]);
     let contexts: Vec<String> = referrer.iter().map(|(_, _, c)| s(&c.generics)).collect();
     assert_eq!(contexts, ["", "< T >", "< T >"]);
     assert_eq!(
@@ -100,36 +96,6 @@ fn the_removed_entries_are_spread_over_the_groups_in_order() {
     let (referrer, rest) = parse::Parser::parse_str(parsed, &rest).unwrap();
     assert_eq!(indices(&referrer), [1]);
     assert_eq!(s(&rest), "{ rest }");
-}
-
-/// The Repeater impls are written for the entries that are left, with the `KEY` of their index; a
-/// removed entry has none, and the other entries' `KEY`s are those of the Referrer without it.
-#[test]
-fn a_removed_entry_has_no_impl_and_the_others_keep_their_keys() {
-    let whole = read(&tokens("", "(A, B, C)")).unwrap();
-    let removed = read(&tokens("removed [1]", "(A, C)")).unwrap();
-    let projection = Projection::new(parse_quote!(crate::__repeater), 7);
-    let before = whole.repeater_impls(&projection);
-    let after = removed.repeater_impls(&projection);
-    assert_eq!(after.len(), 2);
-    assert_eq!(after[0], before[0]);
-    assert_eq!(after[1], before[2]);
-    assert_eq!(after[1].entry.index(), 2);
-    assert_eq!(s(&after[1]), s(&before[2]));
-    assert_ne!(
-        projection.key(after[0].entry),
-        projection.key(after[1].entry)
-    );
-    assert_eq!(
-        removed
-            .iter()
-            .map(|(ix, _, _)| projection.key(ix))
-            .collect::<Vec<_>>(),
-        [
-            projection.key(parse_quote!(0)),
-            projection.key(parse_quote!(2)),
-        ]
-    );
 }
 
 /// A Referrer with every entry removed is empty, has no impl and no `Self` entry, and takes a

@@ -1,28 +1,21 @@
 //! Tests for building a `Leaker` and interning items.
 //!
-//! The methods of the `Leaker` which analyze a whole item (`intern_struct()`, `intern_enum()`,
-//! `intern_union()`, `intern_impl()` and `intern_trait()`) come first. Their
-//! expected values are those of the constructors of the Leaker which analyzed an item and which
-//! they replace (`Leaker::from_*()`), taken from the previous version of the crate: the item is
-//! analyzed with its own generics as those of the Leaker, which is what the top-level context has,
-//! as declared. Then come the configuration and the rules, the other ways to build a Leaker, the
-//! scopes (`enter_*()`), what `into_referrer()` gives, and the regressions (among them those of the
-//! audit: the requirements of the leaked types, the causes found in trait objects, impls, macros
-//! and qualified paths, and the assumptions about primitive types).
+//! The methods that analyze a whole item (`intern_struct()`, `intern_enum()`, `intern_union()`,
+//! `intern_impl()` and `intern_trait()`) come first: the item is analyzed with its own generics as
+//! those of the Leaker, which is what the top-level context has, as declared. Then come the
+//! configuration and the rules, the scopes (`enter_*()`), what `into_referrer()` gives, and the
+//! regressions (the requirements of the leaked types, the causes found in trait objects, impls,
+//! macros and qualified paths, and the assumptions about primitive types).
 
 use crate::common;
 use crate::common::Clean;
 use crate::common::Finished;
 
-use common::{
-    check_in, e, entries_with_generics, id, messages, s, starts_with, to_syn_error, Recovered,
-};
+use common::{check_in, e, entries_with_generics, id, messages, s, starts_with, to_syn_error};
 use std::collections::BTreeSet;
 use syn::*;
 use template_quote::quote;
-use type_leak::{
-    Allow, Assumption, Context, EntryId, Leaker, Projection, Referrer, Rules, SelfRequirement, View,
-};
+use type_leak::{Allow, Assumption, Leaker, Referrer, Rules, SelfRequirement};
 
 /// The entries as `type | generics | self`, in the order of the Referrer.
 fn entries(referrer: &Referrer) -> Vec<String> {
@@ -56,7 +49,7 @@ fn is_accepted(item: Item) -> bool {
 
 /// A bound and a supertrait must use an absolute path, in a struct, a trait and a union.
 #[test]
-fn test_leaker_construction() {
+fn a_relative_bound_a_supertrait_and_a_const_argument_need_an_absolute_path() {
     let cases: [(Item, bool); 7] = [
         (
             parse_quote! { struct MyStruct<T: path::to::MyTrait>(); },
@@ -149,40 +142,6 @@ fn intern_struct() {
     assert_eq!(top_level.index(), 2);
     assert_eq!(common::context_ids(&referrer).len(), 3);
     assert!(!referrer.has_self());
-    // `Self` alone is never leaked.
-    let mut leaker = Leaker::with_rule(Rules::new().bare_types());
-    leaker.intern_struct(&parse_quote!(
-        pub struct MyStruct<T1> {
-            a: Rel<T1>,
-            b: Self,
-        }
-    ));
-    assert!(leaker.into_referrer().finish().is_ok());
-    // `expand()` replaces a leaked type by what the callback returns for its index, and nothing
-    // else (the entries are sorted by tokens: the tuple, `MyType1`, `MyType4`).
-    let mut f = |_, ix: EntryId, _: &Context| -> Type {
-        let ix = syn::Index::from(ix.index());
-        parse_quote!(::path::to::Implementor<#ix>)
-    };
-    let rows: [(Type, Type); 4] = [
-        (
-            parse_quote!(MyType1),
-            parse_quote!(::path::to::Implementor<1>),
-        ),
-        (
-            parse_quote!((MyType2, MyType3<MyType1>, MyType4, MyType5)),
-            parse_quote!(::path::to::Implementor<0>),
-        ),
-        (
-            parse_quote!(MyType4),
-            parse_quote!(::path::to::Implementor<2>),
-        ),
-        // A type that is not leaked is left as it is.
-        (parse_quote!(Other), parse_quote!(Other)),
-    ];
-    for (ty, expected) in rows {
-        assert_eq!(common::expand(&referrer, top_level, ty, &mut f), expected);
-    }
 }
 
 #[test]
@@ -339,30 +298,6 @@ fn intern_impl() {
             ":: path :: W < T > | < T > | -",
         ]
     );
-    // The trait must not depend on the type context, as a bound.
-    let item: ItemImpl = parse_quote!(
-        impl Relative for ::path::W {}
-    );
-    let mut leaker = Leaker::new();
-    leaker.intern_impl(&item);
-    let result = leaker.into_referrer();
-    let err = result.errors();
-    assert_eq!(err.len(), 1);
-    assert_eq!(err[0].message, "use absolute path: 'Relative'");
-}
-
-/// `intern_impl()` leaks the trait arguments and the signature, not the body.
-#[test]
-fn intern_impl_skips_the_body() {
-    let item: ItemImpl = parse_quote! {
-        impl<T> ::path::MyTrait<Rel<T>> for ::path::Host<T> {
-            fn f(&self) -> Rel2<Self> { Skipped::new() } // the body is skipped
-        }
-    };
-    let mut leaker = Leaker::new();
-    leaker.intern_impl(&item);
-    // `Rel<T>` and `Rel2<Self>`, and the self type, which names another crate.
-    assert_eq!(leaker.into_referrer().clean().iter().count(), 3);
 }
 
 #[test]
@@ -465,128 +400,7 @@ fn test_config_allows_drop_in_an_array_length_and_the_lists_add_up() {
     );
 }
 
-/// `?Sized` is left as written, and `Self: Sized` is a relative trait.
-#[test]
-fn allow_prelude_is_needed_for_sized_but_not_for_relaxed_sized() {
-    let relaxed: ItemTrait = parse_quote! { trait Tr<T: ?Sized> { fn f(&self, t: &T); } };
-    let mut leaker = Leaker::new();
-    leaker.intern_trait(&relaxed);
-    assert!(leaker.into_referrer().finish().is_ok());
-    let required: ItemTrait = parse_quote! { trait Tr { fn f(&self) where Self: Sized; } };
-    let mut leaker = Leaker::new();
-    leaker.intern_trait(&required);
-    assert_eq!(
-        leaker.into_referrer().errors()[0].message,
-        "use absolute path: 'Sized'"
-    );
-}
-
-/// `Rules::prelude()` leaves `Clone` and `Vec` as written, so `Vec<Rel>` is the only entry.
-#[test]
-fn allow_prelude_leaves_the_names_of_the_prelude_as_written() {
-    let item: ItemTrait = parse_quote! { trait Tr: Clone { fn f(&self) -> Vec<Rel>; } };
-    let mut leaker = Leaker::new();
-    leaker.intern_trait(&item);
-    assert!(leaker.into_referrer().finish().is_err());
-
-    let config = Rules::new().prelude();
-    let mut leaker = Leaker::with_rule(config);
-    leaker.intern_trait(&item);
-    // `Clone` and `Vec` are left as written. The only entry is `Vec<Rel>`: a bare `Rel` may be
-    // a const, so the type that holds it is leaked whole.
-    assert_eq!(leaker.into_referrer().clean().iter().count(), 1);
-}
-
-/// `Referrer::assume()` drops the error, and the part is copied as written either way.
-#[test]
-fn assume_an_error_copies_that_part_as_written() {
-    let item: ItemImpl = parse_quote! {
-        impl ::p::S {
-            fn f(_: ::p::W<'_, dyn RelTr>) {}  // an elided lifetime, and `RelTr` is relative
-            fn g(_: ::p::X<dyn RelTr>) {}      // fine: `dyn RelTr` is leaked
-        }
-    };
-    let mut leaker = Leaker::new();
-    leaker.intern_impl(&item);
-    let mut result = leaker.into_referrer();
-    // The error is about the trait, which is smaller than the type `W<'_, dyn RelTr>` it is in.
-    assert_eq!(s(&result.errors()[0].syntax), "RelTr");
-
-    // `f` is copied as written either way, and only `g` leaks `dyn RelTr`: the entries are that
-    // type in `g` and the self type.
-    let rel_tr = Assumption::Resolves(parse_quote!(RelTr));
-    result = result.assume(move |a: &Assumption| *a == rel_tr);
-    assert_eq!(result.clean().iter().count(), 2);
-}
-
-/// `Rel2<Self, T>` is an entry for any `Self` with the bound, with no error: what it needs of `Self`
-/// is a limitation of the Leaker.
-#[test]
-fn a_nested_type_that_names_self_with_a_self_bound_is_an_entry() {
-    let item: Item = parse_quote! {
-        pub struct S<T: ::core::convert::AsRef<Self>> { pub b: Rel2<Self, T> }
-    };
-    let mut leaker = Leaker::with_rule(Rules::new());
-    leaker.enter_generics(&Generics::default(), |view| view.visit_item(&item));
-    let result = leaker.into_referrer();
-    assert!(result.errors().is_empty());
-    let referrer = result.clone().clean();
-    assert_eq!(referrer.iter().count(), 1);
-    // The entry is for any type that the bound holds for, with `Self` as its implementor.
-    let (_, _, context) = referrer.iter().next().unwrap();
-    assert!(matches!(context.self_ty, Some(SelfRequirement::Any)));
-    let repeater: Path = parse_quote!(Repeater);
-    let r = result
-        .repeater_impls(&Projection::new(repeater, 7))
-        .remove(0);
-    // `r.path` has no `KEY`, and `ToTokens` writes the one of the id 7.
-    let key = common::key(7, r.entry);
-    let imp: ItemImpl = parse_quote!(#r);
-    let tr = common::repeater_trait(&r);
-    let expected: ItemImpl = parse_quote! {
-        impl<T: ::core::convert::AsRef<__S>, __S> #tr<(T,), #key> for __S {
-            type Type = Rel2<__S, T>;
-        }
-    };
-    assert_eq!(imp, expected);
-}
-
-#[test]
-fn test_intern() {
-    let tokens = quote! {
-        pub trait Unparse<Atom> {
-            fn unparse<S: ::core::iter::Iterator>(
-                &self,
-                sink: &mut S,
-            ) -> ::core::result::Result<(), S::Item>;
-        }
-    };
-    let item: ItemTrait = parse_quote!(#tokens);
-    let config = Rules::new().crate_paths();
-    let mut leaker = Leaker::with_rule(config);
-
-    leaker.intern_trait(&item);
-    leaker.reduce_roots();
-    assert!(leaker.into_referrer().clean().is_empty());
-}
-
 // ── the scopes leak what their closure visits ────────────────────────────────
-
-/// `enter_generics()` records the error of an inner scope, and the outer one goes on.
-#[test]
-fn enter_generics_goes_on_after_an_error_of_an_inner_scope() {
-    let mut leaker = Leaker::new();
-    leaker.enter_generics(&parse_quote!(<T>), |view| {
-        view.visit_type(&parse_quote!(Rel<T>));
-        // A relative trait cannot be leaked: an error of the inner scope, the outer one goes on.
-        view.enter_generics(&parse_quote!(<U: Relative>), |view| {
-            view.visit_type_param_bound(&parse_quote!(Relative));
-        });
-    });
-    let result = leaker.into_referrer();
-    assert_eq!(result.errors().len(), 1);
-    assert_eq!(result.recovered().iter().count(), 1);
-}
 
 /// `enter_type()` leaks only what the closure visits.
 #[test]
@@ -644,6 +458,20 @@ fn leak<I: Clone + Into<Item>>(item: &I) -> Result<BTreeSet<String>> {
     Ok(common::types(&referrer)
         .map(|t| quote!(#t).to_string())
         .collect())
+}
+
+/// The entries of the functions `sig` in a scope with `generics`, or the messages of its errors.
+fn leak_fns(
+    generics: &Generics,
+    sig: proc_macro2::TokenStream,
+) -> std::result::Result<BTreeSet<String>, String> {
+    let mut leaker = Leaker::new();
+    common::intern_fns(&mut leaker, generics, sig);
+    let referrer = leaker
+        .into_referrer()
+        .finished()
+        .map_err(|e| messages(&e))?;
+    Ok(common::types(&referrer).map(s).collect())
 }
 
 fn strings(tys: &[&str]) -> BTreeSet<String> {
@@ -1040,34 +868,6 @@ fn primitives_are_assumed_when_the_type_is_copied() {
 }
 
 #[test]
-fn raw_identifiers_are_compared_by_name() {
-    let referrer = leak_trait(parse_quote! {
-        trait Tr<r#T> { fn f(&self) -> Rel<T>; }
-    });
-    assert_eq!(
-        entries_with_generics(&referrer),
-        [e("Rel < T >", "< r#T >")]
-    );
-    let referrer = leak_trait(parse_quote! {
-        trait Tr<T> { fn f(&self) -> Rel<r#T>; }
-    });
-    assert_eq!(
-        entries_with_generics(&referrer),
-        [e("Rel < r#T >", "< T >")]
-    );
-    let item: ItemStruct = parse_quote! {
-        pub struct S<r#T>(Rel<T>);
-    };
-    let mut leaker = Leaker::with_rule(config());
-    leaker.intern_struct(&item);
-    let referrer = leaker.into_referrer().clean();
-    assert_eq!(
-        entries_with_generics(&referrer),
-        [e("Rel < T >", "< r#T >")]
-    );
-}
-
-#[test]
 fn qualified_self_through_generics() {
     let referrer = leak_trait(parse_quote! {
         trait Tr<T> { fn f(&self) -> Wrap<<T>::X>; }
@@ -1138,168 +938,6 @@ fn the_note_of_an_impl_trait_in_an_argument() {
     );
 }
 
-// ── the entries that reduce_roots() keeps ────────────────────────────────────
-//
-// `reduce_roots()` prunes the Leaker to the entries it chose, and what is analyzed afterwards is
-// added to them: a kept entry stays one, of the kind it was kept as. The tests of `tests/
-// reduce_roots.rs` show the pruning for the usual items; these show it against a later scope that
-// changes the verdict on a kept entry.
-
-/// The entries after two scopes in `generics`, with `reduce_roots()` between them if `reduce`.
-fn two_scopes(
-    generics: &Generics,
-    first: impl Fn(&mut View<'_, '_, ()>),
-    second: impl Fn(&mut View<'_, '_, ()>),
-    reduce: bool,
-) -> Vec<String> {
-    let mut leaker = Leaker::new();
-    leaker.enter_generics(generics, |view| first(view));
-    if reduce {
-        leaker.reduce_roots();
-    }
-    leaker.enter_generics(generics, |view| second(view));
-    common::type_texts(&leaker.into_referrer().clean())
-}
-
-// The generics of the next tests: the bound of `T` names `::ext::X`, a type of another crate, so
-// in a predicate a type that uses `T` cannot be an optional entry: the Referrer would write `X` of
-// the bound as a path through the Repeater, where the impl of the entry needs it as written
-// (`tests/leaker/bound_cycles.rs`). In a field it can. The pair is one entry in a field (cheaper
-// than `A<U>` and `B<T>`), and the same type in a predicate, in the same context, cannot be one.
-
-fn pair_generics() -> Generics {
-    parse_quote! { <T: ::core::ops::Fn(::ext::X), U> }
-}
-
-fn pair() -> Type {
-    parse_quote! { (::ext::A<U>, ::ext::B<T>) }
-}
-
-fn pair_in_a_predicate() -> WhereClause {
-    parse_quote! { where (::ext::A<U>, ::ext::B<T>): ::core::marker::Sized }
-}
-
-/// A later scope may forbid an optional entry that an earlier one kept: it stays an entry, as the
-/// copy of the earlier scope is built from it. The later scope may get a copy that does not
-/// compile; that is the price of pruning.
-#[test]
-fn a_kept_optional_entry_stays_when_a_later_scope_forbids_it() {
-    let (generics, pair, predicate) = (pair_generics(), pair(), pair_in_a_predicate());
-    let in_field = |view: &mut View<'_, '_, ()>| view.visit_type(&pair);
-    let in_predicate = |view: &mut View<'_, '_, ()>| view.visit_where_clause(&predicate);
-    let nothing = |_: &mut View<'_, '_, ()>| {};
-    // Each scope alone: the pair in a field is one entry; in a predicate its parts are the entries,
-    // and `B<T>`, which the bound of `T` forbids, is written as it is.
-    assert_eq!(
-        two_scopes(&generics, nothing, in_field, false),
-        ["(:: ext :: A < U > , :: ext :: B < T >)"]
-    );
-    assert_eq!(
-        two_scopes(&generics, nothing, in_predicate, false),
-        [":: ext :: A < U >"]
-    );
-    // One reduction at the end has the parts of the pair for both scopes.
-    assert_eq!(
-        two_scopes(&generics, in_field, in_predicate, false),
-        [":: ext :: A < U >", ":: ext :: B < T >"]
-    );
-    // After `reduce_roots()` the pair is kept as the entry that it was.
-    assert_eq!(
-        two_scopes(&generics, in_field, in_predicate, true),
-        ["(:: ext :: A < U > , :: ext :: B < T >)"]
-    );
-}
-
-/// A later type that has the kept pair as a component does not replace it, whether or not the later
-/// scope forbids the pair: the parent is built from it.
-#[test]
-fn a_kept_entry_stays_when_a_later_type_holds_it() {
-    let (generics, pair, predicate) = (pair_generics(), pair(), pair_in_a_predicate());
-    let parent: Type = parse_quote! { ((::ext::A<U>, ::ext::B<T>), ::ext::C<U>) };
-    let in_field = |view: &mut View<'_, '_, ()>| view.visit_type(&pair);
-    let parent_alone = |view: &mut View<'_, '_, ()>| view.visit_type(&parent);
-    let with_predicate = |view: &mut View<'_, '_, ()>| {
-        view.visit_where_clause(&predicate);
-        view.visit_type(&parent);
-    };
-    let nothing = |_: &mut View<'_, '_, ()>| {};
-    // Alone, the parent is the one entry. After `reduce_roots()` the pair is kept, and the parent,
-    // which the pair and `C<U>` build, is not one: two entries.
-    assert_eq!(
-        two_scopes(&generics, nothing, parent_alone, false),
-        ["((:: ext :: A < U > , :: ext :: B < T >) , :: ext :: C < U >)"]
-    );
-    assert_eq!(
-        two_scopes(&generics, in_field, parent_alone, true),
-        [
-            "(:: ext :: A < U > , :: ext :: B < T >)",
-            ":: ext :: C < U >"
-        ]
-    );
-    // The same where the later scope forbids the pair (in a predicate, as well as a part of the
-    // parent): alone, its parts are the entries.
-    assert_eq!(
-        two_scopes(&generics, nothing, with_predicate, false),
-        [":: ext :: A < U >", ":: ext :: C < U >"]
-    );
-    assert_eq!(
-        two_scopes(&generics, in_field, with_predicate, true),
-        [
-            "(:: ext :: A < U > , :: ext :: B < T >)",
-            ":: ext :: C < U >"
-        ]
-    );
-}
-
-/// A kept optional entry that a later call shows to hold a required type is a required entry.
-///
-/// The rule allows `Rel` in the call of `S1` only (each call asks it again), so `::ext::X<(Rel,)>`
-/// holds no required type there and is an optional entry, and in `S2` it holds `Rel`, which is
-/// required. The required entries come before the optional ones in the Referrer.
-#[test]
-fn a_kept_optional_entry_becomes_required_when_it_holds_a_required_type() {
-    let in_default: ItemStruct = parse_quote! { struct S1<T = ::ext::X<(Rel,)>>(T); };
-    let in_field: ItemStruct = parse_quote! { struct S2 { a: ::ext::X<(Rel,)> } };
-    let other: ItemStruct = parse_quote! { struct S3 { b: Rel2 } };
-    let free = std::cell::Cell::new(false);
-    let rule = |assumption: &Assumption| {
-        free.get() && *assumption == Assumption::Resolves(parse_quote!(Rel))
-    };
-    let run = |items: &[&ItemStruct], reduce: bool| -> Vec<String> {
-        let mut leaker = Leaker::with_rule(&rule);
-        for (ix, item) in items.iter().enumerate() {
-            free.set(item.ident == "S1");
-            leaker.intern_struct(item);
-            if reduce && ix == 0 {
-                leaker.reduce_roots();
-            }
-        }
-        common::type_texts(&leaker.into_referrer().clean())
-    };
-    // In a default, `X<(Rel,)>` is an optional entry: it comes after `Rel2`, kept or not.
-    for reduce in [false, true] {
-        assert_eq!(
-            run(&[&in_default, &other], reduce),
-            ["Rel2", ":: ext :: X < (Rel ,) >"]
-        );
-    }
-    // In a field it is a required entry, and comes first (the entries are sorted by their tokens).
-    assert_eq!(
-        run(&[&in_field, &other], false),
-        [":: ext :: X < (Rel ,) >", "Rel2"]
-    );
-    // Kept as an optional entry, and then shown to hold `Rel`: it is a required one, as it is for
-    // one reduction at the end.
-    for reduce in [false, true] {
-        assert_eq!(
-            run(&[&in_default, &in_field, &other], reduce),
-            [":: ext :: X < (Rel ,) >", "Rel2"],
-            "reduced in between: {}",
-            reduce
-        );
-    }
-}
-
 #[test]
 fn test_into_referrer_order_is_deterministic() {
     // The leaked types (and so their indices) are the same in every run, whatever the order.
@@ -1368,21 +1006,6 @@ fn test_into_referrer_order_is_deterministic() {
             (":: ext :: W < T >".to_string(), 1),
         ]
     );
-}
-
-/// `into_referrer()` puts the entries that depend on the context first, then the types of other
-/// crates.
-#[test]
-fn referrer_lists_the_types_of_other_crates_last() {
-    let item: ItemTrait = parse_quote! {
-        trait Tr { fn f(&self) -> ::foo::X; fn g(&self) -> Rel; }
-    };
-    let mut leaker = Leaker::new();
-    leaker.intern_trait(&item);
-    let referrer = leaker.into_referrer().clean();
-    // `Rel` depends on the context. `::foo::X` names another crate: it comes after.
-    let found: Vec<&Type> = referrer.iter().map(|(_, ty, _)| ty).collect();
-    assert_eq!(found, [&parse_quote!(Rel), &parse_quote!(::foo::X)]);
 }
 
 #[test]
@@ -1493,17 +1116,7 @@ fn test_assertions_for_assumed_primitives() {
 fn test_receivers() {
     // The type of a receiver (`&self` is `self: &Self`) is analyzed as any other type, where
     // `Self` alone is never leaked.
-    let leak = |sig: proc_macro2::TokenStream| -> std::result::Result<BTreeSet<String>, String> {
-        let mut leaker = Leaker::new();
-        common::intern_fns(&mut leaker, &parse_quote!(<'a>), sig);
-        let referrer = leaker
-            .into_referrer()
-            .finished()
-            .map_err(|e| messages(&e))?;
-        Ok(common::types(&referrer)
-            .map(|t| quote!(#t).to_string())
-            .collect::<BTreeSet<_>>())
-    };
+    let leak = |sig| leak_fns(&parse_quote!(<'a>), sig);
     for sig in [
         quote!(
             fn f(&self);
@@ -1611,18 +1224,7 @@ fn test_impl_trait_binders() {
 
 #[test]
 fn test_a_type_with_self_is_leaked_as_a_whole() {
-    let leak =
-        |sig: proc_macro2::TokenStream| -> std::result::Result<BTreeSet<String>, syn::Error> {
-            let mut leaker = Leaker::new();
-            common::intern_fns(&mut leaker, &Generics::default(), sig);
-            let referrer = leaker
-                .into_referrer()
-                .finished()
-                .map_err(|e| to_syn_error(&e))?;
-            Ok(common::types(&referrer)
-                .map(|t| quote!(#t).to_string())
-                .collect::<BTreeSet<_>>())
-        };
+    let leak = |sig| leak_fns(&Generics::default(), sig);
     let set = |types: &[&str]| types.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
 
     // A relative type applied to `Self` is leaked as a whole.

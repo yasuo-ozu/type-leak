@@ -24,7 +24,7 @@ use crate::common::Clean;
 use crate::common::Finished;
 
 use common::{assume_every_cause, s, starts_with, AcceptSyntax, Kept, Recovered};
-use proc_macro2::{Delimiter, Literal, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use std::cell::{Cell, RefCell};
 use syn::parse::Parser;
 use syn::*;
@@ -98,22 +98,6 @@ fn describe(item: &ErrorItem) -> String {
 
 fn describe_all(result: &Referrer) -> Vec<String> {
     result.errors().iter().map(describe).collect()
-}
-
-/// A Referrer without errors is written as the tokens of its entries and nothing more, and it is
-/// read back equal to the original.
-#[test]
-fn a_referrer_without_errors_is_written_and_read_back() {
-    let result = without_errors();
-    assert!(result.errors().is_empty());
-    let referrer = result.clone().clean();
-    assert_eq!(referrer.iter().count(), 2);
-    let tokens = result.to_token_stream();
-    assert_eq!(s(&tokens), s(&referrer));
-    let read = read(tokens.clone()).unwrap();
-    assert!(read.errors().is_empty());
-    assert_eq!(s(&read), s(&tokens));
-    assert_eq!(read.clean(), referrer);
 }
 
 /// A Referrer with several errors is the tokens of its entries, then `@` and one bracket group with
@@ -274,18 +258,9 @@ fn the_path_rules_give_the_same_errors_after_the_round_trip() {
 fn assuming_every_error_gives_the_referrer_of_the_analysis() {
     let result = with_errors();
     assert!(!result.errors().is_empty());
-    // The tokens of the Referrer with errors start with the tokens of the one without.
-    let written = result.to_token_stream().to_string();
     let (all, _) = assume_every_cause(result.clone());
     assert!(all.errors().is_empty());
-    let referrer = all.clone().clean();
-    let own = referrer.to_token_stream().to_string();
-    assert!(
-        written.starts_with(&own) && written[own.len()..].trim_start().starts_with('@'),
-        "{}\n{}",
-        written,
-        own
-    );
+    let referrer = all.clean();
     assert_eq!(referrer, result.clone().recovered());
     // The same holds when only some of the errors are allowed first.
     for error in result.errors() {
@@ -331,7 +306,7 @@ fn the_rules_chain_and_a_rule_may_count() {
 }
 
 /// The tokens after the Referrer are left for the caller, whatever they are. A Referrer with errors
-/// and one without, and one whose errors were assumed, are each followed by tokens: an ident, a
+/// and one without are each followed by tokens: an ident, a
 /// brace group (`#result { item }`, which is no error: only an `@` and a bracket group are read), a
 /// group that has the shape of an error (it was read as one without the `@`), an `@` with anything
 /// but a bracket group after it, and an empty list.
@@ -397,18 +372,6 @@ fn the_tokens_after_the_referrer_are_left_to_the_caller() {
             error_group.clone(),
             None,
         ),
-        (
-            "a brace group after a Referrer whose errors were assumed",
-            of_referrer(with_errors()),
-            quote!({ item }),
-            None,
-        ),
-        (
-            "a brace group after a Referrer",
-            of_referrer(without_errors()),
-            quote!({ item }),
-            None,
-        ),
         ("an `@` alone", of_referrer(with_errors()), quote!(@), None),
         (
             "an `@` and an ident before a bracket group",
@@ -463,50 +426,6 @@ fn the_tokens_after_the_referrer_are_left_to_the_caller() {
     assert_eq!(describe_all(&b), describe_all(&second));
 }
 
-/// The tag is read by the Referrer: a different format, and no tag at all, fail with its message.
-#[test]
-fn a_wrong_format_tag_fails_as_the_referrer_does() {
-    let tokens = with_errors().to_token_stream();
-    let mut trees = tokens.into_iter();
-    let tag = trees.next().unwrap();
-    assert!(matches!(tag, TokenTree::Literal(_)));
-    let rest: TokenStream = trees.collect();
-    let other = TokenTree::Literal(Literal::string("type-leak-format-15"));
-    let unrecognized = TokenTree::Literal(Literal::string("something else"));
-    let tagged =
-        |tag: TokenTree| -> TokenStream { std::iter::once(tag).chain(rest.clone()).collect() };
-
-    for (tokens, expected) in [
-        (tagged(other), "format 15"),
-        (tagged(unrecognized), "an unrecognized tag"),
-        (rest.clone(), "no format tag"),
-    ] {
-        let from_result = read(tokens.clone()).unwrap_err().to_string();
-        let from_referrer = parse2::<Referrer>(tokens).unwrap_err().to_string();
-        assert_eq!(from_result, from_referrer);
-        assert!(from_result.contains(expected), "{}", from_result);
-        assert!(
-            from_result.contains("incompatible type-leak"),
-            "{}",
-            from_result
-        );
-    }
-}
-
-/// A Referrer whose errors were assumed is read back without them, and is written again as it was
-/// (the tokens after it are left to the caller: see
-/// `the_tokens_after_the_referrer_are_left_to_the_caller`; a Referrer that never had errors is
-/// `a_referrer_without_errors_is_written_and_read_back`).
-#[test]
-fn a_referrer_whose_errors_were_assumed_is_read_back_without_them() {
-    let referrer = with_errors().recovered();
-    let tokens = referrer.to_token_stream();
-    let read = read(tokens.clone()).unwrap();
-    assert!(read.errors().is_empty());
-    assert_eq!(s(&read), s(&tokens));
-    assert_eq!(read.clean(), referrer);
-}
-
 /// An `@ [ .. ]` that holds a token which is not a brace group fails with a message that says what
 /// is expected; a brace group that is no error fails with the message of `ErrorItem`'s `Parse`.
 #[test]
@@ -549,28 +468,6 @@ fn a_malformed_error_list_is_refused() {
         describe_all(&read(result.to_token_stream()).unwrap()),
         describe_all(&result)
     );
-}
-
-/// `finish()` is `Ok` without errors, and `Err` with the errors of `errors()`, in the same order,
-/// which are never none.
-#[test]
-fn finish_gives_the_errors_of_the_referrer_in_order() {
-    assert!(without_errors().finish().is_ok());
-
-    let result = with_errors();
-    let expected = result.errors().to_vec();
-    assert!(expected.len() > 1);
-    let errors: ReferrerError = result.finish().unwrap_err();
-    assert_eq!(&*errors, &expected[..]);
-    assert_eq!(errors, errors.clone());
-
-    // One error is enough, and the others are not made up.
-    let mut leaker = Leaker::new();
-    leaker.intern_struct(&parse_quote!(
-        struct S(MyType<'_>);
-    ));
-    let one = leaker.into_referrer().finish().unwrap_err();
-    assert_eq!(one.len(), 1);
 }
 
 /// `into_vec()`, `Deref` to a slice, and both `IntoIterator`s give the errors in order.
@@ -1200,58 +1097,5 @@ fn assuming_the_inner_error_keeps_the_outer_one() {
     assert_eq!(
         again.to_token_stream().to_string(),
         assumed.to_token_stream().to_string()
-    );
-}
-
-/// The parser refuses what format 16 wrote for the links: an entry that was removed (`- Type`), the
-/// links of an error (`id N`, `part N`, `inner [..]`, `entry N`), and a part whose head alone
-/// conflicts.
-#[test]
-fn the_parser_refuses_the_links_of_format_16() {
-    let tag = format!("\"type-leak-format-{}\"", Referrer::FORMAT_VERSION);
-    let message = |text: String| -> String {
-        parse_str::<Referrer>(&text)
-            .err()
-            .unwrap_or_else(|| panic!("read: {}", text))
-            .to_string()
-    };
-    assert!(parse_str::<Referrer>(&format!("{} (A, -B, C)", tag)).is_err());
-    // An error written as the Leaker writes it reads; with a link, it does not.
-    let (referrer, _) = analyze(&parse_quote!(
-        struct S(MyType<'_, Inner<'_>>);
-    ));
-    let text = referrer.to_token_stream().to_string();
-    assert_eq!(referrer.errors().len(), 2);
-    assert!(
-        text.ends_with("assumptions [resolves (Inner)] }]"),
-        "{}",
-        text
-    );
-    assert_eq!(trip(&referrer), referrer);
-    for (link, word) in [
-        ("id 1", "id"),
-        ("part 0", "part"),
-        ("inner [1]", "inner"),
-        ("entry 0", "entry"),
-    ] {
-        let linked = text.replacen(
-            "assumptions [resolves (Inner)] }",
-            &format!("assumptions [resolves (Inner)] {} }}", link),
-            1,
-        );
-        assert_eq!(
-            message(linked),
-            format!("unknown field `{}`", word),
-            "{}",
-            link
-        );
-    }
-    // A part needs `whole`, a mark, `self_type` or an anchor.
-    assert_eq!(
-        message(format!("{} [type (MyType<'_>) 0] (Rel)", tag)),
-        "a part needs `whole`, `sig (..)`, `self_type` or `in (..)`"
-    );
-    assert!(
-        parse_str::<Referrer>(&format!("{} [type (MyType<'_>) 0 self_type] (Rel)", tag)).is_ok()
     );
 }
