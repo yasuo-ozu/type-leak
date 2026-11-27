@@ -503,7 +503,9 @@ fn a_macro_path_of_a_value_and_of_self_is_in_the_item() {
 }
 
 /// `Referrer::assertions()` writes the check of each primitive name at the name, so that rustc
-/// reports a shadowed one (`struct u8;`) at the type in the item, not at the macro.
+/// reports a shadowed one (`struct u8;`) at the type in the item, not at the macro. Only
+/// `::core::primitive::` is at the call site: rustc reads a path by the edition of its span, and a
+/// crate on edition 2015 has no `::core` at its root.
 #[test]
 fn the_check_of_a_primitive_name_is_at_the_name() {
     let source = "struct S {\n    a: u8,\n    b: u16,\n    c: u8,\n}";
@@ -528,7 +530,17 @@ fn the_check_of_a_primitive_name_is_at_the_name() {
             .to_string();
         // The first place that names it.
         let (start, end) = location_of(source, &primitive, 0);
+        let call_site = proc_macro2::Span::call_site();
+        let call_site = (
+            (call_site.start().line, call_site.start().column),
+            (call_site.end().line, call_site.end().column),
+        );
+        let mut at_call_site = String::new();
         for (token, at_start, at_end) in token_places(check.to_token_stream()) {
+            if (at_start, at_end) == call_site {
+                at_call_site.push_str(&token);
+                continue;
+            }
             assert_eq!(
                 (at_start, at_end),
                 ((start.line, start.column), (end.line, end.column)),
@@ -537,6 +549,7 @@ fn the_check_of_a_primitive_name_is_at_the_name() {
                 primitive
             );
         }
+        assert_eq!(at_call_site, "::core::primitive::", "{}", primitive);
         names.push(primitive);
     }
     assert_eq!(names, ["u8", "u16"]);

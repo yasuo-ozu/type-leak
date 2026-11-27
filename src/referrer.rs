@@ -909,13 +909,16 @@ impl Referrer {
         if self.primitives.is_empty() {
             return TokenStream::new();
         }
+        // The call-site span: rustc reads a path by the edition of its span, and a crate on edition
+        // 2015 has no `::core` at its root.
+        let path = quote!(::core::primitive::);
         let checks = self.primitives.iter().map(|ident| {
             let name = Ident::new(
                 &format!("__type_leak_assert_{}_is_primitive", ident_name(ident)),
                 ident.span(),
             );
             quote_spanned! {ident.span() =>
-                fn #name(x: &#ident) -> &::core::primitive::#ident { x }
+                fn #name(x: &#ident) -> &#path #ident { x }
             }
         });
         quote! {

@@ -1,0 +1,19 @@
+[package]
+name = "type-leak-test-edition2015"
+version = "0.0.0"
+edition = "2015"
+publish = false
+description = "A crate on edition 2015 that emits the checks of Referrer::assertions(), for tests/diagnostic.rs (`edition2015`)"
+
+[lib]
+path = "lib.rs"
+
+[features]
+# Adds an item with a shadowed `u8`: the check of the name must fail there.
+shadowed = []
+
+[dependencies]
+type-leak-test-macro = { path = "../macro" }
+
+# Its own workspace, as the other fixtures: built on its own by tests/diagnostic.rs (`edition2015`).
+[workspace]

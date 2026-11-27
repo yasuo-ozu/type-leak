@@ -7,6 +7,7 @@
 //! - the top level: how rustc renders the errors of the Leaker (below);
 //! - `spans`: the spans of the errors, by the tests of `tests/crates/spans`;
 //! - `located`: where rustc reports the user's own `Self` that the Leaker leaves to it;
+//! - `edition2015`: the checks of `Referrer::assertions()` in a crate on edition 2015;
 //! - `outlives`: the outlives bounds in the Repeater's implementations and the copies;
 //! - `two_macros`: the example of the README, with a macro in each of two crates.
 //!
@@ -820,7 +821,7 @@ mod located {
 
     /// The `(line, column)` of the `nth` (from 0) occurrence of `needle` in `source`, as rustc counts
     /// them (from 1).
-    fn position(source: &str, needle: &str, nth: usize) -> (usize, usize) {
+    pub(super) fn position(source: &str, needle: &str, nth: usize) -> (usize, usize) {
         let (line, text, at) = source
             .lines()
             .enumerate()
@@ -834,7 +835,7 @@ mod located {
     }
 
     /// The `(line, column)` of the first source preview of each error, with its headline.
-    fn errors(stderr: &str) -> Vec<(String, (usize, usize))> {
+    pub(super) fn errors(stderr: &str) -> Vec<(String, (usize, usize))> {
         let mut found = Vec::new();
         let mut lines = stderr.lines();
         while let Some(line) = lines.next() {
@@ -896,6 +897,52 @@ mod located {
             .map(|(_, at)| at)
             .collect();
         assert_eq!(found, expected, "{}", built.stderr);
+    }
+}
+
+mod edition2015 {
+    //! Builds `tests/crates/edition2015`, a crate on edition 2015 whose macro emits
+    //! `Referrer::assertions()` for `u8` and `str`.
+    //!
+    //! rustc reads a path by the edition of its span. A check written with the span of the user's
+    //! name would read `::core` as a path from the crate root in such a crate (E0433), so only the
+    //! name has its span, and a shadowed name is still reported there.
+
+    use super::{located, nested};
+
+    /// The checks compile although the crate is on edition 2015.
+    #[test]
+    #[ignore = "builds crates with a nested cargo; run with `cargo test --test diagnostic -- --ignored`"]
+    fn the_checks_of_the_primitive_names_compile_in_a_2015_crate() {
+        let built = nested::cargo("edition2015", &["check"], &[]);
+        assert!(built.success, "{}", built.stderr);
+    }
+
+    /// A `u8` that the item shadows is reported by rustc (E0308) at the `u8` that the user wrote,
+    /// and nothing else is.
+    #[test]
+    #[ignore = "builds crates with a nested cargo; run with `cargo test --test diagnostic -- --ignored`"]
+    fn a_shadowed_name_is_reported_at_the_users_token_in_a_2015_crate() {
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/crates/edition2015/lib.rs"
+        ))
+        .unwrap();
+        let built = nested::cargo("edition2015", &["check"], &["shadowed"]);
+        assert!(!built.success, "{}", built.stderr);
+        assert_eq!(
+            nested::error_codes(&built.stderr),
+            ["E0308"],
+            "{}",
+            built.stderr
+        );
+        // `u8` of the field in `mod shadowed`: after the declaration `struct u8;`.
+        let (line, column) = located::position(&source, "pub a: u8", 1);
+        let found: Vec<(usize, usize)> = located::errors(&built.stderr)
+            .into_iter()
+            .map(|(_, at)| at)
+            .collect();
+        assert_eq!(found, [(line, column + 7)], "{}", built.stderr);
     }
 }
 
