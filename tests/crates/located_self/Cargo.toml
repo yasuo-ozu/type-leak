@@ -1,0 +1,15 @@
+[package]
+name = "type-leak-test-located-self"
+version = "0.0.0"
+edition = "2018"
+publish = false
+description = "A function whose `Self` rustc rejects and the Leaker leaves to it, for tests/diagnostic.rs (`located`)"
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+type-leak-test-macro = { path = "../macro" }
+
+# Its own workspace, as the other fixtures: built on its own by tests/diagnostic.rs (`located`).
+[workspace]

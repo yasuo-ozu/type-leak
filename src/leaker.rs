@@ -410,8 +410,14 @@ impl<A: Allow> Leaker<A> {
     /// Analyzes types that use `generics`: runs `f` on a [`View`] in which they are declared, and
     /// returns the top-level context and the result of `f`. It does not analyze `generics`: visit
     /// their bounds in `f` with [`View::visit_type_param_bound()`] and
-    /// [`View::visit_where_clause()`]. `Self` has no meaning here, so naming it is an error
-    /// ([`Reason::SelfWithoutMeaning`]).
+    /// [`View::visit_where_clause()`].
+    ///
+    /// `Self` has no meaning here. The copy writes a type that names it as written, and rustc
+    /// reports the `Self` in crate A. A type with a relative path around the `Self` (`Wrap` in
+    /// `Wrap<Self>`) is also an error ([`Reason::RelativePath`]); a rule that allows the path
+    /// drops it. Where `Self` has a meaning in Rust (a method of an impl or a trait), use
+    /// [`enter_type()`](Leaker::enter_type), [`enter_impl()`](Leaker::enter_impl) or
+    /// [`enter_trait()`](Leaker::enter_trait), or `Self` in the copy means the copy's own type.
     pub fn enter_generics<R>(
         &mut self,
         generics: &Generics,

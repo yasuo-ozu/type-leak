@@ -1,7 +1,7 @@
 //! The errors of the analysis by the [`Leaker`](crate::Leaker): an [`ErrorItem`] for each part of
 //! an item that cannot be interned ([recovery](crate::Leaker#errors-and-recovery)).
 
-use crate::analysis::{CheckResult, Part, SelfMention};
+use crate::analysis::{CheckResult, Part};
 use crate::context::Context;
 use crate::result::Place;
 use crate::util::{
@@ -31,7 +31,7 @@ use template_quote::{quote, ToTokens};
 #[non_exhaustive]
 pub enum Cause {
     /// A type that must be leaked whole and cannot be (`MyType<'_, Rel>`), the type of a const
-    /// parameter, `Self` where it has no meaning, or a type macro.
+    /// parameter, or a type macro.
     Type(Type),
     /// The trait of a bound, a supertrait, a where predicate, an impl, a `dyn` or `impl` type, or
     /// of a qualified path in a value (`<u8 as Rel>::f()`).
@@ -331,17 +331,27 @@ impl Hash for Cause {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Reason {
-    /// A relative path that the copy must write as written, because the type around it cannot be
-    /// leaked (`MyType` in `MyType<'_>`, a trait in a bound), or a relative path in a value. Write
-    /// an absolute path, or allow the path with an [`Allow`](crate::Allow) rule.
+    /// A relative path that the copy must write as written, and that no rule allows. A relative
+    /// path that can be leaked is an entry instead, with no error. The copy writes it as written
+    /// when:
+    ///
+    /// - The type around it cannot be leaked as a whole. Its path is written as written, and the
+    ///   types in its arguments are still leaked: `MyType` in `MyType<'_, Local>`. An elided
+    ///   lifetime, `impl Trait`, `<u8>::X`, a const parameter whose type has no slot, or a `Self`
+    ///   that no scope declares (in generics that no struct, enum, union, impl or trait encloses,
+    ///   or in a `mod` inside a type) has the same effect. rustc reports that `Self` in crate A:
+    ///   the Leaker reports only the path around it. A type with no relative path around the
+    ///   `Self` (`Self::Item`, `(Self, u8)`, `::p::W<Self>`) gives no error.
+    /// - It names a trait, which is never an entry: in a bound, a supertrait, a where predicate or
+    ///   the trait of an impl (`MyTrait` in `T: MyTrait`).
+    /// - It is in a value that the Leaker reads: with
+    ///   [`check_values`](crate::Leaker::check_values) or
+    ///   [`check_bodies`](crate::Leaker::check_bodies), in a discriminant or the default of a const
+    ///   parameter (always read), or in a const argument of a bound (`LEN` in
+    ///   `const C: usize = LEN;`, `m!()`).
+    ///
+    /// Write an absolute path, or allow the path with an [`Allow`](crate::Allow) rule.
     RelativePath,
-    /// `Self` where no scope gives it a meaning: in generics that no struct, enum, union, impl or
-    /// trait encloses, or in a `mod` inside a type (an array length). Analyze it in a scope that
-    /// declares `Self` ([`Leaker::enter_type()`](crate::Leaker::enter_type), `enter_impl()`,
-    /// `enter_trait()`), or write the type instead of `Self`. The error has no
-    /// [`paths`](ErrorItem::paths), so a rule that allows its cause (`Self`, `Self::Item`) accepts
-    /// it.
-    SelfWithoutMeaning,
     /// Syntax that the Leaker cannot read. In a value or a body that it reads: a macro whose
     /// arguments are not expressions, a macro in item position, a glob import, or syntax that `syn`
     /// does not parse; move it out of the item. Or a `mod` item given to
@@ -419,9 +429,8 @@ pub enum Reason {
 
 impl Reason {
     /// Every reason.
-    const ALL: [Reason; 13] = [
+    const ALL: [Reason; 12] = [
         Reason::RelativePath,
-        Reason::SelfWithoutMeaning,
         Reason::Unreadable,
         Reason::MaybeConst,
         Reason::UnconstrainedLifetime,
@@ -439,7 +448,6 @@ impl Reason {
     fn name(self) -> &'static str {
         match self {
             Reason::RelativePath => "RelativePath",
-            Reason::SelfWithoutMeaning => "SelfWithoutMeaning",
             Reason::Unreadable => "Unreadable",
             Reason::MaybeConst => "MaybeConst",
             Reason::UnconstrainedLifetime => "UnconstrainedLifetime",
@@ -885,21 +893,6 @@ pub(crate) const SELF_NOTE: &str =
                          union, an impl or a trait, not by a module or generics";
 
 pub(crate) const SELF_HELP: &str = "write the type instead of `Self`";
-
-/// The error of a mention of `Self` that has no meaning where it is written.
-pub(crate) fn self_without_meaning(mention: &SelfMention) -> ErrorItem {
-    let tokens = mention.cause.to_token_stream();
-    ErrorItem {
-        cause: mention.cause.clone(),
-        reason: Reason::SelfWithoutMeaning,
-        message: "`Self` has no meaning here".to_string(),
-        notes: vec![(tokens.clone(), SELF_NOTE.to_string())],
-        help: Some((tokens, SELF_HELP.to_string())),
-        place: mention.place,
-        paths: Vec::new(),
-        link: Link::default(),
-    }
-}
 
 /// The error of a conflict, reported at the first of its causes that depend on the context. A
 /// conflict without any is no error.

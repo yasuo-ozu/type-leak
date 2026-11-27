@@ -993,13 +993,10 @@ fn independent_errors_are_ignored_in_either_order() {
 
 #[test]
 fn an_error_that_is_about_no_part_is_only_dropped() {
-    // `Self` where it has no meaning, a path in a value, and syntax that cannot be read.
+    // A path in a value, and syntax that cannot be read.
     let mut leaker = Leaker::new();
     leaker.check_values = true;
     leaker.check_bodies = true;
-    leaker.enter_generics(&Generics::default(), |view| {
-        view.visit_type(&parse_quote!(Rel<Self>));
-    });
     let item: ItemTrait = parse_quote!(
         trait Tr {
             fn f(&self) {
@@ -1014,17 +1011,13 @@ fn an_error_that_is_about_no_part_is_only_dropped() {
     let result = leaker.result();
     assert_eq!(
         result.errors().iter().map(|e| e.reason).collect::<Vec<_>>(),
-        [
-            Reason::SelfWithoutMeaning,
-            Reason::RelativePath,
-            Reason::Unreadable
-        ]
+        [Reason::RelativePath, Reason::Unreadable]
     );
     // The Referrer is the same whichever is ignored, and the error goes.
     let referrer = |result: &LeakerResult| result.clone().recovered().to_token_stream().to_string();
     for error in result.errors() {
         let after = result.clone().ignore(error);
-        assert_eq!(after.errors().len(), 2);
+        assert_eq!(after.errors().len(), 1);
         assert!(after.errors().iter().all(|e| e != error));
         assert_eq!(referrer(&after), referrer(&result));
     }
@@ -1074,25 +1067,22 @@ fn an_error_about_an_entry_inside_a_part_stays() {
 }
 
 #[test]
-fn an_error_of_a_scope_ignored_inside_a_part_with_self_without_meaning_goes_with_it() {
+fn an_error_inside_a_part_with_a_self_without_meaning_goes_with_it() {
+    // `Rel<Self>` is a conflict inside the part of `MyType<'_, ..>`, and `Other<Self>` is another.
     let mut leaker = Leaker::new();
     leaker.enter_generics(&Generics::default(), |view| {
-        view.visit_type(&parse_quote!(MyType<'_, Self>));
-        view.visit_type(&parse_quote!(Rel<Self>));
+        view.visit_type(&parse_quote!(MyType<'_, Rel<Self>>));
+        view.visit_type(&parse_quote!(Other<Self>));
     });
     let result = leaker.result();
     assert_eq!(
         result.errors().iter().map(|e| e.reason).collect::<Vec<_>>(),
-        [
-            Reason::RelativePath,
-            Reason::SelfWithoutMeaning,
-            Reason::SelfWithoutMeaning
-        ]
+        [Reason::RelativePath; 3]
     );
-    // The `Self` inside the part goes with it; the other one stays.
+    // The `Rel<Self>` inside the part goes with it; the other one stays.
     let after = result.clone().ignore(&result.errors()[0].clone());
-    assert_eq!(causes(&after), [Cause::Type(parse_quote!(Self))]);
-    // The other mention is another error, with a part of none.
+    assert_eq!(causes(&after), [Cause::Type(parse_quote!(Other<Self>))]);
+    // The other conflict is another error, with a part of its own.
     let after = result.clone().ignore(&result.errors()[2].clone());
     assert_eq!(after.errors().len(), 2);
 }

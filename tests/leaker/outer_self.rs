@@ -11,7 +11,7 @@ use common::{messages, s, to_syn_error, Recovered};
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::quote;
-use type_leak::{Leaker, Projection, Reason, Referrer};
+use type_leak::{Leaker, Projection, Referrer};
 
 /// The entries as `type | generics | Self`.
 fn entries(referrer: &Referrer) -> Vec<String> {
@@ -224,9 +224,6 @@ fn an_unnameable_self_is_reported_for_the_bound_not_the_path() {
     let result = leaker.result();
     let err = result.errors();
     assert!(!err.is_empty());
-    assert!(err
-        .iter()
-        .all(|item| item.reason != Reason::SelfWithoutMeaning));
     assert_eq!(
         messages(err),
         "the bound of `T` mentions a `Self` which has no name here\n\
@@ -554,9 +551,6 @@ fn a_default_with_an_outer_bound_on_the_self_of_a_trait_is_an_error() {
     let result = leaker.result();
     let err = result.errors();
     assert!(!err.is_empty());
-    assert!(err
-        .iter()
-        .all(|item| item.reason != Reason::SelfWithoutMeaning));
     assert_eq!(messages(err), headline);
     assert!(
         err[0]

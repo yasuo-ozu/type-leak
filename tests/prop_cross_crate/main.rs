@@ -103,8 +103,11 @@
 //!   which the cause is (`Agree::Type`);
 //! - `bare:<Name>` is read from the text of the item where the Leaker does not allow the prelude;
 //! - the shapes that reach the other reasons are tags of what the item writes (`gen::TAG_*`,
-//!   `SHAPE_TAGS`): `SelfWithoutMeaning` needs `self_without_meaning` (a field that names `Self` in
-//!   an item analyzed in `enter_generics`), `SelfInDefault` `self_in_default` (a trait whose default
+//!   `SHAPE_TAGS`): a `RelativePath` for a type around a `Self` that `enter_generics` gives no
+//!   meaning (the note says `because of `Self``) needs `self_without_meaning` (a field that names
+//!   `Self` in an item analyzed in `enter_generics`; the shape is not forced, as a `Self` with no
+//!   relative path around it, the `PhantomData<*const Self>` that it adds, is no error: rustc
+//!   reports it, and the item is the struct that declares `Self`), `SelfInDefault` `self_in_default` (a trait whose default
 //!   names `Self`), `SelfInTraitPredicate` `self_in_trait_predicate` (a type that names `Self` in
 //!   the header of a trait or an impl, not as the bounded type), `SelfInImplSelfType`
 //!   `impl_header_self` (the generics or the where clause of an impl name `Self`), `Unreadable`
@@ -1887,11 +1890,6 @@ fn family(error: &Rejection) -> Option<Family> {
             "a leaked type that names `Self` in a bound or where predicate of its trait",
             &[gen::TAG_SELF_IN_TRAIT_PRED],
         ),
-        // `enter_generics` gives `Self` no meaning, and the item names it.
-        "SelfWithoutMeaning" => family_of(
-            "`Self` in an item analyzed in enter_generics, which gives it no meaning",
-            &[gen::TAG_SELF_NO_MEANING],
-        ),
         // The default of a parameter of a trait names `Self`.
         "SelfInDefault" => family_of(
             "`Self` in the default of a parameter of a trait",
@@ -2008,6 +2006,19 @@ fn relative_path_family(error: &Rejection) -> Option<Family> {
         reasons.push((
             "a type that names the lifetime of a binder that no input keeps",
             vec![gen::TAG_BINDER_NO_ANCHOR.to_string()],
+        ));
+    }
+    // A type with a relative path that names a `Self` that `enter_generics` gives no meaning
+    // (`it cannot be leaked as a whole because of `Self``, `Self::A0`): the item is analyzed there
+    // and names `Self`.
+    if error
+        .note
+        .replace(char::is_whitespace, "")
+        .starts_with("itcannotbeleakedasawholebecauseof`Self")
+    {
+        reasons.push((
+            "a relative path around a `Self` in an item analyzed in enter_generics, which gives it no meaning",
+            vec![gen::TAG_SELF_NO_MEANING.to_string()],
         ));
     }
     // A path that names a lifetime of a method (`it cannot be leaked as a whole because of 'x`), and
@@ -2834,7 +2845,7 @@ impl Expect {
 
 /// The forced shapes. The classification of `SHAPE_TAGS` (measured over the seeds 1 to 16, 60 cases;
 /// accepted/rejected of the items with the tag): forced, with no accepted item of the tag,
-/// `nested_self_in_bounds` (0/319), `self_without_meaning` (0/211), `self_in_default` (0/56) and
+/// `nested_self_in_bounds` (0/319), `self_in_default` (0/56) and
 /// `unreadable_value` (with `values`) and `forced:value_path` (with `values`, 0/1420: the shape is
 /// the tag that the text of the item gives, `gen::forced_value_path()`, so it is on no item that
 /// the Leaker accepts; the plain tag `value_path`, with the discriminants, `Vec::new()` where the
@@ -2845,7 +2856,10 @@ impl Expect {
 /// (71/177: a self type that no leaked type of names the generic), `macro_path` (22/207: an impl
 /// takes the tag of its type, `enter_impl` does not read signatures), `elided_arg` (44/314: a type of
 /// another crate is written as it is) and `discriminant` (189/85: the constants of the Leaker's crate
-/// by an absolute path are written as they are); not forced, `nested_self_in_bounds_option` (315/11:
+/// by an absolute path are written as they are); not forced, `self_without_meaning` (a `Self` that
+/// `enter_generics` gives no meaning is no error of the Leaker's: it was forced, 0/211, while it was
+/// the reason `SelfWithoutMeaning`; now only a relative path around it is, and the `PhantomData<*const
+/// Self>` that the shape adds has none), `nested_self_in_bounds_option` (315/11:
 /// the Leaker must accept it), `macro_call` (429/312: the Leaker's own macro by an absolute path is
 /// written as it is), `qualified_path` (509/174: `<T>::Item` is a generic's) and `wide_const`
 /// (6600/1947, no shape of its own that rejects).
@@ -2854,13 +2868,6 @@ const FORCED: &[Forced] = &[
         tag: gen::TAG_NESTED_SELF_BOUNDS,
         shape: gen::TAG_NESTED_SELF_BOUNDS,
         expect: &[Expect::reason("NestedSelfInBounds")],
-        in_body: false,
-        values: false,
-    },
-    Forced {
-        tag: gen::TAG_SELF_NO_MEANING,
-        shape: gen::TAG_SELF_NO_MEANING,
-        expect: &[Expect::reason("SelfWithoutMeaning")],
         in_body: false,
         values: false,
     },
@@ -5185,11 +5192,11 @@ mod checks {
         // decides.
         assert_eq!(
             by_reason(
-                "SelfWithoutMeaning",
+                "SelfInDefault",
                 "`Wrap<T>` is in a bound or where predicate, and a bound of its generics names a leaked type",
                 "Wrap < T >"
             ),
-            Some(vec![gen::TAG_SELF_NO_MEANING.to_string()])
+            Some(vec![gen::TAG_SELF_IN_DEFAULT.to_string()])
         );
         // The reasons that nothing is generated for (`UnnameableSelf` needs an item nested in a scope
         // that has a `Self` of its own and generics that bound it: no valid item is that, only a
@@ -6386,7 +6393,8 @@ mod checks {
     #[test]
     fn the_shape_tags_are_classified() {
         assert_eq!(forced_class(gen::TAG_NESTED_SELF_BOUNDS), "forced");
-        assert_eq!(forced_class(gen::TAG_SELF_NO_MEANING), "forced");
+        // Not forced: a `Self` with no relative path around it has no error of the Leaker's.
+        assert_eq!(forced_class(gen::TAG_SELF_NO_MEANING), "not forced");
         assert_eq!(
             forced_class(gen::TAG_SELF_IN_TRAIT_PRED),
             "forced in part (forced:self_in_trait_predicate)"

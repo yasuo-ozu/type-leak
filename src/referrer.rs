@@ -1971,6 +1971,9 @@ impl Referrer {
     //      type, so HOST is `()`; `Self: 'a` is `&'a (..)` of the lifetime and type arguments of
     //      the type, and each outlives bound of the `where` clause (what rustc infers for the type)
     //      adds `&'a T` or `&'a &'b ()` after the other elements.
+    //    - Serialized: the reason `SelfWithoutMeaning` is gone: the parser refuses its name. A
+    //      `Self` that no scope declares is left to rustc, and the type with a relative path around
+    //      it is a `RelativePath` error.
     //    - Serialized: an error may have the reason `UnsupportedConstType` (no new word), and a
     //      context with a const parameter whose type has no slot (an alias) has no entries: the
     //      parser refuses them, as no impl or call could be written for them.

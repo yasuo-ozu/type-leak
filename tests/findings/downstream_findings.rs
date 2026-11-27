@@ -499,9 +499,6 @@ fn six_a_cyclic_bound_is_rejected_with_a_clear_error() {
     let result = leaker.result();
     let err = result.errors();
     assert!(!err.is_empty());
-    assert!(err
-        .iter()
-        .all(|item| item.reason != Reason::SelfWithoutMeaning));
     let items = err;
     assert_eq!(items.len(), 1);
     assert_eq!(

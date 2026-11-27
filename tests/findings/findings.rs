@@ -2930,9 +2930,10 @@ fn f22_method_lifetime_in_free_function_and_inherent_method() {
     leaker.enter_generics(&Generics::default(), |view| view.visit_signature(&method));
     let result = leaker.result();
     let err = result.errors();
-    // `Self` of the receiver has no meaning here, which is told too, in the order of the syntax.
-    assert_eq!(err[0].reason, Reason::SelfWithoutMeaning);
-    assert!(first_note(&err[1]).contains("(E0195)"));
+    // `Self` of the receiver has no meaning here: no error, rustc tells it (it has no relative path
+    // around it).
+    assert_eq!(err.len(), 1);
+    assert!(first_note(&err[0]).contains("(E0195)"));
 }
 
 // ── F23 ──────────────────────────────────────────────────────────────────────
@@ -7724,10 +7725,9 @@ fn f40_what_is_not_a_type_position_stays_rejected() {
     leaker.enter_generics(&Generics::default(), |view| view.visit_item(&item));
     let result = leaker.result();
     let err = result.errors();
+    // The error is about the relative path around the `Self`; rustc tells the `Self`.
     assert!(!err.is_empty());
-    assert!(err
-        .iter()
-        .all(|item| item.reason == Reason::SelfWithoutMeaning));
+    assert!(err.iter().all(|item| item.reason == Reason::RelativePath));
 }
 
 /// F40: a type of a body that names a lifetime of the method is an entry for it. The body is no
@@ -10123,8 +10123,8 @@ fn f57_the_primitive_names_in_a_part_copied_as_written_are_asserted() {
     }
 
     // An entry that is cut and copied as written instead keeps its names: the type is a part
-    // through `cut_conflicts()` (the self type of an impl whose bound names `Self`), and through
-    // `correct_unmeant_self()` (`Self` where it has no meaning).
+    // through `cut_conflicts()` (the self type of an impl whose bound names `Self`), and as the
+    // conflict of a type that names a `Self` where it has no meaning.
     let item: ItemImpl = parse_quote!(
         impl<T: Clone> Tr for Rel<u8, T>
         where
@@ -13454,8 +13454,12 @@ fn f78_an_id_that_the_referrer_does_not_have_is_named_in_the_panic() {
 ///
 /// Fix: the docs of `Allow` and `Reason::SelfWithoutMeaning` say so. The rule is asked about `Self`
 /// once for the error, never as a path of the walk.
+///
+/// Later: `Reason::SelfWithoutMeaning` is gone, and the error became rustc's (E0411 in crate A).
+/// `Self` alone has no error, and `Rel<Self>` has the error `RelativePath` of its path `Rel`, so a
+/// rule on `Self` accepts nothing, and the rule is never asked about `Self` at all.
 #[test]
-fn f79_a_rule_on_self_accepts_the_error_of_a_self_without_meaning() {
+fn f79_a_rule_on_self_is_never_asked_and_accepts_nothing() {
     let ty: Type = parse_quote!(Rel<Self>);
     let self_ty = Cause::Type(parse_quote!(Self));
     let rel = Cause::Type(parse_quote!(Rel));
@@ -13463,43 +13467,49 @@ fn f79_a_rule_on_self_accepts_the_error_of_a_self_without_meaning() {
         leaker.enter_generics(&Generics::default(), |view| view.visit_type(ty));
     }
 
-    // Without a rule: one error, for `Self`, with no paths.
+    // Without a rule: one error, for the path `Rel`.
     let mut leaker = Leaker::new();
     scope(&mut leaker, &ty);
     let result = leaker.result();
     assert_eq!(result.errors().len(), 1);
-    assert_eq!(result.errors()[0].reason, Reason::SelfWithoutMeaning);
-    assert_eq!(result.errors()[0].cause, self_ty);
-    assert!(result.errors()[0].paths.is_empty());
+    assert_eq!(result.errors()[0].reason, Reason::RelativePath);
+    assert_eq!(result.errors()[0].cause, Cause::Type(ty.clone()));
+    assert_eq!(result.errors()[0].paths, std::slice::from_ref(&rel));
 
-    // The rule on `Self` drops it at the result.
+    // The rule on `Self` drops nothing at the result, and is asked about `Rel` only.
     let asked = std::cell::RefCell::new(Vec::new());
     let on_self = |cause: &Cause, _: Place| {
         asked.borrow_mut().push(cause.clone());
         *cause == Cause::Type(parse_quote!(Self))
     };
-    assert!(result.allow(on_self).finish().is_ok());
-    assert_eq!(asked.borrow().as_slice(), std::slice::from_ref(&self_ty));
+    assert!(result.allow(on_self).finish().is_err());
+    assert!(!asked.borrow().is_empty());
+    assert!(asked.borrow().iter().all(|cause| *cause == rel));
 
-    // And in the Leaker: it is asked about `Rel` as the analysis walks (more than once), and about
-    // `Self` once, last, for the error at the end of the scope, not as a path of the walk.
+    // And in the Leaker: it is asked about `Rel` as the analysis walks (more than once), never
+    // about `Self`.
     asked.borrow_mut().clear();
     let mut leaker = Leaker::with_rule(on_self);
     scope(&mut leaker, &ty);
-    assert!(leaker.result().finish().is_ok());
+    assert!(leaker.result().finish().is_err());
     let asked = asked.borrow();
-    assert!(asked.iter().all(|cause| *cause == rel || *cause == self_ty));
-    assert_eq!(asked.iter().filter(|cause| **cause == self_ty).count(), 1);
-    assert_eq!(asked.last(), Some(&self_ty));
+    assert!(!asked.is_empty());
+    assert!(asked.iter().all(|cause| *cause == rel));
+    assert!(!asked.contains(&self_ty));
     drop(asked);
 
-    // `Self::Item` is another cause: a rule on `Self` does not accept it.
+    // `Self::Item` is another cause of the same kind of error: its type's path is the one to accept.
     let item: Type = parse_quote!(Wrap<Self::Item>);
     let mut leaker = Leaker::with_rule(on_self);
     scope(&mut leaker, &item);
     let errors = leaker.result().errors().to_vec();
     assert_eq!(errors.len(), 1);
-    assert_eq!(errors[0].cause, Cause::Type(parse_quote!(Self::Item)));
+    assert_eq!(errors[0].cause, Cause::Type(item));
+    // `Self` and `Self::Item` alone have no error.
+    let mut leaker = Leaker::new();
+    scope(&mut leaker, &parse_quote!(Self));
+    scope(&mut leaker, &parse_quote!(Self::Item));
+    assert!(leaker.result().finish().is_ok());
 }
 
 // ── F81 ──────────────────────────────────────────────────────────────────────
@@ -15902,8 +15912,9 @@ fn f100_an_entry_whose_context_has_self_outlives_needs_self_as_one_that_names_it
 ///
 /// Trigger: `struct S<T = [u8; { struct Z<U>(U, Rel<Self>); 3 }]>(T)` was rejected with
 /// `SelfInDefault` (also for a trait and `enter_type()`), and
-/// `enter_generics(<T = [u8; { struct Z(Option<Box<Self>>); 3 }]>)` with `SelfWithoutMeaning`. As
-/// a field there was no error, but the entry's context had `Self = S` for nothing.
+/// `enter_generics(<T = [u8; { struct Z(Option<Box<Self>>); 3 }]>)` with `SelfWithoutMeaning` (now
+/// rustc's error). As a field there was no error, but the entry's context had `Self = S` for
+/// nothing.
 ///
 /// Cause: entering the nested item did not leave the default, and the item's mention of `Self`
 /// reached the type that owns the block.
@@ -15984,12 +15995,13 @@ fn f102_the_self_of_an_item_in_the_default_of_a_parameter_is_its_own() {
         ))
     });
     assert_eq!(messages(leaker.result().errors()), "");
-    // A `Self` outside the item, in the default of a scope with no `Self`, is still an error.
+    // A `Self` outside the item, in the default of a scope with no `Self`, still keeps the type
+    // around it from being leaked: the error is rustc's, and the Leaker's is for the path `Rel`.
     let mut leaker = common::std_leaker();
-    leaker.enter_generics(&parse_quote!(<T = Option<Self>>), |_| ());
+    leaker.enter_generics(&parse_quote!(<T = Rel<Self>>), |_| ());
     let errors = leaker.result().errors().to_vec();
     assert_eq!(errors.len(), 1);
-    assert_eq!(errors[0].reason, Reason::SelfWithoutMeaning);
+    assert_eq!(errors[0].reason, Reason::RelativePath);
     // And in the default of a struct, beside a block with an item.
     let mut leaker = common::std_leaker();
     leaker.intern_struct(&parse_quote!(
@@ -16058,7 +16070,9 @@ fn f103_the_default_of_a_const_parameter_is_read_when_its_type_is_relative() {
 /// Trigger: with `check_values`, `enter_generics(<>, |view| view.visit_item(..))` of
 /// `fn f() { struct L; impl L { fn g() -> Self { L } } }` gave `SelfWithoutMeaning`, and a trait
 /// in the block of a const with a default method naming `Self::X` gave it twice. Under
-/// `intern_struct()` and the like the scope has a `Self`, so there was no error.
+/// `intern_struct()` and the like the scope has a `Self`, so there was no error. (Now the error of
+/// a `Self` of the value itself is rustc's; the Leaker reports only the relative path around it,
+/// as in `Rel<Self>`.)
 ///
 /// Cause: the walk of a value took the `Self` of a struct, enum, union, trait or impl in a block
 /// for the one of the scope.
@@ -16148,8 +16162,9 @@ fn f104_the_self_of_an_item_that_a_value_declares_is_its_own() {
     ] {
         assert_eq!(analyze(&item), vec![], "{}", name);
     }
-    // A `Self` of the value itself, where the scope has none, is an error: before the item, after
-    // it, and in an item that has no `Self` of its own.
+    // A `Self` of the value itself, where the scope has none, is no error of the Leaker's now: rustc
+    // reports it, as it has no relative path around it. With one (`Rel<Self>`), the error is
+    // about the path: before the item, after it, and in an item that has no `Self` of its own.
     for (name, item) in [
         (
             "alone",
@@ -16193,16 +16208,59 @@ fn f104_the_self_of_an_item_that_a_value_declares_is_its_own() {
             ),
         ),
     ] {
+        assert_eq!(analyze(&item), vec![], "{}", name);
+    }
+    for (name, item) in [
+        (
+            "alone",
+            parse_quote!(
+                const X: usize = {
+                    let _: Rel<Self> = ::core::unimplemented!();
+                    0
+                };
+            ),
+        ),
+        (
+            "after the item",
+            parse_quote!(
+                fn f() -> usize {
+                    struct L;
+                    impl L {
+                        fn g() -> Self {
+                            L
+                        }
+                    }
+                    let _: Rel<Self> = ::core::unimplemented!();
+                    0
+                }
+            ),
+        ),
+        (
+            "before the item",
+            parse_quote!(
+                fn f() -> usize {
+                    let _: Rel<Self> = ::core::unimplemented!();
+                    struct L;
+                    0
+                }
+            ),
+        ),
+        (
+            "in a function beside the item",
+            parse_quote!(
+                fn f() {
+                    struct L;
+                    fn g() {
+                        let _: Rel<Self> = ::core::unimplemented!();
+                    }
+                }
+            ),
+        ),
+    ] {
         let errors = analyze(&item);
-        assert!(
-            !errors.is_empty()
-                && errors
-                    .iter()
-                    .all(|(reason, _)| *reason == Reason::SelfWithoutMeaning),
-            "{}: {:?}",
-            name,
-            errors
-        );
+        assert_eq!(errors.len(), 1, "{}: {:?}", name, errors);
+        assert_eq!(errors[0].0, Reason::RelativePath, "{}", name);
+        assert_eq!(errors[0].1, "use absolute path: 'Rel<Self>'", "{}", name);
     }
 }
 

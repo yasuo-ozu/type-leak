@@ -299,9 +299,10 @@ fn a_type_in_the_arguments_of_a_bound_with_nothing_wrong_has_no_error() {
 }
 
 #[test]
-fn an_error_without_a_path_has_none() {
-    // `Self` where nothing declares it has no meaning: nothing to allow but the cause. (The default of a
-    // parameter that names it is an error for the path of its type, `Wrap`.)
+fn an_error_about_a_self_has_the_path_of_the_type_around_it() {
+    // `Self` where nothing declares it has no meaning: rustc reports it, and the Leaker reports the
+    // relative path of the type around it. (So does the default of a parameter that names it:
+    // `Wrap`.)
     let item: ItemTrait = parse_quote!(
         trait Tr<T = Wrap<Self>> {}
     );
@@ -314,8 +315,146 @@ fn an_error_without_a_path_has_none() {
     });
     let result = leaker.result();
     assert_eq!(result.errors().len(), 1);
-    assert_eq!(result.errors()[0].reason, Reason::SelfWithoutMeaning);
-    assert!(result.errors()[0].paths.is_empty());
+    assert_eq!(common::path_texts(&result.errors()[0]), ["Wrap"]);
+    // A `Self` with no relative path around it has no error: rustc reports it.
+    let mut leaker = Leaker::new();
+    leaker.enter_generics(&Generics::default(), |view| {
+        view.visit_type(&parse_quote!(Self));
+        view.visit_type(&parse_quote!(Self::Item));
+        view.visit_type(&parse_quote!(::p::W<Self>));
+    });
+    assert!(leaker.result().errors().is_empty());
+}
+
+/// What a visit of types in `enter_generics()` finds: the errors as `cause [reason]` with the
+/// relative paths of each, the entries, and the types as the Visitor writes them (each entry as
+/// `Entry<n>`).
+type Found = (String, Vec<String>, Vec<String>, Vec<String>);
+
+fn found_in<A: Allow>(leaker: Leaker<A>, generics: &Generics, types: &[Type]) -> Found {
+    use syn::visit_mut::VisitMut;
+    let mut leaker = leaker;
+    let (context, ()) = leaker.enter_generics(generics, |view| {
+        for ty in types {
+            view.visit_type(ty);
+        }
+    });
+    let result = leaker.result();
+    let errors = shape(result.errors());
+    let paths = result
+        .errors()
+        .iter()
+        .map(|error| common::path_texts(error).join(" "))
+        .collect();
+    let referrer = result.recovered();
+    let entries = common::type_texts(&referrer);
+    let mut copy: Vec<Type> = types.to_vec();
+    let mut visitor = common::visitor(&referrer, context, |_, ix, _| parse_quote!(Entry<#ix>));
+    for ty in &mut copy {
+        visitor.visit_type_mut(ty);
+    }
+    (errors, paths, entries, copy.iter().map(s).collect())
+}
+
+/// A `Self` that no scope declares (`enter_generics()`, a `mod` inside an array length) is no error
+/// of the Leaker's: rustc reports it. A type with a relative path that names it, or whose generics'
+/// bound does, is not an entry: it is an error for that path, written as it is, with the types in it
+/// that do not name `Self` leaked. A rule that allows the path drops the error. A type with no
+/// relative path around the `Self` has no error.
+#[test]
+fn a_self_without_meaning_is_an_error_for_the_relative_path_around_it_only() {
+    // The generics, the types visited in them, and what is found with `Leaker::new()` and with a
+    // rule that allows `Wrap`: the errors, the paths of each, the entries and the copy.
+    type Row = (
+        &'static str,
+        Generics,
+        Vec<Type>,
+        (&'static str, &'static [&'static str]),
+        &'static [&'static str],
+        &'static [&'static str],
+    );
+    let rows: Vec<Row> = vec![
+        (
+            "a relative head around the Self",
+            parse_quote!(<T>),
+            vec![parse_quote!(Wrap<Self, Rel<T>>)],
+            ("Wrap < Self , Rel < T > > [RelativePath]", &["Wrap"]),
+            &["Rel < T >"],
+            &["Wrap < Self , Entry < 0usize > >"],
+        ),
+        (
+            "Self",
+            parse_quote!(<>),
+            vec![parse_quote!(Self)],
+            ("", &[]),
+            &[],
+            &["Self"],
+        ),
+        (
+            "Self::Item",
+            parse_quote!(<>),
+            vec![parse_quote!(Self::Item)],
+            ("", &[]),
+            &[],
+            &["Self :: Item"],
+        ),
+        (
+            "a tuple",
+            parse_quote!(<>),
+            vec![parse_quote!((Self, u8))],
+            ("", &[]),
+            &["u8"],
+            &["(Self , Entry < 0usize >)"],
+        ),
+        (
+            "an absolute head",
+            parse_quote!(<>),
+            vec![parse_quote!(::p::W<Self>)],
+            ("", &[]),
+            &[],
+            &[":: p :: W < Self >"],
+        ),
+        (
+            "a bound of the generics that names Self",
+            parse_quote!(<T: AsRef<Self>, U>),
+            vec![parse_quote!(Wrap<T>), parse_quote!(Other<U>)],
+            ("Wrap < T > [RelativePath]", &["Wrap"]),
+            &["Other < U >"],
+            &["Wrap < T >", "Entry < 0usize >"],
+        ),
+        (
+            "a mod inside an array length",
+            parse_quote!(<>),
+            vec![parse_str("Wrap<[u8; { mod m { pub fn f() -> Self { loop {} } } 3 }]>").unwrap()],
+            (
+                "Wrap < [u8 ; { mod m { pub fn f () -> Self { loop { } } } 3 }] > [RelativePath]",
+                &["Wrap"],
+            ),
+            &["u8"],
+            &["Wrap < [Entry < 0usize > ; { mod m { pub fn f () -> Self { loop { } } } 3 }] >"],
+        ),
+    ];
+    for (name, generics, types, (errors, paths), entries, copy) in &rows {
+        let allow_wrap = Rules::new().or_if(|cause: &Cause, _: Place| {
+            cause.path().map_or(false, |path| path.is_ident("Wrap"))
+        });
+        // The same entries and the same copy with and without the rule, which drops the error.
+        let expected: Found = (
+            errors.to_string(),
+            paths.iter().map(|path| path.to_string()).collect(),
+            entries.iter().map(|ty| ty.to_string()).collect(),
+            copy.iter().map(|ty| ty.to_string()).collect(),
+        );
+        let found = found_in(Leaker::new(), generics, types);
+        assert_eq!(found, expected, "{}", name);
+        let allowed = found_in(Leaker::with_rule(allow_wrap), generics, types);
+        assert_eq!(
+            allowed,
+            (String::new(), Vec::new(), expected.2, expected.3),
+            "{} with `Wrap` allowed",
+            name
+        );
+    }
 }
 
 /// Where a part is copied whole.
@@ -324,57 +463,74 @@ enum Whole {
     Predicate(WhereClause),
 }
 
-/// A part that is copied whole (a reference with a lifetime, a type in a predicate) and names a
-/// `Self` without meaning is written as it is with what is in it: the error is that of `Self`,
-/// with no path, no entry is left inside, and the Visitor leaves the copy as written. A type that
-/// is not whole leaks the types in it that do not name `Self`.
+/// A type that cannot be leaked because it names a `Self` without meaning is an error for its relative
+/// path, and is written as it is, with the types in it that do not name `Self` leaked as usual. In
+/// a predicate it is copied whole, and no entry is left inside; a reference that holds it is not
+/// an entry, so its other parts are leaked. The Visitor leaves the type as written, with the
+/// entries it has.
 #[test]
-fn a_whole_part_with_a_self_without_meaning_has_no_entry_inside() {
+fn a_type_with_a_self_without_meaning_is_written_as_it_is_with_the_entries_beside_it() {
     use syn::visit_mut::VisitMut;
-    // The generics, the part, the entries left, and the copy as the Visitor writes it (`None`: as
-    // written).
-    type Case = (Generics, Whole, &'static [&'static str], Option<Whole>);
+    // The generics, the part, the errors, the entries left, and the copy as the Visitor writes it
+    // (`None`: as written).
+    type Case = (
+        Generics,
+        Whole,
+        &'static str,
+        &'static [&'static str],
+        Option<Whole>,
+    );
     let cases: Vec<Case> = vec![
         (
             parse_quote!(<'a>),
             Whole::Type(parse_quote!(&'a Rel<Self>)),
+            "Rel < Self > [RelativePath]",
             &[],
             None,
         ),
         (
             parse_quote!(<'a, T>),
             Whole::Type(parse_quote!(&'a Wrap<T, Self>)),
+            "Wrap < T , Self > [RelativePath]",
             &[],
             None,
         ),
         (
             parse_quote!(<T>),
             Whole::Type(parse_quote!(&'static Rel<Self, T>)),
+            "Rel < Self , T > [RelativePath]",
             &[],
             None,
         ),
-        // `Other` would be an entry, and so would `Rel<Wrap>` if `Self` were not there.
+        // `Other` and `Wrap` are entries: the reference is no entry, so its parts are leaked.
         (
             parse_quote!(<>),
             Whole::Type(parse_quote!(&'static (Other, Rel<Self, Wrap>))),
-            &[],
-            None,
+            "Rel < Self , Wrap > [RelativePath]",
+            &["Other", "Wrap"],
+            Some(Whole::Type(parse_quote!(&'static (
+                Entry<0usize>,
+                Rel<Self, Entry<1usize>>
+            )))),
         ),
         (
             parse_quote!(<>),
             Whole::Predicate(parse_quote!(where Rel<Self>: Sized)),
+            "Rel < Self > [RelativePath]",
             &[],
             None,
         ),
         (
             parse_quote!(<T>),
             Whole::Predicate(parse_quote!(where Rel<Self, T>: Sized)),
+            "Rel < Self , T > [RelativePath]",
             &[],
             None,
         ),
         (
             parse_quote!(<>),
             Whole::Predicate(parse_quote!(where Rel<Self, Other<u8>>: Sized)),
+            "Rel < Self , Other < u8 > > [RelativePath]",
             &[],
             None,
         ),
@@ -382,11 +538,12 @@ fn a_whole_part_with_a_self_without_meaning_has_no_entry_inside() {
         (
             parse_quote!(<>),
             Whole::Type(parse_quote!(Rel<Self, Other>)),
+            "Rel < Self , Other > [RelativePath]",
             &["Other"],
             Some(Whole::Type(parse_quote!(Rel<Self, Entry<0usize>>))),
         ),
     ];
-    for (generics, part, entries, copy) in cases {
+    for (generics, part, errors, entries, copy) in cases {
         let mut written = match &part {
             Whole::Type(ty) => s(ty),
             Whole::Predicate(predicate) => s(predicate),
@@ -398,15 +555,16 @@ fn a_whole_part_with_a_self_without_meaning_has_no_entry_inside() {
             Whole::Predicate(predicate) => view.visit_where_clause(predicate),
         });
         let result = leaker.result();
-        // One error, for `Self`, whose cause is the only thing to allow.
+        // One error, for the relative path around `Self`, which is the only thing to allow.
+        assert_eq!(shape(result.errors()), errors, "{}", written);
+        // A part copied whole has all its relative paths, the head first.
+        let head = errors.split(' ').next().unwrap();
         assert_eq!(
-            shape(result.errors()),
-            "Self [SelfWithoutMeaning]",
+            common::path_texts(&result.errors()[0])[0],
+            head,
             "{}",
             written
         );
-        assert_eq!(result.errors()[0].message, "`Self` has no meaning here");
-        assert!(result.errors()[0].paths.is_empty(), "{}", written);
         assert!(allow_every_cause(result.clone()).0.finish().is_ok());
         let referrer = result.recovered();
         let found: Vec<String> = common::type_texts(&referrer);

@@ -1106,7 +1106,7 @@ pub mod scoped {
         name = SCOPE_ERRORS_MULTI,
         impl<T> crate::scoped::Tr<One<'_>, Two<'_, T>> for crate::scoped::Holder<Three<'_>, u8> {}
     }
-    // `Self` has no meaning in generics: two mentions, two items.
+    // `Self` has no meaning in generics: the types around the two mentions are two items.
     scope_errors! {
         name = SCOPE_ERRORS_SELF_WITHOUT_MEANING, scope = generics,
         impl crate::scoped::Tr<Wrap<Self>, Rel<Self::Item>> for crate::scoped::Holder<u8, u8> {}
@@ -2042,7 +2042,7 @@ pub mod kinds {
     }
 
     /// A struct analyzed in `enter_generics`, where `Self` has no meaning: a type that names it is
-    /// copied as written. `rel` is leaked as usual.
+    /// copied as written, with an error for its path. `rel` is leaked as usual.
     #[prop_leak_accept(id = 9186, prelude = true, scope = "generics")]
     pub struct NoSelfMeaning {
         pub rel: Rel,

@@ -4,7 +4,7 @@
 
 use crate::context::{Context, ContextId, Contexts, SelfRequirement};
 use crate::elided::Elision;
-use crate::error::{report, self_without_meaning, Cause, ErrorItem, Reason};
+use crate::error::{report, Cause, ErrorItem, Reason};
 use crate::graph::{NodeKey, TypeGraph};
 #[cfg(doc)]
 use crate::leaker::Leaker;
@@ -36,8 +36,8 @@ use syn::{
 /// - Only `impossible`: the type cannot be leaked, and need not be (`impl ::path::Trait`).
 /// - Both: a conflict (`MyType<'_>`). Unless `is_own`, the parts can be leaked instead.
 ///
-/// `Self` where it has no meaning is an `impossible` cause ([`Reason::SelfWithoutMeaning`]). A
-/// scope reports it as an error, and the copy writes the type that names it as written.
+/// `Self` where it has no meaning is an `impossible` cause too. A type with a relative path that
+/// names it is a conflict, and the copy writes it as written; rustc reports the `Self`.
 ///
 /// ```
 /// # use type_leak::*;
@@ -59,9 +59,9 @@ pub struct CheckResult {
     /// outermost first, then in order of appearance. In a conflict, the paths inside a type that is
     /// leaked alone are not listed.
     pub must: Vec<Cause>,
-    /// The causes that cannot be leaked (an elided lifetime, `impl Trait`), in order of
-    /// appearance, then the mentions of `Self` that have no meaning, or the const parameters of
-    /// the context whose type is not a primitive type (`const N: Size`).
+    /// The causes that cannot be leaked (an elided lifetime, `impl Trait`, a `Self` that has no
+    /// meaning), in order of appearance, or the const parameters of the context whose type is not
+    /// a primitive type (`const N: Size`).
     pub impossible: Vec<Cause>,
     /// `true` if the type is leaked whole, so a conflict cannot be solved by leaking its parts
     /// (`MyType<'_>`); `false` if `must` is empty or only the parts are leaked
@@ -90,9 +90,6 @@ pub struct CheckResult {
     pub(crate) reason: Reason,
     /// The part that the conflict leaves as written, if the Referrer has to know it.
     pub(crate) part: Option<Part>,
-    /// The number of mentions of `Self` without meaning found when this conflict was recorded, to
-    /// report them among the conflicts in the order found ([`scope_errors()`]).
-    pub(crate) seen: usize,
     /// Where the conflict was found ([`ErrorItem::place`]). Set where it is recorded as an error.
     pub(crate) place: Place,
     /// The relative paths that the copy writes as they are, with their kinds and without their
@@ -117,27 +114,6 @@ pub(crate) struct Origin {
     /// The entry that the conflict is about, as its context and type: a risk of an entry, which is
     /// one all the same ([`Reason::NestedSelfInBounds`]).
     pub(crate) entry: Option<(Context, Type)>,
-}
-
-/// A mention of `Self` that has no meaning where it is written ([`Reason::SelfWithoutMeaning`]).
-#[derive(Clone, Debug)]
-pub(crate) struct SelfMention {
-    /// The path or type that names `Self`.
-    pub(crate) cause: Cause,
-    /// Where it is written.
-    pub(crate) place: Place,
-    /// The `token` of the conflict that holds it inside its part ([`Origin::outer`]).
-    pub(crate) outer: Option<Rc<()>>,
-}
-
-impl SelfMention {
-    pub(crate) fn new(cause: Cause, place: Place) -> Self {
-        Self {
-            cause,
-            place,
-            outer: None,
-        }
-    }
 }
 
 /// A type that the Leaker copies as written, which the Referrer must not look up as an entry. It
@@ -704,9 +680,6 @@ pub(crate) struct PendingType {
     pub(crate) no_required_entry: bool,
     /// Like `no_required_entry` for an optional entry.
     pub(crate) no_optional_entry: bool,
-    /// The type names a `Self` without meaning, or a bound of its context does
-    /// ([`correct_unmeant_self()`]).
-    pub(crate) unmeant_self: bool,
     /// The type is in a bound or where predicate of the item.
     pub(crate) in_predicate: bool,
     /// The relative paths the type depends on, if it is an entry ([`CheckResult::paths`]).
@@ -737,7 +710,6 @@ impl PendingType {
             ambiguous: false,
             no_required_entry: false,
             no_optional_entry: false,
-            unmeant_self: false,
             in_predicate: false,
             paths: Vec::new(),
             primitives: Vec::new(),
@@ -800,7 +772,6 @@ impl CheckResult {
             cause: None,
             reason,
             part: None,
-            seen: 0,
             place: Place::default(),
             paths: Vec::new(),
             origin: Origin::default(),
@@ -894,22 +865,11 @@ impl<'e> Analysis<'e> {
 }
 
 /// Returns the errors of an analysis in the order found: the conflicts among `effects`, then the
-/// cycles in `conflicts`, with the mentions of `Self` without meaning placed by
-/// [`CheckResult::seen`]. Each is linked to the errors inside its part ([`link_errors()`]).
-pub(crate) fn scope_errors(
-    effects: &[Effect],
-    self_errors: &[SelfMention],
-    conflicts: &[CheckResult],
-) -> Vec<ErrorItem> {
+/// cycles in `conflicts`. Each is linked to the errors inside its part ([`link_errors()`]).
+pub(crate) fn scope_errors(effects: &[Effect], conflicts: &[CheckResult]) -> Vec<ErrorItem> {
     let mut errors = Vec::new();
     collect_errors(effects, &mut errors);
     errors.extend(conflicts.iter().cloned());
-    // The mentions, with the number of the mentions before each, and the conflict around each.
-    let mut mentions = self_errors
-        .iter()
-        .enumerate()
-        .map(|(index, mention)| (index, self_without_meaning(mention), mention.outer.clone()))
-        .peekable();
     let mut items: Vec<ErrorItem> = Vec::new();
     // The token of the conflict of each item, and that of the conflict around it.
     let mut origins: Vec<Held> = Vec::new();
@@ -918,21 +878,11 @@ pub(crate) fn scope_errors(
         .iter()
         .filter_map(|conflict| Some((conflict, report(conflict)?)))
     {
-        while let Some((_, mention, outer)) =
-            mentions.next_if(|(index, _, _)| *index < conflict.seen)
-        {
-            items.push(mention);
-            origins.push((None, outer));
-        }
         items.push(item);
         origins.push((
             Some(conflict.origin.token.clone()),
             conflict.origin.outer.clone(),
         ));
-    }
-    for (_, mention, outer) in mentions {
-        items.push(mention);
-        origins.push((None, outer));
     }
     link_errors(&mut items, &origins);
     items
@@ -981,21 +931,6 @@ pub(crate) fn adopt(effects: &mut [Effect], token: &Rc<()>) {
                 error.origin.outer.get_or_insert_with(|| token.clone());
             }
             Effect::Type(pending) => adopt(&mut pending.components, token),
-            Effect::Primitive(_) => (),
-        }
-    }
-}
-
-/// Counts `by` more mentions of `Self` without meaning before the conflicts in `effects` (see
-/// [`CheckResult::seen`]).
-pub(crate) fn shift_seen(effects: &mut [Effect], by: usize) {
-    for effect in effects {
-        match effect {
-            Effect::Error(error) => error.seen += by,
-            Effect::Type(pending) => {
-                shift_seen(&mut pending.components, by);
-                shift_seen(&mut pending.inside, by);
-            }
             Effect::Primitive(_) => (),
         }
     }
@@ -1059,15 +994,6 @@ pub(crate) fn anchor_parts(effects: &mut [Effect], ty: &Type, context: &Context)
             Effect::Primitive(_) => (),
         }
     }
-}
-
-/// Copies as written the outermost entries that name a `Self` without meaning, or whose context
-/// has a bound that does: the Repeater's impl would read it as its implementor
-/// ([`Reason::SelfWithoutMeaning`]). The types in them that do not are leaked.
-pub(crate) fn correct_unmeant_self(effects: Vec<Effect>) -> Vec<Effect> {
-    correct_effects(effects, &mut |pending| {
-        (pending.unmeant_self && pending.may_be_entry()).then(|| pending.part())
-    })
 }
 
 fn collect_errors(effects: &[Effect], errors: &mut Vec<CheckResult>) {

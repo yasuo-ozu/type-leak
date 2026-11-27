@@ -477,9 +477,9 @@ pub fn leak_discard(
 }
 
 /// Like `leak_strict`, but enters only the generics of the trait (`Leaker::enter_generics()`), where
-/// `Self` has no meaning, and visits the types of its methods: a mention of `Self` is an error
-/// with the reason `SelfWithoutMeaning`, reported with `ErrorItem::emit()` (for
-/// tests/diagnostic.rs).
+/// `Self` has no meaning, and visits the types of its methods: a type with a relative path that
+/// names `Self` is an error (`RelativePath`, a note at the `Self`), reported with
+/// `ErrorItem::emit()` (for tests/diagnostic.rs).
 #[proc_macro_attribute]
 pub fn leak_generics(
     _attr: proc_macro::TokenStream,
@@ -503,6 +503,27 @@ pub fn leak_generics(
     });
     match leaker.result().finish() {
         Ok(_) => quote!(#item_trait).into(),
+        Err(e) => report(&e).into(),
+    }
+}
+
+/// Enters only the generics of a free function (`Leaker::enter_generics()`), where `Self` has no
+/// meaning, and visits its signature, then passes the function on. A `Self` with no relative path
+/// around it is no error of the Leaker's: rustc reports it in the function (for tests/diagnostic.rs,
+/// `located`).
+#[proc_macro_attribute]
+pub fn leak_fn_generics(
+    _attr: proc_macro::TokenStream,
+    item: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+    use syn::visit::Visit;
+    let item_fn = parse_macro_input!(item as ItemFn);
+    let mut leaker = Leaker::new();
+    leaker.enter_generics(&item_fn.sig.generics, |view| {
+        view.visit_signature(&item_fn.sig)
+    });
+    match leaker.result().finish() {
+        Ok(_) => quote!(#item_fn).into(),
         Err(e) => report(&e).into(),
     }
 }

@@ -113,36 +113,41 @@ fn the_span_of_a_relative_trait_is_the_bound() {
     );
 }
 
-/// Each mention of `Self` where it has no meaning is an error at its own tokens.
+/// A `Self` where it has no meaning is no error of the Leaker's (rustc reports it at the user's
+/// token). The type with a relative path around it is: at the type, with the note at the `Self`.
 #[test]
-fn the_span_of_self_without_meaning_is_each_mention() {
+fn the_span_of_a_type_around_a_self_without_meaning_is_the_type_and_its_note_the_mention() {
+    // The generics alone: nothing is visited, so nothing is reported.
     let source = "struct S<T: ::p::Tr<Self>, U: ::p::Tr<Self::X>>(T, U) where Self: 'static;";
     let item: ItemStruct = parse_str(source).unwrap();
     let mut leaker = Leaker::new();
     leaker.enter_generics(&item.generics, |_| ());
-    let result = leaker.result();
-    let items = result.errors();
-    assert!(items
-        .iter()
-        .all(|item| item.reason == Reason::SelfWithoutMeaning));
-    assert_eq!(items.len(), 3, "{}", messages(items));
-    let expected = [("Self", 0), ("Self::X", 0), ("Self", 2)];
-    for (item, (needle, nth)) in items.iter().zip(expected) {
-        assert_eq!(item.message, "`Self` has no meaning here");
-        assert_span_at(item.span(), source, needle, nth);
-        // The note and the help are about the same tokens.
-        assert_eq!(item.notes.len(), 1);
-        assert_span_at(item.notes[0].0.span(), source, needle, nth);
-        assert_span_at(item.help.as_ref().unwrap().0.span(), source, needle, nth);
-    }
-    // In a type that the View visits, in a scope without generics.
-    let source = "Wrap<Self>";
-    let ty: Type = parse_str(source).unwrap();
+    assert!(leaker.result().errors().is_empty());
+    // In types that the View visits, in a scope without generics.
+    let source = "Wrap<Self>; Rel<Self::X>; Self; Self::X";
+    let types: Vec<Type> = source
+        .split("; ")
+        .map(|text| parse_str(text).unwrap())
+        .collect();
     let mut leaker = Leaker::new();
-    leaker.enter_generics(&Generics::default(), |view| view.visit_type(&ty));
+    leaker.enter_generics(&Generics::default(), |view| {
+        for ty in &types {
+            view.visit_type(ty);
+        }
+    });
     let result = leaker.result();
     let items = result.errors();
-    assert_span_at(items[0].span(), source, "Self", 0);
+    // Only the two types with a relative path have an error.
+    assert_eq!(items.len(), 2, "{}", messages(items));
+    let expected = [("Wrap<Self>", "Self"), ("Rel<Self::X>", "Self::X")];
+    for (item, (type_text, mention)) in items.iter().zip(expected) {
+        assert_eq!(item.reason, Reason::RelativePath);
+        let text = source.split("; ").find(|text| *text == type_text).unwrap();
+        assert_span_at(item.span(), text, type_text, 0);
+        // The note is about the mention, and the help about the path.
+        assert_eq!(item.notes.len(), 1);
+        assert_span_at(item.notes[0].0.span(), text, mention, 0);
+    }
 }
 
 /// `syn::Error` has one error per item, each at the span of the item.
@@ -463,8 +468,8 @@ fn an_error_of_a_macro_cause_is_reported_at_the_name_of_the_macro() {
     assert_eq!(read[0].cause, error.cause);
 }
 
-/// The macro cause of a body (`check_bodies`), and of a mention of `Self` that has no meaning
-/// (`Self::m!()`), has no token at the call site either.
+/// The macro cause of a body (`check_bodies`), and of a type that holds a mention of `Self` that has
+/// no meaning (`Self::m!()`), has no token at the call site either.
 #[test]
 fn a_macro_cause_of_a_value_and_of_self_is_in_the_item() {
     let source = "trait Tr {\n    fn f(&self) -> u8 {\n        two!() + 1\n    }\n}";
@@ -487,15 +492,8 @@ fn a_macro_cause_of_a_value_and_of_self_is_in_the_item() {
     let mut leaker = Leaker::new();
     leaker.enter_generics(&Generics::default(), |view| view.visit_type(&ty));
     let result = leaker.result();
-    let selfs: Vec<&ErrorItem> = result
-        .errors()
-        .iter()
-        .filter(|item| item.reason == Reason::SelfWithoutMeaning)
-        .collect();
+    let selfs = result.errors();
     assert!(!selfs.is_empty(), "{}", messages(result.errors()));
-    assert!(selfs
-        .iter()
-        .any(|item| matches!(item.cause, Cause::Macro(_))));
     for item in selfs {
         assert_in_source(item.cause.to_token_stream(), source);
         assert_in_source(item.to_compile_error(), source);

@@ -70,9 +70,7 @@ pub struct Place {
 /// if the rule allows each path (never one that starts with `Self`); else the error stays without
 /// the allowed paths. It drops an error without paths if the rule allows its cause, as written,
 /// with its generic arguments, so a rule on a whole cause (`Wrap<Rel>`) never drops an error with
-/// paths. The Leaker drops errors in the same way when its outermost call returns. The error of
-/// `Self` without a meaning ([`Reason::SelfWithoutMeaning`]) has no paths, so a rule that allows
-/// its cause (`Self`, `Self::Item`) drops it in both places.
+/// paths. The Leaker drops errors in the same way when its outermost call returns.
 ///
 /// `()` allows nothing, a closure `Fn(&Cause, Place) -> bool` is a rule, and `(A, B)` allows what
 /// either allows. [`Rules`] builds the common rules. A closure needs the type of its first
@@ -481,8 +479,7 @@ impl Hasher for Fnv {
 }
 
 /// Returns `true` if `ask` allows `path`, one of [`ErrorItem::paths`], at `place`. A path that
-/// starts with `Self` is not allowed, and `ask` is not asked about it. (The error of a `Self`
-/// without meaning has no paths: `accepts()` asks its cause.)
+/// starts with `Self` is not allowed, and `ask` is not asked about it.
 fn allows_listed_path(
     ask: &mut impl FnMut(&Cause, Place) -> bool,
     path: &Cause,
@@ -708,7 +705,7 @@ impl LeakerResult {
     /// [`Referrer::iter()`] skips it, and the copy writes its type as written. The other entries
     /// keep their [`EntryId`]s, so you can call it before or after you write the impls.
     ///
-    /// - An error about no part (`Self` without a meaning, a path in a value) is only dropped.
+    /// - An error about no part (a path in a value) is only dropped.
     /// - An error about an entry inside the part stays: the entry may be used elsewhere, so ignore
     ///   that error on its own.
     /// - If `error` is not one of the errors, nothing changes.

@@ -434,13 +434,13 @@ fn check_is_not_the_error_of_the_scope() {
     let mut leaker = Leaker::new();
     // `check()` finds `Self` without leaving the error a visit leaves.
     let (_, found) = leaker.enter_generics(&Generics::default(), |view| {
-        view.check(&parse_quote!(Self)).impossible.len()
+        view.check(&parse_quote!(Rel<Self>)).impossible.len()
     });
     assert_eq!(found, 1);
     leaker.enter_generics(&Generics::default(), |view| {
-        view.check(&parse_quote!(Self));
-        view.visit_type(&parse_quote!(Self));
-        view.check(&parse_quote!(Self));
+        view.check(&parse_quote!(Rel<Self>));
+        view.visit_type(&parse_quote!(Rel<Self>));
+        view.check(&parse_quote!(Rel<Self>));
     });
     // Neither does the conflict of a type leave one.
     let (_, found) = leaker.enter_generics(&Generics::default(), |view| {
@@ -450,7 +450,7 @@ fn check_is_not_the_error_of_the_scope() {
     // The errors of the Leaker are that of the visit only: no check left one.
     let result = leaker.result();
     assert_eq!(result.errors().len(), 1);
-    assert_eq!(result.errors()[0].reason, Reason::SelfWithoutMeaning);
+    assert_eq!(result.errors()[0].reason, Reason::RelativePath);
 }
 
 #[test]

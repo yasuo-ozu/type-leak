@@ -70,7 +70,8 @@
 //! Shapes made for the reasons and the causes that random types rarely reach (each a small share of
 //! the items, decided by the hash of the state, which draws nothing, and put as a tag on what the item
 //! writes: `TAG_NESTED_SELF_BOUNDS` and the tags after it, `main.rs` `SHAPE_TAGS` counts them):
-//! `Self` in a struct, an enum or a union analyzed in `enter_generics` (`SelfWithoutMeaning`), in the
+//! `Self` in a struct, an enum or a union analyzed in `enter_generics` (an error only for a relative
+//! path around it, `RelativePath`), in the
 //! default of a parameter of a trait (`SelfInDefault`), in a where predicate of a trait on a type of the
 //! module (`SelfInTraitPredicate`) and in the generics of an impl whose self type uses them
 //! (`SelfInImplSelfType`); half of the items nested in `enter_generics`, where the macro does not allow
@@ -675,7 +676,10 @@ pub const TAG_RELATIVE_STD: &str = "relative_std";
 ///   option the macro allows that error and the item is accepted (`nested_self_in_bounds_option`,
 ///   no rejection has it).
 /// - `self_without_meaning`: a struct, an enum or a union analyzed in `enter_generics`, which gives
-///   `Self` no meaning, names it in a field: `Reason::SelfWithoutMeaning`.
+///   `Self` no meaning, names it in a field. It is no error where no relative path is around the
+///   `Self` (rustc reports a `Self` that no item declares: here the item is the struct, so it is
+///   valid), and `Reason::RelativePath` for the type around it where one is (the note says
+///   `because of `Self``). Not forced.
 /// - `self_in_default`: the default of a parameter of a trait names `Self` (`trait Tr<T =
 ///   Rel<Self>>`): `Reason::SelfInDefault`.
 /// - `self_in_trait_predicate`: a where predicate of a trait is on a leaked type that names `Self`
@@ -716,7 +720,7 @@ pub const TAG_WIDE_CONST: &str = "wide_const";
 pub const TAG_OPTIONAL_PREDICATE: &str = "optional_predicate";
 /// The shapes the Leaker must reject, under the settings of every item (`main.rs`, `FORCED`, which
 /// says which `Reason` rejects each). Of the tags above `nested_self_in_bounds`,
-/// `self_without_meaning`, `self_in_default` and `unreadable_value` are such shapes. The others are
+/// `self_in_default` and `unreadable_value` are such shapes. The others are
 /// read from what the text of the item itself writes (`forced_in()`, in `Gen::note_text()`: an impl
 /// does not take them from its type or its trait, a rejected candidate of the generator leaves none),
 /// because the tag above of the same shape is also on items that the Leaker accepts:
@@ -4511,8 +4515,8 @@ impl Gen {
         let names_self_anyway =
             scope == "generics" && self.hash_percent(b"self_without_meaning", 25);
         if names_self_anyway {
-            // `enter_generics` gives `Self` no meaning, so a field that names it is an error
-            // (`Reason::SelfWithoutMeaning`); the rest name none.
+            // `enter_generics` gives `Self` no meaning, so a field that names it with a relative
+            // path around it is an error (`Reason::RelativePath`); the rest name none.
         } else if scope == "generics" || (scope == "nested" && !self.features.nested_self) {
             self.self_prob = 0;
         }

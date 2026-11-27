@@ -13,11 +13,11 @@
 //! - The item below (`f` and `g`): the error, the causes that do not match (the kind and the tokens
 //!   count), and that the entries are those of the item without `f`.
 //! - The cause that is smaller than the part that is copied (the array with a closure).
-//! - Scopes: the errors of an inner `enter_*` of a `View` come once, in place, `Self` without
-//!   meaning and its place among the errors, the other kinds of cause.
-//! - The corrections that no conflict of the type itself makes: an entry that names a `Self`
-//!   without meaning, or whose bounds do (in a type, a bound, a default, a value), and a type that
-//!   leaves a lifetime of its method unconstrained, are copied whole and have no entry.
+//! - Scopes: the errors of an inner `enter_*` of a `View` come once, in place, the type around a
+//!   `Self` without meaning and its place among the errors, the other kinds of cause.
+//! - The types that name a `Self` without meaning, or whose bounds do (in a type, a bound, a
+//!   default, a value), are copied as written with an error for their path and have no entry; so
+//!   is a type that leaves a lifetime of its method unconstrained (`UnconstrainedLifetime`).
 //! - What accepting does not make compile (`Self` in a predicate beside a leaked bound).
 //! - `Rules::std_crates()`.
 //! - The list of errors of a Leaker: several calls, nested scopes.
@@ -157,7 +157,7 @@ fn an_error_is_accepted_by_its_paths_if_it_has_any_and_by_its_cause_if_it_has_no
     let whole = error.cause.clone();
     assert!(result.accept_cause(&whole).errors().is_empty());
     // An error without paths is accepted by its cause: F79 (`tests/findings/findings.rs`), and
-    // `a_mention_of_self_without_meaning_is_accepted_by_its_cause` below.
+    // `a_type_around_a_self_without_meaning_is_accepted_by_its_path` below.
 }
 
 #[test]
@@ -1969,41 +1969,48 @@ fn described(errors: &[ErrorItem]) -> Vec<(Reason, String)> {
 }
 
 #[test]
-fn a_mention_of_self_without_meaning_is_accepted_by_its_cause() {
-    // The error of `Rel<Self>` and its cause `Self`, which accepts it, are F79's
-    // (`tests/findings/findings.rs`). `Rel<Self>` is no cause, so it does not.
+fn a_type_around_a_self_without_meaning_is_accepted_by_its_path() {
+    // `Self` has no error: rustc reports it. The error of `Rel<Self>` is for its path `Rel`, so a
+    // rule that allows it accepts the error, and one on `Self` does not (F79's test in
+    // tests/findings/findings.rs).
     let ty: Type = parse_quote!(Rel<Self>);
     let self_ty = Cause::Type(parse_quote!(Self));
     let accepts =
         |causes: &[Cause], types: &[Type]| allowing(without_self(types), causes).finish().is_ok();
-    assert!(!accepts(&[Cause::Type(ty.clone())], &[ty]));
-    // `Self::Item` is another cause.
+    assert!(accepts(&[], &[parse_quote!(Self)]));
+    assert!(!accepts(&[], std::slice::from_ref(&ty)));
+    assert!(!accepts(
+        std::slice::from_ref(&self_ty),
+        std::slice::from_ref(&ty)
+    ));
+    assert!(accepts(&[Cause::Type(ty.clone())], &[ty]));
+    // `Self::Item` is no cause either: `Wrap` is.
     let item: Type = parse_quote!(Wrap<Self::Item>);
     let self_item = Cause::Type(parse_quote!(Self::Item));
     assert!(!accepts(&[], std::slice::from_ref(&item)));
-    assert!(!accepts(&[self_ty], std::slice::from_ref(&item)));
-    assert!(accepts(&[self_item], &[item]));
+    assert!(!accepts(&[self_item], std::slice::from_ref(&item)));
+    assert!(accepts(&[Cause::Type(item.clone())], &[item]));
 }
 
 #[test]
-fn a_mention_of_self_is_reported_with_the_other_errors() {
-    let self_ty = Cause::Type(parse_quote!(Self));
+fn a_self_without_meaning_is_reported_with_the_other_errors() {
     let conflict_error = (Reason::RelativePath, "RelTr".to_string());
-    let mention_error = (Reason::SelfWithoutMeaning, "Self".to_string());
-    // Two types, the conflict first, and one type that holds both, the mention first (a conflict
-    // inside it is an error, too): the errors come in the order in which the analysis finds them.
-    // The conflict and the type that names `Self` are copied as written: what is left is the
-    // entries.
+    let self_error = (Reason::RelativePath, "Rel < Self >".to_string());
+    let self_cause = Cause::Type(parse_quote!(Rel<Self>));
+    // Two types, the conflict first, and one type that holds both, the one that names `Self` first
+    // (a conflict inside it is an error, too): the errors come in the order in which the analysis
+    // finds them. The conflict and the type that names `Self` are copied as written: what is left is
+    // the entries.
     type Case = (Vec<Type>, [(Reason, String); 2], &'static [&'static str]);
     let cases: [Case; 2] = [
         (
             vec![conflict(), parse_quote!(Rel<Self>)],
-            [conflict_error.clone(), mention_error.clone()],
+            [conflict_error.clone(), self_error.clone()],
             &[],
         ),
         (
             vec![parse_quote!((Rel, Rel<Self>, ::p::W<'_, dyn RelTr>))],
-            [mention_error.clone(), conflict_error.clone()],
+            [self_error.clone(), conflict_error.clone()],
             &["Rel"],
         ),
     ];
@@ -2018,23 +2025,23 @@ fn a_mention_of_self_is_reported_with_the_other_errors() {
         assert_eq!(left(&[]), both, "{}", case);
         let recovered = without_self(&types).recovered();
         assert_eq!(common::type_texts(&recovered), entries, "{}", case);
-        // Accepting the conflict leaves the mention.
+        // Accepting the conflict leaves the other.
         assert_eq!(
             left(&[rel_tr()]),
-            std::slice::from_ref(&mention_error),
+            std::slice::from_ref(&self_error),
             "{}",
             case
         );
-        // Accepting the mention alone leaves the conflict, and only it.
+        // Accepting the type that names `Self` leaves the conflict, and only it.
         assert_eq!(
-            left(std::slice::from_ref(&self_ty)),
+            left(std::slice::from_ref(&self_cause)),
             std::slice::from_ref(&conflict_error),
             "{}",
             case
         );
         // Accepting both accepts the scope, with the recovered Referrer.
         assert_eq!(
-            allowing(without_self(&types), &[rel_tr(), self_ty.clone()])
+            allowing(without_self(&types), &[rel_tr(), self_cause.clone()])
                 .finish()
                 .unwrap(),
             recovered,
@@ -2054,29 +2061,48 @@ fn entries_without_self(types: &[Type]) -> (Entries, Vec<(Reason, String)>) {
     (common::type_texts(&result.recovered()), errors)
 }
 
-/// An accepted `Self` without meaning is not left in an entry: its impl of the Repeater would read
-/// it as its own implementor. The outermost type that would be an entry and names it is copied as
-/// written, and the types in it that do not name it are leaked as usual (`Rel` in `(Rel,
-/// Rel<Self>)`); the error stays the one it was.
+/// A type with a relative path that names a `Self` without meaning is not an entry: its impl of
+/// the Repeater would read `Self` as its own implementor. The outermost such type is copied as
+/// written, with an error for its path, and the types in it that do not name `Self` are leaked as
+/// usual (`Rel` in `(Rel, Rel<Self>)`). A type with no relative path around the `Self` has no
+/// error.
 #[test]
 fn a_type_with_a_self_without_meaning_is_copied_as_written() {
-    let types: [(Type, &str, &[&str]); 8] = [
-        (parse_quote!(Rel<Self>), "Self", &[]),
-        (parse_quote!((Rel, Rel<Self>)), "Self", &["Rel"]),
-        (parse_quote!(::p::W<Rel, Self>), "Self", &["Rel"]),
-        (parse_quote!(Rel<[Self; 2]>), "Self", &[]),
-        (parse_quote!(Vec<Rel<Self>>), "Self", &[]),
-        (parse_quote!(Wrap<Self::Item>), "Self :: Item", &[]),
-        (parse_quote!(Wrap<m!(Self)>), "m ! (Self)", &[]),
+    // The type, the types left as entries, and the causes of the errors.
+    type Case = (Type, &'static [&'static str], &'static [&'static str]);
+    let types: [Case; 8] = [
+        (parse_quote!(Rel<Self>), &[], &["Rel < Self >"]),
+        (parse_quote!((Rel, Rel<Self>)), &["Rel"], &["Rel < Self >"]),
+        (parse_quote!(::p::W<Rel, Self>), &["Rel"], &[]),
+        (parse_quote!(Rel<[Self; 2]>), &[], &["Rel < [Self ; 2] >"]),
+        (
+            parse_quote!(Vec<Rel<Self>>),
+            &[],
+            &["Vec < Rel < Self > >", "Rel < Self >"],
+        ),
+        (
+            parse_quote!(Wrap<Self::Item>),
+            &[],
+            &["Wrap < Self :: Item >"],
+        ),
+        (
+            parse_quote!(Wrap<m!(Self)>),
+            &[],
+            &["Wrap < m ! (Self) >", "m ! (Self)"],
+        ),
         // An optional entry: the Referrer may replace a path of another crate.
-        (parse_quote!(::p::X<Self>), "Self", &[]),
+        (parse_quote!(::p::X<Self>), &[], &[]),
     ];
-    for (ty, cause, expected) in &types {
+    for (ty, expected, causes) in &types {
         let (entries, errors) = entries_without_self(std::slice::from_ref(ty));
         let expected: Entries = expected.iter().map(|ty| ty.to_string()).collect();
         assert_eq!(entries, expected, "{}", ty.to_token_stream());
-        // The only error is that of `Self`: the correction reports nothing of its own.
-        assert_eq!(errors, [(Reason::SelfWithoutMeaning, cause.to_string())]);
+        // The only errors are those of the relative paths around `Self`.
+        let causes: Vec<(Reason, String)> = causes
+            .iter()
+            .map(|cause| (Reason::RelativePath, cause.to_string()))
+            .collect();
+        assert_eq!(errors, causes, "{}", ty.to_token_stream());
     }
 }
 
@@ -2112,7 +2138,7 @@ fn a_type_without_a_self_beside_one_that_has_it_stays_an_entry() {
 fn an_entry_whose_bounds_name_a_self_without_meaning_is_copied_whole() {
     let mut where_clause: Generics = parse_quote!(<T, U>);
     where_clause.where_clause = Some(parse_quote!(where T: AsRef<Self>));
-    let self_ty = Cause::Type(parse_quote!(Self));
+    let rel_t = Cause::Type(parse_quote!(Rel<T>));
     let generics: [Generics; 2] = [parse_quote!(<T: AsRef<Self>, U>), where_clause];
     for generics in &generics {
         let mut leaker = Leaker::new();
@@ -2125,14 +2151,15 @@ fn an_entry_whose_bounds_name_a_self_without_meaning_is_copied_whole() {
         let result = leaker.result();
         assert_eq!(
             described(result.errors()),
-            [(Reason::SelfWithoutMeaning, "Self".into())]
+            [(Reason::RelativePath, "Rel < T >".into())]
         );
-        // `Rel<T>` would carry the bound with `Self`; `Other<U>` has nothing to do with it.
+        // `Rel<T>` would carry the bound with `Self`; `Other<U>` has nothing to do with it. The
+        // optional entry has the same bound, and no error: its path is absolute.
         let referrer = result.clone().recovered();
         assert_eq!(common::type_texts(&referrer), ["Other < U >".to_string()]);
-        // No entry has the tokens and the context of `Rel<T>`, so it is no part either, and the
-        // visitor leaves it, and the optional entry, as written.
-        assert!(common::parts_of(&referrer).is_empty());
+        // No entry has the tokens and the context of `Rel<T>`, so its part, which the error holds,
+        // changes nothing, and the visitor leaves it, and the optional entry, as written.
+        assert_eq!(common::parts_of(&referrer).len(), 1);
         let mut copy: Vec<Type> = vec![
             parse_quote!(Rel<T>),
             parse_quote!(Other<U>),
@@ -2148,7 +2175,7 @@ fn an_entry_whose_bounds_name_a_self_without_meaning_is_copied_whole() {
             parse_quote!(::p::Opt<T>),
         ];
         assert_eq!(copy, expected, "{}", generics.to_token_stream());
-        assert!(allowing(result, std::slice::from_ref(&self_ty))
+        assert!(allowing(result, std::slice::from_ref(&rel_t))
             .finish()
             .is_ok());
     }
@@ -2208,11 +2235,11 @@ fn a_value_with_a_self_without_meaning_is_copied_whole() {
         view.visit_item(&Item::Fn(item.clone()))
     });
     let result = leaker.result();
-    assert!(!result.errors().is_empty());
-    assert!(result
-        .errors()
-        .iter()
-        .all(|error| error.reason == Reason::SelfWithoutMeaning));
+    // `Self::make()` is no error: rustc reports it. The type `Rel<Self>` has the one error.
+    assert_eq!(
+        described(result.errors()),
+        [(Reason::RelativePath, "Rel < Self >".into())]
+    );
     let (result, _) = allow_every_cause(result);
     assert_eq!(
         common::type_texts(&result.finish().unwrap()),
@@ -2930,12 +2957,11 @@ fn a_part_in_a_predicate_is_not_the_entry_outside_it() {
     assert_eq!(rewritten(&referrer, context, &item), expected);
 }
 
-/// The errors of two scopes are one list, and the parts they copy as written follow the errors in
-/// the Referrer, each once.
+/// A `Self` without meaning and a method lifetime make parts that the copy writes as written.
 #[test]
-fn a_silent_correction_is_no_error_of_its_own_and_a_signature_makes_it_a_part() {
+fn a_self_without_meaning_and_a_signature_make_parts_that_are_copied_as_written() {
     // (1) `Self` has no meaning: the type that names it is copied as written instead of being an
-    // entry. No entry has its tokens and context, so the Referrer has no part for it.
+    // entry, with an error for its path.
     let mut leaker = Leaker::new();
     let (context, ()) = leaker.enter_generics(&Generics::default(), |view| {
         view.visit_type(&parse_quote!(Rel));
@@ -2944,10 +2970,9 @@ fn a_silent_correction_is_no_error_of_its_own_and_a_signature_makes_it_a_part() 
     let result = leaker.result();
     assert_eq!(
         described(result.errors()),
-        [(Reason::SelfWithoutMeaning, "Self".to_string())]
+        [(Reason::RelativePath, "Wrap < Self >".to_string())]
     );
     let referrer = result.recovered();
-    assert!(common::parts_of(&referrer).is_empty());
     let mut copy: Vec<Type> = vec![parse_quote!(Rel), parse_quote!(Wrap<Self>)];
     let mut visitor = common::visitor(&referrer, context, |_, ix, _| parse_quote!(Entry<#ix>))
         .with_self(parse_quote!(Host));

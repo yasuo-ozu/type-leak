@@ -6,7 +6,8 @@
 //!
 //! - the top level: how rustc renders the errors of the Leaker (below);
 //! - `spans`: the spans of the errors, by the tests of `tests/crates/spans`;
-//! - `located`: where rustc reports an error in a copy or in the impl of an entry;
+//! - `located`: where rustc reports an error in a copy or in the impl of an entry, or in the user's
+//!   own `Self` that the Leaker leaves to it;
 //! - `ui`: snapshots of the whole output of rustc for those (`tests/ui`), on the stable channel;
 //! - `outlives`: the outlives bounds in the Repeater's implementations and the copies;
 //! - `two_macros`: the example of the README, with a macro in each of two crates.
@@ -30,8 +31,8 @@
 //!
 //! - an item with one offending path (`Prelude`, `Bound`, `Nested`),
 //! - an item with several (`Multi`): each is an error of its own, at its own path, in order,
-//! - `Self` where no scope declares it (`NoSelf`, `Leaker::enter_generics()`): one for each
-//!   mention, and
+//! - a type with a relative path that names a `Self` where no scope declares it (`NoSelf`,
+//!   `Leaker::enter_generics()`): one for each type (rustc reports the `Self`), and
 //! - a Referrer that a macro cannot read, because it was serialized by another version of
 //!   `type-leak` (`Tag*`), whatever it carries as the format tag, and
 //! - tokens that the compiler prints as `ty! (Self)` and `use inner::* ;` (`MacroInDefault`,
@@ -289,8 +290,6 @@ fn every_offending_path_is_an_error_of_its_own() {
 
     let clone_help = "use `::core::clone::Clone` instead of `Clone`";
     let because = "it cannot be leaked as a whole because of `'_`";
-    let self_note = "`Self` has no meaning here: it is declared only by a struct, an enum, a union, an impl or a trait, not by a module or generics";
-    let self_help = "write the type instead of `Self`";
     const GLOB_NOTE: &str = "a glob import hides which names it brings into scope. Every path in the default of `N` must be readable, since the copy writes it as it is";
     const GLOB_HELP: &str = "write it with paths and expressions only, or move it out of the item";
     let expected_notes_of_multi = [
@@ -332,7 +331,7 @@ fn every_offending_path_is_an_error_of_its_own() {
     }
 
     // Every error of the fixture, and no other: the three single ones and the trait object in the
-    // second, the five of `Multi`, the two mentions of `Self`, the four unreadable Referrers, and
+    // second, the five of `Multi`, the two types around a `Self`, the four unreadable Referrers, and
     // the three of the macro call and the statement.
     let mut expected = vec![
         error("use absolute path: 'Clone'", "2:20", &[], &[clone_help]),
@@ -355,16 +354,16 @@ fn every_offending_path_is_an_error_of_its_own() {
             &["write `RelA` with an absolute path (e.g. `::my_crate::RelA`)"],
         ),
         error(
-            "`Self` has no meaning here",
+            "use absolute path: 'Wrap<Self>'",
             "22:29",
-            &[self_note],
-            &[self_help],
+            &["it cannot be leaked as a whole because of `Self`"],
+            &["write `Wrap` with an absolute path (e.g. `::my_crate::Wrap`)"],
         ),
         error(
-            "`Self` has no meaning here",
-            "22:38",
-            &[self_note],
-            &[self_help],
+            "use absolute path: 'Wrap<Self::Item>'",
+            "22:44",
+            &["it cannot be leaked as a whole because of `Self::Item`"],
+            &["write `Wrap` with an absolute path (e.g. `::my_crate::Wrap`)"],
         ),
         format_error("format 7", "33:1"),
         format_error("format 9", "39:1"),
@@ -831,6 +830,10 @@ mod located {
     //! leaked type too, so an error of rustc at it (E0446 for a type less visible than the Repeater,
     //! `tests/crates/located_impl`) is at the type, on every rustc: the impl is written by a macro of
     //! the same crate as the type.
+    //!
+    //! A `Self` that the user wrote where no scope declares it, in a function that a macro analyzes
+    //! with `Leaker::enter_generics()`, is no error of the Leaker's: rustc reports it at that `Self`
+    //! (`tests/crates/located_self`).
 
     use super::nested;
 
@@ -951,6 +954,51 @@ mod located {
                 built.stderr
             );
         }
+    }
+
+    /// The macro of `tests/crates/located_self` analyzes the generics of a free function with
+    /// `Leaker::enter_generics()`, where `Self` has no meaning, and the function names `Self` three
+    /// times. The Leaker reports nothing (no relative path is around a `Self`): rustc reports each
+    /// at the `Self` that the user wrote, in the function that the macro passes on, and the build
+    /// has no other error.
+    #[test]
+    #[ignore = "builds crates with a nested cargo; run with `cargo test --test diagnostic -- --ignored`"]
+    fn a_self_without_meaning_is_reported_by_rustc_at_the_users_token() {
+        let source = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/crates/located_self/lib.rs"
+        ))
+        .unwrap();
+        let built = nested::cargo("located_self", &["check"], &[]);
+        assert!(!built.success, "{}", built.stderr);
+        // `Self` as a type twice (E0411), and as the head of a path (E0433), and no error of the
+        // Leaker: rustc's own, and no other.
+        assert_eq!(
+            nested::error_codes(&built.stderr),
+            ["E0411", "E0411", "E0433"],
+            "{}",
+            built.stderr
+        );
+        assert!(
+            !built.stderr.contains("use absolute path") && !built.stderr.contains("no meaning"),
+            "{}",
+            built.stderr
+        );
+        // Each error is at the `Self` of the source, in the function.
+        let at = |needle: &str, inside: usize| {
+            let (line, column) = position(&source, needle, 0);
+            (line, column + inside)
+        };
+        let expected = [
+            at("AsRef<Self>", 6),
+            at("b: &Self", 4),
+            at("-> Self::Item", 3),
+        ];
+        let found: Vec<(usize, usize)> = errors(&built.stderr)
+            .into_iter()
+            .map(|(_, at)| at)
+            .collect();
+        assert_eq!(found, expected, "{}", built.stderr);
     }
 
     /// The impl of an entry is `impl .. for __S { type Type = Hidden; }`, written by the macro of

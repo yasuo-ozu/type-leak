@@ -139,44 +139,55 @@ fn reason_relative_path() {
     assert_eq!(items[0].message, "use absolute path: 'Clone'");
 }
 
-/// `Self` where no scope declares it.
-fn self_without_meaning() -> LeakerResult {
+/// A type with a relative path that names a `Self` that no scope declares. The error is about the
+/// path: the copy writes the type as written, and rustc reports the `Self` in crate A.
+fn relative_path_around_self() -> LeakerResult {
     run(leaker_from(common::p_config()), |leaker| {
         leaker.enter_generics(&Generics::default(), |view| {
             view.visit_type(&parse_quote!(Rel<Self>));
             view.visit_type(&parse_quote!(Wrap<Self::Item>));
+            // No relative path around the `Self`: no error.
+            view.visit_type(&parse_quote!(Self));
+            view.visit_type(&parse_quote!(Self::Item));
+            view.visit_type(&parse_quote!((Self, u8)));
+            view.visit_type(&parse_quote!(::p::W<Self>));
         })
     })
 }
 
 #[test]
-fn reason_self_without_meaning() {
-    let items = errors(self_without_meaning);
+fn a_self_without_meaning_is_the_cause_of_the_path_around_it() {
+    let items = errors(relative_path_around_self);
     assert_eq!(items.len(), 2);
-    assert_item(&items[0], Reason::SelfWithoutMeaning, "type", "Self");
+    assert_item(&items[0], Reason::RelativePath, "type", "Rel < Self >");
     assert_item(
         &items[1],
-        Reason::SelfWithoutMeaning,
+        Reason::RelativePath,
         "type",
-        "Self :: Item",
+        "Wrap < Self :: Item >",
     );
-    // The note and the help are about the mention.
-    assert_eq!(items[1].notes[0].0.to_string(), "Self :: Item");
+    assert_eq!(common::path_texts(&items[0]), ["Rel"]);
+    assert_eq!(common::path_texts(&items[1]), ["Wrap"]);
+    // The note is at the `Self`, and the message and the help are about the path.
     assert_eq!(
-        items[1].help.as_ref().unwrap().0.to_string(),
-        "Self :: Item"
+        notes_of(&items[0]),
+        [(
+            "Self".to_string(),
+            "it cannot be leaked as a whole because of `Self`".to_string()
+        )]
     );
-    for item in &items {
-        assert_eq!(item.message, "`Self` has no meaning here");
-        assert!(
-            item.notes[0]
-                .1
-                .starts_with("`Self` has no meaning here: it is declared only"),
-            "{}",
-            item.notes[0].1
-        );
-        assert_eq!(item.help_text(), Some("write the type instead of `Self`"));
-    }
+    assert_eq!(
+        notes_of(&items[1]),
+        [(
+            "Self :: Item".to_string(),
+            "it cannot be leaked as a whole because of `Self::Item`".to_string()
+        )]
+    );
+    assert_eq!(items[0].message, "use absolute path: 'Rel<Self>'");
+    assert_eq!(
+        items[0].help_text(),
+        Some("write `Rel` with an absolute path (e.g. `::my_crate::Rel`)")
+    );
 }
 
 /// Syntax that the Leaker cannot read in a body, read with `check_values`.
@@ -842,7 +853,7 @@ fn the_path_of_a_qualified_type_is_unreadable() {
 fn every_trigger() -> Vec<(&'static str, Trigger)> {
     vec![
         ("relative_path", relative_path),
-        ("self_without_meaning", self_without_meaning),
+        ("relative_path_around_self", relative_path_around_self),
         ("unreadable", unreadable),
         ("maybe_const", maybe_const),
         ("unconstrained_lifetime", unconstrained_lifetime),
@@ -889,7 +900,6 @@ fn the_triggers_have_every_reason_and_every_kind_of_cause() {
         .collect();
     for reason in [
         Reason::RelativePath,
-        Reason::SelfWithoutMeaning,
         Reason::Unreadable,
         Reason::MaybeConst,
         Reason::UnconstrainedLifetime,
@@ -1230,7 +1240,7 @@ fn to_compile_error_is_the_error_of_syn_and_emit_is_the_same_outside_a_macro() {
 
 #[test]
 fn the_span_of_an_item_is_that_of_its_cause() {
-    let items = errors(self_without_meaning);
+    let items = errors(relative_path_around_self);
     for item in &items {
         // Outside a proc macro the spans are all the call site: they are equal.
         assert_eq!(
@@ -1780,16 +1790,16 @@ const ROWS: &[Row] = &[
     // tests/leaker/bare_const.rs.)
     // ── `Self` ───────────────────────────────────────────────────────────────────────────────
     Row {
-        kind: "`Self` where no scope declares it",
-        error: || errors(self_without_meaning),
+        kind: "a relative path around a `Self` that no scope declares",
+        error: || errors(relative_path_around_self),
         items: &[
             (
-                "`Self` has no meaning here",
-                "write the type instead of `Self`",
+                "use absolute path: 'Rel<Self>'",
+                "write `Rel` with an absolute path (e.g. `::my_crate::Rel`)",
             ),
             (
-                "`Self` has no meaning here",
-                "write the type instead of `Self`",
+                "use absolute path: 'Wrap<Self::Item>'",
+                "write `Wrap` with an absolute path (e.g. `::my_crate::Wrap`)",
             ),
         ],
     },

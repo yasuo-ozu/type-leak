@@ -1620,7 +1620,8 @@ fn accepted_conflicts_are_copied_as_written() {
         // `dyn PlainTr` is an entry (the path around it is allowed by the Leaker). Only `g`'s
         // parameter is compared (`f`'s has an elided lifetime, which a witness cannot name).
         (9185, __tl_report_9185!(), allowed("trait", 1, 2, 1)),
-        // (c) `Wrap<Self>`, where `Self` has no meaning, is copied as written; `Rel` is the entry.
+        // (c) `Wrap<Self>`, where `Self` has no meaning, is copied as written, with an error for its
+        // path `Wrap`; `Rel` is the entry.
         (9186, __tl_report_9186!(), allowed("struct", 1, 2, 2)),
         // (d) the same trait object in `f` and `g`: in `f` it is in the part that is copied as
         // written (the path with the elided lifetime), in `g` it is the entry. The Visitor finds
@@ -1651,7 +1652,7 @@ fn accepted_conflicts_are_copied_as_written() {
     );
     assert_eq!(
         errors(__tl_errors_9186!()),
-        [error("SelfWithoutMeaning", "Type", "Self")]
+        [error("RelativePath", "Type", "Wrap<Self>")]
     );
     assert_eq!(
         errors(__tl_errors_9187!()),
@@ -2082,16 +2083,25 @@ fn errors_are_reported_item_by_item_through_a_macro() {
     }
     assert_eq!(SCOPE_ERRORS_MULTI_COMPILE_ERRORS, 3);
 
-    // `Self` where no scope declares it: one item for each mention, at the mention.
+    // `Self` where no scope declares it: rustc reports it. The Leaker reports the type around each
+    // mention for its relative path, at the type, with the note at the mention.
     let without = rows(SCOPE_ERRORS_SELF_WITHOUT_MEANING);
     assert_eq!(without.len(), 2);
-    let note = "`Self` has no meaning here: it is declared only by a struct, an enum, a union, an impl or a trait, not by a module or generics";
-    for (row, tokens) in without.iter().zip(["Self", "Self::Item"]) {
-        assert_eq!(row.0, "`Self`hasnomeaninghere");
+    let expected = [
+        ("useabsolutepath:'Wrap<Self>'", "Wrap<Self>", "Wrap", "Self"),
+        (
+            "useabsolutepath:'Rel<Self::Item>'",
+            "Rel<Self::Item>",
+            "Rel",
+            "Self::Item",
+        ),
+    ];
+    for (row, (message, tokens, source, mention)) in without.iter().zip(expected) {
+        assert_eq!(row.0, message);
         assert_eq!(row.1, tokens);
-        assert!(row.2.starts_with("Self"), "{:?}", row.2);
+        assert!(row.2.starts_with(source), "{:?}", row.2);
         assert_eq!(row.3.len(), 1);
-        assert_eq!(row.3[0].0, note);
+        assert_eq!(row.3[0].0, because(mention));
         assert!(row.3[0].1.starts_with("Self"));
     }
     assert_eq!(SCOPE_ERRORS_SELF_WITHOUT_MEANING_COMPILE_ERRORS, 2);

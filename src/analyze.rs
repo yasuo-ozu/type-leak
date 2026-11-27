@@ -2,11 +2,10 @@
 
 use crate::analysis::{
     adopt, ambiguous_types, anchor_parts, as_written, block_optional, correct_effects,
-    correct_unmeant_self, each_pending, each_pending_mut, error_effects, has_error,
-    has_optional_candidate, input_type, kept_lifetimes, names_self, optional_keys, part_names_self,
-    primitive_effects, primitive_names, scan_anchors, scan_inputs, scope_errors, shift_seen,
-    unconstrained_in_output, Anchoring, CheckResult, Effect, Lifetimes, Origin, OutputUse, Part,
-    PendingType, SelfMention, SignatureFacts, SignatureMark,
+    each_pending, each_pending_mut, error_effects, has_error, has_optional_candidate, input_type,
+    kept_lifetimes, names_self, optional_keys, part_names_self, primitive_effects, primitive_names,
+    scan_anchors, scan_inputs, scope_errors, unconstrained_in_output, Anchoring, CheckResult,
+    Effect, Lifetimes, Origin, OutputUse, Part, PendingType, SignatureFacts, SignatureMark,
 };
 use crate::context::{
     Context, ContextId, Contexts, Enclosing, Gat, Scope, SelfRequirement, UnnameableSelf,
@@ -29,9 +28,9 @@ use crate::util::{
     is_bare_self, is_lifetime_param, is_named, is_primitive_name, is_self_projection,
     is_std_crate_path, is_type_param_named, is_whole_reference, lifetime_name, names_in, or_list,
     path_type, plain_self_head, predicate_contains, push_once, same_lifetime, self_head,
-    self_in_param, self_in_predicate, selves_in_generics, tidy, tokens_text, trait_head,
-    trait_object_of, type_mentions_self, unwrap_type_group, where_clause,
-    where_predicate_mentions_self, without_arguments, without_default, without_defaults,
+    self_in_param, self_in_predicate, tidy, tokens_text, trait_head, trait_object_of,
+    type_mentions_self, unwrap_type_group, where_clause, where_predicate_mentions_self,
+    without_arguments, without_default, without_defaults,
 };
 use crate::view::View;
 use proc_macro2::TokenStream;
@@ -53,9 +52,6 @@ struct Frame {
     must_start: usize,
     /// The same for `AnalyzeVisitor::impossibles`.
     impossible_start: usize,
-    /// The length of `Records::self_errors` when the frame started: a longer one means a
-    /// `Self` without meaning.
-    self_start: usize,
     /// The depth of the shallowest type in it that has a cause, `usize::MAX` if none: that type
     /// owns the causes.
     min_depth: usize,
@@ -90,11 +86,10 @@ struct Frame {
 }
 
 impl Frame {
-    fn new(must_start: usize, impossible_start: usize, self_start: usize) -> Self {
+    fn new(must_start: usize, impossible_start: usize) -> Self {
         Self {
             must_start,
             impossible_start,
-            self_start,
             min_depth: usize::MAX,
             local_scope: usize::MAX,
             mentions_root: false,
@@ -127,10 +122,10 @@ struct Must {
 }
 
 /// The causes that stop a type from being leaked whole, in order of appearance. Under a soft cause
-/// (an elided lifetime, a trait object that takes it, `impl Trait`) a bare identifier argument is
-/// leaked as a type; under a hard one it is an error ([`bare_conflict()`]). A const parameter
-/// without a slot in the context of the type is no cause here, and soft too
-/// ([`AnalyzeVisitor::own_context()`]).
+/// (an elided lifetime, a trait object that takes it, `impl Trait`, a `Self` that has no meaning)
+/// a bare identifier argument is leaked as a type; under a hard one it is an error
+/// ([`bare_conflict()`]). A const parameter without a slot in the context of the type is no cause
+/// here, and soft too ([`AnalyzeVisitor::own_context()`]).
 #[derive(Default)]
 struct Impossibles {
     /// The causes, in order of pushing.
@@ -144,6 +139,9 @@ struct Impossible {
     cause: Cause,
     /// A bare identifier is an error under it.
     hard: bool,
+    /// The `Self` of a place where it has no meaning (see
+    /// [`AnalyzeVisitor::check_self_has_meaning()`]).
+    unmeant: bool,
     /// The type depth (`Position::type_depth`) when it was pushed.
     depth: usize,
 }
@@ -163,9 +161,23 @@ impl Impossibles {
         self.push_with(cause, false);
     }
 
+    /// Pushes a mention of `Self` that has no meaning: a soft cause, so a bare identifier beside
+    /// it is leaked as a type, as it is beside any other fault that rustc tells.
+    fn push_unmeant(&mut self, cause: Cause) {
+        self.push_with(cause, false);
+        if let Some(last) = self.causes.last_mut() {
+            last.unmeant = true;
+        }
+    }
+
     fn push_with(&mut self, cause: Cause, hard: bool) {
         let depth = self.at;
-        self.causes.push(Impossible { cause, hard, depth });
+        self.causes.push(Impossible {
+            cause,
+            hard,
+            unmeant: false,
+            depth,
+        });
     }
 
     fn truncate(&mut self, len: usize) {
@@ -196,6 +208,13 @@ impl Impossibles {
         self.causes[start..]
             .iter()
             .any(|impossible| impossible.hard)
+    }
+
+    /// Returns `true` if one of the causes from `start` on is a `Self` without meaning.
+    fn any_unmeant_since(&self, start: usize) -> bool {
+        self.causes[start..]
+            .iter()
+            .any(|impossible| impossible.unmeant)
     }
 }
 
@@ -419,19 +438,16 @@ struct Records {
     /// The Leaker's table while it analyzes (see [`AnalyzeVisitor::swap_contexts()`]), an empty one
     /// in a throwaway visitor.
     contexts: Contexts,
-    /// Mentions of `Self` where it has no meaning (see [`Reason::SelfWithoutMeaning`]). Kept apart
-    /// from the effects, because a type leaked whole drops those of its parts.
-    self_errors: Vec<SelfMention>,
     /// The top-level contexts of the scopes left, in order.
     top_levels: Vec<ContextId>,
     /// The types, with the contexts they are in, that were found to be no optional entries.
     not_optional: Vec<(Context, String)>,
     /// The cycles that `Self` makes (see [`AnalyzeVisitor::env_cycle()`]). Kept apart from the
-    /// effects, like `self_errors`.
+    /// effects.
     env_errors: Vec<CheckResult>,
     /// The errors of the const parameters whose type has no slot, which kept a type from being an
     /// entry ([`AnalyzeVisitor::without_slot()`]), each with its parameter as in `slot_seen`. Kept
-    /// apart from the effects, like `self_errors`.
+    /// apart from the effects.
     slot_errors: Vec<(SlotParam, CheckResult)>,
     /// The const parameters that have their error in `slot_errors`. Forgotten when their scope is
     /// left ([`AnalyzeVisitor::forget_left_slots()`]): a parameter of the same name in another
@@ -446,8 +462,6 @@ type SlotParam = (usize, String);
 struct RecordsMark {
     /// The length of `Records::contexts`.
     contexts: usize,
-    /// The length of `Records::self_errors`.
-    self_errors: usize,
     /// The length of `Records::top_levels`.
     top_levels: usize,
     /// The length of `Records::not_optional`.
@@ -464,7 +478,6 @@ impl Records {
     fn mark(&self) -> RecordsMark {
         RecordsMark {
             contexts: self.contexts.len(),
-            self_errors: self.self_errors.len(),
             top_levels: self.top_levels.len(),
             not_optional: self.not_optional.len(),
             env_errors: self.env_errors.len(),
@@ -480,7 +493,6 @@ impl Records {
 
     /// Removes what was recorded since `mark`.
     fn truncate(&mut self, mark: &RecordsMark) {
-        self.self_errors.truncate(mark.self_errors);
         self.contexts.truncate(mark.contexts);
         self.top_levels.truncate(mark.top_levels);
         self.not_optional.truncate(mark.not_optional);
@@ -789,7 +801,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             self_type_walk: None,
             musts: Vec::new(),
             impossibles: Impossibles::default(),
-            frame: Frame::new(0, 0, 0),
+            frame: Frame::new(0, 0),
             item_depth: 0,
             signatures: Vec::new(),
             inherent_impl: false,
@@ -835,9 +847,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Analyzes the default `ty` of a type parameter, with the parameters before it as the root
     /// generics; the values and bodies in it are read if `check_values` and `check_bodies`. Returns
-    /// the effects, the mentions of `Self` that have no meaning and the errors of the const
-    /// parameters without a slot.
-    #[allow(clippy::type_complexity)]
+    /// the effects and the errors of the const parameters without a slot.
     fn analyze_default(
         rule: &mut A,
         answers: &mut Answers,
@@ -846,7 +856,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         declares_self: bool,
         check_values: bool,
         check_bodies: bool,
-    ) -> (Vec<Effect>, Vec<SelfMention>, Vec<(SlotParam, CheckResult)>) {
+    ) -> (Vec<Effect>, Vec<(SlotParam, CheckResult)>) {
         Self::throwaway(rule, answers, generics, Place::default(), |visitor| {
             visitor.mode.check_values = check_values;
             visitor.mode.check_bodies = check_bodies;
@@ -857,7 +867,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             visitor.visit_type(ty);
             (
                 std::mem::take(&mut visitor.frame.effects),
-                std::mem::take(&mut visitor.records.self_errors),
                 std::mem::take(&mut visitor.records.slot_errors),
             )
         })
@@ -938,11 +947,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     fn new_frame(&mut self) -> Frame {
-        let frame = Frame::new(
-            self.musts.len(),
-            self.impossibles.len(),
-            self.records.self_errors.len(),
-        );
+        let frame = Frame::new(self.musts.len(), self.impossibles.len());
         std::mem::replace(&mut self.frame, frame)
     }
 
@@ -1165,7 +1170,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         effects.extend(clean.into_iter().flatten().map(Effect::Primitive));
         for (index, _, default) in defaulted(generics).filter(|_| analyzed) {
             let root = without_defaults(generics, index);
-            let (mut found, self_errors, slot_errors) = Self::analyze_default(
+            let (found, slot_errors) = Self::analyze_default(
                 &mut *self.rule,
                 &mut *self.answers,
                 default,
@@ -1174,32 +1179,25 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 self.mode.check_values,
                 self.mode.check_bodies,
             );
-            // The mentions and the conflicts of the default come after those found so far.
-            let seen = self.records.self_errors.len();
-            shift_seen(&mut found, seen);
+            // The conflicts of the default come after those found so far.
             effects.extend(found);
-            self.records.self_errors.extend(self_errors);
             // The root scope of the default has the parameters of the item: each has its error
             // once.
-            for (param, mut error) in slot_errors {
+            for (param, error) in slot_errors {
                 if param.0 == 0 {
                     if self.records.slot_seen.contains(&param) {
                         continue;
                     }
                     self.records.slot_seen.push(param.clone());
                 }
-                error.seen += seen;
                 self.records.slot_errors.push((param, error));
             }
-        }
-        if !self.records.self_errors.is_empty() {
-            effects = correct_unmeant_self(effects);
         }
         // The errors of the const parameters without a slot come last: they have no part.
         let mut conflicts = std::mem::take(&mut self.records.env_errors);
         let slot_errors = std::mem::take(&mut self.records.slot_errors);
         conflicts.extend(slot_errors.into_iter().map(|(_, error)| error));
-        let errors = scope_errors(&effects, &self.records.self_errors, &conflicts);
+        let errors = scope_errors(&effects, &conflicts);
         // The types that a cycle left without an entry are parts too: the Referrer leaves them as
         // written.
         effects.extend(
@@ -1260,15 +1258,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         }
         if declares.is_some() {
             self.self_scope.depth = self.scopes.len();
-        }
-        if self.self_scope.ty.is_none() {
-            let generics = without_defaults(generics, generics.params.len());
-            let place = self.place();
-            self.records.self_errors.extend(
-                selves_in_generics(&generics)
-                    .into_iter()
-                    .map(|cause| SelfMention::new(cause, place)),
-            );
         }
         // Checked like the root of a trait bound, before what the closure visits. The scan of a
         // header that it accepted asked the same.
@@ -1356,11 +1345,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         for (index, _, default) in defaulted(generics) {
             self.analyze_default_inline(default, &without_defaults(generics, index));
         }
-        // The entries that name a `Self` without meaning are copied whole instead.
-        if !self.records.self_errors.is_empty() {
-            let found = self.frame.effects.split_off(mark.effects);
-            self.frame.effects.extend(correct_unmeant_self(found));
-        }
         // A scope that declares nothing keeps the `Self` around, so take it before leaving. It is
         // part of the top-level context only if an entry or a part copied as written names it, or
         // has a bound rewritten for it: nothing else depends on it.
@@ -1413,13 +1397,13 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.scopes[at] = scope;
     }
 
-    /// Records `cause`, a mention of `Self`, as an error if `Self` has no meaning here, also in the
-    /// default of a parameter of a scope that declares nothing.
+    /// Records `cause`, a mention of `Self` in a type, as a cause that keeps the types that hold it
+    /// from being leaked whole if `Self` has no meaning here, also in the default of a parameter
+    /// of a scope that declares nothing. A type with a relative path that holds it is a conflict
+    /// (the copy writes it as written), and one with none is no error: rustc reports the `Self`.
     fn check_self_has_meaning(&mut self, cause: Cause) {
-        if !self.self_has_meaning() {
-            self.records
-                .self_errors
-                .push(SelfMention::new(cause, self.place()));
+        if self.position.type_depth > 0 && !self.self_has_meaning() {
+            self.impossibles.push_unmeant(cause);
         }
     }
 
@@ -1431,12 +1415,14 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             .unwrap_or_else(|| self.self_scope.ty.is_some())
     }
 
-    /// Returns `true` if the type whose frame is `inner`, an entry in `context`, names a `Self`
-    /// without meaning, or a bound of `context` does: the impl of the Repeater would read it as its
-    /// implementor (see `correct_unmeant_self()`).
-    fn names_unmeant_self(&self, inner: &Frame, context: &Context) -> bool {
-        self.records.self_errors.len() > inner.self_start
-            || (!self.self_has_meaning() && !selves_in_generics(&context.generics).is_empty())
+    /// Returns the first mention of a `Self` without meaning in the bounds of the generics of
+    /// `context`: the impl of the Repeater would read it as its implementor, so a type with this
+    /// context is not leaked.
+    fn unmeant_self_in(&self, context: &Context) -> Option<Cause> {
+        if self.self_has_meaning() {
+            return None;
+        }
+        first_self_in_generics(&context.generics)
     }
 
     /// Like `decide()` for a type that cannot be leaked alone (a trait object inheriting a path
@@ -1544,6 +1530,14 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 return Err(unnameable_conflict(ty, unnameable, paths));
             }
         };
+        // A bound of the generics names a `Self` without meaning, which the impl of the Repeater
+        // would read as its implementor.
+        if let Some(unmeant) = self.unmeant_self_in(&context) {
+            let mut conflict =
+                self.conflict_causes(inner.must_start, inner.impossible_start, depth);
+            conflict.impossible.push(unmeant);
+            return Err(conflict);
+        }
         let self_in_bounds = self.self_in_bounds(&context);
         // A bound names a nested `Self`: the entry is for any type (`SelfScope::nested`). Not in
         // a default, where the copy cannot write `Self` (E0735).
@@ -1691,11 +1685,11 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 }
                 if bare {
                     let mut inside = error_effects(effects);
-                    self.adopt_inside(&mut inside, &conflict, inner.self_start);
+                    adopt(&mut inside, &conflict.origin.token);
                     self.frame.effects.extend(inside);
                     return self.push_error(conflict);
                 }
-                self.conflict_inside(conflict, inner.self_start, whole, effects)
+                self.conflict_inside(conflict, whole, effects)
             }
             None if has_impossible => {
                 if has_must || has_optional_candidate(&effects) {
@@ -1957,7 +1951,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                     // The type is left without an entry, and copied as written: `Self`
                     // or `Self::A` has no types in it to leak.
                     let mut conflict = self.with_part(conflict, ty, Some(context), true, effects);
-                    conflict.seen = self.records.self_errors.len();
                     conflict.place = self.place();
                     conflict.paths = self.own_paths(inner.must_start, depth);
                     self.records.env_errors.push(conflict);
@@ -2001,7 +1994,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             // checks the bounds): nothing in it is leaked.
             let mut conflict = self.with_part(conflict, ty, Some(context), true, &effects);
             conflict.paths = self.own_paths(inner.must_start, depth);
-            return self.conflict_inside(conflict, inner.self_start, true, effects);
+            return self.conflict_inside(conflict, true, effects);
         }
         self.not_optional_in_bounds(&context);
         let risk = self
@@ -2041,7 +2034,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         let context = match self.context_of(ty, inner, false) {
             Ok(context)
                 if self.self_in_bounds(&context).is_none()
-                    && self.associated_self_in_bounds(&context).is_none() =>
+                    && self.associated_self_in_bounds(&context).is_none()
+                    && self.unmeant_self_in(&context).is_none() =>
             {
                 context
             }
@@ -2073,7 +2067,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 let without_slot = std::mem::take(&mut conflict.without_slot);
                 self.without_slot(ty, &without_slot);
                 let conflict = self.with_part(conflict, ty, Some(context), true, &effects);
-                return self.conflict_inside(conflict, inner.self_start, true, effects);
+                return self.conflict_inside(conflict, true, effects);
             }
             self.not_optional_in_bounds(&context);
         }
@@ -2114,7 +2108,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         inner: &Frame,
         depth: usize,
     ) {
-        pending.unmeant_self = self.names_unmeant_self(inner, &pending.context);
         pending.in_predicate = self.in_predicate();
         // An entry leaked alone covers its paths: the type around is not in conflict for them.
         if pending.required_candidate {
@@ -2169,35 +2162,18 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Records `conflict`, about a type copied as written, then what was found inside it
-    /// (`effects`, and the mentions of `Self` from `self_start`): the types in it are leaked as
-    /// usual, but in a `whole` part only their conflicts stay.
-    fn conflict_inside(
-        &mut self,
-        mut conflict: CheckResult,
-        self_start: usize,
-        whole: bool,
-        effects: Vec<Effect>,
-    ) {
-        conflict.seen = self_start;
+    /// (`effects`): the types in it are leaked as usual, but in a `whole` part only their
+    /// conflicts stay.
+    fn conflict_inside(&mut self, mut conflict: CheckResult, whole: bool, effects: Vec<Effect>) {
         conflict.place = self.place();
         let mut effects = if whole {
             as_written(effects, &mut conflict.paths)
         } else {
             effects
         };
-        self.adopt_inside(&mut effects, &conflict, self_start);
+        adopt(&mut effects, &conflict.origin.token);
         self.frame.effects.push(Effect::Error(Box::new(conflict)));
         self.frame.effects.extend(effects);
-    }
-
-    /// Makes the errors in `effects`, and the mentions of `Self` without meaning from `self_start`
-    /// on, errors revealed inside the part of `conflict` ([`Origin::outer`]).
-    fn adopt_inside(&mut self, effects: &mut [Effect], conflict: &CheckResult, self_start: usize) {
-        let token = &conflict.origin.token;
-        adopt(effects, token);
-        for mention in &mut self.records.self_errors[self_start..] {
-            mention.outer.get_or_insert_with(|| token.clone());
-        }
     }
 
     /// Returns the part for a bound whose trait path conflicts (`Rel<R0>` in `T: Rel<R0>`), which
@@ -2310,7 +2286,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 "`{}` names `Self` and has a generic whose bound mentions `Self`",
                 tidy(&quote!(#ty))
             )),
-            seen: inner.self_start,
             place: self.place(),
             ..CheckResult::conflict(
                 vec![Cause::Type(ty.clone())],
@@ -2755,17 +2730,14 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 Some(param) => without_slot_error(param, ty),
                 None => continue,
             };
-            error.seen = self.records.self_errors.len();
             error.place = self.mode.outer_place;
             self.records.slot_seen.push((at, text.clone()));
             self.records.slot_errors.push(((at, text), error));
         }
     }
 
-    /// Records the conflict as an effect, with the number of mentions of `Self` without meaning
-    /// found so far (see [`CheckResult::seen`]) and where it was found.
+    /// Records the conflict as an effect, with where it was found.
     fn push_error(&mut self, mut conflict: CheckResult) {
-        conflict.seen = self.records.self_errors.len();
         conflict.place = self.place();
         self.frame.effects.push(Effect::Error(Box::new(conflict)));
     }
@@ -2835,25 +2807,23 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// itself (E0391). `start` is the first effect of the self type; returns the end of them.
     fn cut_self_cycles(&mut self, start: usize, generics: &Generics) -> usize {
         let mut not_optional = Vec::new();
-        let seen = self.records.self_errors.len();
         let place = self.place();
         let found = self.frame.effects.split_off(start);
-        let found = cut_conflicts(found, generics, seen, place, &mut not_optional);
+        let found = cut_conflicts(found, generics, place, &mut not_optional);
         self.frame.effects.extend(found);
         self.records.not_optional.extend(not_optional);
         self.frame.effects.len()
     }
 
-    /// Records an error at `cause` ([`bound_cause()`]) if a trait path is relative or starts with
-    /// a `Self` without meaning: the path is written as it is, and the caller visits its arguments.
-    /// Returns `true` for a relative path.
+    /// Records an error at `cause` ([`bound_cause()`]) if a trait path is relative: the path is
+    /// written as it is, and the caller visits its arguments. Returns `true` for a relative path.
+    /// A path that starts with a `Self` without meaning is no error: rustc reports it.
     fn check_bound_path(&mut self, path: &Path, cause: Cause) -> bool {
         let asked = Cause::Trait(path.clone());
         if self_head(path).is_some() && self.self_scope.ty.is_none() {
-            self.records
-                .self_errors
-                .push(SelfMention::new(cause, self.place()));
-        } else if !self.is_local(path, &asked) && !self.is_free_path(&asked) {
+            return false;
+        }
+        if !self.is_local(path, &asked) && !self.is_free_path(&asked) {
             let paths = vec![Cause::Trait(without_arguments(path))];
             self.push_relative_path(cause.clone(), cause, paths);
             return true;
@@ -3178,12 +3148,10 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             block_optional(&mut self.frame.effects[from..], &kept_optional, &mut found);
             self.records.not_optional.extend(found);
         }
-        let seen = self.records.self_errors.len();
         let place = self.place();
         self.frame
             .effects
             .extend(conflicts.into_iter().map(|(_, mut conflict)| {
-                conflict.seen = seen;
                 conflict.place = place;
                 Effect::Error(Box::new(conflict))
             }));
@@ -3610,16 +3578,11 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
     /// if the visit panics, which goes on ([`Checkpoint`]).
     pub(crate) fn check(&mut self, ty: &Type) -> CheckResult {
         let checkpoint = self.checkpoint();
-        let selves = self.records.self_errors.len();
+        let start = self.impossibles.len();
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             let mut result = self.found(ty);
-            // `Self` without meaning fails the scope, which a check does not: it is told as a cause
-            // that cannot be leaked.
-            let without_meaning = &self.records.self_errors[selves..];
-            if !without_meaning.is_empty() {
-                result
-                    .impossible
-                    .extend(without_meaning.iter().map(|mention| mention.cause.clone()));
+            // `Self` without meaning is told as a cause that cannot be leaked, with a note.
+            if self.impossibles.any_unmeant_since(start) {
                 result.optional = false;
                 result.note.get_or_insert_with(|| SELF_NOTE.to_string());
                 result.help.get_or_insert_with(|| SELF_HELP.to_string());
@@ -5106,7 +5069,6 @@ fn link_unconstrained(
 fn cut_conflicts(
     effects: Vec<Effect>,
     declared: &Generics,
-    seen: usize,
     place: Place,
     not_optional: &mut Vec<(Context, String)>,
 ) -> Vec<Effect> {
@@ -5126,13 +5088,12 @@ fn cut_conflicts(
                 let part = pending.part();
                 let whole = part.whole;
                 error.part = Some(part);
-                error.seen = seen;
                 error.place = place;
                 let inner = pending.into_inner();
                 let mut inner = if whole {
                     as_written(inner, &mut error.paths)
                 } else {
-                    cut_conflicts(inner, declared, seen, place, not_optional)
+                    cut_conflicts(inner, declared, place, not_optional)
                 };
                 adopt(&mut inner, &error.origin.token);
                 found.push(Effect::Error(Box::new(error)));
@@ -5152,7 +5113,7 @@ fn cut_conflicts(
             }
         }
         let components = std::mem::take(&mut pending.components);
-        pending.components = cut_conflicts(components, declared, seen, place, not_optional);
+        pending.components = cut_conflicts(components, declared, place, not_optional);
         found.push(Effect::Type(pending));
     }
     found

@@ -26,18 +26,6 @@ fn caught(f: impl FnOnce()) {
     assert!(result.is_err());
 }
 
-/// Checks that `errors` has only the mentions of `Self` where it has no meaning.
-fn assert_self_without_meaning(errors: &[ErrorItem]) {
-    assert!(!errors.is_empty());
-    assert!(
-        errors
-            .iter()
-            .all(|item| item.reason == Reason::SelfWithoutMeaning),
-        "{:?}",
-        errors
-    );
-}
-
 /// The kinds of the scopes with a layer around their generics, and the generics alone.
 const KINDS: [&str; 6] = ["struct", "enum", "union", "impl", "trait", "generics"];
 
@@ -259,7 +247,8 @@ fn self_has_no_meaning_in_generics_and_in_the_items_that_do_not_declare_it() {
     let ty: Type = parse_quote!(Rel<Self>);
     let mut leaker = Leaker::new();
     leaker.enter_generics(&parse_quote!(<T>), |view| view.visit_type(&ty));
-    // Not even where it would not be leaked, or in a bound.
+    // Not even where it would not be leaked, or in a bound: no relative path is around it, so
+    // nothing is reported (rustc reports the `Self`).
     for ty in [
         parse_quote!(Self),
         parse_quote!(Self::Item),
@@ -272,22 +261,23 @@ fn self_has_no_meaning_in_generics_and_in_the_items_that_do_not_declare_it() {
         view.visit_where_clause(&parse_quote!(where Self: ::core::marker::Sized))
     });
     let result = leaker.result();
-    // Each call reports its error, in the order of the calls.
+    // Only the path around the first one is an error, at the `Self` that keeps it from being
+    // leaked.
     let err = result.errors();
-    assert_eq!(messages(err), ["`Self` has no meaning here"; 5].join("\n"));
+    assert_eq!(messages(err), "use absolute path: 'Rel<Self>'");
+    assert_eq!(err[0].reason, Reason::RelativePath);
+    assert_eq!(common::path_texts(&err[0]), ["Rel"]);
+    let notes: Vec<(String, &str)> = err[0]
+        .notes
+        .iter()
+        .map(|(at, note)| (at.to_string(), note.as_str()))
+        .collect();
     assert_eq!(
-        selves_of(err),
-        ["Self", "Self", "Self :: Item", "Self", "Self"]
-    );
-    assert!(
-        err[0]
-            .notes
-            .first()
-            .map(|(_, n)| n.as_str())
-            .unwrap()
-            .contains("`Self` has no meaning here"),
-        "{:?}",
-        err[0].notes.first().map(|(_, n)| n.as_str())
+        notes,
+        [(
+            "Self".to_string(),
+            "it cannot be leaked as a whole because of `Self`"
+        )]
     );
     // No entry is left: the scopes recovered, and had none.
     assert!(result.recovered().is_empty());
@@ -307,7 +297,7 @@ fn self_has_no_meaning_in_generics_and_in_the_items_that_do_not_declare_it() {
     let result = nested(vec![parse_quote!(
         pub type A = Rel<Self>;
     )]);
-    assert_eq!(messages(result.errors()), "`Self` has no meaning here");
+    assert_eq!(messages(result.errors()), "use absolute path: 'Rel<Self>'");
     let result = nested(vec![parse_quote!(
         pub fn f() -> Rel<Self> {
             loop {}
@@ -760,93 +750,100 @@ fn a_nested_panic_not_caught_in_an_outermost_scope_ends_at_the_leaker_with_its_c
 
 // ── `Self` in the generics of a scope ────────────────────────────────────────────────────────
 
-/// The mentions of `Self` which the errors of `Reason::SelfWithoutMeaning` have, as tokens.
-fn selves_of(err: &[ErrorItem]) -> Vec<String> {
-    assert!(
-        err.iter()
-            .all(|item| item.reason == Reason::SelfWithoutMeaning),
-        "{:?}",
-        err
-    );
-    err.iter()
-        .map(|item| item.cause.to_token_stream().to_string())
-        .collect()
+/// The relative paths of the errors, as text, in order.
+fn paths_of(err: &[ErrorItem]) -> Vec<String> {
+    err.iter().flat_map(common::path_texts).collect()
 }
 
 #[test]
-fn self_in_the_generics_of_a_scope_which_has_none_is_an_error() {
+fn self_in_the_generics_of_a_scope_which_has_none_keeps_the_types_that_use_them_from_being_leaked()
+{
     let with_where = |generics: &str, where_clause: &str| -> Generics {
         let mut generics: Generics = parse_str(generics).unwrap();
         generics.where_clause = Some(parse_str(where_clause).unwrap());
         generics
     };
-    // The generics, the mention of `Self` in them, and whether a scope which declares `Self` is
-    // fine with them (not with the default, which cannot depend on it).
-    let cases: Vec<(Generics, &str, bool)> = vec![
-        (parse_quote!(<T: ::p::Tr<Self>>), "Self", true),
-        (parse_quote!(<T: ::p::Tr<Self::Item>>), "Self :: Item", true),
-        (parse_quote!(<T: ::p::Tr<Item = Self>>), "Self", true),
-        (parse_quote!(<T = Rel<Self>>), "Self", false),
-        (with_where("<U>", "where U: ::p::Tr<Self>"), "Self", true),
-        (with_where("<'a, T: 'a>", "where Self: 'a"), "Self", true),
+    // The generics, a type that uses them, and whether a scope which declares `Self` is fine with
+    // them (not with the default, which cannot depend on it).
+    let cases: Vec<(Generics, Type, bool)> = vec![
         (
-            with_where("<T>", "where Self: ::core::marker::Sized"),
-            "Self",
+            parse_quote!(<T: ::p::Tr<Self>>),
+            parse_quote!(Wrap<T>),
+            true,
+        ),
+        (
+            parse_quote!(<T: ::p::Tr<Self::Item>>),
+            parse_quote!(Wrap<T>),
+            true,
+        ),
+        (
+            parse_quote!(<T: ::p::Tr<Item = Self>>),
+            parse_quote!(Wrap<T>),
+            true,
+        ),
+        (parse_quote!(<T = Rel<Self>>), parse_quote!(Wrap<T>), false),
+        (
+            with_where("<U>", "where U: ::p::Tr<Self>"),
+            parse_quote!(Wrap<U>),
+            true,
+        ),
+        (
+            with_where("<'a, T: 'a>", "where Self: 'a"),
+            parse_quote!(Wrap<&'a T>),
             true,
         ),
     ];
-    for (generics, mention, declared_ok) in &cases {
+    for (generics, user, declared_ok) in &cases {
         let text = s(generics);
-        // On the Leaker, with nothing visited.
+        // On the Leaker, with nothing visited: nothing is reported, and the default is.
         let result = recorded(|leaker| {
             leaker.enter_generics(generics, |_| ());
         });
-        let err = result.errors();
-        assert_eq!(messages(err), "`Self` has no meaning here", "{}", text);
-        assert_eq!(selves_of(err), [mention.to_string()], "{}", text);
-        // In a scope nested in one which has no `Self` either, with a type visited.
-        let result = recorded(|leaker| {
-            leaker.enter_generics(&Generics::default(), |view| {
-                view.enter_generics(generics, |view| view.visit_type(&parse_quote!(Rel)));
-            });
-        });
+        let has_default = s(generics).contains("= Rel < Self >");
         assert_eq!(
-            selves_of(result.errors()),
-            [mention.to_string()],
+            paths_of(result.errors()),
+            if has_default {
+                vec!["Rel"]
+            } else {
+                Vec::<&str>::new()
+            },
             "{}",
             text
         );
+        // The type that uses the generics is an error for its path, and is no entry: a bound that
+        // names `Self` keeps it from being leaked. A default is no bound: the type that uses the
+        // parameter is an entry, and the default is the error.
         let result = recorded(|leaker| {
-            leaker.enter_generics(&Generics::default(), |view| {
-                view.enter_generics(generics, |_| ());
-            });
-        });
-        assert_eq!(
-            selves_of(result.errors()),
-            [mention.to_string()],
-            "{}",
-            text
-        );
-        // The scope fails, and keeps what it recorded: the one around goes on, with its error too.
-        let result = recorded(|leaker| {
-            leaker.enter_generics(&Generics::default(), |view| {
-                view.enter_generics(generics, |view| view.visit_type(&parse_quote!(Wrap)));
+            leaker.enter_generics(generics, |view| {
+                view.visit_type(user);
                 view.visit_type(&parse_quote!(Rel));
             });
         });
-        assert_self_without_meaning(result.errors());
-        assert_eq!(
-            selves_of(result.errors()),
-            [mention.to_string()],
+        let (wrap, left) = if has_default {
+            (vec!["Rel"], vec![e("Wrap < T >", "< T >"), e("Rel", "")])
+        } else {
+            (vec!["Wrap"], vec![e("Rel", "")])
+        };
+        assert_eq!(paths_of(result.errors()), wrap, "{}", text);
+        assert!(
+            result
+                .errors()
+                .iter()
+                .all(|item| item.reason == Reason::RelativePath),
             "{}",
             text
         );
-        assert_eq!(
-            entries(&result.recovered()),
-            [e("Rel", ""), e("Wrap", "")],
-            "{}",
-            text
-        );
+        assert_eq!(entries(&result.recovered()), left, "{}", text);
+        // In a scope nested in one which has no `Self` either, with the type visited, and where
+        // the scope fails: the one around goes on, with its entry.
+        let result = recorded(|leaker| {
+            leaker.enter_generics(&Generics::default(), |view| {
+                view.enter_generics(generics, |view| view.visit_type(user));
+                view.visit_type(&parse_quote!(Rel));
+            });
+        });
+        assert_eq!(paths_of(result.errors()), wrap, "{}", text);
+        assert_eq!(entries(&result.recovered()), left, "{}", text);
         // The scopes which declare `Self` have a meaning for it, so they are fine.
         let result = recorded(|leaker| {
             leaker.enter_type(&common::ident("S"), generics, |_| ());
@@ -868,26 +865,6 @@ fn self_in_the_generics_of_a_scope_which_has_none_is_an_error() {
         });
         assert_eq!(result.errors().is_empty(), *declared_ok, "{}", text);
     }
-    // Each mention is reported, with the others of the scope, at its own tokens.
-    let result = recorded(|leaker| {
-        leaker.enter_generics(
-            &with_where(
-                "<T: ::p::Tr<Self>, U: ::p::Tr<Self::X>>",
-                "where Self: 'static",
-            ),
-            |_| (),
-        );
-    });
-    let err = result.errors();
-    assert_eq!(selves_of(err), ["Self", "Self :: X", "Self"]);
-    assert_eq!(messages(err).lines().count(), 3);
-    // It is the same for the generics of the View, and the outer scope has the error once.
-    let result = recorded(|leaker| {
-        leaker.enter_generics(&Generics::default(), |view| {
-            view.enter_generics(&parse_quote!(<T: ::p::Tr<Self>>), |_| ());
-        });
-    });
-    assert_eq!(selves_of(result.errors()), ["Self"]);
 }
 
 // ── `Self` of a nested item ──────────────────────────────────────────────────────────────────
@@ -1035,8 +1012,7 @@ fn visit_signature_is_visit_item_of_a_nested_function() {
     let mut leaker = Leaker::new();
     leaker.enter_generics(&Generics::default(), |view| view.visit_signature(&method));
     let result = leaker.result();
-    let err = result.errors();
-    assert_self_without_meaning(err);
+    assert!(result.errors().is_empty());
     let mut leaker = Leaker::new();
     leaker.enter_trait(&common::ident("Tr"), &Generics::default(), |view| {
         view.visit_signature(&method)
@@ -1135,15 +1111,14 @@ fn visit_type_param_bound_checks_the_root_of_a_trait_bound() {
             assert!(result.recovered().is_empty(), "{}", s(&path));
         }
     }
-    // `Self` at the root is an error where it has no meaning, and in the scope of an item it is a
-    // path of the type context (a trait is not an associated type).
+    // `Self` at the root is no error where it has no meaning (rustc reports it), and in the scope of
+    // an item it is a path of the type context (a trait is not an associated type).
     let mut leaker = Leaker::new();
     leaker.enter_generics(&Generics::default(), |view| {
         view.visit_type_param_bound(&parse_quote!(Self::X))
     });
     let result = leaker.result();
-    let err = result.errors();
-    assert_self_without_meaning(err);
+    assert!(result.errors().is_empty());
     let mut leaker = Leaker::new();
     leaker.enter_trait(&common::ident("Tr"), &Generics::default(), |view| {
         view.visit_type_param_bound(&parse_quote!(Self::X))
@@ -1208,18 +1183,6 @@ fn an_impl_checks_the_path_of_its_trait_on_entering_the_scope() {
 fn outcome(errors: &[ErrorItem]) -> String {
     if errors.is_empty() {
         "ok".to_string()
-    } else if errors
-        .iter()
-        .all(|item| item.reason == Reason::SelfWithoutMeaning)
-    {
-        format!(
-            "Self without meaning: {}",
-            errors
-                .iter()
-                .map(|item| item.cause.to_token_stream().to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
     } else {
         messages(errors).replace('\n', " / ")
     }
@@ -1456,8 +1419,9 @@ fn accept_failing(result: LeakerResult) -> LeakerResult {
     result
         .accept_cause(&Cause::Type(parse_quote!(Bad1<'_>)))
         .accept_cause(&Cause::Type(parse_quote!(Bad<'_, A>)))
-        // The generics alone declare no `Self`.
-        .accept_cause(&Cause::Type(parse_quote!(Self)))
+        // The generics alone declare no `Self`: the types that name it have an error for their path.
+        .accept_cause(&Cause::Type(parse_quote!(RelU<Self, A>)))
+        .accept_cause(&Cause::Type(parse_quote!(RelKept<Self, A>)))
 }
 
 /// Enters a scope with a scope around which succeeds, one which does not if `fail` (`kind` is the
@@ -1568,7 +1532,7 @@ use absolute path: 'Bad<'_, A>'
 use absolute path: 'Bad1<'_>'
 use absolute path: 'Bad<'_, A>'
 --
-`Self` has no meaning here
+use absolute path: 'RelU<Self, A>'
 use absolute path: 'Bad1<'_>'
 use absolute path: 'Bad<'_, A>'
 "#;
@@ -1624,7 +1588,7 @@ use absolute path: 'Bad1<'_>'
 use absolute path: 'Bad<'_, A>'
 use absolute path: 'Bad1<'_>'
 use absolute path: 'Bad<'_, A>'
-`Self` has no meaning here
+use absolute path: 'RelKept<Self, A>'
 use absolute path: 'Bad1<'_>'
 use absolute path: 'Bad<'_, A>'
 "#;
@@ -1732,7 +1696,7 @@ entry 1: RelK in 2
 entry 2: Wrap < U , Lost > in 2
 "#;
 const PANICKING_NO_SELF: &str = r#"
-`Self` has no meaning here
+use absolute path: 'Wrap2<Self>'
 --
 entry 0: Rel < T > in 1
 entry 1: RelK in 2
@@ -1912,8 +1876,8 @@ fn self_in_the_generics_of_a_scope() {
 }
 
 const SELF: &str = r#"
-generics bound: Self without meaning: Self, Self (0)
-generics default: Self without meaning: Self (0)
+generics bound: ok (0)
+generics default: use absolute path: 'Rel<Self>' (0)
 struct bound: ok (0)
 struct default: `Rel<Self>` is in the default of a parameter, and names `Self` (0)
 struct, generics: ok (1)
