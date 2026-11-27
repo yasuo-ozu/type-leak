@@ -20802,3 +20802,195 @@ fn fix1_a_std_type_of_one_lifetime_is_the_path_that_hides_it() {
         assert_eq!((errors.len(), reported), (1, 1), "{}", copy);
     }
 }
+
+// ── F129 ─────────────────────────────────────────────────────────────────────
+
+/// F129 (fixed): a name in a pattern that is no binding (a const) was not read.
+///
+/// Trigger: `struct S<T>([Rel<T>; match 0 { FOO => 1, _ => 2 }])` had the entry `Rel<T>` alone,
+/// and the copy wrote `FOO` as it is: a new binding where the Referrer's crate has no `FOO`.
+/// Cause: syn's walk of a pattern reads no path. Fix: the walk reads the name as a value's path,
+/// as the walk of a value does, and makes the bindings itself.
+#[test]
+fn f129_a_name_in_a_pattern_that_is_no_binding_is_read() {
+    let found = |check_values: bool, item: &Item| {
+        let rule = Rules::new().external_crates().primitive().prelude();
+        let mut leaker = Leaker::with_rule(rule);
+        leaker.check_values = check_values;
+        common::intern_item(&mut leaker, item);
+        let result = leaker.into_referrer();
+        let errors: Vec<(Reason, String)> = (result.errors().iter())
+            .map(|error| (error.reason, s(&error.syntax)))
+            .collect();
+        (errors, entries_text(&result.recovered(), false))
+    };
+    // A const in a pattern: the array is the entry.
+    let read: Vec<Expr> = vec![
+        parse_quote!(match 0 {
+            FOO => 1,
+            _ => 2,
+        }),
+        parse_quote!(match Some(0) {
+            Some(FOO | 7) => 1,
+            _ => 2,
+        }),
+        parse_quote!(if let FOO = 0 { 1 } else { 2 }),
+        parse_quote!({
+            let x = 0;
+            match x {
+                n @ FOO => n,
+                _ => 2,
+            }
+        }),
+    ];
+    // Bindings, and a const that the block declares: `Rel<T>` alone.
+    let local: Vec<Expr> = vec![
+        parse_quote!(match 0 {
+            n => n,
+        }),
+        parse_quote!(match 0 {
+            ref n => *n,
+        }),
+        parse_quote!({
+            const FOO: usize = 0;
+            match 0 {
+                FOO => 1,
+                _ => 2,
+            }
+        }),
+        parse_quote!({
+            let n = 1;
+            let m = n;
+            m
+        }),
+    ];
+    for check_values in [false, true] {
+        for len in &read {
+            let item: Item = parse_quote!(struct S<T>([Rel<T>; #len]););
+            let array: Type = parse_quote!([Rel<T>; #len]);
+            assert_eq!(
+                found(check_values, &item),
+                (vec![], vec![s(&array).replace(' ', "")]),
+                "{}, check_values {}",
+                s(len),
+                check_values
+            );
+        }
+        for len in &local {
+            let item: Item = parse_quote!(struct S<T>([Rel<T>; #len]););
+            assert_eq!(
+                found(check_values, &item),
+                (vec![], vec!["Rel<T>".to_string()]),
+                "{}, check_values {}",
+                s(len),
+                check_values
+            );
+        }
+        // In a const argument of a bound the name is an error, as a relative path there is.
+        let item: Item = parse_quote! {
+            struct S<T>(Rel<T>) where T: ::p::Tr<{ match 0 { FOO => 1, _ => 2 } }>;
+        };
+        assert_eq!(
+            found(check_values, &item),
+            (
+                vec![(Reason::NotAType, "FOO".to_string())],
+                vec!["Rel<T>".to_string()]
+            ),
+            "a const argument of a bound, check_values {}",
+            check_values
+        );
+        // A parameter of a method is not read: it is no expression of a type.
+        let item: Item = parse_quote! {
+            trait Tr {
+                fn f(&self, X: u8) -> Rel;
+            }
+        };
+        assert_eq!(
+            found(check_values, &item),
+            (vec![], vec!["Rel".to_string()]),
+            "a parameter, check_values {}",
+            check_values
+        );
+    }
+}
+
+// ── F130 ─────────────────────────────────────────────────────────────────────
+
+/// F130 (fixed): a label at the top of an array length was no local: the array was the entry.
+///
+/// Trigger: `struct S<T>([Rel<T>; 'a: { break 'a 1 }])` leaked the whole array, while
+/// `[Rel<T>; { 'a: { break 'a 1 } }]` leaked `Rel<T>`. Cause: the names of an expression had no
+/// scope at its top, so the label was not declared. Fix: the expression of a type has a scope. No
+/// build shows it: the entry was needless, not wrong.
+#[test]
+fn f130_a_label_at_the_top_of_an_array_length_is_local() {
+    let lengths: Vec<Expr> = vec![
+        parse_quote!('a: { break 'a 1 }),
+        parse_quote!('a: loop {
+            break 'a 1;
+        }),
+        parse_quote!({
+            'a: {
+                break 'a 1;
+            }
+        }),
+    ];
+    for len in &lengths {
+        let item: Item = parse_quote!(struct S<T>([Rel<T>; #len]););
+        let rule = Rules::new().external_crates().primitive().prelude();
+        let mut leaker = Leaker::with_rule(rule);
+        let context = common::intern_item(&mut leaker, &item);
+        let referrer = leaker.into_referrer().clean();
+        assert_eq!(
+            entries_text(&referrer, false),
+            vec!["Rel<T>".to_string()],
+            "{}",
+            s(len)
+        );
+        let copy: Item = parse_quote!(struct S<T>([P<0usize>; #len]););
+        assert_eq!(rewrite(&referrer, context, item), s(&copy), "{}", s(len));
+    }
+}
+
+// ── F131 ─────────────────────────────────────────────────────────────────────
+
+/// F131 (fixed): a `Substitute` wrote the type argument of a parameter for its name in an
+/// expression, as a const: `f(K)` became `f({ u8 })` for `K` given `u8`.
+///
+/// Trigger: `trait Tr<K> { fn get(&self, a: [u8; { const K: usize = 3; K }]); }` implemented as
+/// `Tr<u8>`: the signature was `[u8; { const K: usize = 3; { u8 } }]` (E0423). A type parameter is
+/// no value, so a name there is a local or a const that hides it. Cause: an answer of one
+/// identifier was taken for a bare const argument, which only `substitute_args()` needs. Fix: a
+/// `Substitute` writes only a const there.
+#[test]
+fn f131_a_substitute_writes_no_type_for_a_name_in_an_expression() {
+    let generics: Generics = parse_quote!(<K, V, const N: usize>);
+    let given = arguments(&["u8", "Vec<u8>", "3"]);
+    for (body, expected) in [
+        ("let K = 1u8; f(K)", "let K = 1u8; f(K)"),
+        ("const K: u8 = 1; f({ K })", "const K: u8 = 1; f({ K })"),
+        ("f(N)", "f({ 3 })"),
+        ("[K::default(); N]", "[<u8>::default(); { 3 }]"),
+    ] {
+        let item = |body: &str| -> ImplItemFn {
+            parse_str(&format!("fn get(&self) -> u8 {{ {} }}", body)).unwrap()
+        };
+        let mut written = item(body);
+        let mut substitute = common::substitute_for(&generics, &given).unwrap();
+        substitute.visit_impl_item_fn_mut(&mut written);
+        assert_eq!(s(&written), s(&item(expected)), "{}", body);
+    }
+    // The signature of the trait, for `Tr<u8>`.
+    let mut sig: Signature = parse_quote!(fn get(&self, a: [u8; { const K: usize = 3; K }]));
+    let expected = sig.clone();
+    let mut substitute = common::substitute_for(&generics, &given).unwrap();
+    substitute.visit_signature_mut(&mut sig);
+    assert_eq!(s(&sig), s(&expected));
+    // `substitute_args()` knows no kinds: a bare const argument is parsed as a type.
+    let mut args: Vec<GenericArgument> = vec![parse_quote!([u8; { N }])];
+    substitute_args(args.iter_mut(), |name: &Ident| {
+        (name == "N").then(|| parse_quote!(M))
+    })
+    .unwrap();
+    assert_eq!(s(&args[0]), s(&quote!([u8; { M }])));
+}

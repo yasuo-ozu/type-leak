@@ -169,6 +169,24 @@ pub mod m {
         fn get(&self) -> U;
     }
 
+    /// 9303 (F131): the block of a length declares `K`, the name of a type parameter of the trait.
+    /// The impl of `Shadowed9303<u8>` wrote `u8` for it (`{ const K: usize = 3; { u8 } }`, E0423).
+    /// Now the name stays: a type parameter is no value.
+    #[leak(
+        helper = crate::__macro,
+        repeater = crate::Repeater,
+        module = crate::m,
+    )]
+    pub trait Shadowed9303<K> {
+        fn get(
+            &self,
+            a: [u8; {
+                const K: usize = 3;
+                K
+            }],
+        ) -> usize;
+    }
+
     pub struct Pair<V>(pub V, pub V);
 
     /// Where clauses, typed receivers, argument patterns, HRTB, elided lifetimes and RPITIT.
@@ -314,6 +332,18 @@ pub mod m {
     impl Defaulted<u8, u32> for Inner {
         fn get(&self, t: u8) -> u32 {
             t as u32 + 100
+        }
+    }
+
+    impl<K> Shadowed9303<K> for Inner {
+        fn get(
+            &self,
+            a: [u8; {
+                const K: usize = 3;
+                K
+            }],
+        ) -> usize {
+            a.len()
         }
     }
 
@@ -2525,6 +2555,23 @@ pub mod kinds {
                 c()
             }
             3
+        }],
+    );
+
+    // F129 (`tests/findings/findings.rs`): a name in a pattern that is no binding is read. It fails
+    // to build on the code before the fix.
+
+    /// A constant of this crate, which the Referrer's crate does not have.
+    pub const FOO9302: usize = 5;
+
+    /// 9302: the length of the array matches `FOO9302`. The Leaker did not read it, so `Rel` alone
+    /// was the entry, and the copy took `FOO9302` for a binding (E0408 in the or-pattern). The array
+    /// is the entry now.
+    #[prop_leak(id = 9302)]
+    pub struct PatternConst9302(
+        pub  [Rel; match 0 {
+            FOO9302 | 7 => 1,
+            _ => 2,
         }],
     );
 

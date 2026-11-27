@@ -192,6 +192,7 @@ impl<'ast, A: Allow> syn::visit::Visit<'ast> for View<'_, '_, A> {
         visit_lifetime: Lifetime,
         visit_macro: Macro,
         visit_parenthesized_generic_arguments: ParenthesizedGenericArguments,
+        visit_pat_ident: PatIdent,
         visit_path: Path,
         visit_predicate_type: PredicateType,
         visit_qself: QSelf,

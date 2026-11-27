@@ -31,6 +31,9 @@ type_leak_test_leaker::m::Defaults!(
 pub struct G9246<const M: usize>(pub Inner);
 type_leak_test_leaker::m::Braced9246!(impl<const M: usize> Braced9246<{ M }> for G9246<M> => 0);
 
+// A block in a signature declares the name of a type parameter of the trait: it stays (F131).
+type_leak_test_leaker::m::Shadowed9303!(impl Shadowed9303<u8> for Concrete => 0);
+
 // Where clauses, typed receivers, argument patterns, HRTB, elided lifetimes and RPITIT.
 type_leak_test_leaker::m::Edge!(impl Edge<u8> for Concrete => 0);
 
@@ -370,6 +373,8 @@ pub mod kinds {
     type_leak_test_leaker::__tl_prop_9264!(path = ::type_leak_test_leaker::kinds);
     // The names that a block in an array length declares are local (F110).
     type_leak_test_leaker::__tl_prop_9271!(path = ::type_leak_test_leaker::kinds);
+    // A name in a pattern that is no binding is read: the array is the entry (F129).
+    type_leak_test_leaker::__tl_prop_9302!(path = ::type_leak_test_leaker::kinds);
     // An array that is optional through its length and keeps a method lifetime is written as it
     // is, and the lifetime stays in an input (F111).
     type_leak_test_leaker::__tl_prop_9272!(path = ::type_leak_test_leaker::kinds);

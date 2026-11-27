@@ -1254,9 +1254,13 @@ impl<F: FnMut(&Ident, Kind) -> Option<GenericArgument>> SiteFold<'_, F> {
     }
 
     /// The const for `name`, if there is an answer, written as the expression `{ value }`: a const,
-    /// or a type that is one identifier (a bare const argument is parsed as a type).
+    /// or for `substitute_args()` a type that is one identifier (a bare const argument is parsed as
+    /// a type). A `Substitute` keeps the name for a type: there it is a local.
     fn braced_const_for(&mut self, name: &Ident) -> Option<Expr> {
         let answer = self.answers.of(name, Kind::TypeOrConst)?;
+        if let (GenericArgument::Type(_), Mode::Impl(..)) = (&answer, self.mode) {
+            return None;
+        }
         match const_argument(&answer) {
             Some(value) => Some(braced_const(&value)),
             None => {

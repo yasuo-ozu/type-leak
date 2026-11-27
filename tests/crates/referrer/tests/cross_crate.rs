@@ -17,7 +17,7 @@ use syn::parse_quote;
 use type_leak::{EntryId, Projection};
 use type_leak_test_leaker::m::{
     Braced9246, Consts, Defaulted, Defaults, DollarCrate, Edge, Holder, Inner, Plain, RelDefault,
-    RelType,
+    RelType, Shadowed9303,
 };
 use type_leak_test_referrer::{Concrete, Explicit, Generic, Generic2, Omitted, G9246};
 
@@ -92,6 +92,13 @@ fn braced_argument_for_a_braced_default() {
     let g = G9246::<3>(Inner);
     let got: [u8; 3] = <G9246<3> as Braced9246<3>>::get(&g);
     assert_eq!(got, [3, 3, 3]);
+}
+
+/// F131: the block of a length declares `K`, a type parameter of the trait. The Referrer's crate
+/// does not build with `u8` written for it.
+#[test]
+fn a_name_that_a_block_declares_is_no_argument() {
+    assert_eq!(Shadowed9303::<u8>::get(&Concrete(Inner), [0; 3]), 3);
 }
 
 #[test]
@@ -890,6 +897,9 @@ fn every_item_kind_is_leaked_across_crates() {
         // F110: the parameter of a closure and the local of a function in the length of an array
         // are local, not relative paths: `Rel` is the entry (the Leaker rejected the item).
         (9271, __tl_report_9271!(), ok("struct", 1, 2, 2)),
+        // F129: a const in a pattern in the length of an array is read: the array is the entry (the
+        // copy took `FOO9302` for a binding).
+        (9302, __tl_report_9302!(), ok("struct", 1, 1, 1)),
         // F113: the root of a `use` in a block in the length of an array is read: each array is the
         // entry (the copy of the second, where nothing else names the import, could not resolve
         // `rel9274`).

@@ -2870,9 +2870,10 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 leaked: HashMap::new(),
             });
         }
-        // The generics are in scope while the lifetimes are checked, which needs them.
+        // The generics are in scope while the lifetimes are checked, which needs them. The
+        // parameters bind in a scope of their own.
         let walk = |visitor: &mut Self| {
-            visitor.with_arguments_of(sig, f);
+            visitor.scoped(|visitor| visitor.with_arguments_of(sig, f));
             if compared {
                 visitor.check_leaked_lifetimes(sig);
             }
@@ -3527,96 +3528,6 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
         }
     }
 
-    /// Runs `f` in a new scope of `Position::locals`, with the bindings of `pats` declared.
-    fn with_locals<'p>(
-        &mut self,
-        pats: impl IntoIterator<Item = &'p Pat>,
-        f: impl FnOnce(&mut Self),
-    ) {
-        self.position.locals.scopes.push(ValueScope::default());
-        for pat in pats {
-            self.bind_pattern(pat);
-        }
-        f(self);
-        self.position.locals.scopes.pop();
-    }
-
-    fn bind_pattern(&mut self, pat: &Pat) {
-        for ident in bindings_of(pat) {
-            self.position.locals.bind(&ident);
-        }
-    }
-
-    fn walk_head(&mut self, attrs: &[Attribute], label: Option<&Label>) {
-        visit_attributes(self, attrs);
-        if let Some(label) = label {
-            self.visit_label(label);
-        }
-    }
-
-    /// Walks `i` as `syn::visit::visit_expr()` does, with the names that it declares in
-    /// `Position::locals`: a pattern binds in the body or branch after it.
-    fn walk_expr(&mut self, i: &Expr) {
-        match i {
-            Expr::While(e) => {
-                self.walk_head(&e.attrs, e.label.as_ref());
-                self.with_locals(None, |visitor| {
-                    visitor.visit_expr(&e.cond);
-                    visitor.visit_block(&e.body)
-                })
-            }
-            Expr::ForLoop(e) => {
-                self.walk_head(&e.attrs, e.label.as_ref());
-                self.visit_pat(&e.pat);
-                self.visit_expr(&e.expr);
-                self.with_locals(Some(&*e.pat), |visitor| visitor.visit_block(&e.body))
-            }
-            Expr::If(e) => {
-                self.walk_head(&e.attrs, None);
-                self.with_locals(None, |visitor| {
-                    visitor.visit_expr(&e.cond);
-                    visitor.visit_block(&e.then_branch)
-                });
-                if let Some((_, branch)) = &e.else_branch {
-                    self.visit_expr(branch);
-                }
-            }
-            Expr::Let(e) => {
-                syn::visit::visit_expr_let(self, e);
-                self.bind_pattern(&e.pat)
-            }
-            Expr::Closure(e) => self.with_locals(&e.inputs, |visitor| {
-                syn::visit::visit_expr_closure(visitor, e)
-            }),
-            Expr::Match(e) => {
-                self.walk_head(&e.attrs, None);
-                self.visit_expr(&e.expr);
-                for arm in &e.arms {
-                    self.with_locals(Some(&arm.pat), |visitor| visitor.visit_arm(arm));
-                }
-            }
-            _ => syn::visit::visit_expr(self, i),
-        }
-    }
-
-    /// Visits `item` of a block or a module in an expression, with the roots of a `use` read. An
-    /// item that `syn` leaves unparsed (`use {a::X, ::b::Y};`) is taken for a relative path.
-    fn walk_item(&mut self, item: &Item) {
-        match item {
-            Item::Use(i) => self.read_use(i),
-            Item::Verbatim(tokens) => {
-                let cause = Syntax::Unreadable(tokens.clone());
-                if self.position.type_depth > 0 {
-                    self.push_must(cause, None)
-                } else {
-                    self.push_relative_path(cause.clone(), cause, Reason::Unreadable, Vec::new())
-                }
-            }
-            _ => (),
-        }
-        self.visit_item(item)
-    }
-
     /// Reads each root of the `use` `i` as a path of the expression around is read, without the
     /// names `i` brings.
     fn read_use(&mut self, i: &ItemUse) {
@@ -3871,36 +3782,17 @@ impl<A: Allow> AnalyzeVisitor<'_, A> {
 }
 
 impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
-    /// As `syn::visit::visit_block()`, in a scope of `Position::locals` where its items are
-    /// declared, and each `let` from the next statement. An item sees no binding.
     fn visit_block(&mut self, i: &Block) {
-        self.with_locals(None, |visitor| {
-            let items = i.stmts.iter().filter_map(|stmt| match stmt {
-                Stmt::Item(item) => Some(item),
-                _ => None,
-            });
-            declare_items(&mut visitor.position.locals, items);
-            for stmt in &i.stmts {
-                match stmt {
-                    Stmt::Local(local) => {
-                        visitor.visit_local(local);
-                        visitor.bind_pattern(&local.pat);
-                    }
-                    Stmt::Item(item) => {
-                        let locals = &mut visitor.position.locals;
-                        let barrier = std::mem::replace(&mut locals.barrier, locals.scopes.len());
-                        visitor.walk_item(item);
-                        visitor.position.locals.barrier = barrier;
-                    }
-                    _ => visitor.visit_stmt(stmt),
-                }
-            }
-        })
+        walk_block(self, i)
     }
 
     fn visit_label(&mut self, i: &Label) {
         self.position.locals.declare(lifetime_name(&i.name));
         syn::visit::visit_label(self, i)
+    }
+
+    fn visit_pat_ident(&mut self, i: &PatIdent) {
+        walk_pat_ident(self, i)
     }
 
     fn visit_type_param(&mut self, i: &TypeParam) {
@@ -3973,6 +3865,7 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
     }
 
     fn visit_receiver(&mut self, i: &Receiver) {
+        self.position.locals.bind(&Ident::from(i.self_token));
         let outer = std::mem::replace(&mut self.position.in_receiver, true);
         syn::visit::visit_receiver(self, i);
         self.position.in_receiver = outer;
@@ -4519,14 +4412,20 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
             }
         }
         let outer = self.position.expr_owner;
-        if self.position.type_depth > 0 && outer.is_none() {
+        let outermost = self.position.type_depth > 0 && outer.is_none();
+        if outermost {
             self.position.expr_owner = Some(self.position.type_depth);
         }
         let reads_attributes = !self.position.attributes
             && (self.position.type_depth > 0 || self.position.in_const_arg);
         self.position.attributes |= reads_attributes;
         let enclosing = std::mem::take(&mut self.position.enclosing);
-        self.walk_expr(i);
+        // The outermost expression of a type has a scope for its names (a label at its top).
+        if outermost {
+            self.scoped(|visitor| walk_expr(visitor, i));
+        } else {
+            walk_expr(self, i);
+        }
         self.position.enclosing = enclosing;
         self.position.expr_owner = outer;
         self.position.attributes &= !reads_attributes;
@@ -5629,20 +5528,9 @@ impl<'r, A: Allow> AnalyzeVisitor<'r, A> {
     /// Checks the body `block` of the function `sig`, if bodies are read. `default`: it is the
     /// default body of a method of a trait. The generics of `sig` are in scope.
     fn check_body(&mut self, sig: &Signature, block: &Block, default: bool) {
+        // The visit of `sig` bound its parameters.
         if self.position.type_depth > 0 {
-            let params = sig.inputs.iter().filter_map(|input| match input {
-                FnArg::Typed(arg) => Some(&*arg.pat),
-                FnArg::Receiver(_) => None,
-            });
-            return self.with_locals(params, |visitor| {
-                if let Some(receiver) = sig.receiver() {
-                    visitor
-                        .position
-                        .locals
-                        .bind(&Ident::from(receiver.self_token));
-                }
-                visitor.visit_block(block)
-            });
+            return self.visit_block(block);
         }
         if !self.mode.check_bodies {
             return;
@@ -5759,6 +5647,211 @@ impl ValueScopes {
     }
 }
 
+/// A walk that keeps the names that the blocks of an expression declare. The walk of a type and
+/// the walk of a value share these scope rules.
+trait Locals<'ast>: Visit<'ast> + Sized {
+    fn locals(&mut self) -> &mut ValueScopes;
+
+    /// Declares the names that `item` gives the whole block around it.
+    fn declare_item(&mut self, item: &Item);
+
+    /// Walks `item` of a block ([`Locals::in_item()`]).
+    fn walk_item(&mut self, item: &'ast Item) {
+        self.visit_item(item)
+    }
+
+    /// Reads `name`, a name in a pattern that is no binding (a const, a unit struct).
+    fn read_name(&mut self, name: &Ident);
+
+    fn scoped(&mut self, f: impl FnOnce(&mut Self)) {
+        self.locals().scopes.push(ValueScope::default());
+        f(self);
+        self.locals().scopes.pop();
+    }
+
+    /// Runs `f` in a scope that sees the items around it, but not the bindings.
+    fn in_item(&mut self, f: impl FnOnce(&mut Self)) {
+        let locals = self.locals();
+        let barrier = std::mem::replace(&mut locals.barrier, locals.scopes.len());
+        self.scoped(f);
+        self.locals().barrier = barrier;
+    }
+}
+
+/// Walks the block `i` in a scope where its items are declared, and each `let` binds from the next
+/// statement.
+fn walk_block<'ast, V: Locals<'ast>>(v: &mut V, i: &'ast Block) {
+    v.scoped(|v| {
+        for stmt in &i.stmts {
+            if let Stmt::Item(item) = stmt {
+                v.declare_item(item);
+            }
+        }
+        for stmt in &i.stmts {
+            match stmt {
+                Stmt::Local(local) => walk_local(v, local),
+                Stmt::Item(item) => v.walk_item(item),
+                _ => v.visit_stmt(stmt),
+            }
+        }
+    })
+}
+
+/// The initializer does not see the bindings of the pattern.
+fn walk_local<'ast, V: Locals<'ast>>(v: &mut V, i: &'ast Local) {
+    visit_attributes(v, &i.attrs);
+    if let Some(init) = &i.init {
+        v.visit_expr(&init.expr);
+        if let Some((_, diverge)) = &init.diverge {
+            v.visit_expr(diverge);
+        }
+    }
+    v.visit_pat(&i.pat);
+}
+
+fn walk_pat_ident<'ast, V: Locals<'ast>>(v: &mut V, i: &'ast PatIdent) {
+    visit_attributes(v, &i.attrs);
+    if is_binding(i) {
+        v.locals().bind(&i.ident);
+    } else {
+        v.read_name(&i.ident);
+    }
+    if let Some((_, pat)) = &i.subpat {
+        v.visit_pat(pat);
+    }
+}
+
+/// Walks `i` as `syn::visit::visit_expr()` does, with the names that it declares: a pattern binds
+/// in the body or branch after it, and a closure's `for<'a>` in the closure.
+fn walk_expr<'ast, V: Locals<'ast>>(v: &mut V, i: &'ast Expr) {
+    match i {
+        Expr::While(e) => {
+            visit_attributes(v, &e.attrs);
+            if let Some(label) = &e.label {
+                v.visit_label(label);
+            }
+            v.scoped(|v| {
+                v.visit_expr(&e.cond);
+                v.visit_block(&e.body);
+            })
+        }
+        Expr::ForLoop(e) => {
+            visit_attributes(v, &e.attrs);
+            if let Some(label) = &e.label {
+                v.visit_label(label);
+            }
+            v.visit_expr(&e.expr);
+            v.scoped(|v| {
+                v.visit_pat(&e.pat);
+                v.visit_block(&e.body);
+            })
+        }
+        Expr::If(e) => {
+            visit_attributes(v, &e.attrs);
+            v.scoped(|v| {
+                v.visit_expr(&e.cond);
+                v.visit_block(&e.then_branch);
+            });
+            if let Some((_, branch)) = &e.else_branch {
+                v.visit_expr(branch);
+            }
+        }
+        Expr::Let(e) => {
+            visit_attributes(v, &e.attrs);
+            v.visit_expr(&e.expr);
+            v.visit_pat(&e.pat);
+        }
+        Expr::Closure(e) => {
+            visit_attributes(v, &e.attrs);
+            v.scoped(|v| {
+                for param in e.lifetimes.iter().flat_map(|binder| &binder.lifetimes) {
+                    if let GenericParam::Lifetime(param) = param {
+                        v.locals().declare(lifetime_name(&param.lifetime));
+                    }
+                }
+                for input in &e.inputs {
+                    v.visit_pat(input);
+                }
+                v.visit_return_type(&e.output);
+                v.visit_expr(&e.body);
+            })
+        }
+        Expr::Match(e) => {
+            visit_attributes(v, &e.attrs);
+            v.visit_expr(&e.expr);
+            for arm in &e.arms {
+                visit_attributes(v, &arm.attrs);
+                v.scoped(|v| {
+                    v.visit_pat(&arm.pat);
+                    if let Some((_, guard)) = &arm.guard {
+                        v.visit_expr(guard);
+                    }
+                    v.visit_expr(&arm.body);
+                })
+            }
+        }
+        _ => syn::visit::visit_expr(v, i),
+    }
+}
+
+impl<'ast, A: Allow> Locals<'ast> for AnalyzeVisitor<'_, A> {
+    fn locals(&mut self) -> &mut ValueScopes {
+        &mut self.position.locals
+    }
+
+    fn declare_item(&mut self, item: &Item) {
+        declare_items(&mut self.position.locals, Some(item));
+    }
+
+    /// Reads the roots of a `use`. An item that `syn` leaves unparsed (`use {a::X, ::b::Y};`) is
+    /// taken for a relative path.
+    fn walk_item(&mut self, item: &'ast Item) {
+        match item {
+            Item::Use(i) => self.read_use(i),
+            Item::Verbatim(tokens) => {
+                let cause = Syntax::Unreadable(tokens.clone());
+                if self.position.type_depth > 0 {
+                    self.push_must(cause, None)
+                } else {
+                    self.push_relative_path(cause.clone(), cause, Reason::Unreadable, Vec::new())
+                }
+            }
+            _ => (),
+        }
+        self.in_item(|visitor| visitor.visit_item(item));
+    }
+
+    /// The name is read where the copy writes the pattern: in a type, or in a const argument.
+    fn read_name(&mut self, name: &Ident) {
+        if self.position.type_depth > 0 || self.position.in_const_arg {
+            self.visit_expr_path(&ExprPath {
+                attrs: Vec::new(),
+                qself: None,
+                path: Path::from(name.clone()),
+            });
+        }
+    }
+}
+
+impl<'ast, A: Allow> Locals<'ast> for ValueWalk<'_, '_, A> {
+    fn locals(&mut self) -> &mut ValueScopes {
+        &mut self.names
+    }
+
+    fn declare_item(&mut self, item: &Item) {
+        for name in declared_names(item) {
+            self.names.declare(ident_name(&name));
+        }
+    }
+
+    fn read_name(&mut self, name: &Ident) {
+        let cause = Syntax::expr_path(&Path::from(name.clone()));
+        if !self.is_known(&cause) {
+            self.reject(cause, None);
+        }
+    }
+}
+
 /// The walk of a value: it rejects the relative paths and leaks the types in type positions.
 struct ValueWalk<'a, 'r, A> {
     visitor: &'a mut AnalyzeVisitor<'r, A>,
@@ -5788,12 +5881,6 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
             declared_name: None,
             self_items: 0,
         }
-    }
-
-    fn scoped(&mut self, f: impl FnOnce(&mut Self)) {
-        self.names.scopes.push(ValueScope::default());
-        f(self);
-        self.names.scopes.pop();
     }
 
     /// Returns `true` if the path starts with a name that the value declares: an item (a path of
@@ -5877,14 +5964,6 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
         });
     }
 
-    /// Declares the names that `item` introduces in the block around it, where they are visible
-    /// from the first statement.
-    fn declare_item(&mut self, item: &Item) {
-        for name in declared_names(item) {
-            self.names.declare(ident_name(&name));
-        }
-    }
-
     /// Handles a type in a type position of the value: it is leaked as any type of the item is,
     /// unless it names something the value declares or holds syntax that `syn` leaves unparsed.
     /// Then it is read here, and a relative path in it is rejected.
@@ -5914,13 +5993,6 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
         self.visitor.signatures = signatures;
         if let Err(payload) = outcome {
             resume_unwind(payload);
-        }
-    }
-
-    fn check_name(&mut self, ident: &Ident) {
-        let cause = Syntax::expr_path(&Path::from(ident.clone()));
-        if !self.is_known(&cause) {
-            self.reject(cause, None);
         }
     }
 
@@ -6047,7 +6119,7 @@ impl<A: Allow> MacroArguments for ValueWalk<'_, '_, A> {
     }
 
     fn captured(&mut self, name: &Ident) {
-        self.check_name(name)
+        self.read_name(name)
     }
 
     fn unreadable(&mut self, call: TokenStream) {
@@ -6139,7 +6211,7 @@ impl<'ast, A: Allow> Visit<'ast> for ValueWalk<'_, '_, A> {
     fn visit_expr(&mut self, i: &'ast Expr) {
         match i {
             Expr::Verbatim(tokens) => self.cannot_read(tokens.clone(), "syn does not parse it"),
-            _ => syn::visit::visit_expr(self, i),
+            _ => walk_expr(self, i),
         }
     }
 
@@ -6170,15 +6242,7 @@ impl<'ast, A: Allow> Visit<'ast> for ValueWalk<'_, '_, A> {
     }
 
     fn visit_pat_ident(&mut self, i: &'ast PatIdent) {
-        visit_attributes(self, &i.attrs);
-        if is_binding(i) {
-            self.names.bind(&i.ident);
-        } else {
-            self.check_name(&i.ident);
-        }
-        if let Some((_, pat)) = &i.subpat {
-            self.visit_pat(pat);
-        }
+        walk_pat_ident(self, i)
     }
 
     fn visit_generics(&mut self, i: &'ast Generics) {
@@ -6193,28 +6257,7 @@ impl<'ast, A: Allow> Visit<'ast> for ValueWalk<'_, '_, A> {
     }
 
     fn visit_block(&mut self, i: &'ast Block) {
-        self.scoped(|walk| {
-            for stmt in &i.stmts {
-                if let Stmt::Item(item) = stmt {
-                    walk.declare_item(item);
-                }
-            }
-            for stmt in &i.stmts {
-                walk.visit_stmt(stmt);
-            }
-        })
-    }
-
-    /// The initializer does not see the bindings of the pattern.
-    fn visit_local(&mut self, i: &'ast Local) {
-        visit_attributes(self, &i.attrs);
-        if let Some(init) = &i.init {
-            self.visit_expr(&init.expr);
-            if let Some((_, diverge)) = &init.diverge {
-                self.visit_expr(diverge);
-            }
-        }
-        self.visit_pat(&i.pat);
+        walk_block(self, i)
     }
 
     fn visit_item(&mut self, i: &'ast Item) {
@@ -6222,15 +6265,14 @@ impl<'ast, A: Allow> Visit<'ast> for ValueWalk<'_, '_, A> {
             Item::Use(item) => self.names.hide_own_names(item),
             _ => Vec::new(),
         };
-        // The item sees the items around it, and the generics of its own, not the bindings.
-        let outer = std::mem::replace(&mut self.names.barrier, self.names.scopes.len());
+        // The item sees the generics of its own too.
         self.reads += 1;
         let has_self = matches!(
             i,
             Item::Struct(_) | Item::Enum(_) | Item::Union(_) | Item::Trait(_) | Item::Impl(_)
         );
         self.self_items += usize::from(has_self);
-        self.scoped(|walk| match i {
+        self.in_item(|walk| match i {
             Item::Use(item) => {
                 visit_attributes(walk, &item.attrs);
                 if has_glob(&item.tree) {
@@ -6253,7 +6295,6 @@ impl<'ast, A: Allow> Visit<'ast> for ValueWalk<'_, '_, A> {
         });
         self.self_items -= usize::from(has_self);
         self.reads -= 1;
-        self.names.barrier = outer;
         self.names.restore(hidden);
     }
 
@@ -6272,70 +6313,6 @@ impl<'ast, A: Allow> Visit<'ast> for ValueWalk<'_, '_, A> {
 
     fn visit_trait_item(&mut self, i: &'ast TraitItem) {
         self.scoped(|walk| syn::visit::visit_trait_item(walk, i))
-    }
-
-    fn visit_expr_closure(&mut self, i: &'ast ExprClosure) {
-        visit_attributes(self, &i.attrs);
-        self.scoped(|walk| {
-            // `for<'a> |x: &'a u8| ..` declares a lifetime that only the closure knows.
-            for param in i.lifetimes.iter().flat_map(|binder| &binder.lifetimes) {
-                if let GenericParam::Lifetime(param) = param {
-                    walk.names.declare(lifetime_name(&param.lifetime));
-                }
-            }
-            for input in &i.inputs {
-                walk.visit_pat(input);
-            }
-            walk.visit_return_type(&i.output);
-            walk.visit_expr(&i.body);
-        })
-    }
-
-    /// The bindings of the pattern are those of the guard and the body.
-    fn visit_arm(&mut self, i: &'ast Arm) {
-        visit_attributes(self, &i.attrs);
-        self.scoped(|walk| {
-            walk.visit_pat(&i.pat);
-            if let Some((_, guard)) = &i.guard {
-                walk.visit_expr(guard);
-            }
-            walk.visit_expr(&i.body);
-        })
-    }
-
-    /// The bindings of `if let` are those of the first branch.
-    fn visit_expr_if(&mut self, i: &'ast ExprIf) {
-        visit_attributes(self, &i.attrs);
-        self.scoped(|walk| {
-            walk.visit_expr(&i.cond);
-            walk.visit_block(&i.then_branch);
-        });
-        if let Some((_, branch)) = &i.else_branch {
-            self.visit_expr(branch);
-        }
-    }
-
-    fn visit_expr_while(&mut self, i: &'ast ExprWhile) {
-        visit_attributes(self, &i.attrs);
-        self.scoped(|walk| {
-            walk.visit_expr(&i.cond);
-            walk.visit_block(&i.body);
-        })
-    }
-
-    fn visit_expr_let(&mut self, i: &'ast ExprLet) {
-        visit_attributes(self, &i.attrs);
-        self.visit_expr(&i.expr);
-        self.visit_pat(&i.pat);
-    }
-
-    fn visit_expr_for_loop(&mut self, i: &'ast ExprForLoop) {
-        visit_attributes(self, &i.attrs);
-        self.visit_expr(&i.expr);
-        self.scoped(|walk| {
-            walk.visit_pat(&i.pat);
-            walk.visit_block(&i.body);
-        })
     }
 }
 
@@ -6434,24 +6411,6 @@ fn declare_items<'i>(locals: &mut ValueScopes, items: impl IntoIterator<Item = &
             }
         }
     }
-}
-
-fn bindings_of(pat: &Pat) -> Vec<Ident> {
-    struct Bindings(Vec<Ident>);
-    impl<'ast> Visit<'ast> for Bindings {
-        fn visit_pat_ident(&mut self, i: &'ast PatIdent) {
-            if is_binding(i) {
-                self.0.push(i.ident.clone());
-            }
-            syn::visit::visit_pat_ident(self, i)
-        }
-        fn visit_type(&mut self, _: &'ast Type) {}
-        fn visit_expr(&mut self, _: &'ast Expr) {}
-        fn visit_block(&mut self, _: &'ast Block) {}
-    }
-    let mut bindings = Bindings(Vec::new());
-    bindings.visit_pat(pat);
-    bindings.0
 }
 
 pub(crate) fn use_tree_roots(tree: &UseTree) -> Vec<&Ident> {
