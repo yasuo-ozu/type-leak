@@ -4131,7 +4131,7 @@ impl Gen {
         for (bounded, bounds) in bound_clauses(text) {
             let generic = bounded_generic(&bounded, &generics).is_some();
             let item = bounded.contains("::Item") || bounds.contains("::Item");
-            if !generic && !item {
+            if !generic {
                 let predicate = format!("{}: {}", bounded, bounds);
                 let sized_only = split_top(&bounds, '+').iter().all(|bound| {
                     let bound = norm(bound);
@@ -4145,6 +4145,8 @@ impl Gen {
                     self.tags
                         .insert(format!("{}{}", TAG_TYPE_PREDICATE_AT, norm(&predicate)));
                 }
+            }
+            if !generic && !item {
                 continue;
             }
             for bound in split_top(&bounds, '+') {
