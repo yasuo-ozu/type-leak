@@ -163,7 +163,8 @@ fn macro_name(module: &Ident) -> Ident {
 /// [`Referrer::visitor()`] and [`Referrer::complete_args()`] call
 /// [`type_of()`](Projection::type_of) for each entry they write, and [`Referrer::repeater_impls()`]
 /// calls [`impl_of()`](Projection::impl_of) for each entry. The type that `type_of()` writes in
-/// crate B must resolve to the `Type` of the impl that `impl_of()` writes in crate A.
+/// crate B must resolve to the `Type` of the impl that `impl_of()` writes in crate A. A Referrer
+/// with no entries calls neither, so a macro without a Repeater module can pass its own type.
 pub trait Projection {
     /// Returns the type that stands for `entry` in a copy, where `Self` is `self_ty`. `context` is
     /// the [`Context`] of the entry. On an error, the visitor leaves the entry as written.
