@@ -1042,6 +1042,15 @@ impl Context {
             }
             None => false,
         };
+        // The self type of an impl implies what its references need (`T: 'a` for `&'a S<T>`): its
+        // impl has them, and so has the context of an entry that needs `Self`.
+        if let (Some(SelfRequirement::Type(self_ty)), true, false) =
+            (self_req, mentions_self, free_self)
+        {
+            let env = Binding::of(&params, &predicates);
+            let found = implied_outlives(self_ty, scopes, &params, &env, None, &[]);
+            add_outlives(&mut params, found);
+        }
         let mut self_outlives = Vec::new();
         // A written `Self: 'a` moves into `self_outlives`, so written and implied give one context.
         if self_req.is_some() {
@@ -2188,6 +2197,12 @@ fn self_type_outlives(
             found.extend(implied_outlives(&referent, scopes, params, &env, None, &[]));
         }
     }
+    add_outlives(params, found)
+}
+
+/// Adds to `params` the outlives bounds `found` on them that they do not have. Returns `true` if it
+/// added one.
+fn add_outlives(params: &mut [GenericParam], found: Vec<(Bounded, Lifetime)>) -> bool {
     let mut added = false;
     for (bounded, lifetime) in found {
         let has = |bound: &TypeParamBound| matches!(bound, TypeParamBound::Lifetime(known) if same_lifetime(known, &lifetime));

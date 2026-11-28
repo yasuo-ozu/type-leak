@@ -20589,3 +20589,98 @@ fn f143_a_predicate_on_self_belongs_only_to_what_names_self() {
         assert_eq!(found_entries, *entries, "{}", s(item));
     }
 }
+
+// ── F144 ─────────────────────────────────────────────────────────────────────
+
+/// F144 (fixed): the outlives bounds that the self type of an impl implies were not in the context
+/// of an entry that needs `Self` (ISSUES #22 L2).
+///
+/// Trigger: `impl<'a, T> ::p::TrL<'a> for &'a MyType<T> { type O = Rel<Self>; }`: `&'a MyType<T>`
+/// implies `T: 'a`, but `Rel<Self>` had the context `<'a, T>`. A copy on another type that writes
+/// `T: 'a` did not find the entry (E0425, `finish()` Ok), and one without it was E0309.
+/// Fix: the context of an entry that needs `Self` (`SelfRequirement::Type`) takes the outlives
+/// bounds that the references in the self type imply, as rustc gives them to the impl (fixture
+/// 9313). The Referrer adds them the same way, so a copy finds the entry whether it writes them or
+/// not, and must prove them where it writes the host. A path implies nothing to the Leaker
+/// (`Leaker` docs, "Outlives bounds").
+#[test]
+fn f144_the_outlives_bounds_that_the_self_type_implies_are_in_the_context_of_self() {
+    let item: ItemImpl = parse_quote!(
+        impl<'a, T> ::p::TrL<'a> for &'a MyType<T> {
+            type O = Rel<Self>;
+            type P = Rel2<T>;
+        }
+    );
+    let mut leaker = common::std_leaker();
+    let context = leaker.intern_impl(&item);
+    let referrer = leaker.into_referrer().clean();
+    // `Rel2<T>` needs no `Self`: its context is as before.
+    assert_eq!(
+        common::entries_with_generics(&referrer),
+        [
+            common::e("Rel < Self >", "< 'a , T : 'a >"),
+            common::e("Rel2 < T >", "< T >"),
+        ]
+    );
+    assert_eq!(
+        common::impl_args(&impl_of(&referrer, 0)),
+        parse_quote!((&'a (), T, &'a T))
+    );
+    // A copy on another type finds the entry of `Self`, with `T: 'a` written (which it needs where
+    // it writes the host) or not. The entry of `Rel2<T>` has its context: with `T: 'a` written, only
+    // `with_outer_generics()` finds it.
+    let host: Type = parse_quote!(&'a ::a::MyType<T>);
+    for (copy, bound) in [
+        (
+            quote!(
+                impl<'a, T: 'a> LocalTrL<'a> for Local<T> {
+                    type O = Rel<Self>;
+                    type P = Rel2<T>;
+                }
+            ),
+            true,
+        ),
+        (
+            quote!(
+                impl<'a, T> LocalTrL<'a> for Local<T> {
+                    type O = Rel<Self>;
+                    type P = Rel2<T>;
+                }
+            ),
+            false,
+        ),
+    ] {
+        for outer in [false, true] {
+            let mut copy: ItemImpl = parse2(copy.clone()).unwrap();
+            let visitor = common::visitor(&referrer, context, common::placeholder);
+            let mut visitor = match outer {
+                true => visitor.with_outer_generics(),
+                false => visitor,
+            };
+            visitor = visitor.with_self(host.clone());
+            visitor.visit_item_impl_mut(&mut copy);
+            let text = s(&copy);
+            assert!(text.contains("type O = P < 0usize >"), "{}", text);
+            let found = text.contains("type P = P < 1usize >");
+            assert_eq!(found, outer || !bound, "{}", text);
+        }
+    }
+    // A use site of the impl: its arguments go into the entry's.
+    let given: Vec<GenericArgument> = vec![parse_quote!('x), parse_quote!(u8)];
+    let mut ty: Type = parse_quote!(Rel<Self>);
+    referrer
+        .visitor(context, common::test_projection())
+        .with_self(host)
+        .unwrap()
+        .visit_type_mut(&mut ty);
+    let mut substitute = referrer
+        .complete_args(context, &given, common::test_projection())
+        .unwrap();
+    substitute.visit_type_mut(&mut ty);
+    let text = s(&ty);
+    assert!(
+        text.contains("& 'x :: a :: MyType < u8 >") && text.contains("(& 'x () , u8 , & 'x u8)"),
+        "{}",
+        text
+    );
+}

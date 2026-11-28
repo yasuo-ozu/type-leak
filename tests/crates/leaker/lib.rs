@@ -3889,3 +3889,24 @@ pub mod p9312 {
         }
     }
 }
+
+/// Fixture 9313 (F144, ISSUES #22 L2): `&'a MyType9313<T>` implies `T: 'a`, which the context of
+/// `Rel9313<Self>` now has. The copy on another type writes `T: 'a`: it did not find the entry
+/// before, and wrote `Rel9313<Self>` as written (E0412 in the Referrer's crate).
+pub mod p9313 {
+    use core::marker::PhantomData;
+    use type_leak_test_macro::leak_type;
+
+    pub struct Rel9313<T: ?Sized>(pub PhantomData<*const T>);
+
+    pub struct MyType9313<T>(pub T);
+
+    pub trait TrL9313<'a> {
+        type O: ?Sized;
+    }
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9313)]
+    impl<'a, T> ::type_leak_test_leaker::p9313::TrL9313<'a> for &'a MyType9313<T> {
+        type O = Rel9313<Self>;
+    }
+}

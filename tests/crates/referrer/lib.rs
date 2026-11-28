@@ -958,3 +958,15 @@ pub mod p9312 {
         }
     });
 }
+
+/// 9313 (F144, L2): the copy on `Local9313<T>`, with the host `&'a MyType9313<T>` and `T: 'a`, which
+/// the host needs (`Rel9313` is not in scope here).
+pub mod p9313 {
+    pub struct Local9313<T>(pub T);
+
+    type_leak_test_leaker::__tl_type_MyType9313!(copy [&'a ::type_leak_test_leaker::p9313::MyType9313<T>] {
+        impl<'a, T: 'a> ::type_leak_test_leaker::p9313::TrL9313<'a> for Local9313<T> {
+            type O = Rel9313<Self>;
+        }
+    });
+}

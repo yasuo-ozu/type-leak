@@ -3063,3 +3063,16 @@ fn an_impl_of_a_struct_with_inferred_outlives_builds() {
     let wrap: Wrap9312<&u8> = local.wrap();
     assert_eq!(*wrap.0, 4);
 }
+
+/// Fixture 9313 (F144, ISSUES #22 L2): the copy's associated type is the original's.
+#[test]
+fn the_self_type_gives_its_outlives_bounds_to_the_entries_of_self() {
+    use type_leak_test_leaker::p9313::{MyType9313, Rel9313, TrL9313};
+    use type_leak_test_referrer::p9313::Local9313;
+    fn same<'a, T: 'a>(
+        x: <Local9313<T> as TrL9313<'a>>::O,
+    ) -> <&'a MyType9313<T> as TrL9313<'a>>::O {
+        x
+    }
+    let _: Rel9313<&MyType9313<u8>> = same::<u8>(Rel9313(core::marker::PhantomData));
+}

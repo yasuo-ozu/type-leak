@@ -1191,7 +1191,8 @@ fn implement_impl(input: ImplementInput) -> Result<TokenStream> {
     })
 }
 
-/// The Leaker side for a struct, an enum, a union or an impl (named by its self type):
+/// The Leaker side for a struct, an enum, a union or an impl (named by its self type, or the type
+/// that a reference there refers to):
 /// `#[leak_type(helper = .., repeater = .., module = ..)]` writes the item, the Repeater impls of
 /// its entries and the exported `macro_rules! __tl_type_<Name>`, which the Referrer's crate calls as
 /// `__tl_type_<Name>!(copy [SelfTy] { items })` (with `SelfTy` given to `Visitor::with_self()`, if
@@ -1216,13 +1217,20 @@ fn leak_type_impl(args: LeakArgs, item: Item) -> Result<TokenStream> {
         Item::Struct(i) => (leaker.intern_struct(i), &i.ident),
         Item::Enum(i) => (leaker.intern_enum(i), &i.ident),
         Item::Union(i) => (leaker.intern_union(i), &i.ident),
-        Item::Impl(i) => match &*i.self_ty {
-            Type::Path(TypePath { qself: None, path }) => {
-                let ident = &path.segments.last().expect("a path has a name").ident;
-                (leaker.intern_impl(i), ident)
+        // An impl is named by its self type, or by the type that a reference there refers to.
+        Item::Impl(i) => {
+            let named = match &*i.self_ty {
+                Type::Reference(reference) => &*reference.elem,
+                other => other,
+            };
+            match named {
+                Type::Path(TypePath { qself: None, path }) => {
+                    let ident = &path.segments.last().expect("a path has a name").ident;
+                    (leaker.intern_impl(i), ident)
+                }
+                other => return Err(Error::new(other.span(), "expected a path")),
             }
-            other => return Err(Error::new(other.span(), "expected a path")),
-        },
+        }
         _ => {
             return Err(Error::new(
                 item.span(),
