@@ -578,7 +578,7 @@ fn module_check(path: &Path) -> ItemConst {
         .span();
     parse2(quote_spanned! {at =>
         const _: () = {
-            #[allow(dead_code)]
+            #[allow(dead_code, unused_qualifications)]
             fn __type_leak_is_here(
                 x: &dyn self::Repeater0<(), 0, Type = ()>,
             ) -> &dyn #path::Repeater0<(), 0, Type = ()> {

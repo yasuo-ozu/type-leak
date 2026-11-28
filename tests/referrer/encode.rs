@@ -69,7 +69,7 @@ fn the_repeater_definition_has_the_documented_shape() {
     // to the same trait at the path.
     let check: Item = parse_quote! {
         const _: () = {
-            #[allow(dead_code)]
+            #[allow(dead_code, unused_qualifications)]
             fn __type_leak_is_here(
                 x: &dyn self::Repeater0<(), 0, Type = ()>,
             ) -> &dyn crate::__repeater::Repeater0<(), 0, Type = ()> {

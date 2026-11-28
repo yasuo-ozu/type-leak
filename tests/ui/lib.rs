@@ -270,6 +270,14 @@ pub mod path_to_another_module {
     type_leak_ui_shim::macros::define_repeater!(pub crate::other::Repeater);
 }
 
+/// A crate that denies `unused_qualifications` builds the Repeater module: the check in the module
+/// names its traits by paths that the module itself does not need.
+#[subcrate(::type_leak_ui_shim)]
+pub mod deny_unused_qualifications {
+    #![deny(unused_qualifications)]
+    type_leak_ui_shim::macros::define_repeater!(pub crate::Repeater);
+}
+
 /// The UI checks are made when the package is built; this test shows only that the Leaker's crate of
 /// the copies is a real crate, usable from here, and gives `cargo test` something to build and run.
 #[cfg(test)]
