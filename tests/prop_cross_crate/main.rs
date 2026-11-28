@@ -6485,6 +6485,12 @@ mod checks {
             [gen::FORCED_MACRO_PATH]
         );
         assert!(forced("pub struct S1_1 { pub f0: [u8; ::k::two!()] }").is_empty());
+        // Not in the self type of an impl, which the Leaker does not analyze.
+        assert!(forced("impl<E> ::k::m0::Tr for ([u8; two!()], E) {\n}\n").is_empty());
+        assert_eq!(
+            forced("impl<E> ::k::m0::Tr for E {\nfn m(&self, a: [u8; two!()]) {}\n}\n"),
+            [gen::FORCED_MACRO_PATH]
+        );
         assert_eq!(forced("fn m(&self, ae: Rl<'_>);"), [gen::FORCED_ELIDED_ARG]);
         assert_eq!(
             forced("fn m(&self, ae: super::base::Bl<'_>);"),

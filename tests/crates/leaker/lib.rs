@@ -3884,6 +3884,9 @@ pub mod p9312 {
         pub fn len(&self) -> usize {
             1
         }
+        pub fn is_empty(&self) -> bool {
+            false
+        }
         pub fn wrap(&self) -> Wrap9312<&'a T> {
             Wrap9312(self.0)
         }

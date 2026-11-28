@@ -7026,9 +7026,11 @@ pub fn forced_in(text: &str) -> Vec<&'static str> {
     if predicate_on_relative_type_with_self(text) {
         out.push(FORCED_SELF_IN_TRAIT_PRED);
     }
-    if text
+    // Not in the self type of an impl, which the Leaker does not analyze.
+    let read = without_impl_self_type(text);
+    if read
         .match_indices("two!(")
-        .any(|(at, _)| !text[..at].ends_with("::"))
+        .any(|(at, _)| !read[..at].ends_with("::"))
     {
         out.push(FORCED_MACRO_PATH);
     }
@@ -7872,6 +7874,28 @@ fn opens_path(prefix: &[char], open: char) -> bool {
 
 /// The self type of an impl, written out (`impl<T> Tr for S<T> where ..`: `S<T>`), or `None` if the
 /// text has no impl.
+/// `text` without the self type of the impl in it, if it is one.
+fn without_impl_self_type(text: &str) -> String {
+    let self_ty = match impl_self_type(text) {
+        Some(self_ty) => self_ty,
+        None => return text.to_string(),
+    };
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let header = line.trim_start();
+        if header.starts_with("impl<") || header.starts_with("impl ") {
+            let head = line.split(" where ").next().unwrap_or(line);
+            if let Some(at) = head.rfind(&self_ty) {
+                let at = start + at;
+                return format!("{}{}", &text[..at], &text[at + self_ty.len()..]);
+            }
+            break;
+        }
+        start += line.len();
+    }
+    text.to_string()
+}
+
 fn impl_self_type(text: &str) -> Option<String> {
     let line = text
         .lines()

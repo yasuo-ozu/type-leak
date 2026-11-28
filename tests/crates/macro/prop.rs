@@ -814,41 +814,79 @@ fn self_alias_name(id: u64) -> Ident {
 }
 
 /// The generics of [`self_alias_name()`]: the lifetimes of the impl and the type and const
-/// parameters that its self type names (rustc refuses an unused one), with the bounds that name no
-/// other parameter and no `Self` (`T::Item` is resolved by them).
+/// parameters that its self type names (rustc refuses an unused one). A parameter whose associated
+/// type the self type names (`T::Item`, `<T>::Item`) keeps the trait bounds that resolve it.
 fn self_alias_generics(i: &ItemImpl) -> Generics {
-    let self_ty = &i.self_ty;
-    let tokens = quote!(#self_ty);
-    let names = |tokens: &TokenStream, param: &GenericParam| match param {
+    /// The first names of the relative paths (`T` in `T::Item`, not in `self::T`), and those of
+    /// the paths that name an associated type of them.
+    #[derive(Default)]
+    struct Heads {
+        heads: HashSet<String>,
+        projected: HashSet<String>,
+    }
+    impl<'ast> Visit<'ast> for Heads {
+        fn visit_type_path(&mut self, ty: &'ast TypePath) {
+            let path = &ty.path;
+            match &ty.qself {
+                Some(qself) if qself.position == 0 => {
+                    if let Type::Path(TypePath { qself: None, path }) = &*qself.ty {
+                        if let Some(ident) = path.get_ident() {
+                            self.projected.insert(ident.to_string());
+                        }
+                    }
+                }
+                None if path.leading_colon.is_none() && path.segments.len() > 1 => {
+                    self.projected.insert(path.segments[0].ident.to_string());
+                }
+                _ => (),
+            }
+            syn::visit::visit_type_path(self, ty)
+        }
+        fn visit_path(&mut self, path: &'ast Path) {
+            if let (None, Some(first)) = (path.leading_colon, path.segments.first()) {
+                self.heads.insert(first.ident.to_string());
+            }
+            syn::visit::visit_path(self, path)
+        }
+    }
+    let mut found = Heads::default();
+    found.visit_type(&i.self_ty);
+    let used = |param: &&GenericParam| match param {
         GenericParam::Lifetime(_) => true,
-        _ => count_name(tokens.clone(), &param_name(param)) > 0,
+        _ => found.heads.contains(&param_name(param)),
     };
-    let used = |param: &&GenericParam| names(&tokens, param);
-    let fits = |bound: TokenStream| {
-        count_name(bound.clone(), "Self") == 0
-            && (i.generics.params.iter())
-                .all(|param| names(&tokens, param) || !names(&bound, param))
+    // A trait bound that names no other parameter, no `Self`, and has no `Fn(..)` sugar.
+    let fits = |bound: &&TypeParamBound| match bound {
+        TypeParamBound::Trait(trait_bound) => {
+            let mut named = Heads::default();
+            named.visit_trait_bound(trait_bound);
+            let sugar = (trait_bound.path.segments.iter())
+                .any(|seg| matches!(seg.arguments, PathArguments::Parenthesized(_)));
+            !sugar
+                && !named.heads.contains("Self")
+                && (i.generics.params.iter())
+                    .all(|param| used(&param) || !named.heads.contains(&param_name(param)))
+        }
+        _ => false,
     };
     let mut params: Punctuated<GenericParam, Token![,]> = Punctuated::new();
     for param in i.generics.params.iter().filter(used) {
         let mut param = param.clone();
         if let GenericParam::Type(t) = &mut param {
-            t.bounds = t
-                .bounds
-                .iter()
-                .filter(|b| fits(quote!(#b)))
-                .cloned()
-                .collect();
-            for predicate in i.generics.where_clause.iter().flat_map(|w| &w.predicates) {
-                if let WherePredicate::Type(p) = predicate {
-                    let bounded = &p.bounded_ty;
-                    if p.lifetimes.is_none() && quote!(#bounded).to_string() == t.ident.to_string()
-                    {
-                        t.bounds
-                            .extend(p.bounds.iter().filter(|b| fits(quote!(#b))).cloned());
+            let mut bounds: Punctuated<TypeParamBound, Token![+]> = Punctuated::new();
+            if found.projected.contains(&t.ident.to_string()) {
+                bounds.extend(t.bounds.iter().filter(fits).cloned());
+                for predicate in i.generics.where_clause.iter().flat_map(|w| &w.predicates) {
+                    if let WherePredicate::Type(p) = predicate {
+                        let bounded = &p.bounded_ty;
+                        let on_it = t.ident == quote!(#bounded).to_string();
+                        if p.lifetimes.is_none() && on_it {
+                            bounds.extend(p.bounds.iter().filter(fits).cloned());
+                        }
                     }
                 }
             }
+            t.bounds = bounds;
             t.colon_token = (!t.bounds.is_empty()).then(Default::default);
         }
         params.push(param);
