@@ -20506,3 +20506,309 @@ fn f137_a_path_that_may_hide_the_lifetime_of_an_output_counts_for_a_leaked_type(
     leaker.intern_struct(&item);
     assert!(s(&leaker.into_referrer()).contains("no_lifetimes [:: p :: Wrap]"));
 }
+
+// ── F139 ─────────────────────────────────────────────────────────────────────
+
+/// What a macro makes of `item` (analyzed with primitive and prelude names allowed, or prelude only
+/// with `prelude_only`): the errors (the reason, the syntax and the paths that each assumes to
+/// resolve), the entries once the errors are vouched for, and the where clause of each Repeater impl.
+fn f139_leak(
+    item: &Item,
+    prelude_only: bool,
+) -> (Vec<(Reason, String, Vec<String>)>, Vec<String>, Vec<String>) {
+    let rule = Rules::new().prelude();
+    let rule = if prelude_only { rule } else { rule.primitive() };
+    let mut leaker = Leaker::with_rule(rule);
+    common::intern_item(&mut leaker, item);
+    let result = leaker.into_referrer();
+    let errors = (result.errors().iter())
+        .map(|error| {
+            let paths = (error.assumptions.iter())
+                .map(|assumption| match assumption {
+                    Assumption::Resolves(path) => s(path),
+                    other => format!("{:?}", other),
+                })
+                .collect();
+            (error.reason, s(&error.syntax).replace(' ', ""), paths)
+        })
+        .collect();
+    let impls = common::impls(&result, &common::projection(repeater(), 7));
+    let impls = (impls.iter())
+        .map(|r| s(&r.generics.where_clause).replace(' ', ""))
+        .collect();
+    (errors, entries_text(&result.recovered()), impls)
+}
+
+/// F139 (fixed): a where predicate on a type that held a leaked type (ISSUES #25).
+///
+/// Trigger: `pub struct S<T> where Pair<T, T>: Clone { cl: Cl<T> }`, with `Clone` derived for `Pair`:
+/// the copy wrote `where P<Pair<T, T>>: Clone`, and rustc resolves that path only through its impl,
+/// which needs the predicate, as the impl of `Cl<T>` does (E0277 `T: Clone`). Also a predicate that
+/// links two entries (`Pair<T, T>: PartialEq<Cl<T>>`), of a method, a trait or a GAT, with a
+/// binder, an outlives bound, a primitive type that the rule does not allow.
+/// Fix: a type in a bound or where predicate whose context has a where predicate on a type that is no
+/// generic, that holds a leaked type and names a type or const generic, is copied as written, with
+/// a `BoundCycle` error that assumes that its paths resolve; the impls keep the predicate. Not a
+/// predicate of `Sized` only (rustc proves it by the fields), one that names `Self` (F121's), nor
+/// one with no type or const generic. Limitation: the Leaker cannot tell whether the impl that
+/// proves the predicate needs it, so an item whose copy compiled is rejected too (`T: Clone`).
+#[test]
+fn f139_a_where_predicate_on_a_type_that_holds_a_leaked_type_is_copied_as_written() {
+    let pair = || {
+        (
+            Reason::BoundCycle,
+            "Pair<T,T>".to_string(),
+            vec!["Pair".to_string()],
+        )
+    };
+    let cl = || {
+        (
+            Reason::BoundCycle,
+            "Cl<T>".to_string(),
+            vec!["Cl".to_string()],
+        )
+    };
+    // Each item, the rule (prelude only if `true`), its errors and its entries once vouched for.
+    let rows: Vec<(Item, bool, Vec<(Reason, String, Vec<String>)>, Vec<&str>)> = vec![
+        // The trigger, also with the type in a field (vouched for, the field is written as written).
+        (
+            parse_quote!(
+                pub struct S<T>
+                where
+                    Pair<T, T>: ::core::clone::Clone,
+                {
+                    pub cl: Cl<T>,
+                }
+            ),
+            false,
+            vec![pair()],
+            vec!["Cl<T>"],
+        ),
+        (
+            parse_quote!(
+                pub struct S<T>
+                where
+                    Pair<T, T>: ::core::clone::Clone,
+                {
+                    pub cl: Cl<T>,
+                    pub p: Pair<T, T>,
+                }
+            ),
+            false,
+            vec![pair()],
+            vec!["Cl<T>"],
+        ),
+        // The predicate links two entries: each is copied as written.
+        (
+            parse_quote!(
+                pub struct S<T>
+                where
+                    Pair<T, T>: ::core::cmp::PartialEq<Cl<T>>,
+                {
+                    pub cl: Cl<T>,
+                }
+            ),
+            false,
+            vec![pair(), cl()],
+            vec![],
+        ),
+        // A method, a trait, a GAT, a binder, an outlives bound.
+        (
+            parse_quote!(
+                pub trait Tr {
+                    fn m<T>(&self, a: Cl<T>)
+                    where
+                        Pair<T, T>: ::core::clone::Clone;
+                }
+            ),
+            false,
+            vec![pair()],
+            vec!["Cl<T>"],
+        ),
+        (
+            parse_quote!(
+                pub trait Tr<T>
+                where
+                    Pair<T, T>: ::core::clone::Clone,
+                {
+                    fn m(&self, a: Cl<T>);
+                }
+            ),
+            false,
+            vec![pair()],
+            vec!["Cl<T>"],
+        ),
+        (
+            parse_quote!(
+                pub trait Tr {
+                    type G<T>
+                    where
+                        Pair<T, T>: ::core::clone::Clone;
+                }
+            ),
+            false,
+            vec![pair()],
+            vec![],
+        ),
+        (
+            parse_quote!(
+                pub struct S<T>
+                where
+                    for<'a> &'a Pair<T, T>: ::core::iter::IntoIterator,
+                {
+                    pub cl: Cl<T>,
+                }
+            ),
+            false,
+            vec![pair()],
+            vec!["Cl<T>"],
+        ),
+        (
+            parse_quote!(
+                pub struct S<'a, T>
+                where
+                    Pair<T, T>: 'a,
+                {
+                    pub cl: Cl<T>,
+                    pub m: ::core::marker::PhantomData<&'a ()>,
+                }
+            ),
+            false,
+            vec![pair()],
+            vec!["Cl<T>"],
+        ),
+        // A primitive type that the rule does not allow: the map that holds it is written whole.
+        (
+            parse_quote!(
+                pub struct S<T>
+                where
+                    ::std::collections::BTreeMap<T, u8>: ::core::clone::Clone,
+                {
+                    pub cl: Cl<T>,
+                }
+            ),
+            true,
+            vec![(
+                Reason::BoundCycle,
+                "::std::collections::BTreeMap<T,u8>".to_string(),
+                vec!["u8".to_string()],
+            )],
+            vec!["Cl<T>"],
+        ),
+        // The price: `T: Clone` lets the derived impl prove the predicate, and the Leaker cannot
+        // tell.
+        (
+            parse_quote!(
+                pub struct S<T: ::core::clone::Clone>
+                where
+                    Pair<T, T>: ::core::clone::Clone,
+                {
+                    pub cl: Cl<T>,
+                }
+            ),
+            false,
+            vec![pair()],
+            vec!["Cl<T>"],
+        ),
+        // Left as they were, with the type an entry: a predicate of `Sized` only, one that names no
+        // type or const generic, one of a method on a generic of the impl (no context has it, F119)
+        // and the bound of a generic (F2's cycle, another error).
+        (
+            parse_quote!(
+                pub struct S<T>
+                where
+                    Pair<T, T>: ::core::marker::Sized,
+                {
+                    pub cl: Cl<T>,
+                }
+            ),
+            false,
+            vec![],
+            vec!["Cl<T>", "Pair<T,T>"],
+        ),
+        (
+            parse_quote!(
+                pub struct S<'a, T>
+                where
+                    Pair<u8, &'a u8>: ::core::clone::Clone,
+                {
+                    pub cl: Cl<T>,
+                    pub m: ::core::marker::PhantomData<&'a ()>,
+                }
+            ),
+            false,
+            vec![],
+            vec!["Pair<u8,&'au8>", "Cl<T>"],
+        ),
+        (
+            parse_quote!(
+                pub trait Tr<T> {
+                    fn m(&self, a: Cl<T>)
+                    where
+                        Pair<T, T>: ::core::clone::Clone;
+                }
+            ),
+            false,
+            vec![],
+            vec!["Cl<T>", "Pair<T,T>"],
+        ),
+    ];
+    for (item, prelude_only, errors, entries) in &rows {
+        let (found, recovered, _) = f139_leak(item, *prelude_only);
+        assert_eq!(
+            (&found, recovered),
+            (errors, entries.iter().map(|e| e.to_string()).collect()),
+            "{}",
+            s(item)
+        );
+    }
+
+    // The error says why, and what to write.
+    let item: Item = parse_quote!(
+        pub struct S<T>
+        where
+            Pair<T, T>: ::core::clone::Clone,
+        {
+            pub cl: Cl<T>,
+        }
+    );
+    let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude());
+    common::intern_item(&mut leaker, &item);
+    let errors = leaker.into_referrer().errors().to_vec();
+    assert_eq!(
+        messages(&errors),
+        "`Pair<T, T>` is in a where predicate that holds a leaked type, which the copy cannot prove"
+    );
+    assert_eq!(
+        all_notes(&errors),
+        ["the copy writes the leaked type in `Pair<T, T> : ::core::clone::Clone` as a path through \
+          the Repeater, whose impl needs that predicate, and rustc cannot prove it while it checks \
+          the predicates (E0277)"]
+    );
+    assert_eq!(
+        all_helps(&errors),
+        ["write `Pair<T, T>` with absolute paths, or use it outside the where predicates"]
+    );
+
+    // The type whose declaration needs the predicate on itself: the impls keep the predicate, so
+    // the Leaker's crate builds, and the copy writes it as written.
+    let named: Item = parse_quote!(
+        pub struct W<T>
+        where
+            W<T>: ::p::Tr,
+        {
+            pub cl: Cl<T>,
+        }
+    );
+    let (errors, recovered, impls) = f139_leak(&named, false);
+    assert_eq!(
+        errors,
+        [(
+            Reason::BoundCycle,
+            "W<T>".to_string(),
+            vec!["W".to_string()]
+        )]
+    );
+    assert_eq!(recovered, ["Cl<T>"]);
+    assert_eq!(impls, ["whereW<T>:::p::Tr"]);
+}
