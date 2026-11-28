@@ -630,6 +630,11 @@ pub const TAG_BOUND_CYCLE: &str = "bound_cycle";
 /// `bound_cycle=<bounded>|<bound>`: the bound that `Gen::note_bounds()` found, as `norm()` writes
 /// it: `T|Fn(R0)->u8`. The Leaker names the bound that makes the cycle in its note.
 pub const TAG_BOUND_AT: &str = "bound_cycle=";
+/// `type_predicate=<predicate>`: a where predicate on a type that is no generic names a leaked type
+/// and a type or const generic, and not `Self` (`R1<T>: Default`; not of `Sized` only), as `norm()`
+/// writes it (`Gen::note_bounds()`). The Leaker cannot tell whether the impl that proves it needs
+/// it, so each leaked type in it is copied as written with a `BoundCycle` (F139).
+pub const TAG_TYPE_PREDICATE_AT: &str = "type_predicate=";
 /// `hidden_bound=<generic>|<bound>`: a bound of the generic (`norm()`) names it in the arguments of a
 /// path that may be a type alias of a projection (`U: Fn(BIt<U>) -> u8`), another bound of the
 /// generic fixes an associated type (`U: Iterator<Item = u8>`, or a trait of the crate that may
@@ -4118,7 +4123,8 @@ impl Gen {
     /// Tags the bounds that the item `text` writes on a generic or `Self`, in its generics and where
     /// predicates, that name a leaked type (`names_leaked_type()`): `bound_cycle=<bounded>|<bound>`
     /// for each bound of `T: A + B`, and `bound_cycle`. A predicate on another type (`Rel<T>:
-    /// Default`) is proved by an impl and is none, unless it names the `Item` of an iterator.
+    /// Default`) is proved by an impl and is none, unless it names the `Item` of an iterator; if it
+    /// names a leaked type, it is `type_predicate=<predicate>`.
     fn note_bounds(&mut self, text: &str) {
         let mut found = BTreeSet::new();
         let generics = declared_generics(text);
@@ -4126,6 +4132,19 @@ impl Gen {
             let generic = bounded_generic(&bounded, &generics).is_some();
             let item = bounded.contains("::Item") || bounds.contains("::Item");
             if !generic && !item {
+                let predicate = format!("{}: {}", bounded, bounds);
+                let sized_only = split_top(&bounds, '+').iter().all(|bound| {
+                    let bound = norm(bound);
+                    bound == "Sized" || bound == "core::marker::Sized"
+                });
+                if !has_word(&predicate, "Self")
+                    && !sized_only
+                    && generics.iter().any(|name| has_word(&predicate, name))
+                    && self.names_leaked_type(&predicate, &generics)
+                {
+                    self.tags
+                        .insert(format!("{}{}", TAG_TYPE_PREDICATE_AT, norm(&predicate)));
+                }
                 continue;
             }
             for bound in split_top(&bounds, '+') {

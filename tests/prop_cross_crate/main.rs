@@ -1932,6 +1932,9 @@ const TRAIT_PREDICATE_NOTE: &str = "whose impl is for the implementors of the tr
 /// `Self` (it was the reason `SelfInImplSelfType`).
 const IMPL_SELF_TYPE_NOTE: &str = "so no type can be written for `Self`";
 
+/// What the note of a `BoundCycle` says of a leaked type in a where predicate on a type (F139).
+const TYPE_PREDICATE_NOTE: &str = "whose impl needs that predicate";
+
 /// What the note of a `BoundCycle` says of the self type of an impl whose generics have a bound that
 /// names a leaked type, while `Self` is in a bound or where predicate (F127).
 const IMPL_SELF_CUT_NOTE: &str = "whose impl needs the bound";
@@ -1974,6 +1977,14 @@ fn family(error: &Rejection) -> Option<Family> {
         "BoundCycle" if error.note.contains(SELF_PREDICATE_NOTE) => family_of(
             "a leaked type in a where predicate that names `Self`, in an item with generics",
             &[gen::TAG_SELF_IN_PREDICATE],
+        ),
+        // A where predicate on a type that holds a leaked type, which the item wrote
+        // (`Gen::note_bounds()`): the Leaker cannot tell whether the impl that proves it needs it
+        // (F139). The type is in that predicate.
+        "BoundCycle" if error.note.contains(TYPE_PREDICATE_NOTE) => family_agreeing(
+            "a leaked type in a where predicate on a type, which the impl that proves it may need",
+            &[gen::TAG_TYPE_PREDICATE_AT],
+            Agree::Type,
         ),
         // The bound of a generic that makes the cycle is one the item wrote: `Gen::note_bounds()`.
         "BoundCycle" => family_agreeing(
