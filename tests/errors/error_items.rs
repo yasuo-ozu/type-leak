@@ -1160,7 +1160,7 @@ fn the_serialized_form_is_one_brace_group_for_each_item() {
         items[1].to_token_stream().to_string(),
         "{ (MyType < '_ >) ElidedLifetime \"use absolute path: 'MyType<'_>'\" \
          [('_) \"it cannot be leaked as a whole because of `'_`\"] \
-         (MyType) \"write `MyType` with an absolute path (e.g. `::my_crate::MyType`)\" assumptions [resolves (MyType)] }"
+         (MyType) \"write `MyType` with an absolute path (`crate::MyType` for this crate, `::other::MyType` for another crate)\" assumptions [resolves (MyType)] }"
     );
     // A serialization is not a report: it is no `compile_error!`.
     let all: proc_macro2::TokenStream = items.iter().map(ToTokens::to_token_stream).collect();
@@ -1700,7 +1700,7 @@ const ROWS: &[Row] = &[
         },
         items: &[(
             "use absolute path: 'MyBound'",
-            "write `MyBound` with an absolute path (e.g. `::my_crate::MyBound`)",
+            "write `MyBound` with an absolute path (`crate::MyBound` for this crate, `::other::MyBound` for another crate)",
         )],
     },
     Row {
@@ -1715,11 +1715,11 @@ const ROWS: &[Row] = &[
         items: &[
             (
                 "use absolute path: 'crate::m::Bound'",
-                "write `crate::m::Bound` with an absolute path (e.g. `::my_crate::m::Bound`)",
+                "write `crate::m::Bound` with an absolute path (`::<crate>::m::Bound`, with the name of this crate)",
             ),
             (
                 "use absolute path: 'super::Other'",
-                "write `super::Other` with an absolute path (e.g. `::my_crate::Other`)",
+                "write `super::Other` with an absolute path (`::<crate>::Other`, with the name of this crate)",
             ),
         ],
     },
@@ -1733,7 +1733,7 @@ const ROWS: &[Row] = &[
         },
         items: &[(
             "use absolute path: 'my_mod::Clone'",
-            "write `my_mod::Clone` with an absolute path (e.g. `::my_crate::my_mod::Clone`)",
+            "write `my_mod::Clone` with an absolute path (`crate::my_mod::Clone` for this crate, `::my_mod::Clone` for another crate)",
         )],
     },
     Row {
@@ -1819,7 +1819,7 @@ const ROWS: &[Row] = &[
         },
         items: &[(
             "use absolute path: 'MyType<'_>'",
-            "write `MyType` with an absolute path (e.g. `::my_crate::MyType`)",
+            "write `MyType` with an absolute path (`crate::MyType` for this crate, `::other::MyType` for another crate)",
         )],
     },
     Row {
@@ -1832,7 +1832,7 @@ const ROWS: &[Row] = &[
         },
         items: &[(
             "use absolute path: 'Idx'",
-            "write `Idx` with an absolute path (e.g. `::my_crate::Idx`)",
+            "write `Idx` with an absolute path (`crate::Idx` for this crate, `::other::Idx` for another crate)",
         )],
     },
     Row {
@@ -1853,7 +1853,7 @@ const ROWS: &[Row] = &[
             ),
             (
                 "use absolute path: 'RelA'",
-                "write `RelA` with an absolute path (e.g. `::my_crate::RelA`)",
+                "write `RelA` with an absolute path (`crate::RelA` for this crate, `::other::RelA` for another crate)",
             ),
         ],
     },
@@ -1869,7 +1869,7 @@ const ROWS: &[Row] = &[
         },
         items: &[(
             "use absolute path: 'RelTr'",
-            "write `RelTr` with an absolute path (e.g. `::my_crate::RelTr`), or name the lifetime of the trait object (e.g. \
+            "write `RelTr` with an absolute path (`crate::RelTr` for this crate, `::other::RelTr` for another crate), or name the lifetime of the trait object (e.g. \
              `&'a dyn Trait` or `dyn Trait + 'a`)",
         )],
     },
@@ -1881,7 +1881,7 @@ const ROWS: &[Row] = &[
         error: || errors(self_without_meaning),
         items: &[(
             "use absolute path: 'Other<'_, Self>'",
-            "write `Other` with an absolute path (e.g. `::my_crate::Other`)",
+            "write `Other` with an absolute path (`crate::Other` for this crate, `::other::Other` for another crate)",
         )],
     },
     // (`Self::A` in an impl of a trait written relative, in a struct and in an inherent impl, and

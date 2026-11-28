@@ -950,20 +950,39 @@ fn without_crate_prefix(path: &Path) -> Path {
     }
 }
 
-/// An example of the absolute form of the relative `path`, for a message: `core::fmt::Debug` is
-/// `::core::fmt::Debug`, and any other path is in the crate (`crate::m::Tr<u8>` is
-/// `::my_crate::m::Tr<u8>`). The arguments stay.
-pub(crate) fn absolute_example(path: &Path) -> String {
+/// The absolute forms of the relative `path`, for a help (`write `Base` with an absolute path (..)`):
+/// a path of `std`, `core` or `alloc` has its real one (`core::fmt::Debug` is `::core::fmt::Debug`); a
+/// path that starts with `crate`, `self` or `super` needs the name of its crate; any other has the
+/// form for this crate and the form for another crate. The arguments stay. `mark` follows the path
+/// (`!` for a macro).
+pub(crate) fn absolute_forms(path: &Path, mark: &str) -> String {
+    let show = |path: &str| format!("`{}{}`", path, mark);
     if path.leading_colon.is_none() && path.segments.len() > 1 && is_std_crate_path(path) {
         let absolute = Path {
             leading_colon: Some(Default::default()),
             segments: path.segments.clone(),
         };
-        tidy(&quote!(#absolute))
-    } else {
-        let rest = without_crate_prefix(path);
-        format!("::my_crate::{}", tidy(&quote!(#rest)))
+        return show(&tidy(&quote!(#absolute)));
     }
+    let rest = without_crate_prefix(path);
+    let text = tidy(&quote!(#rest));
+    if rest.segments.len() < path.segments.len() {
+        return format!(
+            "{}, with the name of this crate",
+            show(&format!("::<crate>::{}", text))
+        );
+    }
+    // A path of several segments may start with the name of a crate (`serde::Value`).
+    let other = if path.segments.len() > 1 {
+        format!("::{}", text)
+    } else {
+        format!("::other::{}", text)
+    };
+    format!(
+        "{} for this crate, {} for another crate",
+        show(&format!("crate::{}", text)),
+        show(&other)
+    )
 }
 
 /// Joins the ways to fix an error: `a`, `a, or b`, `a, b, or c`.

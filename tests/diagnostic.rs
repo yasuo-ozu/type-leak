@@ -221,7 +221,7 @@ note: `RelB<'_>` also depends on the type context
   |
 9 |     fn f(&self, x: Box<dyn RelA + RelB<'_>>);
   |                                   ^^^^^^^^
-help: write `RelA` with an absolute path (e.g. `::my_crate::RelA`)
+help: write `RelA` with an absolute path (`crate::RelA` for this crate, `::other::RelA` for another crate)
  --> lib.rs:9:28
   |
 9 |     fn f(&self, x: Box<dyn RelA + RelB<'_>>);
@@ -257,7 +257,7 @@ error: use absolute path: 'Box<dyn RelA + RelB<'_>>'
 error: use absolute path: 'RelA'
          = note: it cannot be leaked as a whole because of `'_`
          = note: `RelB<'_>` also depends on the type context
-         = help: write `RelA` with an absolute path (e.g. `::my_crate::RelA`)
+         = help: write `RelA` with an absolute path (`crate::RelA` for this crate, `::other::RelA` for another crate)
  --> lib.rs:9:28
 ",
         ]
@@ -300,13 +300,13 @@ fn every_offending_path_is_an_error_of_its_own() {
             "use absolute path: 'MyType<'_>'",
             "15:20",
             &[because],
-            &["write `MyType` with an absolute path (e.g. `::my_crate::MyType`)"],
+            &["write `MyType` with an absolute path (`crate::MyType` for this crate, `::other::MyType` for another crate)"],
         ),
         error(
             "use absolute path: 'Other<'_, ::core::primitive::u8>'",
             "15:35",
             &[because],
-            &["write `Other` with an absolute path (e.g. `::my_crate::Other`)"],
+            &["write `Other` with an absolute path (`crate::Other` for this crate, `::other::Other` for another crate)"],
         ),
         error(
             "use absolute path: 'Sync'",
@@ -347,7 +347,7 @@ fn every_offending_path_is_an_error_of_its_own() {
             "use absolute path: 'RelA'",
             "9:28",
             &[because, "`RelB<'_>` also depends on the type context"],
-            &["write `RelA` with an absolute path (e.g. `::my_crate::RelA`)"],
+            &["write `RelA` with an absolute path (`crate::RelA` for this crate, `::other::RelA` for another crate)"],
         ),
         format_error("format 7", "33:1"),
         format_error("format 9", "39:1"),
@@ -372,7 +372,7 @@ fn every_offending_path_is_an_error_of_its_own() {
             "use absolute path: 'inner'",
             "65:13",
             &["it is in the default of `N`, which the copy writes as it is"],
-            &["write `inner` with an absolute path (e.g. `::my_crate::inner`)"],
+            &["write `inner` with an absolute path (`crate::inner` for this crate, `::other::inner` for another crate)"],
         ),
     ];
     // Not the "format 7" of the previous version, but the one that is, whatever the version is.
@@ -483,13 +483,13 @@ fn errors_the_referrers_macro_does_not_allow_are_reported_in_its_crate() {
             "use absolute path: 'Held<'_>'",
             "11:1",
             &["it cannot be leaked as a whole because of `'_`"],
-            &["write `Held` with an absolute path (e.g. `::my_crate::Held`)"],
+            &["write `Held` with an absolute path (`crate::Held` for this crate, `::other::Held` for another crate)"],
         ),
         error(
             "use absolute path: 'core::fmt::Debug'",
             "11:1",
             &[],
-            &["write `core::fmt::Debug` with an absolute path (e.g. `::core::fmt::Debug`)"],
+            &["write `core::fmt::Debug` with an absolute path (`::core::fmt::Debug`)"],
         ),
     ];
     let mut got = reported(&built.stderr);

@@ -816,11 +816,7 @@ pub(crate) fn value_errors(source: &str) -> Vec<(String, String, String)> {
 }
 
 fn help_for(path: &str) -> String {
-    let example = path.replace(' ', "");
-    format!(
-        "write `{}` with an absolute path (e.g. `::my_crate::{}`)",
-        example, example
-    )
+    common::absolute_help(&path.replace(' ', ""))
 }
 
 /// 14: with `check_values`, a relative path in the default of an associated const that is no

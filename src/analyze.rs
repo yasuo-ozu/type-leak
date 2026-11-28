@@ -24,7 +24,7 @@ use crate::unstable::{
     Unstable, Why,
 };
 use crate::util::{
-    absolute_example, binder_declares, binder_lifetimes, bound_cause, declared_names,
+    absolute_forms, binder_declares, binder_lifetimes, bound_cause, declared_names,
     first_associated_self_in_generics, first_self_in_generics, first_self_in_type,
     generic_param_mentions_self, generic_param_name, has_lifetime, has_lifetime_bound, ident_name,
     is_bare_self, is_lifetime_param, is_named, is_self_projection, is_std_crate_path,
@@ -4664,28 +4664,27 @@ impl AssocSelf {
         } else {
             String::new()
         };
-        // What the headline suggests, what the help replaces it with, why, and what else to do.
-        let (suggested, replacement, why, how) = match &self.trait_ {
+        // What the headline and the help write instead, why, and what else to do.
+        let (suggested, why, how) = match &self.trait_ {
             Some(trait_) => {
                 let written = &trait_.path;
                 let written_text = tidy(&quote!(#written));
-                let (replacement, how) = if trait_.absolute {
-                    (qualified(&written_text), String::new())
+                let how = if trait_.absolute {
+                    String::new()
                 } else {
-                    (
-                        qualified(&absolute_example(written)),
-                        format!(", with `{}` written as an absolute path", written_text),
+                    format!(
+                        ", with `{}` written as an absolute path ({})",
+                        written_text,
+                        absolute_forms(written, "")
                     )
                 };
                 (
                     qualified(&written_text),
-                    replacement,
                     format!("the trait of this impl (`{}`)", written_text),
                     how,
                 )
             }
             None => (
-                qualified("SomeTrait"),
                 qualified("SomeTrait"),
                 "a trait that this type implements".to_string(),
                 format!(
@@ -4705,7 +4704,7 @@ impl AssocSelf {
              type), so the trait must be written out. `Self` itself is fine",
             cause, why
         ));
-        conflict.help = Some(format!("replace `{}` with `{}`{}", cause, replacement, how));
+        conflict.help = Some(format!("replace `{}` with `{}`{}", cause, suggested, how));
     }
 }
 
@@ -5207,8 +5206,8 @@ fn bare_conflict(mut conflict: Checked, ty: Option<&Type>, idents: &[Type]) -> C
         true
     });
     let absolute = format!(
-        "write `{0}` with an absolute path (`::my_crate::{0}`, or `{{ ::my_crate::{0} }}` for a \
-         const)",
+        "write `{0}` with an absolute path (`crate::{0}` for this crate, `::other::{0}` for another \
+         crate; a const needs braces, `{{ crate::{0} }}`)",
         name
     );
     conflict.help = Some(match conflict.help.take() {
@@ -6751,8 +6750,8 @@ fn macro_help(path: &Path) -> String {
         }
     }
     format!(
-        "write `{}!` with an absolute path (e.g. `{}!`)",
+        "write `{}!` with an absolute path ({})",
         name,
-        absolute_example(path)
+        absolute_forms(path, "!")
     )
 }

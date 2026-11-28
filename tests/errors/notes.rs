@@ -119,18 +119,24 @@ fn a_relative_trait_of_the_impl_is_written_as_an_absolute_path() {
                 &why("Self::A", "the trait of this impl (`Tr`)"),
                 "it cannot be leaked as a whole because of `Self::A`",
             ],
-            "replace `Self::A` with `<Self as ::my_crate::Tr>::A`, with `Tr` written as an \
-             absolute path",
+            "replace `Self::A` with `<Self as Tr>::A`, with `Tr` written as an absolute path \
+             (`crate::Tr` for this crate, `::other::Tr` for another crate)",
         )
     );
-    // A longer path, with arguments, and one from the crate: the example is the path in the crate,
-    // and a path of a standard crate is the crate itself.
-    for (written, example) in [
-        ("m::Tr<u8>", "::my_crate::m::Tr<u8>"),
-        ("crate::m::Tr", "::my_crate::m::Tr"),
-        ("super::Tr", "::my_crate::Tr"),
-        ("core::ops::Add<u8>", "::core::ops::Add<u8>"),
-        ("std::fmt::Display", "::std::fmt::Display"),
+    // A longer path, with arguments, and one from the crate: it needs the name of the crate, and a
+    // path of a standard crate has its real absolute path.
+    for (written, forms) in [
+        (
+            "m::Tr<u8>",
+            "`crate::m::Tr<u8>` for this crate, `::m::Tr<u8>` for another crate",
+        ),
+        (
+            "crate::m::Tr",
+            "`::<crate>::m::Tr`, with the name of this crate",
+        ),
+        ("super::Tr", "`::<crate>::Tr`, with the name of this crate"),
+        ("core::ops::Add<u8>", "`::core::ops::Add<u8>`"),
+        ("std::fmt::Display", "`::std::fmt::Display`"),
     ] {
         let tr: Path = parse_str(written).unwrap();
         let item: ItemImpl = parse_quote!(
@@ -144,8 +150,9 @@ fn a_relative_trait_of_the_impl_is_written_as_an_absolute_path() {
         assert_eq!(
             items.last().unwrap().help,
             format!(
-                "replace `Self::A` with `<Self as {}>::A`, with `{}` written as an absolute path",
-                example, written
+                "replace `Self::A` with `<Self as {0}>::A`, with `{0}` written as an absolute path \
+                 ({1})",
+                written, forms
             ),
             "{}",
             written

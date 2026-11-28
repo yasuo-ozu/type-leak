@@ -8086,8 +8086,8 @@ fn f45_a_part_in_a_nested_item_is_left_as_written() {
 ///
 /// Trigger: `trait Tr: core::fmt::Debug {}`: the help said "write `core::fmt::Debug` with an
 /// absolute path (e.g. `::my_crate::core::fmt::Debug`)".
-/// Fix: the example is the path with leading colons (`::core::fmt::Debug`). Any other relative
-/// path, also `m::core::X`, keeps the Leaker's crate.
+/// Fix: the help gives the path with leading colons (`::core::fmt::Debug`). Any other relative
+/// path, also `m::core::X`, has the forms for this crate and for another crate.
 #[test]
 fn f46_the_help_for_a_relative_std_path_suggests_the_crate_itself() {
     let help_of = |item: Item| -> Vec<String> {
@@ -8096,34 +8096,30 @@ fn f46_the_help_for_a_relative_std_path_suggests_the_crate_itself() {
         let result = leaker.into_referrer();
         all_helps(result.errors())
     };
-    let help = |path: &str, example: &str| {
-        format!(
-            "write `{}` with an absolute path (e.g. `{}`)",
-            path, example
-        )
-    };
-    for (item, path, example) in [
+    let help =
+        |path: &str, forms: &str| format!("write `{}` with an absolute path ({})", path, forms);
+    for (item, path, forms) in [
         // A bound, and a type; the three crates.
         (
             parse_quote!(
                 trait Tr: core::fmt::Debug {}
             ),
             "core::fmt::Debug",
-            "::core::fmt::Debug",
+            "`::core::fmt::Debug`",
         ),
         (
             parse_quote!(
                 trait Tr: std::fmt::Display {}
             ),
             "std::fmt::Display",
-            "::std::fmt::Display",
+            "`::std::fmt::Display`",
         ),
         (
             parse_quote!(
                 trait Tr: alloc::fmt::Write {}
             ),
             "alloc::fmt::Write",
-            "::alloc::fmt::Write",
+            "`::alloc::fmt::Write`",
         ),
         (
             parse_quote!(
@@ -8132,33 +8128,33 @@ fn f46_the_help_for_a_relative_std_path_suggests_the_crate_itself() {
                 }
             ),
             "std::cell::Ref",
-            "::std::cell::Ref",
+            "`::std::cell::Ref`",
         ),
-        // The crate of the Leaker: a name later in the path, a path of the crate, and a name
-        // that is not one of the three.
+        // Not a path of std: a name later in the path, a path of the crate, and a name that is
+        // not one of the three.
         (
             parse_quote!(
                 trait Tr: m::core::Bound {}
             ),
             "m::core::Bound",
-            "::my_crate::m::core::Bound",
+            "`crate::m::core::Bound` for this crate, `::m::core::Bound` for another crate",
         ),
         (
             parse_quote!(
                 trait Tr: crate::core::Bound {}
             ),
             "crate::core::Bound",
-            "::my_crate::core::Bound",
+            "`::<crate>::core::Bound`, with the name of this crate",
         ),
         (
             parse_quote!(
                 trait Tr: stdx::Bound {}
             ),
             "stdx::Bound",
-            "::my_crate::stdx::Bound",
+            "`crate::stdx::Bound` for this crate, `::stdx::Bound` for another crate",
         ),
     ] {
-        assert_eq!(help_of(item), [help(path, example)], "{}", path);
+        assert_eq!(help_of(item), [help(path, forms)], "{}", path);
     }
 }
 
@@ -14483,8 +14479,9 @@ fn f97_the_head_of_a_path_in_an_expression_is_substituted() {
 /// Trigger: `check_values` with `crate::m!(1)`, `super::m!()`, `std::line!()`, `include!("x.rs")`
 /// in a const's value, and `impl<T: core::ops::Add<Output = Self::Output>> core::ops::Add for
 /// W<Rel<T>>`.
-/// Fix: one function writes the example: `::{path}` for a path of two or more segments under `std`,
-/// `core` or `alloc`, else `::my_crate::{path}` without `crate`, `self`, `super`.
+/// Fix: one function writes the forms: `::{path}` for a path of two or more segments under `std`,
+/// `core` or `alloc`, else the forms for this crate and for another crate (a path that starts with
+/// `crate`, `self` or `super` needs the name of its crate).
 #[test]
 fn f98_the_example_of_an_absolute_path_is_the_same_for_every_help() {
     let help_of = |value: &str| -> Vec<String> {
@@ -14498,23 +14495,23 @@ fn f98_the_example_of_an_absolute_path_is_the_same_for_every_help() {
     for (value, help) in [
         (
             "crate::m!(1)",
-            "write `crate::m!` with an absolute path (e.g. `::my_crate::m!`)",
+            "write `crate::m!` with an absolute path (`::<crate>::m!`, with the name of this crate)",
         ),
         (
             "super::m!()",
-            "write `super::m!` with an absolute path (e.g. `::my_crate::m!`)",
+            "write `super::m!` with an absolute path (`::<crate>::m!`, with the name of this crate)",
         ),
         (
             "m::n!()",
-            "write `m::n!` with an absolute path (e.g. `::my_crate::m::n!`)",
+            "write `m::n!` with an absolute path (`crate::m::n!` for this crate, `::m::n!` for another crate)",
         ),
         (
             "std::line!()",
-            "write `std::line!` with an absolute path (e.g. `::std::line!`)",
+            "write `std::line!` with an absolute path (`::std::line!`)",
         ),
         (
             "core::line!()",
-            "write `core::line!` with an absolute path (e.g. `::core::line!`)",
+            "write `core::line!` with an absolute path (`::core::line!`)",
         ),
         (
             "include!(\"x.rs\")",
@@ -14542,8 +14539,8 @@ fn f98_the_example_of_an_absolute_path_is_the_same_for_every_help() {
     let helps = all_helps(leaker.into_referrer().errors());
     assert!(
         helps.contains(
-            &"replace `Self::Output` with `<Self as ::core::ops::Add>::Output`, with \
-              `core::ops::Add` written as an absolute path"
+            &"replace `Self::Output` with `<Self as core::ops::Add>::Output`, with \
+              `core::ops::Add` written as an absolute path (`::core::ops::Add`)"
                 .to_string()
         ),
         "{:?}",
@@ -16523,7 +16520,7 @@ fn f115_a_relative_macro_in_a_const_argument_of_a_bound_is_an_error() {
                 vec![m("m")],
                 "use absolute path: 'm!'".to_string(),
                 vec![],
-                Some("write `m!` with an absolute path (e.g. `::my_crate::m!`)".to_string()),
+                Some("write `m!` with an absolute path (`crate::m!` for this crate, `::other::m!` for another crate)".to_string()),
             )]
         );
         assert_eq!(
@@ -16765,7 +16762,7 @@ fn f120_a_derive_of_the_prelude_is_read_like_any_other_name() {
         let copy = s(&copied(&referrer, context, item)).replace(' ', "");
         (errors, entries_text(&referrer), copy)
     };
-    let custom = "write `MyDerive` with an absolute path (e.g. `::my_crate::MyDerive`)";
+    let custom = "write `MyDerive` with an absolute path (`crate::MyDerive` for this crate, `::other::MyDerive` for another crate)";
     let names: Vec<(&str, String)> = (PRELUDE_DERIVES.iter())
         .map(|(name, absolute)| (*name, format!("use `{}` instead of `{}`", absolute, name)))
         .chain(Some(("MyDerive", custom.to_string())))
@@ -16898,7 +16895,7 @@ fn f120_a_derive_of_the_prelude_is_read_like_any_other_name() {
             .collect::<Vec<_>>(),
         [(
             "use absolute path: 'Debug'",
-            "write `Debug` with an absolute path (e.g. `::my_crate::Debug`)"
+            "write `Debug` with an absolute path (`crate::Debug` for this crate, `::other::Debug` for another crate)"
         )]
     );
 }
@@ -16937,10 +16934,7 @@ fn f120_the_attributes_in_a_value_and_in_a_body_are_read() {
         (
             Reason::NotAType,
             path.to_string(),
-            format!(
-                "write `{0}` with an absolute path (e.g. `::my_crate::{0}`)",
-                path.replace(' ', "")
-            ),
+            common::absolute_help(&path.replace(' ', "")),
         )
     };
     // Each block with the errors that it has under `prelude()`.
@@ -17168,10 +17162,7 @@ fn f120_the_attributes_in_a_const_argument_of_a_bound_are_read() {
         (
             Reason::NotAType,
             path.to_string(),
-            format!(
-                "write `{0}` with an absolute path (e.g. `::my_crate::{0}`)",
-                path.replace(' ', "")
-            ),
+            common::absolute_help(&path.replace(' ', "")),
             vec![path.to_string()],
         )
     };
@@ -18305,8 +18296,8 @@ fn f122_a_type_leaked_whole_for_a_bare_identifier_that_keeps_a_method_lifetime_i
         error.help.as_ref().map(|(_, help)| help.as_str()),
         Some(
             "keep `'x` in another argument of the method (for example `&'x self`), or write \
-             `Local` with an absolute path (`::my_crate::Local`, or `{ ::my_crate::Local }` for a \
-             const)"
+             `Local` with an absolute path (`crate::Local` for this crate, `::other::Local` for \
+             another crate; a const needs braces, `{ crate::Local }`)"
         )
     );
     assert!(

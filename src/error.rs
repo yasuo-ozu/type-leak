@@ -10,7 +10,7 @@ use crate::leaker::Leaker;
 #[cfg(doc)]
 use crate::referrer::Referrer;
 use crate::util::{
-    absolute_example, has_lifetime_bound, ident_name, is_bare_self, is_std_crate_path, known_head,
+    absolute_forms, has_lifetime_bound, ident_name, is_bare_self, is_std_crate_path, known_head,
     or_list, path_type, primitive_index, same_name, self_head, tidy, unwrap_type_group,
     without_arguments, Known, KNOWN_NAMES,
 };
@@ -898,7 +898,7 @@ pub enum Reason {
     /// struct S<T: ::p::Tr<LEN>>(T);                   // Resolves(LEN)
     /// ```
     ///
-    /// Write an absolute path (`{ ::my_crate::N }` for a const), or remove the other fault.
+    /// Write an absolute path (`{ crate::N }` for a const), or remove the other fault.
     UnknownKind,
     /// The type is in a bound or where predicate, and the copy would write it as a path through the
     /// Repeater, which rustc does not normalize while it proves a bound (E0277, E0275). This is so where:
@@ -1016,7 +1016,7 @@ impl Reason {
 /// assert_eq!(item.syntax.to_string(), "MyType < '_ >"); // the whole `MyType<'_>`
 /// assert_eq!(item.assumptions, [Assumption::Resolves(parse_quote!(MyType))]);
 /// assert_eq!(item.notes[0].1, "it cannot be leaked as a whole because of `'_`");
-/// let help = "write `MyType` with an absolute path (e.g. `::my_crate::MyType`)";
+/// let help = "write `MyType` with an absolute path (`crate::MyType` for this crate, `::other::MyType` for another crate)";
 /// assert_eq!(item.help_text(), Some(help));
 /// assert_eq!(format!("{}", item), item.message);
 /// assert!(format!("{:#}", item).ends_with(&format!("\n  = help: {}", help)));
@@ -1608,14 +1608,15 @@ fn absolute_path_help(cause: &Syntax, default_object: bool) -> (TokenStream, Str
                 options.push(SELF_HELP.to_string());
             }
             Some(path) if path.leading_colon.is_none() => {
-                let (name, example) = path_names(path);
+                let path = without_arguments(path);
                 options.push(format!(
-                    "write `{}` with an absolute path (e.g. `{}`)",
-                    name, example
+                    "write `{}` with an absolute path ({})",
+                    tidy(&path.to_token_stream()),
+                    absolute_forms(&path, "")
                 ));
             }
             Some(path) => {
-                let (name, _) = path_names(path);
+                let name = tidy(&without_arguments(path).to_token_stream());
                 options.push(format!("write `{}` where it is not leaked", name));
             }
             None => options.push(format!(
@@ -1631,9 +1632,4 @@ fn absolute_path_help(cause: &Syntax, default_object: bool) -> (TokenStream, Str
         );
     }
     (at, or_list(options))
-}
-
-fn path_names(path: &syn::Path) -> (String, String) {
-    let path = without_arguments(path);
-    (tidy(&path.to_token_stream()), absolute_example(&path))
 }

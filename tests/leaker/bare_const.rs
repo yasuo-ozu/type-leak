@@ -74,8 +74,8 @@ fn headline(name: &str) -> String {
 /// The first way to fix it: an absolute path, which a const needs in braces.
 fn absolute(name: &str) -> String {
     format!(
-        "write `{0}` with an absolute path (`::my_crate::{0}`, or `{{ ::my_crate::{0} }}` for a \
-         const)",
+        "write `{0}` with an absolute path (`crate::{0}` for this crate, `::other::{0}` for another \
+         crate; a const needs braces, `{{ crate::{0} }}`)",
         name
     )
 }

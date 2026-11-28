@@ -22,6 +22,20 @@ pub fn messages(errors: &[ErrorItem]) -> String {
         .join("\n")
 }
 
+/// The help for the relative `path` (without arguments; a macro has its `!`): the form for this crate
+/// and the form for another crate. A path of several segments may start with the name of the crate.
+pub fn absolute_help(path: &str) -> String {
+    let other = if path.contains("::") {
+        format!("::{}", path)
+    } else {
+        format!("::other::{}", path)
+    };
+    format!(
+        "write `{0}` with an absolute path (`crate::{0}` for this crate, `{1}` for another crate)",
+        path, other
+    )
+}
+
 /// The errors as one `syn::Error`, one for each in order. Panics if there is none.
 pub fn to_syn_error(items: &[ErrorItem]) -> syn::Error {
     let mut errors = items.iter().cloned().map(syn::Error::from);
