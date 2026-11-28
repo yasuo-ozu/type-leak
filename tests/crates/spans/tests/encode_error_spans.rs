@@ -11,8 +11,8 @@ use support::assert_span_at;
 use syn::*;
 use type_leak::*;
 
-fn projection() -> RepeaterModule {
-    RepeaterModule::new(parse_quote!(crate::__repeater), 7)
+fn projection() -> DigitProjection {
+    DigitRepeater::new(parse_quote!(crate::__repeater), 17).projection(7)
 }
 
 /// The error of completing the arguments in `args` for the parameters in `generics`.

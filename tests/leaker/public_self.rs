@@ -10,7 +10,7 @@ use common::{compact, s};
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::quote;
-use type_leak::{ContextId, Leaker, Projection, Referrer, RepeaterModule, Rules, SelfRequirement};
+use type_leak::{ContextId, Leaker, Projection, Referrer, Rules, SelfRequirement};
 
 /// Analyzes the struct, enum or union `item` with `intern_*`, with the primitive and prelude names
 /// allowed.
@@ -43,13 +43,13 @@ fn implied_of(item: &Item) -> Option<String> {
 
 /// The impls of `item`, with the Repeater module at `crate::__repeater` and the id 7.
 fn impls_of(item: &Item) -> Vec<common::Impl> {
-    let projection = RepeaterModule::new(parse_quote!(crate::__repeater), 7);
+    let projection = common::projection(parse_quote!(crate::__repeater), 7);
     common::impls(&leak(item).0.into_referrer(), &projection)
 }
 
 /// The impl `r` with `TRAIT` for its trait and `KEY` for its key, as text.
 fn impl_text(r: &common::Impl) -> String {
-    let projection = RepeaterModule::new(parse_quote!(crate::__repeater), 7);
+    let projection = common::projection(parse_quote!(crate::__repeater), 7);
     let key = projection.key(r.entry);
     let mut item = r.item.clone();
     item.attrs.clear();
@@ -58,14 +58,14 @@ fn impl_text(r: &common::Impl) -> String {
         .replace(&format!("{}u128", key), "KEY")
 }
 
-/// The calls of the projection macro in a node, each as `HOST;ARGS` (no digits, no key; the host
-/// without the parentheses that make it one token tree).
-struct Calls(Vec<String>);
+/// The paths through the Repeater in a node, each as `HOST;ARGS` (no trait, no key; a comma after
+/// each argument).
+struct EntryPaths(Vec<String>);
 
-impl<'ast> syn::visit::Visit<'ast> for Calls {
+impl<'ast> syn::visit::Visit<'ast> for EntryPaths {
     fn visit_type(&mut self, ty: &'ast Type) {
-        match common::call_of(ty) {
-            Some(common::Call::Entry { host, args, .. }) => {
+        match common::entry_path_of(ty) {
+            Some(common::EntryPath { host, args, .. }) => {
                 let args: String = args
                     .iter()
                     .map(|arg| format!("{},", compact(arg)))
@@ -77,26 +77,26 @@ impl<'ast> syn::visit::Visit<'ast> for Calls {
     }
 }
 
-/// The calls in `item`, as `Calls` writes them.
-fn calls_in(item: &Item) -> Vec<String> {
-    let mut calls = Calls(Vec::new());
-    syn::visit::Visit::visit_item(&mut calls, item);
-    calls.0
+/// The paths through the Repeater in `item`, as `EntryPaths` writes them.
+fn paths_in(item: &Item) -> Vec<String> {
+    let mut found = EntryPaths(Vec::new());
+    syn::visit::Visit::visit_item(&mut found, item);
+    found.0
 }
 
-/// The calls that the copy `copy` of `item` has after a visit (with `with_self(host)` if `host`),
-/// each as `HOST;ARGS` (no digits, no key).
-fn calls_in_copy(item: &Item, copy: &mut Item, host: Option<Type>) -> Vec<String> {
+/// The paths through the Repeater that the copy `copy` of `item` has after a visit (with
+/// `with_self(host)` if `host`), each as `HOST;ARGS` (no trait, no key).
+fn paths_in_copy(item: &Item, copy: &mut Item, host: Option<Type>) -> Vec<String> {
     let (leaker, top_level) = leak(item);
     let referrer = leaker.into_referrer();
-    let projection = RepeaterModule::new(parse_quote!(::a::__repeater), 7);
+    let projection = common::projection(parse_quote!(::a::__repeater), 7);
     let visitor = referrer.visitor(top_level, &projection);
     let mut visitor = match host {
         Some(host) => visitor.with_self(host).unwrap(),
         None => visitor,
     };
     visitor.visit_item_mut(copy);
-    calls_in(copy)
+    paths_in(copy)
 }
 
 /// Exactly a `pub` struct, enum or union that an `intern_*` method analyzes has `Public`: not one
@@ -330,9 +330,9 @@ fn the_copy_of_a_pub_item_needs_no_host() {
     };
     // Without a host: `Self` stays the copy's own where it is not in an entry.
     let mut copy = item.clone();
-    let calls = calls_in_copy(&item, &mut copy, None);
+    let found = paths_in_copy(&item, &mut copy, None);
     assert_eq!(
-        calls,
+        found,
         ["();&'a(),T,&'aT,", "();&'a(),T,&'a(&'a(),T),&'aT,"],
         "{}",
         s(&copy)
@@ -341,9 +341,9 @@ fn the_copy_of_a_pub_item_needs_no_host() {
     // With a host: the entries are the same, and the bound gets the host.
     let mut copy = item.clone();
     let host: Type = parse_quote!(::a::S<'a, T>);
-    let calls = calls_in_copy(&item, &mut copy, Some(host));
+    let found = paths_in_copy(&item, &mut copy, Some(host));
     assert_eq!(
-        calls,
+        found,
         ["();&'a(),T,&'aT,", "();&'a(),T,&'a(&'a(),T),&'aT,"],
         "{}",
         s(&copy)
@@ -359,12 +359,12 @@ fn the_copy_of_a_pub_item_needs_no_host() {
         struct S<'a, T> { a: Rel<Self>, b: &'a Wrap<Self>, t: &'a T }
     };
     let mut copy = item.clone();
-    let calls = calls_in_copy(&item, &mut copy, None);
-    assert_eq!(calls, ["Self;&'a(),T,", "Self;&'a(),T,&'aSelf,"]);
+    let found = paths_in_copy(&item, &mut copy, None);
+    assert_eq!(found, ["Self;&'a(),T,", "Self;&'a(),T,&'aSelf,"]);
     let mut copy = item.clone();
-    let calls = calls_in_copy(&item, &mut copy, Some(parse_quote!(::a::S<'a, T>)));
+    let found = paths_in_copy(&item, &mut copy, Some(parse_quote!(::a::S<'a, T>)));
     assert_eq!(
-        calls,
+        found,
         [
             "::a::S<'a,T>;&'a(),T,",
             "::a::S<'a,T>;&'a(),T,&'a::a::S<'a,T>,"
@@ -372,11 +372,11 @@ fn the_copy_of_a_pub_item_needs_no_host() {
     );
 }
 
-/// `RepeaterModule::type_of()` writes the host `()` for an entry of a `pub` item's own `Self`
+/// `DigitProjection::type_of()` writes the host `()` for an entry of a `pub` item's own `Self`
 /// whatever `self_ty` is, and the elements that its impl has. An entry of it still names `Self`
 /// (`has_self()`).
 #[test]
-fn the_call_of_a_pub_item_matches_its_impl() {
+fn the_path_of_a_pub_item_matches_its_impl() {
     let item: Item = parse_quote! {
         pub enum E<'a, 'b, T: ?Sized, const B: bool> { A(&'a &'b T), B(&'b Wrap<Self>) }
     };
@@ -384,18 +384,17 @@ fn the_call_of_a_pub_item_matches_its_impl() {
     let referrer = leaker.into_referrer();
     let impls = common::impls(
         &referrer,
-        &RepeaterModule::new(parse_quote!(crate::__repeater), 7),
+        &common::projection(parse_quote!(crate::__repeater), 7),
     );
     assert!(referrer.has_self());
-    let projection = RepeaterModule::new(parse_quote!(crate::__repeater), 7);
+    let projection = common::projection(parse_quote!(crate::__repeater), 7);
     for (entry, _, context) in referrer.iter() {
-        let call = projection
+        let written_path = projection
             .type_of(&parse_quote!(::a::Other), context, entry)
             .unwrap();
-        assert_eq!(compact(&common::projection_self(&call)), "()");
-        // The arguments of the call are those of the impl, the slot of `B` written alike.
-        let module: Path = parse_quote!(crate::__repeater);
-        let args = common::expand_const_args(&common::projection_args(&call), &module);
+        assert_eq!(compact(&common::projection_self(&written_path)), "()");
+        // The arguments of the path are those of the impl, the slot of `B` written alike.
+        let args = common::projection_args(&written_path);
         let r = impls.iter().find(|r| r.entry == entry).unwrap();
         assert_eq!(
             compact(&args),
@@ -408,16 +407,16 @@ fn the_call_of_a_pub_item_matches_its_impl() {
     // `'b`), `T: 'a`, `T: 'b`.
     let (_, _, context) = referrer.iter().last().unwrap();
     let entry = referrer.iter().last().unwrap().0;
-    let call = projection
+    let written_path = projection
         .type_of(&parse_quote!(Self), context, entry)
         .unwrap();
     assert_eq!(
-        compact(&common::projection_args(&call)),
+        compact(&common::projection_args(&written_path)),
         compact(&quote!((
             &'a (),
             &'b (),
             *const T,
-            crate::__repeater_proj!(@const bool B),
+            *const dyn crate::__repeater::Repeater0<(), 0, B, Type = ()>,
             &'b (&'a (), &'b (), *const T),
             &'b &'a (),
             &'a &'b (),
@@ -462,11 +461,14 @@ fn the_format_keeps_a_public_self_and_its_inferred_bounds() {
         context.self_ty,
         Some(SelfRequirement::Public(parse_quote!(S<'a, T>)))
     );
-    let projection = RepeaterModule::new(parse_quote!(::a::__repeater), 7);
-    let call = projection
+    let projection = common::projection(parse_quote!(::a::__repeater), 7);
+    let written_path = projection
         .type_of(&parse_quote!(Self), context, entry)
         .unwrap();
-    assert_eq!(compact(&common::projection_args(&call)), "(&'a(),T,&'aT)");
+    assert_eq!(
+        compact(&common::projection_args(&written_path)),
+        "(&'a(),T,&'aT)"
+    );
     // Without its `where` clause it is another Referrer: the copy would write other arguments.
     let without: Referrer = syn::parse_str(&text.replace(" where T : 'a", "")).unwrap();
     assert_ne!(without, referrer);
@@ -485,19 +487,19 @@ fn a_copy_of_a_pub_item_in_a_module_writes_its_entries() {
         let item: Item = parse_str(item).unwrap();
         let (leaker, top_level) = leak(&item);
         let referrer = leaker.into_referrer();
-        let projection = RepeaterModule::new(parse_quote!(::a::__repeater), 7);
+        let projection = common::projection(parse_quote!(::a::__repeater), 7);
         for wrapped in [quote!(mod w { #item }), quote!(fn w() { #item })] {
             let mut copy: Item = parse2(wrapped).unwrap();
             referrer
                 .visitor(top_level, &projection)
                 .visit_item_mut(&mut copy);
-            let calls = calls_in(&copy);
+            let found = paths_in(&copy);
             let copy = compact(&copy);
             assert_eq!(copy.contains("Rel<Self>"), !written, "{}", copy);
             if written {
                 // The entry has the host `()`.
-                assert_eq!(calls.len(), 1, "{}", copy);
-                assert!(calls[0].starts_with("();"), "{}", copy);
+                assert_eq!(found.len(), 1, "{}", copy);
+                assert!(found[0].starts_with("();"), "{}", copy);
             }
         }
     }

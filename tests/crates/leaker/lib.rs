@@ -4,9 +4,6 @@
 // The Repeater's implementations copy the types as they are written, including the parentheses
 // of `(dyn RelTr)` in `s::PathDyn`, and the braces of a const parameter (`[u8; { N }]`).
 #![allow(unused_parens, unused_braces)]
-// Fixture 9283 copies an item into this crate: the copy calls `$crate::Repeater_proj!`, which a
-// macro (`define_repeater!`) exports, by its absolute path. An `#[allow]` on an item does not work.
-#![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)]
 
 #[doc(hidden)]
 pub use type_leak_test_macro as __macro;
@@ -22,13 +19,13 @@ type_leak_test_macro::define_repeater!(pub crate::Repeater);
 // names it by its bare name.
 type_leak_test_macro::define_repeater!(pub crate::__S);
 
-/// The Repeater module of fixture 9282, `crate::detail::__repeater`: not at the root, and made by a
-/// macro that gives its path with `$crate` (the module is written inside this `mod`; its projection
-/// macro `__repeater_proj` is at the root of the crate whatever the path).
+/// The Repeater module of fixture 9282, `crate::detail::__repeater`: not at the root, made by a
+/// macro that gives its path with `$crate` (the module is written inside this `mod`), and with one
+/// trait, which has every impl.
 pub mod detail {
     macro_rules! define_nested_repeater {
         () => {
-            type_leak_test_macro::define_repeater!(pub $crate::detail::__repeater);
+            type_leak_test_macro::define_repeater!(pub $crate::detail::__repeater, 1);
         };
     }
     define_nested_repeater!();
@@ -495,8 +492,8 @@ pub mod s {
         }
     }
 
-    /// 9278 (F117): the Repeater module is `__S` (at the root of the crate, brought in here and its
-    /// macro `__S_proj` by the Referrer's crate), and the impls of its entries declare the parameter
+    /// 9278 (F117): the Repeater module is `__S` (at the root of the crate, brought in here and by
+    /// the Referrer's crate), and the impls of its entries declare the parameter
     /// for the implementor: `impl<__S: ?Sized> __S::Repeater3<..> for __S` hid the module (E0405);
     /// the parameter is now `__S0`. `Wrap<(Self::Item, u8)>` needs `Self`, `Wrap<u16>` does not.
     #[leak(
@@ -527,17 +524,16 @@ pub mod s {
     pub struct Borrowed9282<'a>(pub &'a u8);
 
     /// 9282: the Repeater module is `crate::detail::__repeater`, made by a macro (`define_repeater!`
-    /// expands to it, with `$crate::detail::__repeater` from a `macro_rules!`), and the Referrer's
-    /// crate calls its projection macro, which is at the root of the crate:
-    /// `$crate::__repeater_proj!`.
-    /// `Wrap<Self>` needs `Self` (the host of its call is the implementor), `Wrap<u16>` does not
-    /// (the host is `()`), `Signed9282<S>` has a const of type `i32`, which the use site gives a
-    /// negative literal (a call of the macro with `-5` as two token trees did not match), and
-    /// `Borrowed9282<'a>` and `Wrap<(T, &'a u8)>` have the lifetime and the type of the trait.
+    /// expands to it, with `$crate::detail::__repeater` from a `macro_rules!`), with one trait.
+    /// `Wrap<Self>` needs `Self` (the host is the implementor), `Wrap<u16>` does not (the host is
+    /// `()`), `Signed9282<S>` has a const of type `i32`, which the use site gives a negative
+    /// literal, and `Borrowed9282<'a>` and `Wrap<(T, &'a u8)>` have the lifetime and the type of the
+    /// trait.
     #[leak(
         helper = crate::__macro,
         repeater = crate::detail::__repeater,
         module = crate::s,
+        traits = 1,
     )]
     pub trait Mixed9282<'a, T, const S: i32> {
         fn me(&self) -> Wrap<Self>
@@ -570,6 +566,7 @@ pub mod s {
         helper = crate::__macro,
         repeater = crate::detail::__repeater,
         module = crate::s,
+        traits = 1,
     )]
     pub trait Hosted9282 {
         fn me(&self) -> Wrap<Self>
@@ -1568,12 +1565,12 @@ pub mod kinds {
         fn generic<V>(&self, v: V) -> Defd<V>;
     }
 
-    /// A type of this crate that a test uses as the host of a call (`marker = ..` of the attribute
-    /// chose the self type of the impls until the projection became a call, and is no longer read).
+    /// A type of this crate that a test uses as a host (`marker = ..` of the attribute chose the
+    /// self type of the impls once, and is no longer read).
     pub struct Marker9210;
 
     /// The impls of the entries that name no `Self`, nor do their generics, are for `()`: the
-    /// host of their calls is `()`. One entry needs `Self` here, though no type of the trait names
+    /// host of their paths is `()`. One entry needs `Self` here, though no type of the trait names
     /// it: the trait is the item itself (not nested in a module), so its default `Defd<T>` does not
     /// name `Self` while the bound of `T` does (`Context::self_ty` is `None`), and that entry is
     /// for the implementor of the trait, which is the host in the copy. A host other than the
@@ -2810,7 +2807,7 @@ pub mod kinds {
     /// allows the alias and `Rel9284`, and `Local9284` is a bare identifier, so
     /// `Rel9284<N, Local9284>` was leaked whole, with `N` in its context: `repeater_impls()` failed
     /// for the whole item (`EncodeError::UnsupportedConstType`). Now it is no entry: the copy writes
-    /// `Rel9284<N, ..>` as written, with the call for `Local9284` in it, and `Other9284` is an
+    /// `Rel9284<N, ..>` as written, with the path for `Local9284` in it, and `Other9284` is an
     /// entry as before.
     #[prop_leak(
         id = 9284,

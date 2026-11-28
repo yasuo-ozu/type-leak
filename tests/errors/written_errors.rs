@@ -4,7 +4,7 @@
 //! what is still written. The drop guard panics if a visited copy writes an error and nobody calls
 //! `finish()`.
 
-use crate::common::{self, is_call, syntax_texts, vouching, written_by_host};
+use crate::common::{self, is_entry_path, syntax_texts, vouching, written_by_host};
 
 #[path = "../common/scan.rs"]
 mod scan;

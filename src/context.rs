@@ -207,10 +207,10 @@ fn without_self_bounds(predicate: &WherePredicate) -> Option<WherePredicate> {
 /// What `Self` means for an entry ([`Context::self_ty`]).
 ///
 /// The Repeater impl of an entry that needs `Self` must be for the type that `Self` means, and the
-/// copy writes that type as the host of the call
-/// ([`RepeaterModule::type_of()`](crate::RepeaterModule#method.type_of)). The impl of a `pub` struct,
-/// enum or union names its type itself ([`Public`](SelfRequirement::Public)), so the copy needs no
-/// host.
+/// copy writes that type as the host
+/// ([`DigitProjection::type_of()`](crate::DigitProjection#method.type_of)). The impl of a `pub`
+/// struct, enum or union names its type itself ([`Public`](SelfRequirement::Public)), so the copy
+/// needs no host.
 ///
 /// ```
 /// # use type_leak::*;
@@ -234,7 +234,7 @@ pub enum SelfRequirement {
     /// impl<__S: ?Sized + Tr> __repeater::Repeater9<(), KEY> for __S { type Type = Rel<<__S>::A>; }
     ///
     /// // In crate b: `Self` implements `a::Tr`, and is the host.
-    /// fn f(&self) -> ::a::__repeater_proj!(3 0 5 4 Self KEY ());
+    /// fn f(&self) -> <Self as ::a::__repeater::Repeater9<(), KEY>>::Type;
     /// ```
     Bound(Path),
     /// `Self` is one type: a struct, an enum, a union, or the self type of an impl.
@@ -253,7 +253,7 @@ pub enum SelfRequirement {
     /// impl __repeater::Repeater9<(), KEY> for S { type Type = Rel<Self>; }
     ///
     /// // In crate b: `Self` is the copy's own type, so the host is `a`'s `S` by its path.
-    /// struct S { a: ::a::__repeater_proj!(3 0 5 4 (::a::S) KEY ()) }
+    /// struct S { a: <::a::S as ::a::__repeater::Repeater9<(), KEY>>::Type }
     /// ```
     ///
     /// The impl is for this type. In crate B, `Self` is the copy's own type, so the copy must write the
@@ -280,7 +280,7 @@ pub enum SelfRequirement {
     /// impl<T> __repeater::Repeater9<(T,), KEY> for () { type Type = Rel<S<T>>; }
     ///
     /// // In crate b: the copy needs no host.
-    /// pub struct S<T> { a: ::a::__repeater_proj!(3 0 5 4 () KEY (T,)), t: T }
+    /// pub struct S<T> { a: <() as ::a::__repeater::Repeater9<(T,), KEY>>::Type, t: T }
     /// ```
     ///
     /// The type is `pub`, so the impl is no less visible than the item (E0446 otherwise). `Self: 'a` is
@@ -312,7 +312,7 @@ pub enum SelfRequirement {
     /// }
     ///
     /// // In crate b: the copy has the same bound on its own `Self`, the host.
-    /// struct N<T: AsRef<Self>>(::a::__repeater_proj!(3 0 5 4 Self KEY (T,)));
+    /// struct N<T: AsRef<Self>>(<Self as ::a::__repeater::Repeater9<(T,), KEY>>::Type);
     /// ```
     ///
     /// Only the entries of a struct, enum or union nested in the analyzed code have it
@@ -796,12 +796,12 @@ impl Context {
 
     /// Returns `true` if an entry of this context needs what `Self` stands for: the context has a
     /// self type, or its generics name `Self`, even only in `Self: 'a`. The Referrer and
-    /// `RepeaterModule::type_of()` (the host of the call) decide it here.
+    /// `DigitProjection::type_of()` (the host) decide it here.
     pub(crate) fn needs_self(&self) -> bool {
         self.self_ty.is_some() || first_self_in_generics(&self.generics).is_some()
     }
 
-    /// Returns `true` if the call of an entry of this context needs the host: it needs `Self`
+    /// Returns `true` if an entry of this context needs the host: it needs `Self`
     /// ([`Context::needs_self()`]), which is not a `pub` item's own ([`SelfRequirement::Public`]),
     /// whose impl is for `()`.
     pub(crate) fn needs_host(&self) -> bool {

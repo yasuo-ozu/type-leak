@@ -7,7 +7,7 @@ mod common;
 mod assume_entries;
 mod encode;
 mod helpers;
-mod partition;
 mod parts;
 mod referrer;
 mod removed;
+mod traits;

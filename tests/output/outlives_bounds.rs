@@ -1718,7 +1718,7 @@ mod self_outlives {
     use syn::visit_mut::VisitMut;
     use syn::*;
     use template_quote::{quote, ToTokens};
-    use type_leak::{Context, ContextId, Leaker, Referrer, RepeaterModule, SelfRequirement};
+    use type_leak::{Context, ContextId, Leaker, Referrer, SelfRequirement};
 
     fn of_trait(item: ItemTrait) -> Referrer {
         {
@@ -1933,7 +1933,7 @@ mod self_outlives {
         // The encoding in the implementation `impl<'a, T> Repeater<(&'a (), T, &'a Self), ..> for
         // MyStruct<'a, T>`; and `T: 'a` follows from it (`MyStruct<'a, T>: 'a`).
         let encoded_impl =
-            common::impls(&result, &RepeaterModule::new(common::repeater(), 7)).remove(0);
+            common::impls(&result, &common::projection(common::repeater(), 7)).remove(0);
         let encoded = common::impl_args(&encoded_impl);
         let expected: Type = parse_quote!((&'a (), T, &'a Self));
         assert_eq!(s(&encoded), s(&expected));

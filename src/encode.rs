@@ -3,7 +3,7 @@
 use crate::context::{Context, SelfRequirement};
 use crate::elided::{fold_bare_fn, fold_bound, merge_binders, FreshLifetimes, Site};
 use crate::referrer::BoundRecording;
-use crate::repeater::{fold_call, slot_const, Slots};
+use crate::repeater::slot_const;
 use crate::util::{
     after_head, has_lifetime_bound, is_named, lifetime_name, names_in, parenthesize_bounded,
     parenthesize_leading_qualified_path, parenthesize_pointee, predicates_of, projection,
@@ -99,15 +99,15 @@ impl From<EncodeError> for syn::Error {
 }
 
 /// The elements of `ARGS` for an entry of `context`, whose generics are `generics` (with `Self` as
-/// the impl writes it), and `self_ty` for `Self`: see
-/// [`RepeaterModule::type_of()`](crate::RepeaterModule#method.type_of). Fails with `UnboundedTraitObject`
-/// if `Self: 'a` needs a lifetime bound that `self_ty` lacks, and with `UnsupportedConstType` for a
-/// const whose type has no slot.
+/// the impl writes it), and `self_ty` for `Self`; a const is in a slot of `slot_trait`: see
+/// [`DigitProjection::type_of()`](crate::DigitProjection#method.type_of). Fails with
+/// `UnboundedTraitObject` if `Self: 'a` needs a lifetime bound that `self_ty` lacks, and with
+/// `UnsupportedConstType` for a const whose type has no slot.
 pub(crate) fn encode_entry_args(
     generics: &Generics,
     context: &Context,
     self_ty: &Type,
-    slots: Slots,
+    slot_trait: &Path,
 ) -> std::result::Result<Vec<Type>, EncodeError> {
     let params: Vec<&GenericParam> = generics.params.iter().collect();
     let public = match &context.self_ty {
@@ -121,7 +121,9 @@ pub(crate) fn encode_entry_args(
                 GenericParam::Lifetime(LifetimeParam { lifetime, .. }) => {
                     parse_quote!(& #lifetime ())
                 }
-                GenericParam::Const(ConstParam { ident, ty, .. }) => slot_const(slots, ident, ty)?,
+                GenericParam::Const(ConstParam { ident, ty, .. }) => {
+                    slot_const(slot_trait, ident, ty)?
+                }
                 GenericParam::Type(tp) if is_maybe_unsized(tp) => unsized_element(&tp.ident),
                 GenericParam::Type(TypeParam { ident, .. }) => parse_quote!(#ident),
             })
@@ -816,11 +818,6 @@ impl syn::fold::Fold for ParamFold {
     fn fold_lifetime(&mut self, lifetime: Lifetime) -> Lifetime {
         self.lifetime(lifetime)
     }
-    // A default that the visitor wrote has calls of the projection macro: their host and
-    // arguments are types.
-    fn fold_macro(&mut self, mac: Macro) -> Macro {
-        fold_call(mac, self).unwrap_or_else(|mac| syn::fold::fold_macro(self, mac))
-    }
     // The elided lifetime of a signature is named where an argument adds lifetimes to its inputs.
     fn fold_type_bare_fn(&mut self, i: TypeBareFn) -> TypeBareFn {
         fold_bare_fn(self, i)
@@ -855,11 +852,6 @@ fn braced_const(value: &Expr) -> Expr {
 /// - a lifetime `'a`, as `a` (never `'static` or `'_`);
 /// - `Self` in a type, as the first segment in an expression (`Self::A`), and in the tokens of a
 ///   macro. `Self` alone in an expression is a value, and is not asked.
-///
-/// In a call of the projection macro
-/// ([`RepeaterModule::type_of()`](crate::RepeaterModule#method.type_of)), the host and the arguments are
-/// types, and the value of a `@const` is a const: names are asked as in the type the call expands
-/// to. The digits and the `KEY` are not names.
 ///
 /// `f` is also asked for names that are not parameters: a type of one identifier (`u8`, `String`)
 /// and the first segment of a longer path (`std`, `crate`). Return `None` for them. The names that
@@ -984,9 +976,8 @@ fn substitute_in<F: FnMut(&Ident, Kind) -> Option<GenericArgument>>(
 /// type, supertraits), which declares the generics itself, and not an item nested in a body, which
 /// has its own scope. A signature or a type can be visited alone.
 ///
-/// It writes the types (also the host and the arguments of a projection macro call: `T,` becomes
-/// `u8,`) and the lifetimes outside types (`&'a self`, `T: 'a`, `where Self: 'a`). It finds a
-/// parameter by name and kind (`'T` and `T` are two). `Self` and other names stay.
+/// It writes the types and the lifetimes outside types (`&'a self`, `T: 'a`, `where Self: 'a`). It
+/// finds a parameter by name and kind (`'T` and `T` are two). `Self` and other names stay.
 ///
 /// `T::A`, for an argument `V` that is not one identifier, becomes `<V as Trait>::A` with the one
 /// trait bound of `T` (inline or in the where clause); without exactly one bound it is `<V>::A`,
@@ -1005,7 +996,7 @@ fn substitute_in<F: FnMut(&Ident, Kind) -> Option<GenericArgument>>(
 ///
 /// // `impl Tr<'static, u8> for Host`: the lifetime outside a type is written too.
 /// let given: Vec<GenericArgument> = vec![parse_quote!('static), parse_quote!(u8)];
-/// let projection = RepeaterModule::new(parse_quote!(__repeater), 1);
+/// let projection = DigitRepeater::new(parse_quote!(__repeater), 17).projection(1);
 /// let mut substitute = referrer
 ///     .complete_args(top_level, &given, &projection)
 ///     .unwrap();
@@ -1454,13 +1445,12 @@ impl<F: FnMut(&Ident, Kind) -> Option<GenericArgument>> syn::fold::Fold for Site
             None => lifetime,
         }
     }
-    // The host and the arguments of a call of the projection macro are types; the tokens of another
-    // macro have only `Self` replaced.
+    // The tokens of a macro have only `Self` replaced.
     fn fold_macro(&mut self, mac: Macro) -> Macro {
-        fold_call(mac, self).unwrap_or_else(|mac| Macro {
+        Macro {
             tokens: self.tokens(mac.tokens),
             ..mac
-        })
+        }
     }
     // The elided lifetime of a signature is named where a value adds lifetimes to its inputs.
     fn fold_type_bare_fn(&mut self, i: TypeBareFn) -> TypeBareFn {

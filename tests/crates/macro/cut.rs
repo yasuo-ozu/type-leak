@@ -1,7 +1,7 @@
 //! The cut and the scan of a copy (`tests/common/scan.rs`, shared with the errors tests), and their
 //! tests.
 
-use crate::{is_call, written_by_host};
+use crate::{is_entry_path, written_by_host};
 
 #[path = "../../common/scan.rs"]
 mod scan;
@@ -185,7 +185,7 @@ mod tests {
         let context = leaker.intern_trait(&item);
         let referrer = leaker.into_referrer();
         assert!(referrer.errors().is_empty());
-        let projection = RepeaterModule::new(parse_quote!(::p::Repeater), 7);
+        let projection = crate::projection(parse_quote!(::p::Repeater), 7);
         let mut copy = item.clone();
         referrer
             .visitor(context, &projection)

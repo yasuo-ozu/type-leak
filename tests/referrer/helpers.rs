@@ -1,9 +1,9 @@
 //! Tests for the helpers for macro authors: the description of the Repeater impl of an entry
-//! (`Referrer::repeater_impls()`) and the call that writes an entry through the Repeater module
-//! (`RepeaterModule::type_of()`).
+//! (`Referrer::repeater_impls()`) and the path that writes an entry through the Repeater module
+//! (`DigitProjection::type_of()`).
 //!
 //! The pieces of the impl and the arguments of an entry are compared with the entry, its context
-//! and `RepeaterModule::type_of()`, over all the entries of a set of items (the last tests of the
+//! and `DigitProjection::type_of()`, over all the entries of a set of items (the last tests of the
 //! section on the pieces of the impls).
 
 use crate::common;
@@ -18,7 +18,7 @@ use type_leak::*;
 /// The Repeater impl of the `ix`-th entry for the Leaker 7 and the Repeater module
 /// `crate::__repeater`.
 fn impl_of(result: &Referrer, ix: usize) -> common::Impl {
-    common::impls(result, &RepeaterModule::new(repeater(), 7)).remove(ix)
+    common::impls(result, &common::projection(repeater(), 7)).remove(ix)
 }
 
 /// Analyzes a whole item the way a downstream macro does. A `mod` stands for the items it holds,
@@ -240,7 +240,7 @@ fn repeater_impl_for_a_type_is_for_the_type() {
     assert_eq!(s(&r.self_ty), "()");
 }
 
-/// A type that uses a const without a slot is no entry, so the call has no impl for it: the impls
+/// A type that uses a const without a slot is no entry, so it has no impl: the impls
 /// are those of the other entries, and the analysis reports each such const once, after the errors
 /// of the types written as written.
 #[test]
@@ -309,7 +309,7 @@ fn the_tokens_of_a_repeater_impl_are_the_impl_written_by_hand() {
     for item in samples().into_iter().chain(host_samples()) {
         let (result, _) = analyze_referrer(&item);
         for id in [5, 6, 77] {
-            let impls = common::impls(&result, &RepeaterModule::new(repeater(), id));
+            let impls = common::impls(&result, &common::projection(repeater(), id));
             for r in impls {
                 let what = format!("{}: {} ({})", s(&item), r.entry, id);
                 assert_declared_in_order(&r.generics, &what);
@@ -379,23 +379,13 @@ fn declared(generics: &Generics) -> String {
     with_where(generics).trim().to_string()
 }
 
-/// The first argument of the Repeater that `RepeaterModule::type_of()` writes for an entry, with
+/// The first argument of the Repeater that `DigitProjection::type_of()` writes for an entry, with
 /// `self_ty` for `Self` (the entry's own generics, by their names).
 fn projected(context: &Context, entry: EntryId, self_ty: &Type) -> Type {
     let projection = common::projection(repeater(), 7)
         .type_of(self_ty, context, entry)
         .unwrap();
-    // The call writes a const as a call of the macro, which expands to the slot that the impl
-    // names.
-    match common::projection_args(&projection) {
-        Type::Tuple(mut tuple) => {
-            for elem in tuple.elems.iter_mut() {
-                *elem = common::expand_const_call(elem, &common::repeater());
-            }
-            Type::Tuple(tuple)
-        }
-        other => panic!("not a tuple: {}", s(&other)),
-    }
+    common::projection_args(&projection)
 }
 
 /// An impl of an entry that needs `Self: 'a`, implied by the reference or written, declares the
@@ -590,7 +580,7 @@ fn replace_self(text: &str) -> String {
 }
 
 /// The pieces of the impl of every entry of every sample, for a parameter that stands for the
-/// implementor: the entry, the trait and its argument (the one that `RepeaterModule::type_of()`
+/// implementor: the entry, the trait and its argument (the one that `DigitProjection::type_of()`
 /// writes with the same `Self`), the type (`Self` is the parameter where the implementor is one),
 /// the type it is for, and the generics it declares: the generics of the context with the parameter
 /// for the implementor before the consts, no bound that the argument encodes, and no `Self` left
@@ -602,13 +592,13 @@ fn the_pieces_of_every_repeater_impl_agree_with_the_entry_and_its_projection() {
     for item in samples() {
         let (result, _) = analyze_referrer(&item);
         let referrer = result.clone().clean();
-        let impls = common::impls(&result, &RepeaterModule::new(repeater(), 7));
+        let impls = common::impls(&result, &common::projection(repeater(), 7));
         for (n, r) in impls.into_iter().enumerate() {
             let (entry, ty, context) = referrer.iter().nth(n).unwrap();
             let what = format!("{}: {}", s(&item), s(ty));
             assert_eq!(r.entry, entry, "{}", what);
 
-            // `Self` as the impl writes it, and the type it is for: `()` where the call has the
+            // `Self` as the impl writes it, and the type it is for: `()` where the path has the
             // host `()`, the type for a `Type`, else the parameter.
             let is_type = matches!(context.self_ty, Some(SelfRequirement::Type(_)));
             let is_unit = !common::needs_self(&referrer, entry);
@@ -716,7 +706,7 @@ fn the_arguments_at_a_site_are_the_projection_with_the_names_of_the_site_replace
                 struct S<T: ?Sized, const N: u8>(Wrap<T, N>);
             ),
             "Wrap < T , N >",
-            "(*const T, crate::__repeater_proj!(@const u8 N))",
+            "(*const T, *const dyn crate::__repeater::Repeater0<(), 0, false, '\\0', N, Type = ()>)",
         ),
         (
             parse_quote!(
@@ -725,7 +715,7 @@ fn the_arguments_at_a_site_are_the_projection_with_the_names_of_the_site_replace
                 }
             ),
             "Wrap < B >",
-            "(crate::__repeater_proj!(@const bool B),)",
+            "(*const dyn crate::__repeater::Repeater0<(), 0, B, Type = ()>,)",
         ),
         (
             parse_quote!(
@@ -820,7 +810,7 @@ fn the_arguments_at_a_site_are_the_projection_with_the_names_of_the_site_replace
     }
 }
 
-// ── The host of a call, and the impl of an entry that names Self ─────────────────────────────
+// ── The host of a path, and the impl of an entry that names Self ─────────────────────────────
 
 /// The samples, and the shapes that tell the entries that need `Self` apart: a trait whose generics
 /// name `Self` and whose default does not, a struct whose bound names its own `Self`
@@ -844,7 +834,7 @@ fn host_samples() -> Vec<Item> {
                 pub struct S<'a, T: 'a> { x: &'a Rel<T> }
             }
         },
-        // `Self` is the type of a `pub` item: the call has the host `()`.
+        // `Self` is the type of a `pub` item: the path has the host `()`.
         parse_quote! {
             pub struct P<'a, T: 'a + Clone, const N: usize> {
                 a: &'a Wrap<Self, N>,
@@ -853,7 +843,7 @@ fn host_samples() -> Vec<Item> {
             }
         },
         // The inferred bounds of the type are not known (a path with a lifetime argument in a
-        // field), so `Self` stays the type, and the call has a host.
+        // field), so `Self` stays the type, and the path has a host.
         parse_quote! {
             pub struct Q<'a, T> { it: ::core::slice::Iter<'a, T>, w: Wrap<Self, 7> }
         },
@@ -873,22 +863,22 @@ fn names_self(generics: &Generics) -> bool {
     has_self(quote!(#generics #where_clause))
 }
 
-/// `RepeaterModule::type_of()` and `repeater_impls()` agree for every entry: the host of the call
+/// `DigitProjection::type_of()` and `repeater_impls()` agree for every entry: the host of the path
 /// is `Self` exactly if the entry needs it, that is, its context has a self type (not a `pub`
-/// item's own) or its generics name `Self` (`common::needs_self()` reads it from the call), and the
-/// impl of an entry whose call has the host `()` is for `()` and declares no parameter, whatever
-/// the Leaker's id, in a trait that depends on the id only. The impl of an entry whose call has a
+/// item's own) or its generics name `Self` (`common::needs_self()` reads it from the path), and the
+/// impl of an entry whose path has the host `()` is for `()` and declares no parameter, whatever
+/// the Leaker's id, in a trait that depends on the key only. The impl of an entry whose path has a
 /// host is for the self type, or a parameter that the bound of the context holds for: never for
 /// `()`.
 #[test]
-fn the_host_of_a_call_is_self_exactly_for_an_entry_that_needs_it() {
+fn the_host_of_a_path_is_self_exactly_for_an_entry_that_needs_it() {
     let (mut hosted, mut other, mut generic_self, mut public, mut typed) = (0, 0, 0, 0, 0);
     let mut traits = std::collections::BTreeSet::new();
     for item in host_samples() {
         let (result, _) = analyze_referrer(&item);
         let referrer = result.clone().clean();
         for id in [0, 1, 7, 12345, u64::MAX] {
-            let impls = common::impls(&result, &RepeaterModule::new(repeater(), id));
+            let impls = common::impls(&result, &common::projection(repeater(), id));
             for (ix, r) in impls.iter().enumerate() {
                 let what = format!("{}: {} ({})", s(&item), ix, id);
                 let entry = common::entry_id_at(&referrer, ix);
@@ -933,7 +923,7 @@ fn the_host_of_a_call_is_self_exactly_for_an_entry_that_needs_it() {
                     public += public_self as usize;
                     // The same impl for every id, but for its trait and key.
                     let first =
-                        common::impls(&result, &RepeaterModule::new(repeater(), 1)).remove(ix);
+                        common::impls(&result, &common::projection(repeater(), 1)).remove(ix);
                     assert_eq!(r.generics, first.generics, "{}", what);
                     assert_eq!(r.ty, first.ty, "{}", what);
                     assert_eq!(
@@ -951,13 +941,13 @@ fn the_host_of_a_call_is_self_exactly_for_an_entry_that_needs_it() {
     assert!(public > 5 && typed > 5, "{} {}", public, typed);
     // The entries of a default whose generics name `Self` while it does not: they were looked for.
     assert!(generic_self > 0);
-    // The digits of the ids and entries reach several traits.
+    // The keys of the ids and entries reach several traits.
     assert!(traits.len() > 5, "{:?}", traits);
 }
 
-/// `RepeaterModule::type_of()` writes the host of the call for every entry: `Self` as given where
+/// `DigitProjection::type_of()` writes the host of the path for every entry: `Self` as given where
 /// the entry needs it, `()` for the others. With the self type of the impl given for `Self`, the
-/// call is the impl's trait path: the arguments and the `KEY` agree, and the host is the self type
+/// path is the impl's trait path: the arguments and the `KEY` agree, and the host is the self type
 /// of the impl (`Self` for the impl of a type) or `()`.
 #[test]
 fn projection_of_writes_the_host_of_the_impl_of_every_entry() {
@@ -968,7 +958,7 @@ fn projection_of_writes_the_host_of_the_impl_of_every_entry() {
         let (result, _) = analyze_referrer(&item);
         let referrer = result.clone().clean();
         for id in [0, 7, 12345] {
-            let projection = RepeaterModule::new(repeater(), id);
+            let projection = common::projection(repeater(), id);
             let impls = common::impls(&result, &projection);
             for (entry, _, context) in referrer.iter() {
                 let what = format!("{}: {} ({})", s(&item), entry, id);
@@ -985,15 +975,15 @@ fn projection_of_writes_the_host_of_the_impl_of_every_entry() {
                 counts[needs_self as usize] += 1;
 
                 // The impl is for that type, or for `Self` as the impl writes it: with that in
-                // place of `Self`, the call has the arguments and the `KEY` of the impl.
+                // place of `Self`, the path has the arguments and the `KEY` of the impl.
                 let r = impls.iter().find(|r| r.entry == entry).unwrap();
                 let self_in_impl: Type = match context.self_ty {
                     Some(SelfRequirement::Type(_)) => parse_quote!(Self),
                     _ => r.self_ty.clone(),
                 };
                 let in_impl = projection.type_of(&self_in_impl, context, entry).unwrap();
-                match common::call_of(&in_impl) {
-                    Some(common::Call::Entry {
+                match common::entry_path_of(&in_impl) {
+                    Some(common::EntryPath {
                         key, host, args, ..
                     }) => {
                         assert_eq!(key, common::key(id, entry), "{}", what);
@@ -1007,19 +997,15 @@ fn projection_of_writes_the_host_of_the_impl_of_every_entry() {
                             "{}",
                             what
                         );
-                        // The arguments of the impl, where the macro expands a const to its slot.
-                        let in_call: Vec<String> = args
-                            .iter()
-                            .map(|arg| common::expand_const_call(arg, &common::repeater()))
-                            .map(|arg| s(&arg))
-                            .collect();
+                        // The arguments of the impl, a const in the same slot.
+                        let in_call: Vec<String> = args.iter().map(s).collect();
                         let in_path: Vec<String> = match common::impl_args(r) {
                             Type::Tuple(tuple) => tuple.elems.iter().map(s).collect(),
                             other => panic!("{}: not a tuple: {}", what, s(&other)),
                         };
                         assert_eq!(in_call, in_path, "{}", what);
                     }
-                    other => panic!("{}: not a call: {}", what, other.is_some()),
+                    other => panic!("{}: not a path: {}", what, other.is_some()),
                 }
             }
         }
@@ -1027,9 +1013,9 @@ fn projection_of_writes_the_host_of_the_impl_of_every_entry() {
     assert!(counts.iter().all(|count| *count > 30), "{:?}", counts);
 }
 
-/// `RepeaterModule::type_of()` writes `Self` as the host for an entry that needs it, whatever the
+/// `DigitProjection::type_of()` writes `Self` as the host for an entry that needs it, whatever the
 /// reason: the type of the entry names it, only the generics of its context do, or only `Self: 'a`
-/// does. The others get `()`, so the call does not mention the host that they do not need.
+/// does. The others get `()`, so the path does not mention the host that they do not need.
 #[test]
 fn projection_of_writes_the_host_only_for_an_entry_that_needs_self() {
     let items: [(ItemTrait, &[(&str, bool)]); 3] = [
@@ -1068,7 +1054,7 @@ fn projection_of_writes_the_host_only_for_an_entry_that_needs_self() {
         ),
     ];
     let host: Type = parse_quote!(Host);
-    let projection = RepeaterModule::new(repeater(), 7);
+    let projection = common::projection(repeater(), 7);
     let mut hosted = 0;
     for (item, expected) in items {
         let what = s(&item);
@@ -1107,150 +1093,12 @@ fn projection_of_writes_the_host_only_for_an_entry_that_needs_self() {
     assert_eq!(hosted, 5);
 }
 
-// ── The digits of a call ─────────────────────────────────────────────────────────────────────
-
-/// The digits that a call `CRATE::MODULE_proj!(D0 D1 D2 D3 ..)` of the entry `ix` of the Leaker
-/// `id` has.
-fn call_digits(referrer: &Referrer, id: u64, ix: EntryId) -> Vec<u8> {
-    let (_, _, context) = referrer.iter().find(|(entry, _, _)| *entry == ix).unwrap();
-    let call = RepeaterModule::new(parse_quote!(::a::__repeater), id)
-        .type_of(&parse_quote!(Self), context, ix)
-        .unwrap();
-    call_tokens(&call)
-        .take(4)
-        .map(|tree| tree.to_string().parse().unwrap())
-        .collect()
-}
-
-/// The tokens inside the call `ty`.
-fn call_tokens(ty: &Type) -> proc_macro2::token_stream::IntoIter {
-    match ty {
-        Type::Macro(TypeMacro { mac }) => mac.tokens.clone().into_iter(),
-        other => panic!("not a call: {}", s(other)),
-    }
-}
-
-/// The digits are the base-6 digits of `splitmix64(id + ix * 0x9E3779B97F4A7C15)`, the least
-/// significant first. The mapping is part of the format: the pinned values must not change without
-/// a bump of `Referrer::FORMAT_VERSION`.
-#[test]
-fn the_digits_of_a_call_follow_the_documented_hash() {
-    fn splitmix64(x: u64) -> u64 {
-        let mut z = x.wrapping_add(0x9E3779B97F4A7C15);
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
-        z ^ (z >> 31)
-    }
-    let (referrer, _) = analyze(&parse_quote! {
-        struct S { a: Rel, b: Rel2, c: Rel3, d: Rel4 }
-    });
-    for id in [0u64, 1, 7, 255, 1 << 40, u64::MAX] {
-        for ix in 0..referrer.iter().count() {
-            let mut h = splitmix64(id.wrapping_add((ix as u64).wrapping_mul(0x9E3779B97F4A7C15)));
-            let expected: Vec<u8> = (0..4)
-                .map(|_| {
-                    let digit = (h % 6) as u8;
-                    h /= 6;
-                    digit
-                })
-                .collect();
-            assert_eq!(
-                call_digits(&referrer, id, common::entry_id_at(&referrer, ix)),
-                expected,
-                "{} {}",
-                id,
-                ix
-            );
-        }
-    }
-    for (id, ix, expected) in [
-        (0, 0, [1, 1, 0, 3]),
-        (1, 0, [5, 0, 3, 0]),
-        (7, 0, [3, 0, 5, 4]),
-        (7, 1, [0, 4, 3, 5]),
-        (0, 1, [0, 0, 3, 3]),
-        (0, 2, [1, 3, 5, 5]),
-        (u64::MAX, 0, [2, 1, 2, 2]),
-        (u64::MAX, 3, [0, 3, 4, 2]),
-    ] {
-        assert_eq!(
-            call_digits(&referrer, id, common::entry_id_at(&referrer, ix)),
-            expected,
-            "{} {}",
-            id,
-            ix
-        );
-    }
-}
-
-/// How many entries each of the 17 traits gets: every one is used, and none gets more than twice
-/// its share.
-fn assert_spread(names: impl Iterator<Item = String>, what: &str) {
-    let mut counts = std::collections::BTreeMap::new();
-    let mut total = 0;
-    for name in names {
-        *counts.entry(name).or_insert(0usize) += 1;
-        total += 1;
-    }
-    assert_eq!(counts.len(), 17, "{}: {:?}", what, counts);
-    let share = total as f64 / 17.0;
-    for (name, count) in &counts {
-        assert!(
-            (*count as f64) <= 2.0 * share,
-            "{}: {} has {} of {}: {:?}",
-            what,
-            name,
-            count,
-            total,
-            counts
-        );
-    }
-}
-
-/// 15 entries a trait on average, for ids and for the entries of one item.
-#[test]
-fn the_traits_of_the_impls_spread_over_ids_and_entries() {
-    let mut leaker = Leaker::new();
-    leaker.intern_struct(&parse_quote! { struct S { a: Rel } });
-    let result = leaker.into_referrer();
-    let trait_of = |id: u64| {
-        let r = common::impls(&result, &RepeaterModule::new(repeater(), id)).remove(0);
-        s(&common::repeater_trait(&r))
-    };
-    assert_spread((0..255u64).map(trait_of), "ids 0..255");
-    assert_spread((0..255u64).map(|k| k << 8).map(trait_of), "k << 8");
-    assert_spread((0..255u64).map(|k| k << 16).map(trait_of), "k << 16");
-    assert_spread((0..255u64).map(|k| k << 32).map(trait_of), "k << 32");
-    assert_spread((0..255u64).map(|k| k * 17).map(trait_of), "k * 17");
-    // The entries of one item, with one id.
-    let fields: Vec<_> = (0..255)
-        .map(|n| {
-            let (name, ty) = (
-                common::ident(&format!("f{}", n)),
-                common::ident(&format!("R{}", n)),
-            );
-            quote!(#name: #ty,)
-        })
-        .collect();
-    let mut leaker = Leaker::new();
-    leaker.intern_struct(&parse_quote! { struct Big { #(#fields)* } });
-    let result = leaker.into_referrer();
-    for id in [0u64, 7, u64::MAX] {
-        let impls = common::impls(&result, &RepeaterModule::new(repeater(), id));
-        assert_eq!(impls.len(), 255);
-        assert_spread(
-            impls.iter().map(|r| s(&common::repeater_trait(r))),
-            "the entries of one item",
-        );
-    }
-}
-
 // ── An entry whose generics name Self ────────────────────────────────────────────────────────
 
 /// The entry of `trait Tr<T: AsRef<Self>, U = Rel<T>>`: the default `Rel<T>` does not name `Self`,
 /// but the generics of its context do (like the entry `Wrap<Self>`), so the impl is for a
-/// parameter, which is the implementor of the trait in the copy, and the call has `Self` as its host
-/// (`the_host_of_a_call_is_self_exactly_for_an_entry_that_needs_it` checks the host for every
+/// parameter, which is the implementor of the trait in the copy, and the path has `Self` as its host
+/// (`the_host_of_a_path_is_self_exactly_for_an_entry_that_needs_it` checks the host for every
 /// entry).
 #[test]
 fn the_entry_of_a_default_whose_generics_name_self_is_for_a_parameter() {

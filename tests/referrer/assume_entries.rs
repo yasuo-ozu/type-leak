@@ -294,7 +294,7 @@ fn in_crate_a_a_removed_entry_has_no_impl_and_the_others_keep_their_keys() {
         }
     );
     let (referrer, _) = analyze(&item);
-    let projection = RepeaterModule::new(parse_quote!(crate::__repeater), 7);
+    let projection = common::projection(parse_quote!(crate::__repeater), 7);
     let before = common::impls(&referrer, &projection);
     assert_eq!(before.len(), 5);
     let after = assume(referrer.clone(), R::PrimitivePreludeExternal);
@@ -382,7 +382,7 @@ fn in_crate_b_a_removed_entry_leaves_the_keys_of_the_others() {
     );
     let (referrer, top) = analyze(&Item::Trait(item.clone()));
     let tokens = referrer.to_token_stream();
-    let projection = RepeaterModule::new(parse_quote!(crate::__repeater), 7);
+    let projection = common::projection(parse_quote!(crate::__repeater), 7);
     // Crate A wrote the impls of the Referrer before any rule.
     let impls = common::impls(&referrer, &projection);
     let key_of = |imp: &common::Impl| s(imp);

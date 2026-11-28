@@ -16,10 +16,11 @@
 //!
 //! One file for two crates: the test macro (`tests/crates/macro/cut.rs`) and the errors tests
 //! (`tests/errors/written_errors.rs`) mount it with `#[path]`. The module that mounts it imports
-//! `is_call` (`&Type -> bool`: the type is a call of the projection macro) and `written_by_host`.
+//! `is_entry_path` (`&Type -> bool`: the type is a path through the Repeater) and
+//! `written_by_host`.
 #![allow(dead_code)] // Each crate uses a part.
 
-use super::{is_call, written_by_host};
+use super::{is_entry_path, written_by_host};
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use std::collections::HashSet;
 use syn::visit::Visit;
@@ -176,8 +177,8 @@ fn names(path: &Path) -> Vec<String> {
 
 /// What a final copy writes, read by a scan of its own (not the visitor's hooks): its paths by
 /// their names, the traits of its qualified paths, the roots of its `use` items, the names in its
-/// patterns, the tokens of its macros and attributes, and all its tokens. The calls of the
-/// projection macro are left out: the visitor wrote them.
+/// patterns, the tokens of its macros and attributes, and all its tokens. The paths through the
+/// Repeater are left out: the visitor wrote them.
 pub(crate) struct Written {
     paths: Vec<Vec<String>>,
     macro_tokens: Vec<String>,
@@ -186,10 +187,10 @@ pub(crate) struct Written {
 
 impl Written {
     pub(crate) fn of(copy: &Item) -> Self {
-        struct WithoutCalls;
-        impl VisitMut for WithoutCalls {
+        struct WithoutEntries;
+        impl VisitMut for WithoutEntries {
             fn visit_type_mut(&mut self, i: &mut Type) {
-                if is_call(i) {
+                if is_entry_path(i) {
                     *i = parse_quote!(());
                     return;
                 }
@@ -249,7 +250,7 @@ impl Written {
             }
         }
         let mut copy = copy.clone();
-        WithoutCalls.visit_item_mut(&mut copy);
+        WithoutEntries.visit_item_mut(&mut copy);
         let mut paths = Paths(Vec::new(), Vec::new());
         paths.visit_item(&copy);
         Written {
@@ -432,19 +433,19 @@ pub(crate) fn unlisted_paths(
     }
     let mut declared = Declared(HashSet::new(), HashSet::new());
     declared.visit_item(copy);
-    // The calls of the projection macro are written by the visitor, and name nothing.
+    // The paths through the Repeater are written by the visitor, and name nothing.
     let mut copy = copy.clone();
-    struct WithoutCalls;
-    impl VisitMut for WithoutCalls {
+    struct WithoutEntries;
+    impl VisitMut for WithoutEntries {
         fn visit_type_mut(&mut self, i: &mut Type) {
-            if is_call(i) {
+            if is_entry_path(i) {
                 *i = parse_quote!(());
                 return;
             }
             syn::visit_mut::visit_type_mut(self, i)
         }
     }
-    WithoutCalls.visit_item_mut(&mut copy);
+    WithoutEntries.visit_item_mut(&mut copy);
     let mut relative = Relative {
         generics: declared.0,
         own: declared.1,

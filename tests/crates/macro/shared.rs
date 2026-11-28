@@ -89,7 +89,7 @@ pub(crate) fn leak(input: TokenStream) -> Result<TokenStream> {
     if let Some(error) = crate::allow_every_cause(referrer.clone()).errors().first() {
         return Err(Error::new(Span::call_site(), &error.message));
     }
-    let projection = RepeaterModule::new(parse_quote!(crate::Repeater), id);
+    let projection = crate::projection(parse_quote!(crate::Repeater), id);
     let mut impls = TokenStream::new();
     for r in referrer.repeater_impls(&projection) {
         impls.extend(r.to_token_stream());
@@ -188,7 +188,7 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
         .first()
         .map(|seg| seg.ident.clone())
         .ok_or_else(|| Error::new(Span::call_site(), "expected a path"))?;
-    let projection = RepeaterModule::new(parse_quote!(::#krate::Repeater), id);
+    let projection = crate::projection(parse_quote!(::#krate::Repeater), id);
     let mut out = TokenStream::new();
     for n in copies {
         let (mut item, context) = (items[n].clone(), contexts[n]);

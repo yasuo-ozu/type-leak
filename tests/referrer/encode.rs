@@ -1,7 +1,7 @@
 //! Tests for the Repeater definition and its const slots, for the errors
 //! of the encoders and of the helpers that encode (`EncodeError`): their text, the conversion to
 //! `syn::Error`, and the `std::error::Error` impls, and for the encoding of the generics of an
-//! entry: `RepeaterModule::type_of()`, and `Referrer::complete_args()` and `substitute_args()` for
+//! entry: `DigitProjection::type_of()`, and `Referrer::complete_args()` and `substitute_args()` for
 //! a site. The last sections are about `complete_args()` and the generics as declared that the
 //! top-level context of a scope keeps for it (where they are kept, how they tell two scopes apart,
 //! and how they are written as tokens and read back), a projection of your own, and the defaults of
@@ -21,18 +21,20 @@ use syn::*;
 use template_quote::{quote, ToTokens};
 use type_leak::*;
 
-/// `repeater_definition()` docs: the module has 17 traits, each with `T` (which may be unsized),
+/// `DigitRepeater::define()` docs: the module has `M` traits, each with `T` (which may be unsized),
 /// `KEY`, and a defaulted const slot per other primitive type, in the documented order and with the
-/// documented names; its type may be unsized. Then the projection macro, hidden and exported.
-/// Audit mutants `def_unsized_param` (`T: ?Sized` dropped), `enc_slot_order` and `enc_slot_name`;
-/// the visibility and the unsized `Type` are also pinned by the fixture crates compiling.
+/// documented names; its type may be unsized. Then the check of the path. Audit mutants
+/// `def_unsized_param` (`T: ?Sized` dropped), `enc_slot_order` and `enc_slot_name`; the visibility
+/// and the unsized `Type` are also pinned by the fixture crates compiling.
 #[test]
 fn the_repeater_definition_has_the_documented_shape() {
-    let module = repeater_definition(&parse_quote!(crate::__repeater)).unwrap();
+    let module = DigitRepeater::new(parse_quote!(crate::__repeater), 17)
+        .define()
+        .unwrap();
     assert_eq!(module.ident, "__repeater");
     assert_eq!(module.vis, parse_quote!(pub));
     let items = module.content.expect("the module has items").1;
-    assert_eq!(items.len(), 17 + 2);
+    assert_eq!(items.len(), 17 + 1);
     for (n, item) in items[..17].iter().enumerate() {
         let name = Ident::new(&format!("Repeater{}", n), proc_macro2::Span::call_site());
         let expected: ItemTrait = parse_quote! {
@@ -57,14 +59,6 @@ fn the_repeater_definition_has_the_documented_shape() {
         };
         assert_eq!(*item, Item::Trait(expected), "Repeater{}", n);
     }
-    match &items[17] {
-        Item::Macro(mac) => {
-            assert_eq!(mac.ident.as_ref().unwrap(), "__repeater_proj");
-            let attrs: Vec<String> = mac.attrs.iter().map(s).collect();
-            assert_eq!(attrs, ["# [doc (hidden)]", "# [macro_export]"]);
-        }
-        other => panic!("{}", s(other)),
-    }
     // Then the check that the path names this module: a function from a trait object of the module
     // to the same trait at the path.
     let check: Item = parse_quote! {
@@ -77,11 +71,10 @@ fn the_repeater_definition_has_the_documented_shape() {
             }
         };
     };
-    assert_eq!(items[18], check);
-    // (The name of the module is the caller's, and the macro is named after it: the next test.)
+    assert_eq!(items[17], check);
 
-    // Each primitive fills its own slot, after the defaults of the slots before it: the call that a
-    // site writes, which the macro expands to the type that the impls of crate A name.
+    // Each primitive fills its own slot of `Repeater0`, after the defaults of the slots before it,
+    // in crate A's impls and in crate B's copies alike.
     let repeater: Path = parse_quote!(R);
     let defaults = [
         "false", "'\\0'", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0",
@@ -111,32 +104,15 @@ fn the_repeater_definition_has_the_documented_shape() {
             before, value
         ))
         .unwrap();
-        let expected = format!(
-            "crate :: {}",
-            s(&expected).trim_start_matches("* const dyn ")
-        );
         let value: Expr = parse_str(value).unwrap();
-        let call = common::slot(&repeater, &value, &ty).unwrap();
-        assert_eq!(
-            s(&call),
-            format!("R_proj ! (@ const {} {})", s(&ty), s(&value)),
-            "{}",
-            quote!(#ty)
-        );
-        assert_eq!(
-            s(&common::expand_const_call(&call, &parse_quote!(crate::R))),
-            format!("* const dyn {}", expected),
-            "{}",
-            quote!(#ty)
-        );
+        let slot = common::slot(&repeater, &value, &ty).unwrap();
+        assert_eq!(s(&slot), s(&expected), "{}", quote!(#ty));
     }
     // `u128` uses `KEY`, `usize` the length of an array, and the others are not supported (see
     // `the_text_of_every_variant`).
-    let call = common::slot(&repeater, &parse_quote!(5), &parse_quote!(u128)).unwrap();
-    assert_eq!(s(&call), "R_proj ! (@ const u128 5)");
     assert_eq!(
-        common::expand_const_call(&call, &parse_quote!(crate::R)),
-        parse_quote!(*const dyn crate::R::Repeater0<(), 5, Type = ()>)
+        common::slot(&repeater, &parse_quote!(5), &parse_quote!(u128)).unwrap(),
+        parse_quote!(*const dyn R::Repeater0<(), 5, Type = ()>)
     );
     assert_eq!(
         common::slot(&repeater, &parse_quote!(5), &parse_quote!(usize)).unwrap(),
@@ -144,76 +120,10 @@ fn the_repeater_definition_has_the_documented_shape() {
     );
 }
 
-/// The arms of the macro name the traits by the path that `repeater_definition()` gets, with `crate`
-/// replaced by `$crate`: `crate::detail::m` is `$crate::detail::m::Repeater{N}` in every arm (106
-/// digit arms, and 13 const arms that name `Repeater0`). The macro is named after the last name and
-/// is at the root of crate A whatever the path. A path that already starts with `$crate` (a
-/// `macro_rules!` passes it) is kept as it is: a plain test cannot make that identifier, so the
-/// fixture 9282 (`$crate::detail::__repeater`) builds copies through it.
+/// The path of an entry and its impl name the trait in the module by the path as it is given, and
+/// so does the slot of a const.
 #[test]
-fn the_arms_of_the_macro_name_the_traits_by_the_path_of_the_module_with_dollar_crate() {
-    for (path, prefix, name) in [
-        (
-            parse_quote!(crate::__repeater),
-            "$crate::__repeater::",
-            "__repeater_proj",
-        ),
-        (
-            parse_quote!(crate::detail::m),
-            "$crate::detail::m::",
-            "m_proj",
-        ),
-        (
-            parse_quote!(crate::a::b::c::m),
-            "$crate::a::b::c::m::",
-            "m_proj",
-        ),
-    ] {
-        let module = repeater_definition(&path).unwrap();
-        assert_eq!(
-            module.ident,
-            path.segments.last().unwrap().ident,
-            "{}",
-            s(&path)
-        );
-        assert_eq!(module.vis, parse_quote!(pub), "{}", s(&path));
-        let items = module.content.expect("the module has items").1;
-        assert_eq!(items.len(), 17 + 2, "{}", s(&path));
-        // The traits are the module's own, whatever its path.
-        for (n, item) in items[..17].iter().enumerate() {
-            match item {
-                Item::Trait(tr) => assert_eq!(tr.ident, format!("Repeater{}", n)),
-                other => panic!("{}", s(other)),
-            }
-        }
-        let mac = match &items[17] {
-            Item::Macro(mac) => mac,
-            other => panic!("{}", s(other)),
-        };
-        assert_eq!(mac.ident.as_ref().unwrap(), name, "{}", s(&path));
-        let attrs: Vec<String> = mac.attrs.iter().map(s).collect();
-        assert_eq!(attrs, ["# [doc (hidden)]", "# [macro_export]"]);
-        let text = s(&mac.mac.tokens).replace(' ', "");
-        let mut count = 0;
-        for (at, _) in text.match_indices("Repeater") {
-            assert!(
-                text[..at].ends_with(prefix),
-                "{}: {}",
-                s(&path),
-                &text[at.saturating_sub(40)..at + 12]
-            );
-            count += 1;
-        }
-        assert_eq!(count, 106 + 13, "{}", s(&path));
-    }
-}
-
-/// The call writes the macro at the root of crate A: the first name of the path, and the module's
-/// last name with `_proj`; a path of one name has it beside it. The impls and the const slots keep
-/// the path as it is given: the const call (`@const`) names the same macro, and the trait of an
-/// impl is the path and `Repeater{N}`.
-#[test]
-fn the_call_names_the_macro_at_the_root_of_crate_a_whatever_the_path_of_the_module() {
+fn the_path_of_an_entry_names_the_trait_by_the_path_of_the_module_as_given() {
     let mut leaker = Leaker::new();
     leaker.intern_trait(&parse_quote! {
         trait Tr<const B: bool> { fn f(&self) -> Wrap<B>; }
@@ -221,74 +131,42 @@ fn the_call_names_the_macro_at_the_root_of_crate_a_whatever_the_path_of_the_modu
     let result = leaker.into_referrer();
     let referrer = result.clone().clean();
     let (entry, _, context) = referrer.iter().next().unwrap();
-    let rows: [(Path, Path); 10] = [
-        (
-            parse_quote!(::a::__repeater),
-            parse_quote!(::a::__repeater_proj),
-        ),
-        (
-            parse_quote!(::a::detail::__repeater),
-            parse_quote!(::a::__repeater_proj),
-        ),
-        (parse_quote!(::a::b::c::m), parse_quote!(::a::m_proj)),
-        (
-            parse_quote!(crate::__repeater),
-            parse_quote!(crate::__repeater_proj),
-        ),
-        (
-            parse_quote!(crate::detail::__repeater),
-            parse_quote!(crate::__repeater_proj),
-        ),
-        (
-            parse_quote!(crate::detail::deeper::__repeater),
-            parse_quote!(crate::__repeater_proj),
-        ),
-        (parse_quote!(a::m), parse_quote!(a::m_proj)),
-        (parse_quote!(a::b::m), parse_quote!(a::m_proj)),
-        (parse_quote!(m), parse_quote!(m_proj)),
-        (parse_quote!(::m), parse_quote!(::m_proj)),
+    let rows: [Path; 7] = [
+        parse_quote!(::a::__repeater),
+        parse_quote!(::a::detail::__repeater),
+        parse_quote!(crate::__repeater),
+        parse_quote!(crate::detail::deeper::__repeater),
+        parse_quote!(a::b::m),
+        parse_quote!(m),
+        parse_quote!(::m),
     ];
-    for (path, mac) in rows {
-        let projection = RepeaterModule::new(path.clone(), 7);
+    for path in rows {
+        let projection = common::projection(path.clone(), 7);
         let ty = projection
             .type_of(&parse_quote!(Self), context, entry)
             .unwrap();
-        match &ty {
-            Type::Macro(TypeMacro { mac: written }) => {
-                assert_eq!(written.path, mac, "{}", s(&path))
-            }
-            other => panic!("{}: {}", s(&path), s(other)),
-        }
-        // The const generic is a call of the same macro.
-        assert!(
-            s(&ty).contains(&format!("{} ! (@ const bool B)", s(&mac))),
-            "{}: {}",
-            s(&path),
-            s(&ty)
-        );
-        // The call is what the format says: the helper of the tests writes it from the path.
-        assert_eq!(common::macro_path(&path), mac, "{}", s(&path));
-        // The impl is in the trait `path::Repeater{N}`, as the path is given.
+        let slot: Type = parse_quote!(*const dyn #path::Repeater0<(), 0, B, Type = ()>);
+        let expected = common::entry_path(&path, 7, entry, &parse_quote!(()), quote!(#slot));
+        assert_eq!(ty, expected, "{}", s(&path));
+        // The impl is in the same trait, `path::Repeater{N}`.
         let impls = common::impls(&result, &projection);
         assert_eq!(impls.len(), 1);
+        let written = common::entry_path_of(&ty).unwrap();
         let mut expected = path.clone();
-        expected.segments.push(
-            common::repeater_trait(&impls[0])
-                .segments
-                .last()
-                .unwrap()
-                .clone(),
-        );
+        expected.segments.push(PathSegment::from(Ident::new(
+            &format!("Repeater{}", written.class),
+            proc_macro2::Span::call_site(),
+        )));
         assert_eq!(common::repeater_trait(&impls[0]), expected, "{}", s(&path));
     }
 }
 
-/// `repeater_definition()` takes a path in crate A: it starts with `crate` (or `$crate`), has no
-/// leading `::`, ends with the name of the module (so it is more than `crate`), and has no
-/// arguments, else it returns an error with a message that names the path.
+/// `define()` takes a path in crate A: it starts with `crate` (or `$crate`), has no leading `::`,
+/// and ends with the name of the module (so it is more than `crate`), else it returns an error with
+/// a message that names the path. `try_new()` refuses arguments and `M` = 0.
 #[test]
 fn a_path_that_is_not_a_module_of_crate_a_is_refused_by_the_definition() {
-    let rows: [(Path, &str); 9] = [
+    let rows: [(Path, &str); 7] = [
         (
             parse_quote!(::a::__repeater),
             "the path of the Repeater module has no leading `::`: `::a::__repeater`",
@@ -317,31 +195,47 @@ fn a_path_that_is_not_a_module_of_crate_a_is_refused_by_the_definition() {
             parse_quote!(crate),
             "the path of the Repeater module ends with the name of the module: `crate`",
         ),
+    ];
+    for (path, message) in rows {
+        let found = DigitRepeater::new(path.clone(), 17)
+            .define()
+            .unwrap_err()
+            .to_string();
+        assert!(found.contains(message), "{}: {}", s(&path), found);
+    }
+    let rows: [(Path, usize, &str); 3] = [
         (
             parse_quote!(crate::__repeater<u8>),
+            17,
             "the path of the Repeater module has no arguments: `crate::__repeater<u8>`",
         ),
         (
             parse_quote!(crate::m::<u8>::__repeater),
+            17,
             "the path of the Repeater module has no arguments",
         ),
+        (
+            parse_quote!(crate::__repeater),
+            0,
+            "the Repeater module has at least one trait: `M` is 0",
+        ),
     ];
-    for (path, message) in rows {
-        let found = repeater_definition(&path).unwrap_err().to_string();
+    for (path, m, message) in rows {
+        let found = DigitRepeater::try_new(path.clone(), m)
+            .unwrap_err()
+            .to_string();
         assert!(found.contains(message), "{}: {}", s(&path), found);
     }
-    // An empty `<>` is no argument, as for `RepeaterModule::try_new()`: the module is written, and
-    // its check names the path as given (rustc accepts `<>` on a module).
+    // An empty `<>` is no argument: it is dropped, and the check names the path without it.
     let empty: Path = parse_str("crate::detail::__repeater<>").unwrap();
-    let module = repeater_definition(&empty).unwrap();
+    let module = DigitRepeater::new(empty, 17).define().unwrap();
     assert_eq!(module.ident, "__repeater");
     let check = module.content.unwrap().1.pop().unwrap();
-    assert!(s(&check).contains("crate :: detail :: __repeater < > :: Repeater0"));
-    assert!(RepeaterModule::try_new(empty, 7).is_ok());
+    assert!(s(&check).contains("crate :: detail :: __repeater :: Repeater0"));
 }
 
-/// A projection is written as `PATH ID` (the id a `u64` literal), and read back with other tokens
-/// after it. The read projection writes the same calls and keys.
+/// A projection is written as `PATH ID M` (the id a `u64` literal, `M` a `usize` one), and read back
+/// with other tokens after it. The read projection writes the same paths and keys.
 #[test]
 fn a_projection_is_written_and_read_back_with_other_tokens_after_it() {
     let mut leaker = common::std_leaker();
@@ -350,9 +244,9 @@ fn a_projection_is_written_and_read_back_with_other_tokens_after_it() {
     ));
     let referrer = leaker.into_referrer();
     let (entry, _, context) = referrer.iter().next().unwrap();
-    let read = |tokens: TokenStream| -> Result<(RepeaterModule, String)> {
+    let read = |tokens: TokenStream| -> Result<(DigitProjection, String)> {
         (|input: syn::parse::ParseStream| {
-            let projection: RepeaterModule = input.parse()?;
+            let projection: DigitProjection = input.parse()?;
             let rest: TokenStream = input.parse()?;
             Ok((projection, rest.to_string()))
         })
@@ -366,17 +260,20 @@ fn a_projection_is_written_and_read_back_with_other_tokens_after_it() {
         "a::m",
         "__repeater",
     ] {
-        for id in [0, 7, u64::MAX] {
+        for (id, m) in [(0, 1), (7, 17), (u64::MAX, 64)] {
             let path: Path = parse_str(path).unwrap();
-            let projection = RepeaterModule::new(path.clone(), id);
+            let projection = DigitRepeater::new(path.clone(), m).projection(id);
             let tokens = projection.to_token_stream();
-            // The id is a literal with the suffix `u64`.
-            assert_eq!(tokens.to_string(), format!("{} {}u64", s(&path), id));
+            assert_eq!(
+                tokens.to_string(),
+                format!("{} {}u64 {}usize", s(&path), id, m)
+            );
             let (back, rest) = read(quote!(#tokens #after)).unwrap();
             assert_eq!(rest, after.to_string());
             assert_eq!(format!("{:?}", back), format!("{:?}", projection));
-            let call = |p: &RepeaterModule| p.type_of(&parse_quote!(Self), context, entry).unwrap();
-            assert_eq!(call(&back), call(&projection), "{}", s(&path));
+            let written =
+                |p: &DigitProjection| p.type_of(&parse_quote!(Self), context, entry).unwrap();
+            assert_eq!(written(&back), written(&projection), "{}", s(&path));
             assert_eq!(back.key(entry), projection.key(entry));
             compared += 1;
         }
@@ -384,44 +281,60 @@ fn a_projection_is_written_and_read_back_with_other_tokens_after_it() {
     assert_eq!(compared, 12);
 }
 
-/// What is no projection is a `syn::Error`: a path that `RepeaterModule::try_new()` refuses (with
-/// its text), no id, an id that is no `u64`, and a group.
+/// What is no projection is a `syn::Error`: a path that `DigitRepeater::try_new()` refuses (with
+/// its text), no id, an id that is no `u64`, no `M`, an `M` that is no `usize` of 1 or more, and a
+/// group.
 #[test]
 fn a_projection_that_cannot_be_read_is_an_error() {
-    let rows: [(TokenStream, &str); 8] = [
+    let rows: [(TokenStream, &str); 12] = [
         (
-            quote!(crate::__repeater<u8> 7u64),
+            quote!(crate::__repeater<u8> 7u64 17),
             "the path of the Repeater module has no arguments: `crate::__repeater<u8>`",
         ),
         (quote!(crate::__repeater), "expected integer literal"),
-        (quote!(crate::__repeater 7u8), "the id is a `u64`"),
-        (quote!(crate::__repeater 7.5), "expected integer literal"),
+        (quote!(crate::__repeater 7u8 17), "the id is a `u64`"),
+        (quote!(crate::__repeater 7.5 17), "expected integer literal"),
         (
-            quote!(crate::__repeater 18446744073709551616),
+            quote!(crate::__repeater 18446744073709551616 17),
             "the id is a `u64`",
         ),
-        (quote!(crate::__repeater - 1), "the id is a `u64`"),
+        (quote!(crate::__repeater - 1 17), "the id is a `u64`"),
+        (quote!(crate::__repeater 7), "expected integer literal"),
+        (
+            quote!(crate::__repeater 7 0),
+            "the number of traits is a `usize` of 1 or more",
+        ),
+        (
+            quote!(crate::__repeater 7 17u8),
+            "the number of traits is a `usize` of 1 or more",
+        ),
+        (
+            quote!(crate::__repeater 7 - 1),
+            "the number of traits is a `usize` of 1 or more",
+        ),
         (quote!(()), "expected identifier"),
         (quote!(7u64), "expected identifier"),
     ];
     for (tokens, message) in rows {
-        let found = parse2::<RepeaterModule>(tokens.clone())
+        let found = parse2::<DigitProjection>(tokens.clone())
             .unwrap_err()
             .to_string();
         assert!(found.contains(message), "{}: {}", tokens, found);
     }
-    // An empty `<>` is no argument (`RepeaterModule::try_new()`); the suffix is optional.
+    // An empty `<>` is no argument (`DigitRepeater::try_new()`); the suffixes are optional.
     let path: Path = parse_str("crate::__repeater<>").unwrap();
-    let projection = parse2::<RepeaterModule>(quote!(#path 7)).unwrap();
-    assert_eq!(projection.id, 7);
-    // Tokens after the id are not read by `parse2`, which wants the end.
-    assert!(parse2::<RepeaterModule>(quote!(crate::m 7u64 x)).is_err());
+    let projection = parse2::<DigitProjection>(quote!(#path 7 17)).unwrap();
+    assert_eq!(
+        projection.to_token_stream().to_string(),
+        "crate :: __repeater 7u64 17usize"
+    );
+    // Tokens after `M` are not read by `parse2`, which wants the end.
+    assert!(parse2::<DigitProjection>(quote!(crate::m 7u64 17 x)).is_err());
 }
 
-/// The value that a site gives for a const goes into its call braced unless it is a literal-like
-/// token (`FOO`, a block of one identifier is unwrapped) so that it parses as a const argument, and
-/// so it is one token tree for the macro. The macro puts it into the slot. A `usize` const is an
-/// array length, with the braces that a value a site gives needs.
+/// The value that a site gives for a const goes into its slot braced unless it is a literal or a
+/// name (a block of one identifier is unwrapped), so that it parses as a const argument. A `usize`
+/// const is an array length, with the braces that a value a site gives needs.
 #[test]
 fn a_const_a_site_gives_is_braced_in_its_slot_when_needed() {
     let to_string = |ty: &Type| quote!(#ty).to_string();
@@ -441,15 +354,6 @@ fn a_const_a_site_gives_is_braced_in_its_slot_when_needed() {
     ] {
         let ty: Type = parse_str(ty).unwrap();
         let found = common::slot(&repeater, &parse2(value).unwrap(), &ty).unwrap();
-        // The call has the value as one token tree.
-        let expected: Type = parse_quote!(crate::__repeater_proj!(@const #ty #written));
-        assert_eq!(
-            to_string(&found),
-            to_string(&expected),
-            "{}",
-            to_string(&ty)
-        );
-        // The macro expands it to the slot.
         let slot = if to_string(&ty) == "u128" {
             quote!(*const dyn crate::__repeater::Repeater0<(), #written, Type = ()>)
         } else {
@@ -457,7 +361,7 @@ fn a_const_a_site_gives_is_braced_in_its_slot_when_needed() {
         };
         let expected: Type = parse2(slot).unwrap();
         assert_eq!(
-            to_string(&common::expand_const_call(&found, &common::repeater())),
+            to_string(&found),
             to_string(&expected),
             "{}",
             to_string(&ty)
@@ -473,38 +377,6 @@ fn a_const_a_site_gives_is_braced_in_its_slot_when_needed() {
         let found = common::slot(&repeater, &parse2(value).unwrap(), &ty).unwrap();
         let expected: Type = parse2(expected).unwrap();
         assert_eq!(to_string(&found), to_string(&expected));
-    }
-}
-
-/// A const that a site gives as a negative literal (`-5`, which syn reads as one literal) is one
-/// token tree in its call, as the arm `(@const i32 $v:tt)` of the macro matches one: rustc reads a
-/// literal `-5` that a macro writes as the two trees `-` and `5`, so the call must brace it
-/// (`{ -5 }`), as it does `-5` read as a negation. (The call is checked at the token level here;
-/// `.scratch/digt17/neg` shows rustc refusing the unbraced call: "no rules expected `5`".)
-#[test]
-fn a_negative_literal_a_site_gives_is_one_token_tree_in_its_call() {
-    for (ty, text) in [("i32", "-5"), ("i64", "-5i64"), ("i8", "-1")] {
-        let ty: Type = parse_str(ty).unwrap();
-        // `syn` reads `-5` in a generic argument as one literal; so does the `Lit` parser here.
-        let lit: Lit = parse_str(text).unwrap();
-        let value = Expr::Lit(ExprLit {
-            attrs: Vec::new(),
-            lit,
-        });
-        let call = common::slot(&common::repeater(), &value, &ty).unwrap();
-        let braced: Type = parse_str(&format!(
-            "crate::__repeater_proj!(@const {} {{ {} }})",
-            s(&ty),
-            text
-        ))
-        .unwrap();
-        assert_eq!(common::compact(&call), common::compact(&braced), "{}", text);
-        // The value is the one tree after the type, which a `$v:tt` matches.
-        assert!(
-            matches!(common::call_of(&call), Some(common::Call::Const { .. })),
-            "{}",
-            s(&call)
-        );
     }
 }
 
@@ -1368,12 +1240,11 @@ fn complete_args_answers_each_parameter_by_its_name_and_kind() {
     }
 }
 
-/// A host of several tokens (`&'a Host`, `::a::S<T>`) is one token tree in the call, in parentheses.
-/// A substitution at the use site writes into it and keeps them (`(&'a Host)` -> `(&'x Host)`), and
-/// puts them round a host of one name that the site replaces by a longer type (`T` ->
-/// `(::a::S<u8>)`). A host of one name has none.
+/// The host is the self type of the path of an entry, whatever its tokens (`&'a Host`,
+/// `::a::S<T>`). A substitution at the use site writes into it (`&'a Host` -> `&'x Host`), and
+/// writes the type that the site gives for a host that is a parameter (`T` -> `::a::S<u8>`).
 #[test]
-fn a_host_of_several_tokens_keeps_its_parentheses_through_a_substitution() {
+fn a_host_of_several_tokens_is_written_through_a_substitution() {
     let mut leaker = Leaker::new();
     let top_level = leaker.intern_trait(&parse_quote!(
         trait Tr<'a, T> {
@@ -1382,90 +1253,72 @@ fn a_host_of_several_tokens_keeps_its_parentheses_through_a_substitution() {
     ));
     let referrer = leaker.into_referrer().clean();
     let projection = common::projection(parse_quote!(::a::__repeater), 3);
-    // The tokens of the call that a signature returns: the digits, the host, the key, the tuple.
-    let parts = |sig: &Signature| -> Vec<String> {
-        let ty = match &sig.output {
-            ReturnType::Type(_, ty) => ty,
+    let output = |sig: &Signature| -> Type {
+        match &sig.output {
+            ReturnType::Type(_, ty) => (**ty).clone(),
             ReturnType::Default => panic!("a type"),
-        };
-        match &**ty {
-            Type::Macro(TypeMacro { mac }) => mac
-                .tokens
-                .clone()
-                .into_iter()
-                .map(|tree| common::compact(&tree))
-                .collect(),
-            other => panic!("not a call: {}", s(other)),
         }
     };
-    // (case, host given to `with_self()`, arguments of the site, host written, host at the site)
-    for (case, host, given, written, at_site) in [
-        (
-            "a reference",
-            "&'a Host",
-            &["'x", "u8"][..],
-            "(&'aHost)",
-            "(&'xHost)",
-        ),
+    // (case, host given to `with_self()`, arguments of the site, host at the site)
+    for (case, host, given, at_site) in [
+        ("a reference", "&'a Host", &["'x", "u8"][..], "&'xHost"),
         (
             "a path with arguments",
             "::a::S<T>",
             &["'x", "u8"][..],
-            "(::a::S<T>)",
-            "(::a::S<u8>)",
+            "::a::S<u8>",
         ),
         (
             "a parenthesized type",
             "(&'a T)",
             &["'x", "u8"][..],
-            "(&'aT)",
             "(&'xu8)",
         ),
-        ("a name", "Host", &["'x", "u8"][..], "Host", "Host"),
+        ("a name", "Host", &["'x", "u8"][..], "Host"),
         (
             "a parameter replaced by a name",
             "T",
             &["'x", "u8"][..],
-            "T",
             "u8",
         ),
         (
             "a parameter replaced by a longer type",
             "T",
             &["'x", "::a::S<u8>"][..],
-            "T",
-            "(::a::S<u8>)",
+            "::a::S<u8>",
         ),
         (
             "a parameter replaced by a reference",
             "T",
             &["'x", "&'x u8"][..],
-            "T",
-            "(&'xu8)",
+            "&'xu8",
         ),
     ] {
         let host: Type = parse_str(host).unwrap();
         let mut sig: Signature = parse_quote!(fn f(&self) -> Wrap<Self, T>);
         referrer
             .visitor(top_level, &projection)
-            .with_self(host)
+            .with_self(host.clone())
             .unwrap()
             .visit_signature_mut(&mut sig);
-        let before = parts(&sig);
-        assert_eq!(before.len(), 7, "{}: {:?}", case, before);
-        assert_eq!(before[4], written, "{}: {:?}", case, before);
+        let before = common::entry_path_of(&output(&sig)).expect("a path");
+        assert_eq!(s(&before.host), s(&host), "{}", case);
         let given: Vec<GenericArgument> = given.iter().map(|arg| parse_str(arg).unwrap()).collect();
         referrer
             .complete_args(top_level, &given, &projection)
             .unwrap()
             .visit_signature_mut(&mut sig);
-        let after = parts(&sig);
-        assert_eq!(after.len(), 7, "{}: {:?}", case, after);
-        assert_eq!(after[4], at_site, "{}: {:?}", case, after);
-        // The digits and the key stay, and the arguments are written for the site.
-        assert_eq!(after[..4], before[..4], "{}", case);
-        assert_eq!(after[5], before[5], "{}", case);
-        assert!(after[6].contains("&'x()"), "{}: {:?}", case, after);
+        let after = common::entry_path_of(&output(&sig)).expect("a path");
+        assert_eq!(common::compact(&after.host), at_site, "{}", case);
+        // The trait and the key stay, and the arguments are written for the site.
+        assert_eq!(
+            (after.class, after.key),
+            (before.class, before.key),
+            "{}",
+            case
+        );
+        let args = common::compact(&common::projection_args(&output(&sig)));
+        assert!(args.contains("&'x()"), "{}: {}", case, args);
     }
 }
 
@@ -1478,7 +1331,7 @@ fn complete_args_panics_for_a_context_that_is_not_the_referrers() {
     ));
     let referrer = Leaker::new().into_referrer().clean();
     let repeater = repeater();
-    let _ = referrer.complete_args(context, &[], &RepeaterModule::new(repeater.clone(), 0));
+    let _ = referrer.complete_args(context, &[], &common::projection(repeater.clone(), 0));
 }
 
 #[test]
@@ -1487,7 +1340,7 @@ fn the_substitute_is_clone_and_debug() {
     is_clone_and_debug::<Substitute>();
 }
 
-// ── RepeaterModule::type_of()
+// ── DigitProjection::type_of()
 // ─────────────────────────────────────────────────────────────────────────
 
 #[test]
@@ -1509,7 +1362,7 @@ fn projection_of_writes_the_generics_of_the_entry_by_their_names() {
     let projection = common::projection(repeater.clone(), 7)
         .type_of(&host, context, ix)
         .unwrap();
-    let expected = common::call(
+    let expected = common::entry_path(
         &repeater,
         7,
         ix,
@@ -1517,7 +1370,7 @@ fn projection_of_writes_the_generics_of_the_entry_by_their_names() {
         quote!(
             &'a (),
             *const T,
-            crate::__repeater_proj!(@const bool B),
+            *const dyn crate::__repeater::Repeater0<(), 0, B, Type = ()>,
             [(); N],
             &'a T,
         ),
@@ -1528,7 +1381,7 @@ fn projection_of_writes_the_generics_of_the_entry_by_their_names() {
 // ── the encoding of the generics of an entry ─────────────────────────────────────────────────────
 //
 // The Leaker analyzes `trait Tr<generics> { fn f(&self) -> All<..>; }`, whose one entry names every
-// generic, so the `Context` of the entry has them (`using()`), and `RepeaterModule::type_of()`
+// generic, so the `Context` of the entry has them (`using()`), and `DigitProjection::type_of()`
 // encodes them by their own names. A site writes the arguments it gives with `complete_args()`,
 // which takes the defaults, and `substitute_args()` (`at_site()`).
 
@@ -1590,7 +1443,7 @@ fn using(generics: &Generics, outlives: &[&str]) -> Referrer {
     result.clean()
 }
 
-/// The first argument of the Repeater that `RepeaterModule::type_of()` writes for the only entry of
+/// The first argument of the Repeater that `DigitProjection::type_of()` writes for the only entry of
 /// `referrer`, `ARGS` of `<self_ty as Repeater<ARGS, KEY>>::Type`: the generics of its context, by
 /// their own names.
 fn args_of(referrer: &Referrer, self_ty: &Type) -> std::result::Result<Type, EncodeError> {
@@ -1645,14 +1498,17 @@ fn the_slots_encode_the_consts_of_the_generics_of_an_entry_and_of_a_site() {
     };
     let referrer = using(&written, &[]);
     let encoded = args_of(&referrer, &parse_quote!(Self)).unwrap();
+    // The slots of `Repeater0`: the `i32` one after the defaults of eight others.
+    let r = quote!(crate::__repeater::Repeater0);
+    let i32_before = quote!((), 0, false, '\0', 0, 0, 0, 0, 0, 0);
     let expected: Type = parse_quote!((
         &'a (),
         T,
-        crate::__repeater_proj!(@const bool B),
-        crate::__repeater_proj!(@const i32 I),
+        *const dyn #r<(), 0, B, Type = ()>,
+        *const dyn #r<#i32_before, I, Type = ()>,
         [(); M],
         [(); N],
-        crate::__repeater_proj!(@const u128 X)
+        *const dyn #r<(), X, Type = ()>
     ));
     assert_eq!(s(&encoded), s(&expected));
 
@@ -1663,11 +1519,11 @@ fn the_slots_encode_the_consts_of_the_generics_of_an_entry_and_of_a_site() {
     let expected: Type = parse_quote!((
         &'static (),
         u8,
-        crate::__repeater_proj!(@const bool B),
-        crate::__repeater_proj!(@const i32 { -5 }),
+        *const dyn #r<(), 0, B, Type = ()>,
+        *const dyn #r<#i32_before, -5, Type = ()>,
         [(); { 3 }],
         [(); { 3 }],
-        crate::__repeater_proj!(@const u128 7)
+        *const dyn #r<(), 7, Type = ()>
     ));
     assert_eq!(s(&ty), s(&expected));
 
@@ -1677,11 +1533,11 @@ fn the_slots_encode_the_consts_of_the_generics_of_an_entry_and_of_a_site() {
     let expected: Type = parse_quote!((
         &'static (),
         u8,
-        crate::__repeater_proj!(@const bool true),
-        crate::__repeater_proj!(@const i32 0),
+        *const dyn #r<(), 0, true, Type = ()>,
+        *const dyn #r<#i32_before, 0, Type = ()>,
         [(); { 1 + 2 }],
         [(); { 1 + 2 }],
-        crate::__repeater_proj!(@const u128 7)
+        *const dyn #r<(), 7, Type = ()>
     ));
     assert_eq!(s(&ty), s(&expected));
 
@@ -1841,7 +1697,12 @@ fn the_lifetime_bounds_of_the_generics_are_encoded_after_the_parameters() {
     let generics: Generics = parse_quote!(<'a, T: 'a, const B: bool>);
     let referrer = using(&generics, &[]);
     let ty = args_of(&referrer, &parse_quote!(Self)).unwrap();
-    let expected: Type = parse_quote!((&'a (), T, crate::__repeater_proj!(@const bool B), &'a T));
+    let expected: Type = parse_quote!((
+        &'a (),
+        T,
+        *const dyn crate::__repeater::Repeater0<(), 0, B, Type = ()>,
+        &'a T
+    ));
     assert_eq!(s(&ty), s(&expected));
 }
 
@@ -2106,7 +1967,7 @@ fn projection(referrer: &Referrer, entry: &str, args: &str) -> String {
     } else {
         parse_quote!(())
     };
-    s(&common::call(
+    s(&common::entry_path(
         &repeater(),
         9,
         entry,
@@ -2237,7 +2098,7 @@ fn complete_args_takes_the_arguments_in_the_declared_order() {
         .complete_args(
             context,
             &arguments(&["'x", "u8", "u16", "3"]),
-            &RepeaterModule::new(repeater(), 9),
+            &common::projection(repeater(), 9),
         )
         .unwrap();
     substitute.visit_signature_mut(&mut sig);
@@ -2324,7 +2185,7 @@ fn two_traits_with_equal_canonical_generics_and_other_declarations_are_two_conte
                 .complete_args(
                     context,
                     &arguments(&["u8", "u16"]),
-                    &RepeaterModule::new(repeater(), 9),
+                    &common::projection(repeater(), 9),
                 )
                 .unwrap()
                 .visit_signature_mut(&mut sig);
@@ -2495,7 +2356,11 @@ fn the_declaration_is_written_as_tokens_and_read_back() {
     for referrer in [&referrer, &parsed] {
         let completed = completed(referrer, context, &tr.generics, &["'static", "u8"]).unwrap();
         assert_eq!(completed[..3], ["'static", "u8", "3"]);
-        assert!(completed[3].contains("__repeater_proj"), "{}", completed[3]);
+        assert!(
+            completed[3].contains("__repeater :: Repeater"),
+            "{}",
+            completed[3]
+        );
     }
     // The context id is written as an integer, and the Referrer follows the one that the Leaker
     // returned.
@@ -2655,7 +2520,7 @@ fn a_default_is_written_for_the_self_type_of_the_impl_of_its_entry() {
     let referrer = result.clone().clean();
     let page = entry_of(&referrer, "Page < K >");
     let given: Vec<GenericArgument> = vec![parse_quote!('static), parse_quote!(u8)];
-    let projection = RepeaterModule::new(repeater(), 7);
+    let projection = common::projection(repeater(), 7);
     // The impl of `Page<K>`, in crate A: for `()`.
     let impls = common::impls(&result, &projection);
     let imp = impls.iter().find(|r| r.entry == page).unwrap();
@@ -2670,8 +2535,8 @@ fn a_default_is_written_for_the_self_type_of_the_impl_of_its_entry() {
     let key = projection.key(page);
     let args = common::projection_args(&written);
     assert_eq!(s(&args), t(parse_quote!((&'static (), u8, &'static u8))));
-    match common::call_of(&written) {
-        Some(common::Call::Entry {
+    match common::entry_path_of(&written) {
+        Some(common::EntryPath {
             key: written_key,
             host,
             ..
@@ -2680,7 +2545,7 @@ fn a_default_is_written_for_the_self_type_of_the_impl_of_its_entry() {
             // The entry needs no `Self`, so the host is `()`.
             assert_eq!(s(&host), "()");
         }
-        _ => panic!("not a call: {}", s(&written)),
+        _ => panic!("not a path through the Repeater: {}", s(&written)),
     }
 
     // An entry that needs `Self` writes `Self`: the impl is for the parameter, though `Rel<T>`
@@ -2694,7 +2559,7 @@ fn a_default_is_written_for_the_self_type_of_the_impl_of_its_entry() {
     let referrer = result.clone().clean();
     let rel = entry_of(&referrer, "Rel < T >");
     assert!(common::needs_self(&referrer, rel));
-    let projection = RepeaterModule::new(repeater(), 7);
+    let projection = common::projection(repeater(), 7);
     let impls = common::impls(&result, &projection);
     let completed = common::completed_args_for(
         &referrer,
@@ -2715,8 +2580,8 @@ fn a_default_is_written_for_the_self_type_of_the_impl_of_its_entry() {
         t(parse_quote!((String,)))
     );
     assert!(matches!(
-        common::call_of(&written),
-        Some(common::Call::Entry { key: written_key, .. }) if written_key == key
+        common::entry_path_of(&written),
+        Some(common::EntryPath { key: written_key, .. }) if written_key == key
     ));
     assert_eq!(s(&impls[0].self_ty), "__S");
 }
@@ -2807,7 +2672,7 @@ fn a_projection_of_your_own_completes_the_arguments_of_a_use_site() {
 /// A projection of your own, with an error of its own: it writes
 /// `<() as MODULE::Repeater{N}<(ARGS), KEY>>::Type` for an entry that needs no `Self` (the trait of
 /// the impl that the module writes), and refuses the others. The Visitor leaves a refused entry as
-/// written, `repeater_impls()` takes it as it takes a `RepeaterModule`, and `complete_args()`
+/// written, `repeater_impls()` takes it as it takes a `DigitProjection`, and `complete_args()`
 /// returns its error, with its own errors converted by `From`.
 #[test]
 fn a_projection_of_your_own_writes_the_entries() {
@@ -2821,7 +2686,7 @@ fn a_projection_of_your_own_writes_the_entries() {
             Refused::Encode(error)
         }
     }
-    struct TraitPath(RepeaterModule);
+    struct TraitPath(DigitProjection);
     impl Projection for TraitPath {
         type Error = Refused;
         fn type_of(
@@ -3095,7 +2960,7 @@ fn test_defaults_of_several_calls_are_shared() {
     let completed =
         common::completed_args(&referrer, top_tr, &tr.generics, &arguments(&["u8"])).unwrap();
     // The optional entry `Vec<T>` needs no `Self`, so its call has the host `()`.
-    let projection = common::call(
+    let projection = common::entry_path(
         &common::repeater(),
         0,
         common::entry_id_at(&referrer, 2),
@@ -3135,7 +3000,7 @@ fn test_complete_args_substitutes_the_copied_part_only() {
     let referrer = referrer_of(&tr);
     // `Rel<T>` needs no `Self`, so its call has the host `()`.
     let projection = |t: Type| {
-        let ty = common::call(
+        let ty = common::entry_path(
             &common::repeater(),
             0,
             common::entry_id_at(&referrer, 0),

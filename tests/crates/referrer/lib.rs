@@ -75,17 +75,15 @@ type_leak_test_leaker::s::Assoc!(impl Assoc for Concrete => 0 {
 type_leak_test_leaker::s::Clash9248!(impl<T> Clash9248<T> for Concrete => 0 {
     type Item = u8;
 });
-// The Repeater module of the trait is `__S`, whose projection macro `__S_proj` the macro calls by
-// that name from here (F117).
-use type_leak_test_leaker::__S_proj;
+// The Repeater module of the trait is `__S`, which the copy names by that name from here (F117).
+use type_leak_test_leaker::__S;
 type_leak_test_leaker::s::Shadow9278!(impl Shadow9278 for Concrete => 0 {
     type Item = u32;
 });
 // 9282: the Repeater module of the Leaker's crate is `crate::detail::__repeater`, made by a macro,
-// and this crate calls its projection macro (at the root of the Leaker's crate): an entry with `Self` (the implementor), one without, a lifetime, and a const of
+// with one trait: an entry with `Self` (the implementor), one without, a lifetime, and a const of
 // type `i32` that the use site gives a negative literal. The literal comes from a `$s:literal` of
-// a `macro_rules!`, which a proc macro reads as one token (`-5`): the library writes it into the
-// call of the projection macro, which reads two (`-` and `5`).
+// a `macro_rules!`, which a proc macro reads as one token (`-5`).
 macro_rules! mixed9282 {
     ($name:ident, $s:literal) => {
         pub struct $name(pub Inner);
@@ -115,10 +113,10 @@ type_leak_test_leaker::s::Mixed9282!(
     }
 );
 // An entry with `Self` copied for a self type that has a lifetime (`with_self()`): the host `Holder<'h>`
-// is the host of its call, and adds the lifetime `'h` to the inputs of a function pointer and of
-// `Fn(..)` whose output lifetime is elided, which the copy names with a binder (`Self` is written as
-// the host in the struct, and the call has it as its host in the function). `Wrap` is the type of the
-// Leaker's module, which this crate cannot name: the call replaces it.
+// adds the lifetime `'h` to the inputs of a function pointer and of `Fn(..)` whose output lifetime is
+// elided, which the copy names with a binder (`Self` is written as the host in the struct and in the
+// path of the entry in the function). `Wrap` is the type of the Leaker's module, which this crate
+// cannot name: the path through the Repeater replaces it.
 type_leak_test_leaker::s::Hosted9282!(copy [::type_leak_test_leaker::m::Holder<'h>] {
     pub fn pick<'h>(
         w: Wrap<Self>,
@@ -672,7 +670,7 @@ pub mod clean {
 /// 9283 (request 20): the copies of `pub` items of the Leaker's crate whose entries name their own
 /// `Self` need no host, also those of items in a private module there, which this crate cannot
 /// name. The copy of `Iter9283`, whose impls are for its type, gives the type as the host. `Rel`
-/// and `Wrap` are not in scope here: the calls replace them.
+/// and `Wrap` are not in scope here: the paths through the Repeater replace them.
 pub mod p9283 {
     type_leak_test_leaker::__tl_type_Pub9283!(copy [] {
         pub struct Pub9283<'a, T: Clone, const N: usize> {

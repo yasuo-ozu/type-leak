@@ -21,8 +21,8 @@
 //!
 //! In the Referrer's crate, `leaker::__scope_apply_7001!(path = ::leaker::m)` expands
 //! `__scope_apply!`: it rewrites the self type, the trait path and the type arguments with
-//! `Referrer::visitor(context, ..)`, which writes each entry as a call of the projection macro
-//! with `RepeaterModule::type_of()` on the entry's context, and emits
+//! `Referrer::visitor(context, ..)`, which writes each entry as a path through the Repeater with
+//! `DigitProjection::type_of()` on the entry's context, and emits
 //!
 //! - `fn __tl_chk_<id>_<j>() -> PhantomData<rewritten>`, which compiles only if the rewritten type
 //!   is the original one (the witness of the Leaker's crate returns the original),
@@ -221,8 +221,7 @@ pub(crate) fn leak(input: TokenStream) -> Result<TokenStream> {
     let ScopeInput {
         id, marker, item, ..
     } = &input;
-    let repeater: Path = parse_quote!(crate::Repeater);
-    let projection = RepeaterModule::new(repeater, *id);
+    let projection = crate::projection(parse_quote!(crate::Repeater), *id);
 
     // The Repeater's implementation of each entry, as `coinduction` writes them.
     let mut impls = TokenStream::new();
@@ -403,7 +402,7 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
         qself: None,
         path: marker_path,
     });
-    let projection = RepeaterModule::new(repeater, id);
+    let projection = crate::projection(repeater, id);
 
     let mut absolutize = Absolutize(&krate);
     let mut self_ty: Type = (*item.self_ty).clone();
@@ -415,7 +414,7 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
         absolutize.visit_type_mut(ty);
     }
 
-    // The call of the projection macro of an entry. `Self` is the self type; the marker is its host
+    // The path through the Repeater of an entry. `Self` is the self type; the marker is its host
     // when the self type is not written yet.
     //
     // The self type first, as `Self` of an entry is written with it. It cannot name `Self`.

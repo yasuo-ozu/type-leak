@@ -8,10 +8,10 @@
 pub use repo_macros as __macros;
 pub use repo_macros::{define_repeater, export_trait, forward};
 
-// The Repeater module, the one thing both crates see: `__repeater::Repeater0` .. `Repeater16` and
-// the macro `__repeater_proj!`. `#[export_trait]` implements the traits here for the types that an
-// exported trait names; a copy in another crate reaches them through the macro. One module serves
-// all the traits of this crate. The high half of a `KEY` is the Leaker's id (one for each trait).
+// The Repeater module, the one thing both crates see: `__repeater::Repeater0` .. `Repeater16`.
+// `#[export_trait]` implements the traits here for the types that an exported trait names; a copy in
+// another crate names them by their path. One module serves all the traits of this crate. The high
+// half of a `KEY` is the Leaker's id (one for each trait).
 define_repeater!(__repeater);
 
 /// A type in a sibling module: a relative path (`model::Record`).

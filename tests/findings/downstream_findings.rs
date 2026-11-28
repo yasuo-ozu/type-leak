@@ -4,7 +4,7 @@
 //! `announce` is a macro crate which re-emits an item in another crate. It found that its own
 //! table of Repeater impls chose the generics of an entry by name across all the scopes of the item
 //! (findings A, 1, 2, 3 and 4), which `type-leak` 0.8 does not do: `Referrer::repeater_impls()`
-//! and `RepeaterModule::type_of()` give every entry the generics, bounds and where clause of the
+//! and `DigitProjection::type_of()` give every entry the generics, bounds and where clause of the
 //! scope in which it is written. The tests here pin that for each repro of the report, so a macro
 //! that builds its impls from them gets them right:
 //!
@@ -68,7 +68,7 @@ fn key_of_first(result: &Referrer) -> u128 {
 fn impl_of(result: &Referrer, ix: usize) -> ItemImpl {
     let repeater = common::repeater();
     let mut r = result
-        .repeater_impls(&RepeaterModule::new(repeater.clone(), 7))
+        .repeater_impls(&common::projection(repeater.clone(), 7))
         .remove(ix);
     let (_, path, _) = r.trait_.as_mut().expect("an impl of a trait");
     if let Some(PathArguments::AngleBracketed(args)) =
@@ -88,12 +88,11 @@ fn impl_and_args(result: &Referrer, ty: Type) -> ItemImpl {
     let referrer = result.clone().clean();
     let ix = common::entry_index(&referrer, &s(&ty));
     let repeater = common::repeater();
-    let r = common::impls(result, &RepeaterModule::new(repeater.clone(), 7)).remove(ix);
-    // (A const is a call of the macro at a site, which expands to the slot that the impl names.)
+    let r = common::impls(result, &common::projection(repeater.clone(), 7)).remove(ix);
     let at_site =
         common::repeater_args(common::entry(&referrer, ix), common::identity, None).unwrap();
     assert_eq!(
-        common::expand_const_args(&at_site, &common::repeater()),
+        at_site,
         common::impl_args(&r),
         "the arguments at an identity site are those of the impl"
     );

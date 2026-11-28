@@ -1,8 +1,8 @@
 //! The elided lifetime of a signature ([`Elision`]): what the Leaker keeps of it, and how a copy
 //! names it where what it writes in the inputs adds lifetimes (E0106).
 //!
-//! A copy writes the host for `Self`, an argument for a type parameter and a call of the projection
-//! macro for an entry. With the host `::p::S<'a>`, `fn(&Self) -> &u8` becomes
+//! A copy writes the host for `Self`, an argument for a type parameter and a path through the
+//! Repeater for an entry. With the host `::p::S<'a>`, `fn(&Self) -> &u8` becomes
 //! `for<'e> fn(&'e ::p::S<'a>) -> &'e u8`. A signature is named where its inputs show their one
 //! lifetime ([`AnalyzeVisitor::self_elision_broken()`]), and, for the host, where one path that the
 //! copy leaves as written may hide it ([`hiding_input()`], [`output_paths()`]). See
@@ -12,7 +12,6 @@
 use crate::analyze::AnalyzeVisitor;
 use crate::context::{Context, Scope};
 use crate::error::{Key, Syntax};
-use crate::repeater::{is_call, visit_call, visit_call_mut};
 use crate::util::{
     binder_declares, binder_lifetimes, has_lifetime, ident_name, is_bare_self, is_std_crate_path,
     lifetime_name, names_in, primitive_index, same_lifetime, tidy, token_names, tokens_text,
@@ -622,8 +621,6 @@ impl<'a, K: Lifetimeless> Hiders<'a, K> {
             // Elision counts no lifetime of an `impl Trait` argument (rustc).
             Type::ImplTrait(_) if !self.output => (),
             Type::TraitObject(object) if object.bounds.iter().all(is_signature_bound) => (),
-            // A call of the projection macro is a projection.
-            Type::Macro(TypeMacro { mac }) if is_call(mac) => (),
             _ => self.sure = false,
         }
     }
@@ -745,8 +742,8 @@ fn std_path(path: &Path, relative: bool) -> Option<String> {
         .then(|| names.join("::"))
 }
 
-/// How many times `types` have the path `hider` (without arguments) as written: not in a signature
-/// inside, nor in a call that replaced an entry.
+/// How many times `types` have the path `hider` (without arguments) as written, not in a signature
+/// inside.
 fn count_paths(types: &mut [&mut Type], hider: &Path) -> usize {
     let mut find = Hider {
         hider: without_arguments(hider),
@@ -1338,8 +1335,7 @@ pub(crate) fn output_is_elided(output: &ReturnType) -> bool {
 }
 
 /// The lifetimes of the inputs of a signature as elision counts them: each elided one is its own, a
-/// name once. Not those of a signature inside, nor those that a `for<..>` inside declares; those of
-/// a call of the projection macro (host and arguments).
+/// name once. Not those of a signature inside, nor those that a `for<..>` inside declares.
 #[derive(Default)]
 struct InputLifetimes {
     elided: usize,
@@ -1387,11 +1383,6 @@ impl<'ast> Visit<'ast> for InputLifetimes {
         syn::visit::visit_trait_bound(self, i);
         self.declared.truncate(outer);
     }
-    fn visit_macro(&mut self, i: &'ast Macro) {
-        if !visit_call(i, self) {
-            syn::visit::visit_macro(self, i)
-        }
-    }
     fn visit_type_bare_fn(&mut self, _: &'ast TypeBareFn) {}
     fn visit_parenthesized_generic_arguments(&mut self, _: &'ast ParenthesizedGenericArguments) {}
 }
@@ -1410,8 +1401,7 @@ impl<'ast> Visit<'ast> for RefersToSelf {
 }
 
 /// Replaces the elided lifetimes that elision counts for the signature around (`&` with none,
-/// `'_`) with a name, also in the host and the arguments of a call of the projection macro. A
-/// function pointer or `Fn(..)` inside has its own.
+/// `'_`) with a name. A function pointer or `Fn(..)` inside has its own.
 struct Name<'a>(&'a Lifetime);
 
 impl<'a> VisitMut for Name<'a> {
@@ -1425,9 +1415,6 @@ impl<'a> VisitMut for Name<'a> {
         if i.ident == "_" {
             *i = self.0.clone();
         }
-    }
-    fn visit_macro_mut(&mut self, i: &mut Macro) {
-        visit_call_mut(i, self);
     }
     fn visit_type_bare_fn_mut(&mut self, _: &mut TypeBareFn) {}
     fn visit_parenthesized_generic_arguments_mut(&mut self, _: &mut ParenthesizedGenericArguments) {

@@ -1,12 +1,12 @@
-//! The location of the call that a copy writes for an entry, and of the `type Type = ..;` of the
+//! The location of the path that a copy writes for an entry, and of the `type Type = ..;` of the
 //! Repeater impl of an entry.
 //!
-//! The Visitor replaces a leaked type with a call of the projection macro and gives the call the
-//! location of the type (`Span::located_at()`), so that an error of rustc at the call points at the
+//! The Visitor replaces a leaked type with a path through the Repeater and gives the path the
+//! location of the type (`Span::located_at()`), so that an error of rustc at the path points at the
 //! type. The impl of an entry has the location of the leaked type in its `type Type = ..;` too, so
 //! that an error at it (E0446, a bound) points at the type. Here the code is parsed from a string,
 //! so that every token has a line and a column, and outside a proc macro `located_at()` returns
-//! the location it is given. The tests compare the location of each token of the call, or of the
+//! the location it is given. The tests compare the location of each token of the path, or of the
 //! item, with the part of the string that it replaces. The names the tokens resolve to are not
 //! seen here: `tests/diagnostic.rs` of `type-leak` builds a copy that rustc rejects, and checks
 //! where rustc reports it.
@@ -21,8 +21,8 @@ use syn::*;
 use template_quote::ToTokens;
 use type_leak::*;
 
-fn projection() -> RepeaterModule {
-    RepeaterModule::new(parse_quote!(::a::__repeater), 7)
+fn projection() -> DigitProjection {
+    DigitRepeater::new(parse_quote!(::a::__repeater), 17).projection(7)
 }
 
 /// What a span covers.
@@ -55,10 +55,10 @@ fn written_input(source: &str, copy: &str) -> Type {
     (*input.ty).clone()
 }
 
-/// Checks the tokens of `call`, a call of the projection macro that replaced the part of `source`
-/// at `needle`: the path and the `!` are at the first token of it, and the closing delimiter at the
-/// last. If `all_inside`, every token inside, in every group, covers all of it.
-fn assert_call_located(call: &Type, source: &str, needle: &str, all_inside: bool) {
+/// Checks the tokens of `written`, the path through the Repeater that replaced the part of `source`
+/// at `needle`: its first token (`<`) is at the first token of it, and its last (`Type`) at the
+/// last. If `all_inside`, every token between, in every group, covers all of it.
+fn assert_entry_located(written: &Type, source: &str, needle: &str, all_inside: bool) {
     let (start, end) = location_of(source, needle, 0);
     let name = needle.split(|c: char| !c.is_alphanumeric()).next().unwrap();
     let first = location_of(source, name, 0);
@@ -76,34 +76,20 @@ fn assert_call_located(call: &Type, source: &str, needle: &str, all_inside: bool
         },
         end,
     );
-    let Type::Macro(TypeMacro { mac }) = call else {
-        panic!("a call: {}", call.to_token_stream())
-    };
-    let trees: Vec<TokenTree> = call.to_token_stream().into_iter().collect();
-    // `::a::__repeater_proj ! ( .. )`: seven tokens before the group.
-    assert_eq!(trees.len(), 8, "{}", call.to_token_stream());
-    for tree in &trees[..7] {
-        assert_eq!(
-            covered(tree.span()),
-            first,
-            "`{}` of {}",
-            tree,
-            call.to_token_stream()
-        );
-    }
-    let TokenTree::Group(group) = &trees[7] else {
-        panic!("the arguments of the call")
-    };
-    assert_eq!(covered(group.span()), last, "the closing delimiter");
-    assert_eq!(
-        covered(mac.delimiter.span().join()),
-        last,
-        "the delimiter of the macro"
+    assert!(
+        matches!(written, Type::Path(TypePath { qself: Some(_), .. })),
+        "a path: {}",
+        written.to_token_stream()
     );
+    let trees: Vec<TokenTree> = written.to_token_stream().into_iter().collect();
+    let n = trees.len();
+    assert_eq!(covered(trees[0].span()), first, "`<`");
+    assert_eq!(trees[n - 1].to_string(), "Type");
+    assert_eq!(covered(trees[n - 1].span()), last, "`Type`");
     // The first token of the type is at its start (a guard of `first`).
     assert_eq!(first.0, start);
     if all_inside {
-        inside(group.stream(), (start, end));
+        inside(trees[1..n - 1].iter().cloned().collect(), (start, end));
     }
 }
 
@@ -118,10 +104,9 @@ fn inside(tokens: TokenStream, whole: (LineColumn, LineColumn)) {
 }
 
 /// The entry names `Self`, so its host is written; the trait has a lifetime and a const, which make
-/// the arguments (`(&'a (), ::a::__repeater_proj!(@const bool B),)`), so the call has a call of the
-/// macro inside it.
+/// the arguments (`(&'a (), *const dyn ::a::__repeater::Repeater0<(), 0, B, Type = ()>)`).
 #[test]
-fn a_call_has_the_location_of_the_type_it_replaces() {
+fn a_path_has_the_location_of_the_type_it_replaces() {
     let source = "trait Tr<'a, const B: bool> { fn f(&self, x: Wrap<Self, B>) -> u8; }";
     let copy = "trait Tr<'a, const B: bool> {\n    fn f(&self, x: Wrap<Self, B>) -> u8;\n}";
     let written = written_input(source, copy);
@@ -130,17 +115,23 @@ fn a_call_has_the_location_of_the_type_it_replaces() {
         .to_string()
         .split_whitespace()
         .collect();
-    // The call of the entry, with a call for the const inside it.
-    assert!(text.contains("__repeater_proj!(@constboolB)"), "{}", text);
-    // The four digits, then the host `Self`.
-    let at = text.find("__repeater_proj!(").unwrap() + "__repeater_proj!(".len();
-    assert!(text[at + 4..].starts_with("Self"), "{}", text);
-    assert_call_located(&written, copy, "Wrap<Self, B>", true);
+    // The host `Self`, and the slot of the const.
+    assert!(
+        text.starts_with("<Selfas::a::__repeater::Repeater"),
+        "{}",
+        text
+    );
+    assert!(
+        text.contains("*constdyn::a::__repeater::Repeater0<(),0,B,Type=()>"),
+        "{}",
+        text
+    );
+    assert_entry_located(&written, copy, "Wrap<Self, B>", true);
 }
 
-/// A type of one token: the macro path, the `!` and the delimiter are all at it.
+/// A type of one token: the first and the last token of the path are at it.
 #[test]
-fn a_type_of_one_token_is_the_location_of_the_whole_call() {
+fn a_type_of_one_token_is_the_location_of_the_whole_path() {
     let source = "trait Tr { fn f(&self, x: Plain) -> u8; }";
     let copy = "trait Tr {\n    fn f(&self, x: Plain) -> u8;\n}";
     let written = written_input(source, copy);
@@ -149,16 +140,20 @@ fn a_type_of_one_token_is_the_location_of_the_whole_call() {
         .to_string()
         .split_whitespace()
         .collect();
-    assert!(text.contains("__repeater_proj!"), "{}", text);
-    assert_call_located(&written, copy, "Plain", true);
+    assert!(
+        text.starts_with("<()as::a::__repeater::Repeater"),
+        "{}",
+        text
+    );
+    assert_entry_located(&written, copy, "Plain", true);
 }
 
-/// The default of a parameter that a use site omits is written for the site, and is the call of
+/// The default of a parameter that a use site omits is written for the site, and is the path of
 /// the type of the default in the declaration of the trait. The `Substitute` writes the argument
-/// of the site into it, and the call keeps the location of its path and delimiter (the tokens
+/// of the site into it, and the path keeps the location of its first and last tokens (the tokens
 /// inside are written again, the argument of the site among them).
 #[test]
-fn the_call_of_a_default_is_at_the_default() {
+fn the_path_of_a_default_is_at_the_default() {
     let source = "trait Tr<T, U = Wrap<T>> { fn f(&self, x: U) -> T; }";
     let item: ItemTrait = parse_str(source).unwrap();
     let mut leaker = Leaker::new();
@@ -171,16 +166,16 @@ fn the_call_of_a_default_is_at_the_default() {
         .unwrap();
     let mut ty: Type = parse_quote!(U);
     substitute.visit_type_mut(&mut ty);
-    // The argument `u16` is in the arguments of the call, and the call is where `Wrap<T>` is in
+    // The argument `u16` is in the arguments of the path, and the path is where `Wrap<T>` is in
     // the declaration.
     let text: String = ty
         .to_token_stream()
         .to_string()
         .split_whitespace()
         .collect();
-    assert!(text.contains("__repeater_proj!"), "{}", text);
-    assert!(text.contains("u16,"), "{}", text);
-    assert_call_located(&ty, source, "Wrap<T>", false);
+    assert!(text.contains("::a::__repeater::Repeater"), "{}", text);
+    assert!(text.contains("<(u16,),"), "{}", text);
+    assert_entry_located(&ty, source, "Wrap<T>", false);
 }
 
 /// The tokens of `type Type = ..;` in the impl of an entry (`type`, `Type`, `=` and `;`) are at the

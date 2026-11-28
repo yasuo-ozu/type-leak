@@ -14,7 +14,7 @@
 //! The tests here read what the macros reported and what they wrote.
 
 use syn::parse_quote;
-use type_leak::{EntryId, RepeaterModule};
+use type_leak::{DigitRepeater, EntryId, Repeater};
 use type_leak_test_leaker::m::{
     Braced9246, Consts, Defaulted, Defaults, DollarCrate, Edge, Holder, Inner, Plain, RelDefault,
     RelType, Shadowed9303,
@@ -167,8 +167,8 @@ fn a_generic_named_like_the_parameter_of_the_implementor() {
 
 /// Fixture 9278 (F117): the Repeater module of `Shadow9278` is `__S`, named like the parameter that
 /// the impls of its entries declare for the implementor. The Leaker's crate does not build with
-/// `impl<__S: ?Sized> __S::Repeater3<..> for __S` (E0405); the Referrer's crate names the macro of
-/// the module (`__S_proj`) through its own `use` and implements the trait for `Concrete`.
+/// `impl<__S: ?Sized> __S::Repeater3<..> for __S` (E0405); the Referrer's crate names the module
+/// through its own `use` and implements the trait for `Concrete`.
 #[test]
 fn a_repeater_in_a_module_named_like_the_parameter_of_the_implementor() {
     use type_leak_test_leaker::s::{Shadow9278, Wrap};
@@ -180,27 +180,23 @@ fn a_repeater_in_a_module_named_like_the_parameter_of_the_implementor() {
 }
 
 /// Fixture 9282: the Repeater module of the Leaker's crate is `crate::detail::__repeater`, made by a
-/// macro expansion (`define_repeater!`), and the Referrer's crate calls its projection macro at the
-/// root of the crate, `::type_leak_test_leaker::__repeater_proj!`, not in `detail`. `Mixed9282<'a, T, const S: i32>` has an entry
-/// with `Self` (the implementor), one without, a lifetime, and a const of type `i32` that the use
-/// site gives a negative literal (`-5`): the call of the macro has `-5` as two token trees, which
-/// the macro did not match until the library wrote it braced. The Referrer's crate does not build
-/// without that (`no rules expected the token `5``).
+/// macro expansion (`define_repeater!`), with one trait. `Mixed9282<'a, T, const S: i32>` has an
+/// entry with `Self` (the implementor), one without, a lifetime, and a const of type `i32` that the
+/// use site gives a negative literal (`-5`).
 #[test]
-fn the_projection_macro_of_a_module_from_a_macro_is_called_with_self_a_lifetime_and_a_negative_const(
-) {
+fn a_module_of_one_trait_from_a_macro_takes_self_a_lifetime_and_a_negative_const() {
     use type_leak_test_leaker::s::{Borrowed9282, Mixed9282, Signed9282, Wrap};
     use type_leak_test_referrer::{Concrete9282, Generic9282};
     let c = Concrete9282(Inner);
-    // `Wrap<Self>`: its call has the implementor as its host.
+    // `Wrap<Self>`: its host is the implementor.
     let me: Wrap<Concrete9282> = c.me();
     let _ = me;
-    // `Wrap<u16>` needs no `Self`: the host of its call is `()`.
+    // `Wrap<u16>` needs no `Self`: its host is `()`.
     let plain: Wrap<u16> = <Concrete9282 as Mixed9282<'_, u8, -5>>::plain(&c);
     assert_eq!(plain, Wrap(4));
     // The negative literal is the const of `Signed9282`.
     let _: Signed9282<-5> = <Concrete9282 as Mixed9282<'_, u8, -5>>::signed(&c);
-    // The lifetime of the trait and its type parameter are in the arguments of the call.
+    // The lifetime of the trait and its type parameter are in the arguments of the path.
     let n = 7u8;
     let got: Wrap<(u8, &u8)> =
         <Concrete9282 as Mixed9282<'_, u8, -5>>::borrowed(&c, Borrowed9282(&n), 3);
@@ -210,27 +206,28 @@ fn the_projection_macro_of_a_module_from_a_macro_is_called_with_self_a_lifetime_
     let _: Signed9282<-2> = <Generic9282<-2> as Mixed9282<'_, u16, -2>>::signed(&g);
 }
 
-/// Fixture 9282, the host of a call: a copy for a self type that has a lifetime (`with_self()` with
-/// `Holder<'h>`) has the host in the call of the entry `Wrap<Self>`, and names the elided output
-/// lifetime of a function pointer and of `Fn(..)` that the host adds a lifetime to, with a binder:
-/// in the call (`fn(&Wrap<Self>) -> &u8`) and as the host written for a bare `Self`. Without the
-/// names, the copy in the Referrer's crate does not build (E0106).
+/// Fixture 9282, the host of an entry: a copy for a self type that has a lifetime (`with_self()`
+/// with `Holder<'h>`) has the host in the path of the entry `Wrap<Self>`, and names the elided
+/// output lifetime of a function pointer and of `Fn(..)` that the host adds a lifetime to, with a
+/// binder: in the path (`fn(&Wrap<Self>) -> &u8`) and as the host written for a bare `Self`.
+/// Without the names, the copy in the Referrer's crate does not build (E0106).
 #[test]
-fn a_host_with_a_lifetime_is_the_host_of_the_call_and_adds_a_named_lifetime_to_an_elided_output() {
+fn a_host_with_a_lifetime_is_the_host_of_the_entry_and_adds_a_named_lifetime_to_an_elided_output() {
     let copy = squash(type_leak_test_referrer::HELD_9282);
     let host = "::type_leak_test_leaker::m::Holder<'h>";
-    // The two calls of the entry `Wrap<Self>` have the host.
-    let keys = repeater_keys(&copy, "__repeater", host);
+    let module = "$crate::detail::__repeater";
+    // The two paths of the entry `Wrap<Self>` have the host.
+    let keys = repeater_keys(&copy, module, 1, host);
     assert_eq!(keys.len(), 2, "{}", copy);
     let (id, entry) = keys[0];
     assert_eq!(keys, [(id, entry); 2]);
-    let call = call_text("$crate::__repeater", id, entry, host, "");
-    // The function pointer over the call has a lifetime that the host adds (`'h`) and the elided
+    let path = entry_text(module, 1, id, entry, host, "");
+    // The function pointer over the path has a lifetime that the host adds (`'h`) and the elided
     // one of the reference: its binder names the elided one.
     assert!(
         copy.contains(&format!(
             "f:for<'__tl_e0>fn(&'__tl_e0{})->&'__tl_e0u8",
-            call
+            path
         )),
         "{}",
         copy
@@ -256,7 +253,7 @@ fn a_host_with_a_lifetime_is_the_host_of_the_call_and_adds_a_named_lifetime_to_a
 
 /// Fixture 9283 (request 20): the copies of the `pub` items `Pub9283` and `PubEnum9283`, which are in
 /// a private module of the Leaker's crate, have the types of the original's fields, though this
-/// crate cannot name the items: their calls have the host `()`, and `Self: 'a` and the inferred
+/// crate cannot name the items: their paths have the host `()`, and `Self: 'a` and the inferred
 /// `T: 'a` are in their arguments. The copy of `Iter9283`, whose field `Iter<'a, T>` may make rustc
 /// infer bounds that the Leaker cannot see, has the type as the host. (The Leaker's crate copies its
 /// private `Priv9283` with the host: an impl for `()` would be E0446 there.)
@@ -303,29 +300,29 @@ fn the_copy_of_a_pub_item_names_its_own_self_with_no_host() {
     };
     let _ = iter_field(copy);
 
-    // The calls: the host `()`, and `Self: 'a` as the arguments of the type, then `T: 'a`.
+    // The paths: the host `()`, and `Self: 'a` as the arguments of the type, then `T: 'a`.
     let copy = squash(type_leak_test_referrer::p9283::PUB_9283);
-    let calls: Vec<&str> = copy.split("Repeater_proj!(").skip(1).collect();
-    assert_eq!(calls.len(), 2, "{}", copy);
-    for call in &calls {
-        // The four digits, then the host.
-        let host = &call[4..];
-        assert!(host.starts_with("()"), "{}", copy);
-    }
+    assert_eq!(copy.matches("::Type").count(), 2, "{}", copy);
+    assert_eq!(
+        copy.matches("<()as$crate::Repeater::Repeater").count(),
+        2,
+        "{}",
+        copy
+    );
     assert!(
-        copy.contains("u128(&'a(),T,[();N],&'aT,))"),
+        copy.contains("<(&'a(),T,[();N],&'aT),"),
         "`Rel<Self>`: {}",
         copy
     );
     assert!(
-        copy.contains("u128(&'a(),T,[();N],&'a(&'a(),T),&'aT,))"),
+        copy.contains("<(&'a(),T,[();N],&'a(&'a(),T),&'aT),"),
         "`&'a Wrap<Self>`: {}",
         copy
     );
     // The host of `Iter9283` is its type.
     let copy = squash(type_leak_test_referrer::p9283::ITER_9283);
     assert!(
-        copy.contains("(::type_leak_test_leaker::p9283::Iter9283<'a,T>)"),
+        copy.contains("<::type_leak_test_leaker::p9283::Iter9283<'a,T>as$crate::Repeater::"),
         "{}",
         copy
     );
@@ -483,11 +480,13 @@ fn key_text(id: u64, entry: usize) -> String {
     let entry: EntryId = parse_quote!(#entry);
     format!(
         "{}u128",
-        RepeaterModule::new(parse_quote!(Repeater), id).key(entry)
+        DigitRepeater::new(parse_quote!(Repeater), 17)
+            .projection(id)
+            .key(entry)
     )
 }
 
-/// `Projection::key()` in a type, where the argument of a path is a const expression.
+/// `DigitProjection::key()` in a type, where the argument of a path is a const expression.
 const fn key(id: u64, entry: usize) -> u128 {
     ((id as u128) << 64) | entry as u128
 }
@@ -498,57 +497,29 @@ fn the_const_key_is_the_key_of_the_library() {
         let entry: EntryId = parse_quote!(#index);
         assert_eq!(
             key(id, index),
-            RepeaterModule::new(parse_quote!(Repeater), id).key(entry)
+            DigitRepeater::new(parse_quote!(Repeater), 17)
+                .projection(id)
+                .key(entry)
         );
     }
 }
 
-/// The base-6 digits of the hash of the Leaker `id` and the entry, least significant first, as
-/// the call of the projection macro writes them (`D0 D1 D2 D3`, squashed): the splitmix64 of
-/// `id + entry * 0x9E3779B97F4A7C15`, written here from the format.
-fn digits_text(id: u64, entry: usize) -> String {
-    const GOLDEN: u64 = 0x9E37_79B9_7F4A_7C15;
-    let mut z = id
-        .wrapping_add((entry as u64).wrapping_mul(GOLDEN))
-        .wrapping_add(GOLDEN);
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    let mut hash = z ^ (z >> 31);
-    let mut text = String::new();
-    for _ in 0..4 {
-        text.push_str(&(hash % 6).to_string());
-        hash /= 6;
-    }
-    text
-}
-
-/// The host `host` of a call as one token tree, squashed: `()` and one name as they are, any other
-/// type in parentheses.
-fn host_tree(host: &str) -> String {
-    let one_name = host.chars().all(|c| c.is_alphanumeric() || c == '_');
-    if host == "()" || one_name {
-        host.to_owned()
-    } else {
-        format!("({})", host)
-    }
-}
-
-/// The call of the projection macro of the module `module` for the entry `entry` of the Leaker `id`,
-/// squashed: `MODULE_proj!(D0D1D2D3HOSTKEYu128(ARGS))`. `args` has a comma after each argument.
-fn call_text(module: &str, id: u64, entry: usize, host: &str, args: &str) -> String {
+/// The path through the module `module` with `m` traits for the entry `entry` of the Leaker `id`,
+/// squashed: `<HOSTasMODULE::Repeater{N}<(ARGS),KEYu128>>::Type`, with `N` = `KEY % m`. `args` are
+/// the elements of `ARGS` as written (`T,` for one).
+fn entry_text(module: &str, m: u128, id: u64, entry: usize, host: &str, args: &str) -> String {
     format!(
-        "{}_proj!({}{}{}({}))",
+        "<{}as{}::Repeater{}<({}),{}>>::Type",
+        host,
         module,
-        digits_text(id, entry),
-        host_tree(host),
-        key_text(id, entry),
-        args
+        key(id, entry) % m,
+        args,
+        key_text(id, entry)
     )
 }
 
 /// The text of the impls of the Repeater with the number of each trait `Repeater3` replaced by
-/// `Repeater#`: the trait of an entry is the one that its digits choose, which the tests do not
-/// compute (the build of the Leaker's crate checks that the macro and the impl agree).
+/// `Repeater#`.
 fn class_free(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -565,23 +536,26 @@ fn class_free(text: &str) -> String {
     out
 }
 
-/// The `(id, entry)` of each call of the projection macro of the module named `module` with no
-/// arguments, with the host `host`, in the squashed `text`: `MODULE_proj!(D0D1D2D3HOSTKEYu128())`,
-/// in order. The digits are those of the id and the entry.
-fn repeater_keys(text: &str, module: &str, host: &str) -> Vec<(u64, usize)> {
-    text.split(&format!("{}_proj!(", module))
+/// The `(id, entry)` of each path through the module `module` with `m` traits with no arguments
+/// and the host `host`, in the squashed `text`: `<HOSTasMODULE::Repeater{N}<(),KEYu128>>::Type`,
+/// in order. `N` is `KEY % m`.
+fn repeater_keys(text: &str, module: &str, m: u128, host: &str) -> Vec<(u64, usize)> {
+    text.split(&format!("<{}as{}::Repeater", host, module))
         .skip(1)
         .map(|rest| {
-            let after = rest.get(4..).expect("the digits");
-            let after = after
-                .strip_prefix(host_tree(host).as_str())
-                .unwrap_or_else(|| panic!("the host {} in {}", host, after));
+            let class: String = rest.chars().take_while(char::is_ascii_digit).collect();
+            let after = rest[class.len()..]
+                .strip_prefix("<(),")
+                .unwrap_or_else(|| panic!("no arguments in {}", rest));
             let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
-            assert!(after[digits.len()..].starts_with("u128())"), "{}", after);
+            assert!(
+                after[digits.len()..].starts_with("u128>>::Type"),
+                "{}",
+                after
+            );
             let key: u128 = digits.parse().unwrap();
-            let found = ((key >> 64) as u64, (key & u128::from(u64::MAX)) as usize);
-            assert!(rest.starts_with(&digits_text(found.0, found.1)), "{}", rest);
-            found
+            assert_eq!(class.parse::<u128>().unwrap(), key % m, "{}", rest);
+            ((key >> 64) as u64, (key & u128::from(u64::MAX)) as usize)
         })
         .collect()
 }
@@ -1805,8 +1779,8 @@ fn a_leaker_that_allows_a_crate_has_the_copy_name_it_and_the_default_one_does_no
     let (allowed, replaced) = (squash(ALLOWED_COPY), squash(REPLACED_COPY));
 
     // Allowed: `Ext<(RelX,)>` names the crate with the relative type replaced (the entry 0), and
-    // `Ext<u8>` is as written. The entry needs no `Self`, so the host of its call is `()`.
-    let keys = repeater_keys(&allowed, "Repeater", "()");
+    // `Ext<u8>` is as written. The entry needs no `Self`, so its host is `()`.
+    let keys = repeater_keys(&allowed, "$crate::Repeater", 17, "()");
     assert_eq!(keys.len(), 1, "{}", allowed);
     let (id, entry) = keys[0];
     assert_eq!(entry, 0);
@@ -1814,29 +1788,29 @@ fn a_leaker_that_allows_a_crate_has_the_copy_name_it_and_the_default_one_does_no
         allowed,
         format!(
             "pubfnf(x:::type_leak_test_ext::Ext<({},)>,y:::type_leak_test_ext::Ext<u8>){{}}",
-            call_text("$crate::Repeater", id, 0, "()", "")
+            entry_text("$crate::Repeater", 17, id, 0, "()", "")
         )
     );
     assert_eq!(allowed.matches("type_leak_test_ext").count(), 2);
-    assert_eq!(allowed.matches("Repeater_proj!").count(), 1);
+    assert_eq!(allowed.matches("::Type").count(), 1);
 
     // Replaced: both types of the other crate are replaced as a whole, each by its own entry (0 and
     // 1), and the crate is not named at all.
     assert!(!replaced.contains("type_leak_test_ext"));
-    let (replaced_id, _) = repeater_keys(&replaced, "Repeater", "()")[0];
+    let (replaced_id, _) = repeater_keys(&replaced, "$crate::Repeater", 17, "()")[0];
     assert_eq!(
-        repeater_keys(&replaced, "Repeater", "()"),
+        repeater_keys(&replaced, "$crate::Repeater", 17, "()"),
         [(replaced_id, 0), (replaced_id, 1)]
     );
     assert_eq!(
         replaced,
         format!(
             "pubfnf(x:{},y:{}){{}}",
-            call_text("$crate::Repeater", replaced_id, 0, "()", ""),
-            call_text("$crate::Repeater", replaced_id, 1, "()", "")
+            entry_text("$crate::Repeater", 17, replaced_id, 0, "()", ""),
+            entry_text("$crate::Repeater", 17, replaced_id, 1, "()", "")
         )
     );
-    assert_eq!(replaced.matches("Repeater_proj!").count(), 2);
+    assert_eq!(replaced.matches("::Type").count(), 2);
     assert_ne!(allowed, replaced);
 }
 
@@ -1877,12 +1851,12 @@ fn the_copy_of_a_fragment_in_a_crate_without_the_dependency_does_not_name_it() {
     // The type of the crate is the entry 1, after the other.
     let module = "::type_leak_test_leaker::Repeater";
     assert!(
-        trait_path.contains(&format!("{},", call_text(module, 7005, 1, "()", ""))),
+        trait_path.contains(&format!("{},", entry_text(module, 17, 7005, 1, "()", ""))),
         "{}",
         trait_path
     );
     assert!(
-        trait_path.ends_with(&format!("{}>", call_text(module, 7005, 0, "()", ""))),
+        trait_path.ends_with(&format!("{}>", entry_text(module, 17, 7005, 0, "()", ""))),
         "{}",
         trait_path
     );
@@ -1895,7 +1869,7 @@ fn the_copy_of_a_fragment_in_a_crate_without_the_dependency_does_not_name_it() {
 /// `coinduction`'s shape: `enter_impl(..)` with `visit_path_arguments()`, the
 /// Repeater's impls (for `()`: no entry names `Self`) of the entries, and the Referrer's copy
 /// of the self type, the trait and its
-/// arguments with `Referrer::visitor(context, ..)` and `RepeaterModule::type_of()` with the
+/// arguments with `Referrer::visitor(context, ..)` and `DigitProjection::type_of()` with the
 /// generics passed by their own names. The Referrer's crate checks the copy: each type is the
 /// original (a witness), and rustc finds
 /// the Leaker's impl of the trait for the rewritten self type.
@@ -1912,8 +1886,8 @@ fn the_scope_api_with_a_marker() {
         squash(type_leak_test_referrer::scoped::SCOPE_7001_TRAIT),
     );
     let module = "::type_leak_test_leaker::Repeater";
-    let call = |entry: usize, args: &str| call_text(module, 7001, entry, "()", args);
-    // `T` of the self type stays (a generic of the impl), `Rel3` is a call with the host `()`.
+    let call = |entry: usize, args: &str| entry_text(module, 17, 7001, entry, "()", args);
+    // `T` of the self type stays (a generic of the impl), `Rel3` is a path with the host `()`.
     assert_eq!(
         self_ty,
         format!("::type_leak_test_leaker::scoped::Holder<T,{}>", call(0, ""))
@@ -1966,7 +1940,7 @@ fn the_scope_api_with_a_marker() {
 
 /// `newer-type`'s shape: `Self` is allowed, and the Repeater's impl of an entry that names it is for
 /// the self type (`Holder<T, u8>`), where the impl of the other is for `()`.
-/// `RepeaterModule::type_of()` writes the self type as the host of the first, and `()` for the
+/// `DigitProjection::type_of()` writes the self type as the host of the first, and `()` for the
 /// other.
 #[test]
 fn the_scope_api_with_self() {
@@ -1976,15 +1950,15 @@ fn the_scope_api_with_self() {
     );
     let trait_path = squash(type_leak_test_referrer::scoped::SCOPE_7002_TRAIT);
     // `Wrap<Self>` is in the impl of the self type itself, `Rel<T>` in the impl for `()`: the host
-    // of the first call is the self type, and that of the second is `()`.
+    // of the first path is the self type, and that of the second is `()`.
     let module = "::type_leak_test_leaker::Repeater";
     let holder = "::type_leak_test_leaker::scoped::Holder<T,u8>";
     assert_eq!(
         trait_path,
         format!(
             "::type_leak_test_leaker::scoped::Tr<{},{}>",
-            call_text(module, 7002, 0, holder, "T,"),
-            call_text(module, 7002, 1, "()", "T,")
+            entry_text(module, 17, 7002, 0, holder, "T,"),
+            entry_text(module, 17, 7002, 1, "()", "T,")
         )
     );
     assert_eq!(
@@ -2400,25 +2374,25 @@ fn a_raw_identifier_is_its_name_without_r_hash() {
     assert_eq!(r::RawNamesCopy::local(&Copy, l::Raw9273(0)), 3);
 }
 
-/// The literals that the tests below write in a call of the projection macro: the digits and the
-/// `KEY` of the entry, as the format gives them.
+/// The literals that the tests below write in a path through the Repeater: the trait (`KEY % 17`)
+/// and the `KEY` of the entry, as the format gives them.
 #[test]
-fn the_literals_of_the_calls_in_the_tests_are_the_format() {
-    for (id, entry, digits, key_literal) in [
-        (9209, 1, "1301", 169876066174791260831745u128),
-        (9209, 2, "4255", 169876066174791260831746),
-        (9210, 0, "4253", 169894512918864970383360),
-        (9236, 0, "1542", 170374128264781418725376),
-        (9236, 1, "3345", 170374128264781418725377),
-        (9236, 2, "1150", 170374128264781418725378),
+fn the_literals_of_the_paths_in_the_tests_are_the_format() {
+    for (id, entry, class, key_literal) in [
+        (9209, 1, 13, 169876066174791260831745u128),
+        (9209, 2, 14, 169876066174791260831746),
+        (9210, 0, 13, 169894512918864970383360),
+        (9236, 0, 5, 170374128264781418725376),
+        (9236, 1, 6, 170374128264781418725377),
+        (9236, 2, 7, 170374128264781418725378),
     ] {
-        assert_eq!(digits_text(id, entry), digits, "{} {}", id, entry);
+        assert_eq!(key(id, entry) % 17, class, "{} {}", id, entry);
         assert_eq!(key(id, entry), key_literal, "{} {}", id, entry);
     }
 }
 
 /// The impls of the entries that do not name `Self` are for `()` (every `prop_leak` item has them),
-/// and the call gives their type with the host `()`. The copy compiles only if it writes the same
+/// and the path gives their type with the host `()`. The copy compiles only if it writes the same
 /// type.
 #[test]
 fn the_entries_that_do_not_name_self_are_implemented_for_the_unit() {
@@ -2429,16 +2403,16 @@ fn the_entries_that_do_not_name_self_are_implemented_for_the_unit() {
     assert_reported!(9209, __tl_report_9209!(), ok("trait", 5, 6, 6));
     // The entries `Defd2<Rel, u8>` and `Rel`, that no generic is used in. `Wrap<Self>` has none.
     assert_eq!(
-        type_name::<l::Repeater_proj!(1 3 0 1 () 169876066174791260831745u128 ())>(),
+        type_name::<<() as l::Repeater::Repeater13<(), 169876066174791260831745u128>>::Type>(),
         type_name::<l::kinds::Defd2<l::kinds::Rel, u8>>()
     );
     assert_eq!(
-        type_name::<l::Repeater_proj!(4 2 5 5 () 169876066174791260831746u128 ())>(),
+        type_name::<<() as l::Repeater::Repeater14<(), 169876066174791260831746u128>>::Type>(),
         type_name::<l::kinds::Rel>()
     );
 }
 
-/// An entry that names no `Self`, nor do its generics, is for `()`: its call has the host `()`.
+/// An entry that names no `Self`, nor do its generics, is for `()`: its host is `()`.
 /// The entry whose generics name `Self` (the default `Defd<T>` of `trait MarkerDefault<T:
 /// AsRef<Self>, U = Defd<T>>`, `context_self()` is `None`) is for the implementor, which is the
 /// host in the copy. The Referrer's crate has an impl of the copy that takes the default (`impl
@@ -2454,7 +2428,7 @@ fn the_entries_that_do_not_need_self_are_for_the_unit_and_the_others_for_the_hos
     assert_reported!(9210, __tl_report_9210!(), ok("trait", 2, 4, 4));
     // `Rel` is for `()`.
     assert_eq!(
-        type_name::<l::Repeater_proj!(4 2 5 3 () 169894512918864970383360u128 ())>(),
+        type_name::<<() as l::Repeater::Repeater13<(), 169894512918864970383360u128>>::Type>(),
         type_name::<l::kinds::Rel>()
     );
 }
@@ -2878,9 +2852,9 @@ fn an_array_optional_through_its_length_that_holds_a_method_lifetime_is_written_
     array_holds_lifetime::<r::Host9272>();
 }
 
-/// Fixture 9236: const generics of type `u64` and `u128` in the arguments of the projection macro
-/// (`Repeater_proj!(@const u64 5)`). The slots put a `u128` into `KEY` (so the entry that uses
-/// only it has the argument `Repeater_proj!(@const u128 7)`) and a `u64` into the slot `U64`; the
+/// Fixture 9236: const generics of type `u64` and `u128` in the arguments of the Repeater, in the
+/// slots of `Repeater0`. The slots put a `u128` into `KEY` (so the entry that uses only it has the
+/// argument `*const dyn Repeater0<(), 7, Type = ()>`) and a `u64` into the slot `U64`; the
 /// Referrer's crate compiles the copy, which writes the same arguments.
 #[test]
 fn const_generics_of_type_u64_and_u128_use_the_slots() {
@@ -2891,31 +2865,23 @@ fn const_generics_of_type_u64_and_u128_use_the_slots() {
     assert_reported!(9236, __tl_report_9236!(), ok("struct", 4, 4, 4));
     // The entries are in the order of the fields. `N` is `5` and `M` is `7`; the first entry has
     // the argument of `M` before that of `N`.
+    type U128<const V: u128> = *const dyn l::Repeater::Repeater0<(), V, Type = ()>;
+    type U64<const V: u64> =
+        *const dyn l::Repeater::Repeater0<(), 0, false, '\0', 0, 0, 0, V, Type = ()>;
     assert_eq!(
         type_name::<
-            l::Repeater_proj!(
-                1 5 4 2 () 170374128264781418725376u128
-                (l::Repeater_proj!(@const u128 7), l::Repeater_proj!(@const u64 5),)
-            ),
+            <() as l::Repeater::Repeater5<(U128<7>, U64<5>), 170374128264781418725376u128>>::Type,
         >(),
         type_name::<l::kinds::Keyed<5, 7>>()
     );
     assert_eq!(
-        type_name::<
-            l::Repeater_proj!(
-                3 3 4 5 () 170374128264781418725377u128
-                (l::Repeater_proj!(@const u64 5),)
-            ),
-        >(),
+        type_name::<<() as l::Repeater::Repeater6<(U64<5>,), 170374128264781418725377u128>>::Type>(
+        ),
         type_name::<l::kinds::Wrap<l::kinds::Keyed<5, 0>>>()
     );
     assert_eq!(
-        type_name::<
-            l::Repeater_proj!(
-                1 1 5 0 () 170374128264781418725378u128
-                (l::Repeater_proj!(@const u128 7),)
-            ),
-        >(),
+        type_name::<<() as l::Repeater::Repeater7<(U128<7>,), 170374128264781418725378u128>>::Type>(
+        ),
         type_name::<l::kinds::Wrap<l::kinds::Keyed<0, 7>>>()
     );
 }

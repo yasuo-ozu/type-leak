@@ -10,7 +10,7 @@
 //!    |  analyzes the trait with type-leak         |  asks `repo` for the Referrer
 //!    |  emits the Repeater impls                  v
 //!    |  emits macro_rules! __tl_Repo  ----->  repo::__tl_Repo! { .. }
-//!    v                                            |  adds `$crate::__repeater`, the id, the
+//!    v                                            |  adds `$crate::__repeater`, the id, M, the
 //!  (the trait, as written)                        |  Referrer and the top-level ContextId
 //!                                                 v
 //!                                              repo_macros::__forward_finish! { .. }
@@ -21,12 +21,12 @@
 //! What a macro of this kind decides, and where this example decides it:
 //!
 //! - The Repeater is a module of crate A (`repo::__repeater`), written by `define_repeater!`
-//!   with `repeater_definition()`. It cannot be in this proc-macro crate, or in a third crate:
+//!   with `DigitRepeater::define()`. It cannot be in this proc-macro crate, or in a third crate:
 //!   crate A implements the traits for any `Self`, which only a local trait allows. Crate B needs
-//!   only the path of the module.
+//!   only the path of the module and its number of traits.
 //! - Crate A cannot give the Referrer to crate B: it does not know the input of B's macro. So it
-//!   defines a `macro_rules!` that B calls. The macro adds what only A knows (the module path, the
-//!   id, the Referrer, the top-level `ContextId`, the trait) and calls the proc macro of B's side.
+//!   defines a `macro_rules!` that B calls. The macro adds what only A knows (the projection, the
+//!   Referrer, the top-level `ContextId`, the trait) and calls the proc macro of B's side.
 //!   `repo` re-exports this crate, so B needs `repo` alone.
 //! - The id of a trait is a hash of the crate name and the trait name: a number that no other
 //!   exported trait of the crate has. The impls and the macro of A both carry it.
@@ -52,7 +52,10 @@ use syn::{
     parse_macro_input, parse_quote, GenericArgument, GenericParam, Ident, ImplItem, ItemStruct,
     ItemTrait, Path, PathArguments, Token, TraitItem,
 };
-use type_leak::{repeater_definition, ContextId, Leaker, Referrer, RepeaterModule, Rules};
+use type_leak::{ContextId, DigitProjection, DigitRepeater, Leaker, Referrer, Repeater, Rules};
+
+/// The number of traits of the Repeater module.
+const TRAITS: usize = 17;
 
 // ---------------------------------------------------------------------------------------------
 // Crate A: `define_repeater!` and `#[export_trait]`
@@ -61,7 +64,7 @@ use type_leak::{repeater_definition, ContextId, Leaker, Referrer, RepeaterModule
 #[proc_macro]
 pub fn define_repeater(input: TokenStream) -> TokenStream {
     let module = parse_macro_input!(input as Ident);
-    match repeater_definition(&parse_quote!(crate::#module)) {
+    match DigitRepeater::new(parse_quote!(crate::#module), TRAITS).define() {
         Ok(module) => module.into_token_stream(),
         Err(error) => error.to_compile_error(),
     }
@@ -86,7 +89,7 @@ pub fn export_trait(_attr: TokenStream, item: TokenStream) -> TokenStream {
     // 2. One Repeater impl for each entry, next to the trait: its relative paths mean what they
     //    mean there.
     let id = id_of(&item_trait);
-    let projection = RepeaterModule::new(parse_quote!(crate::__repeater), id);
+    let projection = DigitRepeater::new(parse_quote!(crate::__repeater), TRAITS).projection(id);
     let impls = referrer.repeater_impls(&projection);
     let assertions = referrer.assertions();
 
@@ -101,7 +104,7 @@ pub fn export_trait(_attr: TokenStream, item: TokenStream) -> TokenStream {
         macro_rules! #macro_name {
             ($($input:tt)*) => {
                 $crate::__macros::__forward_finish! {
-                    $crate::__repeater #id, #referrer, #top_level, #item_trait ; $($input)*
+                    $crate::__repeater #id #TRAITS, #referrer, #top_level, #item_trait ; $($input)*
                 }
             };
         }
@@ -143,8 +146,8 @@ pub fn forward(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// The input of `__forward_finish!`: what `repo::__tl_<Trait>!` gives, then the `#[forward(..)]`
 /// arguments and the item.
 struct Finish {
-    /// The Repeater module as crate B names it, with the Leaker's id.
-    projection: RepeaterModule,
+    /// The Repeater module as crate B names it, with the Leaker's id and `M`.
+    projection: DigitProjection,
     referrer: Referrer,
     top_level: ContextId,
     item_trait: ItemTrait,
@@ -154,7 +157,7 @@ struct Finish {
 
 impl Parse for Finish {
     fn parse(input: ParseStream) -> syn::Result<Self> {
-        // `PATH ID`, as `ToTokens` of a `RepeaterModule` writes it (crate A writes `$crate` for
+        // `PATH ID M`, as `ToTokens` of a `DigitProjection` writes it (crate A writes `$crate` for
         // `crate`).
         let projection = input.parse()?;
         input.parse::<Token![,]>()?;

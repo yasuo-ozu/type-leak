@@ -11,8 +11,8 @@ use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::{quote, ToTokens};
 use type_leak::{
-    Assumption, Context, ContextId, EncodeError, EntryId, Leaker, Projection, Reason, Referrer,
-    RepeaterModule, Rules, SelfRequirement,
+    Assumption, Context, ContextId, DigitProjection, EncodeError, EntryId, Leaker, Projection,
+    Reason, Referrer, Rules, SelfRequirement,
 };
 
 /// Rewrites `item` with the Referrer of the leaked types `types` (in its serialized form, without
@@ -216,7 +216,7 @@ fn test_grouped_types_are_found() {
 
 #[test]
 fn format_version_is_checked() {
-    assert_eq!(Referrer::FORMAT_VERSION, 17);
+    assert_eq!(Referrer::FORMAT_VERSION, 18);
     // The tag is the first token, a string literal, and is read back.
     let item: ItemStruct = parse_quote! { struct S<T> { a: RelA, b: Wrap<T> } };
     let mut leaker = type_leak::Leaker::new();
@@ -517,7 +517,7 @@ fn test_repeater_impl_replaces_self() {
     let marker: Ident = parse_quote!(__S);
     let repeater = common::repeater();
     let items: Vec<(String, String)> =
-        common::impls(&result, &RepeaterModule::new(repeater.clone(), 7))
+        common::impls(&result, &common::projection(repeater.clone(), 7))
             .into_iter()
             .map(|r| {
                 // The implementor, `__S`, is the last parameter of the impl, unless the entry needs
@@ -789,9 +789,9 @@ fn the_visitor_names_the_lifetime_that_one_path_alone_may_hide() {
     for (predicate, expected) in named {
         assert_eq!(copy(predicate), s(&expected));
     }
-    // A call of the projection macro is a projection: it hides none (the copy leaks it).
+    // A path through the Repeater is a projection: it hides none (the copy leaks it).
     let call = copy(parse_quote!(
-        T: Fn(::p::r_proj!(0 0 0 0 () 1 ()), ::core::slice::Iter<u8>, Self) -> &u8
+        T: Fn(<() as ::p::r::Repeater0<(), 1u128>>::Type, ::core::slice::Iter<u8>, Self) -> &u8
     ));
     let named =
         ", :: core :: slice :: Iter < '__tl_h0 , u8 > , :: p :: S < 'a , T , U >) -> & '__tl_h0 u8";
@@ -925,7 +925,7 @@ fn test_visitor_names_the_elided_lifetime_of_a_bound_where_the_path_names_a_life
     };
 
     // The host has a lifetime: the path names it in the inputs.
-    let with = common::call(
+    let with = common::entry_path(
         &parse_quote!(R),
         0,
         entry,
@@ -949,7 +949,7 @@ fn test_visitor_names_the_elided_lifetime_of_a_bound_where_the_path_names_a_life
     );
 
     // No lifetime is added: the bounds are as they were.
-    let without = common::call(&parse_quote!(R), 0, entry, &parse_quote!(Host), quote!());
+    let without = common::entry_path(&parse_quote!(R), 0, entry, &parse_quote!(Host), quote!());
     let expected: ItemTrait = parse_quote!(
         trait Tr {
             fn a(&self, f: Box<dyn Fn(&#without) -> &u8>);
@@ -967,7 +967,7 @@ fn test_visitor_names_the_elided_lifetime_of_a_bound_where_the_path_names_a_life
 }
 
 /// `Visitor::with_self()` fails for a trait object with no lifetime bound only where an entry has
-/// `Self: 'a` in its context: that is the one path `RepeaterModule::type_of()` refuses for it.
+/// `Self: 'a` in its context: that is the one path `DigitProjection::type_of()` refuses for it.
 #[test]
 fn with_self_refuses_an_unbounded_trait_object_only_where_an_entry_needs_a_bound() {
     // An entry with `Self: 'a` in its context refuses `dyn Shape` (F94 in
@@ -984,7 +984,7 @@ fn with_self_refuses_an_unbounded_trait_object_only_where_an_entry_needs_a_bound
 }
 
 /// The const parameter `N` has an alias for its type, which has no slot: `Wrap<N>` is no entry, so
-/// the copy writes it as written, and the others through the Repeater. `RepeaterModule::type_of()`
+/// the copy writes it as written, and the others through the Repeater. `DigitProjection::type_of()`
 /// refuses a context with such a const (`EncodeError::UnsupportedConstType`), which only a changed
 /// copy of a context can have. (`EncodeError::UnboundedTraitObject` cannot happen during a visit
 /// either: `with_self()` refuses the host before it.)
@@ -1003,7 +1003,7 @@ fn a_type_that_uses_a_const_without_a_slot_is_written_as_written() {
     );
     let referrer = result.recovered();
     let repeater: Path = parse_quote!(Repeater);
-    let projection = RepeaterModule::new(repeater.clone(), 7);
+    let projection = common::projection(repeater.clone(), 7);
     let (other, rel2) = (
         common::entry_id_at(&referrer, 0),
         common::entry_id_at(&referrer, 1),
@@ -1026,8 +1026,8 @@ fn a_type_that_uses_a_const_without_a_slot_is_written_as_written() {
         .visit_item_trait_mut(&mut copy);
     // `Wrap<N>` is left. The others need no `Self` and no generics.
     let (other, rel2) = (
-        common::call(&repeater, 7, other, &parse_quote!(()), quote!()),
-        common::call(&repeater, 7, rel2, &parse_quote!(()), quote!()),
+        common::entry_path(&repeater, 7, other, &parse_quote!(()), quote!()),
+        common::entry_path(&repeater, 7, rel2, &parse_quote!(()), quote!()),
     );
     let expected: ItemTrait = parse_quote!(
         trait Tr<const N: ::my_crate::Alias> {
@@ -1179,7 +1179,7 @@ fn nested_self_entries_are_left_as_written_without_the_hook_but_for_any_type() {
         .clean();
     let repeater: Path = parse_quote!(Repeater);
     let projection = common::projection(repeater.clone(), 7);
-    let call = common::call(
+    let call = common::entry_path(
         &repeater,
         7,
         common::entry_id_at(&referrer, 0),
@@ -1249,7 +1249,7 @@ fn nested_self_keeps_an_absolute_self_type_as_written_when_optional_entries_are_
             .visit_item_mod_mut(&mut module);
         let call = |entry: usize, host: Type| -> Type {
             let id = common::entry_id_at(&referrer, entry);
-            common::call(&parse_quote!(Repeater), 7, id, &host, quote!(T,))
+            common::entry_path(&parse_quote!(Repeater), 7, id, &host, quote!(T,))
         };
         // The entry of `Rel<Self>` has the hook's type as its host.
         let leaked = call(0, parse_quote!(::leaker::m::Node<T>));
@@ -1622,7 +1622,7 @@ fn a_visitor_borrows_the_referrer_so_its_closure_may_use_it() {
     first.visit_item_trait_mut(&mut with_args);
     second.visit_item_trait_mut(&mut plain);
     // `Wrap<T>` needs no `Self`: the host of its call is `()`.
-    let call = common::call(
+    let call = common::entry_path(
         &repeater,
         7,
         common::entry_id_at(&referrer, 0),
@@ -2031,7 +2031,7 @@ fn with_outer_generics_replaces_despite_other_bounds() {
         .with_outer_generics()
         .visit_item_impl_mut(&mut copy);
     // `Wrap<T>` needs no `Self`: the host of the call is `()`.
-    let call = common::call(
+    let call = common::entry_path(
         &parse_quote!(Repeater),
         7,
         common::entry_id_at(&referrer, 0),
@@ -2227,12 +2227,12 @@ fn written_paths(node: &impl template_quote::ToTokens) -> Vec<(EntryId, Type)> {
     collect.0
 }
 
-/// Checks that each path in `written` is what `RepeaterModule::type_of()` writes for the entry that
+/// Checks that each path in `written` is what `DigitProjection::type_of()` writes for the entry that
 /// its `KEY` names, from the context of that entry, with `Self`, and that the entries are the
 /// `count` of the Referrer, each with a context of its own.
 fn assert_paths_of_entries(
     referrer: &Referrer,
-    projection: &RepeaterModule,
+    projection: &DigitProjection,
     written: &[(EntryId, Type)],
     count: usize,
 ) {
@@ -2339,13 +2339,13 @@ fn visitor_then_complete_args_give_the_items_of_an_impl_with_a_lifetime() {
         .visit_item_impl_mut(&mut imp);
     let given: Vec<GenericArgument> = vec![parse_quote!('x), parse_quote!(u8)];
     let mut substitute = referrer
-        .complete_args(top_level, &given, &RepeaterModule::new(repeater.clone(), 7))
+        .complete_args(top_level, &given, &common::projection(repeater.clone(), 7))
         .unwrap();
     substitute.visit_item_impl_mut(&mut imp);
     let (ix, _, _) = referrer.iter().next().unwrap();
     // `Wrap<&'a T>` needs no `Self`, so the host is `()` (the `where Self: 'a` of the method is
     // not in its context).
-    let call = common::call(
+    let call = common::entry_path(
         &repeater,
         7,
         ix,
@@ -2473,8 +2473,8 @@ fn a_nested_items_own_name_hides_none_of_its_entries() {
             }
         );
         let repeater: Path = parse_quote!(Repeater);
-        let projection = RepeaterModule::new(repeater.clone(), 7);
-        let call = |host: Type| common::call(&repeater, 7, parse_quote!(0), &host, quote!());
+        let projection = common::projection(repeater.clone(), 7);
+        let call = |host: Type| common::entry_path(&repeater, 7, parse_quote!(0), &host, quote!());
         let expected = |output: Type| -> ItemTrait {
             parse_quote!(
                 pub trait Tr {

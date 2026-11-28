@@ -13,8 +13,8 @@ use crate::error::{Allow, Answers, Assumption, ErrorItem, Key, ReferrerError, Sy
 use crate::fastpath::vouched_entry;
 use crate::graph::TypeKey;
 #[cfg(doc)]
-use crate::repeater::repeater_definition;
-use crate::repeater::{is_call, located_at, Projection, RepeaterModule};
+use crate::repeater::Repeater;
+use crate::repeater::{located_at, DigitProjection, Projection};
 use crate::util::{
     bound_cause, declared_names, generic_param_name, has_lifetime, ident_name,
     parenthesize_bounded, parenthesize_leading_qualified_path, path_type, same_name, tidy,
@@ -40,7 +40,7 @@ use template_quote::{quote, quote_spanned, ToTokens};
 /// - Crate A writes one Repeater impl for each entry
 ///   ([`repeater_impls()`](Referrer::repeater_impls)).
 /// - Crate B rewrites its copy of the item with [`visitor()`](Referrer::visitor): each entry
-///   becomes a call of the projection macro of crate A
+///   becomes a path through the Repeater module of crate A
 ///   ([`Projection::type_of()`](crate::Projection::type_of)).
 /// - [`assume()`](Referrer::assume) drops the errors that a rule vouches for, and removes the
 ///   entries that it vouches for. [`finish()`](Referrer::finish) reports the other errors that the
@@ -266,17 +266,11 @@ struct Recorder<'a> {
     /// `None`: nothing to look for (no error has an assumption, or the visit is a probe).
     pending: Option<&'a Pending>,
     record: &'a RefCell<Record>,
-    /// As a walker: skip the calls of a projection macro, which a visitor wrote.
-    skip_calls: bool,
 }
 
 impl<'a> Recorder<'a> {
     fn new(pending: Option<&'a Pending>, record: &'a RefCell<Record>) -> Self {
-        Self {
-            pending,
-            record,
-            skip_calls: false,
-        }
+        Self { pending, record }
     }
 
     fn insert(&self, pending: &Pending, key: Key) {
@@ -436,7 +430,7 @@ impl<'a> Recorder<'a> {
     /// rule allows `std` (`std::cfg!`).
     fn macro_call(&self, mac: &Macro) {
         self.path(&mac.path);
-        self.scan(false, |walker| {
+        self.scan(|walker| {
             read_macro_tokens(mac, false, walker);
             read_macro_tokens(mac, true, walker);
         });
@@ -456,10 +450,9 @@ impl<'a> Recorder<'a> {
     }
 
     /// Records what `visit` walks: syntax that the visitor leaves as written without visiting it.
-    /// `skip_calls`: skip the projection calls, which a visitor wrote.
-    fn scan(self, skip_calls: bool, visit: impl FnOnce(&mut Self)) {
+    fn scan(mut self, visit: impl FnOnce(&mut Self)) {
         if self.pending.is_some() {
-            visit(&mut Self { skip_calls, ..self });
+            visit(&mut self);
         }
     }
 }
@@ -489,23 +482,9 @@ macro_rules! recording {
 }
 
 impl<'ast> Visit<'ast> for Recorder<'_> {
-    fn visit_type(&mut self, i: &'ast Type) {
-        if let Type::Macro(TypeMacro { mac }) = i {
-            if self.skip_calls && is_call(mac) {
-                return;
-            }
-        }
-        self.ty(i);
-        syn::visit::visit_type(self, i)
-    }
-    fn visit_macro(&mut self, i: &'ast Macro) {
-        if self.skip_calls && is_call(i) {
-            return;
-        }
-        self.macro_call(i);
-        syn::visit::visit_macro(self, i)
-    }
     recording! {visit
+        visit_type: Type => ty,
+        visit_macro: Macro => macro_call,
         visit_path: Path => path,
         visit_lifetime: Lifetime => lifetime,
         visit_expr: Expr => expr,
@@ -561,7 +540,7 @@ impl BoundRecording {
     pub(crate) fn used(&self, bound: &Path) {
         if let Some(record) = self.record.upgrade() {
             let recorder = Recorder::new(Some(&self.pending), &record);
-            recorder.scan(true, |walker| walker.visit_path(bound));
+            recorder.scan(|walker| walker.visit_path(bound));
         }
     }
 }
@@ -574,7 +553,7 @@ impl std::fmt::Debug for BoundRecording {
 
 /// The index of an entry in a [`Referrer`], counted from 0.
 ///
-/// [`Referrer::iter()`] gives it. [`Projection`] and [`RepeaterModule::key()`] take it. Only `Parse`
+/// [`Referrer::iter()`] gives it. [`Projection`] and [`DigitProjection::key()`] take it. Only `Parse`
 /// makes one from a number. `ToTokens` writes `3usize` (so `P<#ix>` is `P<3usize>`); `Parse` reads
 /// `3` or `3usize`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -967,7 +946,7 @@ impl Referrer {
     /// assert!(referrer.clone().finish().is_err());
     ///
     /// // A copy that cuts the default body does not write `rel::f`.
-    /// let projection = RepeaterModule::new(parse_quote!(::a::__repeater), 7);
+    /// let projection = DigitRepeater::new(parse_quote!(::a::__repeater), 17).projection(7);
     /// let mut copy: ItemTrait = parse_quote!(trait Tr { fn f(&self); });
     /// referrer.visitor(context, &projection).visit_item_trait_mut(&mut copy);
     /// assert!(referrer.finish().is_ok());
@@ -1029,17 +1008,15 @@ impl Referrer {
     /// is not `pub`, or of an impl, needs [`Visitor::with_self()`] where the copy's `Self` is
     /// another type; one of a `pub` item's own `Self` does not ([`SelfRequirement::Public`]).
     ///
-    /// The call that replaces a type has the location of that type: on rustc 1.94 and newer, an
-    /// error that rustc finds in the copy at the call points at that type; on older rustc, at the
-    /// macro invocation.
+    /// The type that replaces an entry has the location of the entry: an error that rustc finds
+    /// there points at it.
     ///
     /// Call [`finish()`](Referrer::finish) after visiting. For an impl at a use site, visit the
     /// copy first, then write the arguments of the impl with the [`Substitute`] that
-    /// [`complete_args()`](Referrer::complete_args) returns. To change the generics of a copy in
-    /// any other way, use a `Substitute` too: a `syn` visitor does not see them in an entry's call.
+    /// [`complete_args()`](Referrer::complete_args) returns.
     ///
     /// If `type_of()` fails for an entry, the visitor leaves it as written, and rustc reports it.
-    /// With a [`RepeaterModule`], this happens only for a type that the closure of
+    /// With a [`DigitProjection`], this happens only for a type that the closure of
     /// [`Visitor::with_nested_self()`] returns (`dyn Inner<'a>` without `+ 'a`).
     ///
     /// # Panics
@@ -1097,8 +1074,8 @@ impl Referrer {
     /// - Lifetimes go to the lifetime parameters, and the other arguments to the type and const
     ///   parameters, each in the declared order. Bindings (`Item = u8`) are skipped.
     /// - A parameter with no argument takes its default, with the earlier arguments written in. A
-    ///   leaked type in a default is a call of the projection macro, with the host `Self` if it
-    ///   needs `Self`. A default that names `Self` stays as written.
+    ///   leaked type in a default is what the projection writes, with the host `Self` if it needs
+    ///   `Self`. A default that names `Self` stays as written.
     /// - `T::A` in a default is `<V>::A` if the argument `V` of `T` is one identifier, else
     ///   `<V as Trait>::A`, where `Trait` is the one trait bound of `T` (inline or in the where
     ///   clause).
@@ -1129,7 +1106,7 @@ impl Referrer {
     /// let mut leaker = Leaker::new();
     /// let top_level = leaker.intern_trait(&item);
     /// let referrer = leaker.into_referrer();
-    /// let projection = RepeaterModule::new(parse_quote!(::a::__repeater), 7);
+    /// let projection = DigitRepeater::new(parse_quote!(::a::__repeater), 17).projection(7);
     ///
     /// // `impl Tr<u8> for Host`: `D` is `Wrap<u8>`, which the copy writes through the Repeater.
     /// let given: Vec<GenericArgument> = vec![parse_quote!(u8)];
@@ -1137,10 +1114,8 @@ impl Referrer {
     /// let mut sig: Signature = parse_quote!(fn get(&self, key: K) -> D);
     /// substitute.visit_signature_mut(&mut sig);
     /// let key = projection.key(referrer.iter().next().unwrap().0);
-    /// assert_eq!(
-    ///     sig,
-    ///     parse_quote!(fn get(&self, key: u8) -> ::a::__repeater_proj!(3 0 5 4 () #key (u8,)))
-    /// );
+    /// let wrap: Type = parse_quote!(<() as ::a::__repeater::Repeater7<(u8,), #key>>::Type);
+    /// assert_eq!(sig, parse_quote!(fn get(&self, key: u8) -> #wrap));
     /// ```
     pub fn complete_args<'a, P>(
         &self,
@@ -1184,7 +1159,7 @@ impl Referrer {
         // The defaults that the impl takes are written as the visit left them.
         let recorder = Recorder::new(pending.as_deref(), &self.record);
         for param in defaulted_params(&shell.generics, given.iter().copied()) {
-            recorder.scan(true, |walker| match param {
+            recorder.scan(|walker| match param {
                 GenericParam::Type(TypeParam {
                     default: Some(ty), ..
                 }) => walker.visit_type(ty),
@@ -1438,9 +1413,9 @@ impl Referrer {
     /// each entry of [`iter()`](Referrer::iter), in that order. An entry that
     /// [`assume()`](Referrer::assume) removed has none.
     ///
-    /// Write them next to the analyzed items. With a [`RepeaterModule`], give the one of the id
-    /// that crate B gives to [`visitor()`](Referrer::visitor), with the path of the module in crate
-    /// A (`crate::__repeater`, the path that [`repeater_definition()`] got).
+    /// Write them next to the analyzed items. Give the projection of the id that crate B gives to
+    /// [`visitor()`](Referrer::visitor), through the module as crate A names it (the
+    /// [`Repeater`] that wrote it).
     ///
     /// It cannot fail: what an impl cannot have is an error ([`errors()`](Referrer::errors)).
     ///
@@ -1451,14 +1426,14 @@ impl Referrer {
     /// leaker.intern_struct(&parse_quote!(struct S<T>(Wrap<T>);));
     /// let referrer = leaker.into_referrer();
     ///
-    /// let projection = RepeaterModule::new(parse_quote!(crate::__repeater), 7);
+    /// let projection = DigitRepeater::new(parse_quote!(crate::__repeater), 17).projection(7);
     /// let impls = referrer.repeater_impls(&projection);
     /// let key = projection.key(referrer.iter().next().unwrap().0);
     /// // `Wrap<T>` needs no `Self`: its impl is for `()`.
     /// assert_eq!(impls[0], parse_quote! {
     ///     #[doc(hidden)]
     ///     #[allow(deprecated, unknown_lints, non_local_definitions)]
-    ///     impl<T> crate::__repeater::Repeater9<(T,), #key> for () {
+    ///     impl<T> crate::__repeater::Repeater7<(T,), #key> for () {
     ///         type Type = Wrap<T>;
     ///     }
     /// });
@@ -1750,11 +1725,7 @@ where
 ///   ([`Leaker::check_values`](crate::Leaker::check_values),
 ///   [`Leaker::check_bodies`](crate::Leaker::check_bodies)).
 /// - Where the written types add lifetimes to the inputs of a `fn(..)` or `Fn(..)`, its elided
-///   output lifetime gets a fresh binder: `for<'__tl_e0> fn(&'__tl_e0 ..) -> &'__tl_e0 u8`. The
-///   lifetimes in the host and the arguments of a call count.
-/// - With a [`RepeaterModule`], an entry becomes a macro call that holds the item's generics in its
-///   tokens. A `syn` visitor of your own does not see them there: write other generics with
-///   [`Substitute`] ([`substitute_args()`](crate::substitute_args)).
+///   output lifetime gets a fresh binder: `for<'__tl_e0> fn(&'__tl_e0 ..) -> &'__tl_e0 u8`.
 ///
 /// It records what the copy leaves as written, for [`Referrer::finish()`]. `P` is the type of the
 /// projection, and `N` that of the closure of [`with_nested_self()`](Visitor::with_nested_self).
@@ -1767,19 +1738,19 @@ where
 /// let mut leaker = Leaker::new();
 /// let top_level = leaker.intern_trait(&item);
 /// let referrer = leaker.into_referrer();
-/// let projection = RepeaterModule::new(parse_quote!(::a::__repeater), 7);
+/// let projection = DigitRepeater::new(parse_quote!(::a::__repeater), 17).projection(7);
 ///
 /// // Rewrite the whole trait, with the `ContextId` that the Leaker returned for it.
 /// referrer.visitor(top_level, &projection).visit_item_trait_mut(&mut item);
 /// let key = projection.key(parse_quote!(0));
 /// assert_eq!(item, parse_quote! {
-///     trait Tr { fn f(&self) -> ::a::__repeater_proj!(3 0 5 4 Self #key ()); }
+///     trait Tr { fn f(&self) -> <Self as ::a::__repeater::Repeater7<(), #key>>::Type; }
 /// });
 /// ```
 #[must_use]
 pub struct Visitor<
     'r,
-    P: Projection + ?Sized = RepeaterModule,
+    P: Projection + ?Sized = DigitProjection,
     N = fn(&SelfRequirement) -> Option<Type>,
 > {
     referrer: &'r Referrer,
@@ -1932,8 +1903,8 @@ where
     pub fn with_self(mut self, self_ty: Type) -> std::result::Result<Self, EncodeError> {
         for (_, _, context) in self.referrer.iter() {
             // The host is written only for the `Self` of the visited context: an entry of another
-            // `Self` (another item of the Leaker, a nested item) is never found with it, and the
-            // call of an entry of a `pub` item's own `Self` has none.
+            // `Self` (another item of the Leaker, a nested item) is never found with it, and an
+            // entry of a `pub` item's own `Self` has none.
             if context.self_ty == self.state.self_req
                 && context.needs_host()
                 && !context.self_outlives.is_empty()
@@ -1967,7 +1938,7 @@ where
     /// let (scope, ()) =
     ///     leaker.enter_generics(&Generics::default(), |view| view.visit_item(&nested));
     /// let referrer = leaker.into_referrer();
-    /// let projection = RepeaterModule::new(parse_quote!(::a::__repeater), 7);
+    /// let projection = DigitRepeater::new(parse_quote!(::a::__repeater), 17).projection(7);
     ///
     /// // The copy nests it in a module. The impl of `Wrap<Self>` is for crate A's `N`, `::a::N`.
     /// let mut item: ItemMod = parse_quote!(mod m { struct N(Wrap<Self>); });
@@ -1980,7 +1951,7 @@ where
     ///     .visit_item_mod_mut(&mut item);
     /// let wrap = projection.key(parse_quote!(0));
     /// assert_eq!(item, parse_quote! {
-    ///     mod m { struct N(::a::__repeater_proj!(3 0 5 4 (::a::N) #wrap ())); }
+    ///     mod m { struct N(<::a::N as ::a::__repeater::Repeater7<(), #wrap>>::Type); }
     /// });
     /// ```
     pub fn with_nested_self<M: FnMut(&SelfRequirement) -> Option<Type>>(
@@ -2168,7 +2139,7 @@ where
             visitor.visit_fn_arg_mut(input);
         }
         if let Some(variadic) = &sig.variadic {
-            (visitor.recorder()).scan(false, |c| c.visit_variadic(variadic));
+            (visitor.recorder()).scan(|c| c.visit_variadic(variadic));
         }
         visitor.state.signature = Some(Rc::new(facts));
         visitor.visit_return_type_mut(&mut sig.output);
@@ -2227,7 +2198,7 @@ where
         }
         // The receiver type stays: rustc does not accept an associated type path there.
         self.visit_attrs(&mut i.attrs);
-        self.recorder().scan(false, |c| c.visit_receiver(i));
+        self.recorder().scan(|c| c.visit_receiver(i));
     }
     fn visit_predicate_type_mut(&mut self, i: &mut PredicateType) {
         let depth = self.state.scopes.len();
@@ -2307,7 +2278,7 @@ where
     fn visit_const_param_mut(&mut self, i: &mut ConstParam) {
         // The type of a const parameter cannot be an associated type path, so it stays.
         self.visit_attrs(&mut i.attrs);
-        self.recorder().scan(false, |c| c.visit_type(&i.ty));
+        self.recorder().scan(|c| c.visit_type(&i.ty));
         if let Some(expr) = &mut i.default {
             self.visit_expr_mut(expr);
         }
@@ -2548,11 +2519,10 @@ impl Referrer {
     // Bump when an old serialized Referrer would behave differently: the syntax, what a context
     // holds, how an entry is found, how enclosing lifetimes pass on, which paths are associated
     // type paths. Docs and error texts need no bump. A change that is not serialized needs a bump
-    // too if both macros must agree on it: the hash and its digits, the grammar of the call, the
-    // layout of `RepeaterModule::key()`, the slots of `repeater_definition()` and `slot_const()`,
-    // and the number of traits and the partition of the digits (crate A's alone, but a Referrer
-    // does not say which module wrote it).
-    pub const FORMAT_VERSION: u32 = 17;
+    // too if both macros must agree on it: what `DigitProjection::type_of()` writes and the impls
+    // of `impl_of()`, the layout of `DigitProjection::key()`, the choice of the trait, and the
+    // slots of `DigitRepeater::define()` and `slot_const()`.
+    pub const FORMAT_VERSION: u32 = 18;
 }
 
 /// Reads a [`Referrer`] that [`ToTokens`] wrote, with its errors; the entries keep their

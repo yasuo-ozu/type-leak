@@ -15,8 +15,8 @@ It finds nothing, or another type.
 
 `type-leak` solves this for proc-macro authors. In crate A, it finds the types that depend on where
 they are written. Your macro writes an impl of a shared trait, a Repeater, for each of them. In
-crate B, `type-leak` rewrites the copy to reach each type through that trait: a call of a macro of
-crate A that expands to `<Self as ::a::__repeater::Repeater9<..>>::Type`.
+crate B, `type-leak` rewrites the copy to reach each type through that trait:
+`<Self as ::a::__repeater::Repeater9<..>>::Type`.
 
 # How it works
 
@@ -27,9 +27,9 @@ crate A that expands to `<Self as ::a::__repeater::Repeater9<..>>::Type`.
  1. Analyze the item:                         3. Rewrite the copy:
     Leaker --> Referrer ------ as tokens --->    fn f(&self) -> MyType
                                                  becomes
- 2. Write the Repeater impls:                    fn f(&self) -> ::a::__repeater_proj!(..)
-    impl __repeater::Repeater9<..> for .. {                         |
-        type Type = MyType;  <--------------------------------------+
+ 2. Write the Repeater impls:                    fn f(&self) -> <() as
+    impl __repeater::Repeater9<..> for () {          ::a::__repeater::Repeater9<..>>::Type
+        type Type = MyType;  <-------------------------------------------------+
     }
                                               4. Report the errors that the copy writes:
                                                  Referrer::finish()
@@ -46,32 +46,26 @@ crate A that expands to `<Self as ::a::__repeater::Repeater9<..>>::Type`.
 - An **error** is a part of the item that cannot be leaked (`MyType<'_>`). The copy writes that part
   as written, and the error lists what that **assumes**: say, that `MyType` means the same type in
   crate B.
-- The **Repeater module** is the one thing that both crates see. [`repeater_definition()`] writes
-  it once in crate A: its impls are for `()` or for any type, so the trait must be local.
+- The **Repeater module** is the one thing that both crates see. Crate A writes it once, with
+  [`Repeater::define()`] of a [`DigitRepeater`]: its impls are for `()` or for any type, so the
+  traits must be local.
 
   ```rust,ignore
   pub mod __repeater {
       pub trait Repeater0<T: ?Sized, const KEY: u128, /* const slots */> {
           type Type: ?Sized;
       }
-      // .. Repeater16
-      #[macro_export]
-      macro_rules! __repeater_proj { /* one arm for each pattern of digits */ }
+      // .. Repeater16, for M = 17 traits
   }
   ```
 
-  `T` encodes the generics that the entry uses. `KEY` holds the Leaker's id and the [`EntryId`]; a
-  hash of both chooses the trait. Crate B writes the digits into a call of the macro
-  (`__repeater_proj!(D0 D1 D2 D3 HOST KEY (ARGS))`), so it needs only the module's path.
-
-  The module can be anywhere in crate A that crate B can reach. The macro is at the root of crate A.
-  If a macro writes the module and crate A also writes copies into itself, crate A needs
-  `#![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)]` at its root (an item's
-  `#[allow]` does not work). The lint is a future-incompatibility warning (rust-lang/rust#52234):
-  the allow stops working when rustc makes it a hard error.
-- A [`RepeaterModule`] is the path of that module and the Leaker's id. Both crates need the same id,
-  and each gives the path as it names the module: `crate::__repeater` in A, `::a::__repeater` in B.
-  It is the [`Projection`] of this crate: what a copy writes for an entry, and the impl of crate A.
+  `T` encodes the generics that the entry uses. `KEY` holds the Leaker's id and the [`EntryId`];
+  the entry's impl is in the trait `Repeater{KEY % M}`. The module can be anywhere in crate A that
+  crate B can reach.
+- The [`Projection`] of a Leaker ([`Repeater::projection()`], a [`DigitProjection`]) writes the
+  impls of crate A, and what a copy writes for an entry. It holds the module's path, `M` and the
+  Leaker's id. Both crates need the same id and `M`, and each gives the path as it names the
+  module: `crate::__repeater` in A, `::a::__repeater` in B.
 
 # Quick start
 
@@ -79,7 +73,7 @@ crate A that expands to `<Self as ::a::__repeater::Repeater9<..>>::Type`.
 use quote::ToTokens;
 use syn::visit_mut::VisitMut;
 use syn::{parse2, parse_quote, ItemImpl, ItemTrait};
-use type_leak::{Leaker, Referrer, RepeaterModule, Rules};
+use type_leak::{DigitRepeater, Leaker, Referrer, Repeater, Rules};
 
 let item: ItemTrait = parse_quote! {
     pub trait MyTrait<T> {
@@ -101,8 +95,10 @@ assert_eq!(referrer.errors().len(), 1);
 // takes the same rule, and finds more.)
 let referrer = referrer.assume(Rules::new().primitive());
 
+// The Repeater module: 17 traits at `crate::__repeater`. Crate A writes `repeater.define()` once.
+let repeater = DigitRepeater::new(parse_quote!(crate::__repeater), 17);
 // One impl for each entry that is left. `42` is the id of this Leaker: each one needs its own.
-let projection = RepeaterModule::new(parse_quote!(crate::__repeater), 42);
+let projection = repeater.projection(42);
 let impls: Vec<ItemImpl> = referrer.repeater_impls(&projection);
 // The entries are `MyWrap<T>` (0) and `MyType` (1). Their impls are for `()`: no `Self`.
 let (wrap, my_type) = (projection.key(parse_quote!(0)), projection.key(parse_quote!(1)));
@@ -110,7 +106,7 @@ assert_eq!(impls.len(), 2);
 assert_eq!(impls[1], parse_quote! {
     #[doc(hidden)]
     #[allow(deprecated, unknown_lints, non_local_definitions)]
-    impl crate::__repeater::Repeater4<(), #my_type> for () {
+    impl crate::__repeater::Repeater9<(), #my_type> for () {
         type Type = MyType;
     }
 });
@@ -123,7 +119,7 @@ let tokens = referrer.to_token_stream();
 // Crate B: read the Referrer, and copy the methods into `impl<U> MyTrait<U> for Foo`. The copy
 // has its own bodies: the default one is cut.
 let referrer: Referrer = parse2(tokens).unwrap();
-let projection = RepeaterModule::new(parse_quote!(::a::__repeater), 42);
+let projection = DigitRepeater::new(parse_quote!(::a::__repeater), 17).projection(42);
 let mut imp: ItemImpl = parse_quote! {
     impl<U> MyTrait<U> for Foo {
         fn f(&self, t: T) -> MyWrap<T> { todo!() }
@@ -131,7 +127,7 @@ let mut imp: ItemImpl = parse_quote! {
         fn h(&self) -> u8 { todo!() }
     }
 };
-// Replace each entry with a call of the module's macro.
+// Replace each entry with the path to the `Type` of its impl.
 referrer.visitor(top_level, &projection).visit_item_impl_mut(&mut imp);
 // Write the impl's arguments into its items: the trait's `T` is `U` here.
 let mut substitute = referrer
@@ -143,8 +139,8 @@ assert_eq!(
     imp,
     parse_quote! {
         impl<U> MyTrait<U> for Foo {
-            fn f(&self, t: U) -> ::a::__repeater_proj!(1 0 5 2 () #wrap (U,)) { todo!() }
-            fn g(&self) -> ::a::__repeater_proj!(1 3 0 2 () #my_type ()) { todo!() }
+            fn f(&self, t: U) -> <() as ::a::__repeater::Repeater8<(U,), #wrap>>::Type { todo!() }
+            fn g(&self) -> <() as ::a::__repeater::Repeater9<(), #my_type>>::Type { todo!() }
             fn h(&self) -> u8 { todo!() }
         }
     }
@@ -156,7 +152,8 @@ referrer.finish().unwrap();
 
 The visitor replaces only the entries. [`Referrer::complete_args()`] pairs the parameters of the
 trait with the arguments of the impl, and uses the defaults for missing arguments. The
-[`Substitute`] that it returns writes them into the items (`T` becomes `U`, also in the calls). Skip
+[`Substitute`] that it returns writes them into the items (`T` becomes `U`, also in the paths
+through the Repeater). Skip
 this if the copy declares the trait's generics with the same names and bounds
 (`impl<T> MyTrait<T> for Foo`).
 
@@ -194,12 +191,12 @@ See [errors and recovery] and the [limitations] in the docs of the `Leaker`.
 # In real macros
 
 Crate A's macro cannot see the input of crate B's macro. So it usually exports a `macro_rules!` for
-crate B to call. That macro adds the Referrer, the `ContextId` and the Repeater module's path with
-the Leaker's id, and calls crate B's proc macro. `ToTokens` and `Parse` carry the Referrer and the
-`ContextId`. The path and the id are `PATH ID`, as a [`RepeaterModule`] writes them. A proc macro
-cannot write `$crate`, and `crate::..` would name crate B there, so crate A's proc macro writes
-`$crate::__repeater ID` by hand, and crate B reads it with `Parse`. Both macros must use the same
-version of `type-leak`. [`examples/two-macros`] is a complete, tested setup.
+crate B to call. That macro adds the Referrer, the `ContextId` and the projection, and calls crate
+B's proc macro. `ToTokens` and `Parse` carry the Referrer and the `ContextId`. The projection is
+`PATH ID M`, as a [`DigitProjection`] writes it. A proc macro cannot write `$crate`, and
+`crate::..` would name crate B there, so crate A's proc macro writes `$crate::__repeater ID M` by
+hand, and crate B reads it with `Parse`. Both macros must use the same version of `type-leak`.
+[`examples/two-macros`] is a complete, tested setup.
 
 The macro of crate A:
 
@@ -225,7 +222,7 @@ give.
   a rule vouches for.
 - [`Referrer`]: [`repeater_impls()`] in crate A; its [`Visitor`] rewrites the copy;
   [`complete_args()`], [`Substitute`] and [`substitute_args()`] write the impl's arguments.
-- [`RepeaterModule`] ([`Projection`]) and [`repeater_definition()`]: the Repeater module.
+- [`DigitRepeater`] ([`Repeater`]) and [`DigitProjection`] ([`Projection`]): the Repeater module.
 - [`ErrorItem`] and [`ReferrerError`]: the errors.
 
 [`Leaker`]: https://docs.rs/type-leak/latest/type_leak/struct.Leaker.html
@@ -255,6 +252,9 @@ give.
 [`substitute_args()`]: https://docs.rs/type-leak/latest/type_leak/fn.substitute_args.html
 [`EntryId`]: https://docs.rs/type-leak/latest/type_leak/struct.EntryId.html
 [`Projection`]: https://docs.rs/type-leak/latest/type_leak/trait.Projection.html
-[`RepeaterModule`]: https://docs.rs/type-leak/latest/type_leak/struct.RepeaterModule.html
-[`repeater_definition()`]: https://docs.rs/type-leak/latest/type_leak/fn.repeater_definition.html
+[`Repeater`]: https://docs.rs/type-leak/latest/type_leak/trait.Repeater.html
+[`Repeater::define()`]: https://docs.rs/type-leak/latest/type_leak/trait.Repeater.html#tymethod.define
+[`Repeater::projection()`]: https://docs.rs/type-leak/latest/type_leak/trait.Repeater.html#tymethod.projection
+[`DigitRepeater`]: https://docs.rs/type-leak/latest/type_leak/struct.DigitRepeater.html
+[`DigitProjection`]: https://docs.rs/type-leak/latest/type_leak/struct.DigitProjection.html
 [`examples/two-macros`]: https://github.com/yasuo-ozu/type-leak/tree/main/examples/two-macros
