@@ -3868,3 +3868,24 @@ pub mod p9311 {
         fn ask(&self) -> Rel9311<&'a T>;
     }
 }
+
+/// Fixture 9312 (ISSUES #22 L1, F5): an impl of a struct whose fields infer `T: 'a`. The self type
+/// was an entry, whose Repeater impl had no `T: 'a`: this crate failed to build (E0309) on the code
+/// before the self-type step. Now the self type is no entry; `Wrap9312<T>` is.
+pub mod p9312 {
+    use type_leak_test_macro::leak_type;
+
+    pub struct MyTypeR9312<'a, T>(pub &'a T);
+
+    pub struct Wrap9312<T>(pub T);
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9312)]
+    impl<'a, T> MyTypeR9312<'a, T> {
+        pub fn len(&self) -> usize {
+            1
+        }
+        pub fn wrap(&self) -> Wrap9312<&'a T> {
+            Wrap9312(self.0)
+        }
+    }
+}

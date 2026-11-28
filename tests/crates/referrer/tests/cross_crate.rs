@@ -3050,3 +3050,16 @@ fn a_predicate_on_self_gives_no_self_to_an_entry_that_does_not_name_it() {
     let first: Wrap9311<'_, u8> = pair.first();
     assert_eq!(*first.0, 6);
 }
+
+/// Fixture 9312 (ISSUES #22 L1): the Leaker's crate builds, and the copy's methods give the
+/// original types.
+#[test]
+fn an_impl_of_a_struct_with_inferred_outlives_builds() {
+    use type_leak_test_leaker::p9312::Wrap9312;
+    use type_leak_test_referrer::p9312::LocalR9312;
+    let x = 4u8;
+    let local = LocalR9312(&x);
+    assert_eq!(local.len(), 1);
+    let wrap: Wrap9312<&u8> = local.wrap();
+    assert_eq!(*wrap.0, 4);
+}

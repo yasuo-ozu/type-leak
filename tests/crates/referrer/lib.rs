@@ -941,3 +941,20 @@ pub mod p9311 {
         }
     });
 }
+
+/// 9312 (L1): the copy of the impl on a type of this crate, with the entry `Wrap9312<&'a T>`
+/// through the Repeater (`Wrap9312` is not in scope here).
+pub mod p9312 {
+    pub struct LocalR9312<'a, T>(pub &'a T);
+
+    type_leak_test_leaker::__tl_type_MyTypeR9312!(copy [] {
+        impl<'a, T> LocalR9312<'a, T> {
+            pub fn len(&self) -> usize {
+                1
+            }
+            pub fn wrap(&self) -> Wrap9312<&'a T> {
+                ::type_leak_test_leaker::p9312::Wrap9312(self.0)
+            }
+        }
+    });
+}
