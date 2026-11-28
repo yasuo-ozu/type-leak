@@ -707,3 +707,15 @@ pub mod p9283 {
         }
     });
 }
+
+/// 9305: a generic copy with an entry derives `Debug` and `PartialEq`. `Local9305` is not in scope
+/// here: the path through the Repeater replaces it.
+pub mod p9305 {
+    type_leak_test_leaker::__tl_type_Derive9305!(copy [] {
+        #[derive(Debug, PartialEq)]
+        pub struct Derive9305<T> {
+            pub a: Local9305<T>,
+            pub t: T,
+        }
+    });
+}

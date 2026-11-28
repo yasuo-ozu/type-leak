@@ -2937,3 +2937,26 @@ fn allow_writes_the_heads_as_written_and_an_absolute_path_is_no_entry() {
         &copy.rel
     }
 }
+
+/// Fixture 9305: a generic copy with an entry takes `#[derive(Debug, PartialEq)]` (rustc refuses
+/// `derive` on such an item with a type macro).
+#[test]
+fn a_generic_copy_with_an_entry_takes_a_built_in_derive() {
+    use type_leak_test_leaker::p9305::Local9305;
+    use type_leak_test_referrer::p9305::Derive9305;
+    let copy = Derive9305 {
+        a: Local9305(1u8),
+        t: 2u8,
+    };
+    assert_eq!(
+        copy,
+        Derive9305 {
+            a: Local9305(1),
+            t: 2
+        }
+    );
+    assert_eq!(
+        format!("{:?}", copy),
+        "Derive9305 { a: Local9305(1), t: 2 }"
+    );
+}

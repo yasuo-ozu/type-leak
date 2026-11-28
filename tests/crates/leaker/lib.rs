@@ -3636,3 +3636,18 @@ pub mod p9283 {
         }
     }
 }
+
+/// Fixture 9305: a generic copy with an entry takes a built-in derive. rustc refuses `derive` on an
+/// item with a type parameter and a type macro, which an entry was.
+pub mod p9305 {
+    use type_leak_test_macro::leak_type;
+
+    #[derive(Debug, PartialEq)]
+    pub struct Local9305<T>(pub T);
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9305)]
+    pub struct Derive9305<T> {
+        pub a: Local9305<T>,
+        pub t: T,
+    }
+}
