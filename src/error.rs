@@ -910,9 +910,6 @@ pub enum Reason {
     ///   struct, enum, union, impl, or a method of an impl. It is an error even if an impl proves the
     ///   predicate, as the Leaker cannot tell; without such a generic the impl proves it;
     /// - a supertrait that names `Self` holds it;
-    /// - it is the self type of an impl, where `Self` stands for it: a bound of the impl names `Self`,
-    ///   or a bound of its generics names a leaked type and a bound or where predicate of the impl or of
-    ///   a method names `Self`;
     /// - it is in a where predicate on a type that is no generic, which holds a leaked type and names
     ///   a type or const generic (`Pair<T, T>: Clone`; not one of `Sized` only, nor one that names
     ///   `Self`): the impl that proves it may need it (a derived `Clone` needs `T: Clone`), and the
@@ -920,15 +917,7 @@ pub enum Reason {
     ///
     /// ```ignore
     /// struct S<T>(T) where Rel<Self>: Copy;  // `Rel<Self>`: Resolves(Rel)
-    /// impl<T: Into<R0>> S1<T> { fn m<Y: AsRef<Self>>(y: Y) {} }  // `S1<T>`: Resolves(S1)
     /// ```
-    ///
-    /// A self type that holds a bare identifier that the rule does not vouch to be a type (`W<T, LEN>`)
-    /// is written whole, so it assumes that every relative path in it resolves; `Self::A` there assumes
-    /// [`Assumption::ProjectionResolves`]. In an impl, `Self` itself has no error: the type it stands
-    /// for is at fault, also in a scope entered with
-    /// [`Leaker::enter_impl()`](crate::Leaker::enter_impl). The copy writes it as written at the self
-    /// type only (`x: S1<T>` in a method is an entry).
     ///
     /// Limits, with no error: where a generic has an associated type fixed (`T: Iterator<Item = u8>`),
     /// the contexts leave out the bounds that name `T` (`T: Fn(Wrap<T>)`), so the Repeater impl fails

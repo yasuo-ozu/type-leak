@@ -260,8 +260,7 @@ pub enum SelfRequirement {
     /// type with its module path: give it to [`Visitor::with_self()`](crate::Visitor::with_self) (for a
     /// nested item, to [`Visitor::with_nested_self()`](crate::Visitor::with_nested_self); without it the
     /// entry stays as written). A proc macro cannot find the module path itself: it must come from the
-    /// macro's input. If the self type of an impl is a relative path, rewrite it like any other type
-    /// ([`Referrer::visitor()`](crate::Referrer::visitor)). A `pub` struct, enum or union has
+    /// macro's input. The self type of an impl is no entry. A `pub` struct, enum or union has
     /// [`Public`](SelfRequirement::Public) instead, which needs no host.
     ///
     /// In a nested struct, enum or union, an absolute type that names `Self` (`::p::Wrap<Self>`) is no

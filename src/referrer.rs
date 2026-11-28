@@ -1708,10 +1708,6 @@ where
 /// It also follows these rules:
 ///
 /// - A part that the Leaker copies as written because of an error ([`ErrorItem`]) stays as written.
-///   A part of the self type of an impl stays so only there (not where an entry has the same tokens
-///   and context, `x: S<T>` in a method), and only if you visit the impl with
-///   `visit_item_impl_mut()`: visit an impl through it, or write its header by hand (as
-///   `examples/two-macros` does).
 /// - An item or import declared in a block, a `mod` or a `File` hides the entries that name it
 ///   there. The name of a nested struct, enum, union or trait hides no entry inside that item.
 /// - A type in a value or a body is an entry only if the Leaker read it

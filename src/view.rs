@@ -23,8 +23,8 @@ use syn::*;
 /// ([Bare identifiers and consts](crate::Leaker#bare-identifiers-and-consts)). In
 /// [`Leaker::enter_impl()`](crate::Leaker::enter_impl), the `Visit::visit_item_impl` method of the
 /// view gives the result of [`Leaker::intern_impl()`](crate::Leaker::intern_impl). The free
-/// `syn::visit::visit_item_impl(view, ..)` visits the self type twice: it adds an entry for it if a
-/// bound of the impl names `Self`. Also:
+/// `syn::visit::visit_item_impl(view, ..)` also analyzes the self type, which `intern_impl()` does
+/// not. Also:
 ///
 /// - `visit_signature` analyzes the signature in a scope of its own generics. It reports a method
 ///   lifetime that the copy leaves unconstrained (E0195; [Method
@@ -120,7 +120,8 @@ impl<A: Allow> View<'_, '_, A> {
     /// an `intern_*` method. A type that names a local generic is leaked by its parts, not whole
     /// (`(Rel<T>, Rel2)` gives `Rel<T>` and `Rel2`). A struct, enum, union, trait or impl declares
     /// its own `Self`, and [`Referrer::visitor()`](crate::Referrer::visitor) finds its entries;
-    /// other items keep the `Self` around. The copy must nest the same scopes.
+    /// other items keep the `Self` around. The self type of an impl is not analyzed. The copy must
+    /// nest the same scopes.
     ///
     /// In a nested struct, enum or union, `Self` is the copy's own type:
     ///

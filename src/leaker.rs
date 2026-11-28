@@ -148,8 +148,6 @@ use syn::*;
 ///
 /// While rustc checks the bounds of an item, it does not replace a path through the Repeater by
 /// its type: see [`Reason::BoundCycle`] for the cases that are errors and the limits that are not.
-/// [`Leaker::enter_impl()`] walks and cuts the self type at its end if a predicate that `f` visited
-/// names `Self`; one that `f` does not visit does not count.
 ///
 /// ## Bare identifiers and consts
 ///
@@ -312,10 +310,7 @@ impl<A: Allow> Leaker<A> {
     /// Analyzes an impl, and returns its top-level context. `Self` is the self type
     /// ([`SelfRequirement::Type`]).
     ///
-    /// A relative trait path is an error. So is an entry in the self type whose context depends on
-    /// `Self` through a bound of the impl (`impl<T> S<T> where T: AsRef<Option<Self>>`), also in an
-    /// impl that [`View::visit_item()`] visits: write an absolute self type or a bound without
-    /// `Self`.
+    /// A relative trait path is an error. The self type is not analyzed, and is no entry.
     pub fn intern_impl(&mut self, item: &ItemImpl) -> ContextId {
         // The scope checks the path of the trait, and the walk analyzes its arguments.
         let trait_path = item.trait_.as_ref().map(|(_, path, _)| path);
@@ -419,9 +414,8 @@ impl<A: Allow> Leaker<A> {
     }
 
     /// Analyzes parts of an impl with `generics` for `self_ty`, like
-    /// [`enter_type()`](Leaker::enter_type). `Self` is `self_ty`. If a predicate that `f` visits
-    /// names `Self`, it analyzes `self_ty` too at the end, as
-    /// [`intern_impl()`](Leaker::intern_impl) does.
+    /// [`enter_type()`](Leaker::enter_type). `Self` is `self_ty`, which it does not analyze, as
+    /// [`intern_impl()`](Leaker::intern_impl) does not.
     ///
     /// `trait_` is the trait of the impl, or `None` for an inherent impl, whose methods are not
     /// compared with a trait's ([Method lifetimes](Leaker#method-lifetimes)). This call checks the

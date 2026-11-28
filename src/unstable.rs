@@ -3,8 +3,8 @@
 //!
 //! rustc normalizes a path through the Repeater (or `Self::A`) in a predicate of an item while it
 //! builds the item's environment, which has the bounds only as written, not normalized yet. A bound
-//! is *unstable* if it names a leaked type, a `Self` that the copy writes as a leaked self type,
-//! `Self::A`, or an associated type that rustc normalizes (see [`Why`]). The bounds that the
+//! is *unstable* if it names a leaked type, `Self::A`, or an associated type that rustc normalizes
+//! (see [`Why`]). The bounds that the
 //! context leaves out are not looked at. A where predicate that is no bound of a generic is proved
 //! by an impl: only an optional type in it, or a `T::Item` that a predicate in scope equates
 //! (E0275), makes it unstable. A leaked type in it is an error of its own
