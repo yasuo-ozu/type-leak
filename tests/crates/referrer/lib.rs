@@ -811,3 +811,42 @@ pub mod p9307 {
         }
     });
 }
+
+/// 9308 (F140): the copies for a host with a lifetime name the elided output as a lifetime of the
+/// method (`'__tl_e0`, or `'__tl_h0` for the lifetime that `Iter` hides).
+pub mod p9308 {
+    use core::marker::PhantomData;
+
+    pub struct Local9308<'a, T>(pub PhantomData<(&'a (), T)>);
+
+    type_leak_test_leaker::__tl_type_Held9308!(copy [::type_leak_test_leaker::p9308::Held9308<'a, T>] {
+        impl<'a, T> Local9308<'a, T> {
+            pub fn first(x: Self, y: &u8) -> &u8 {
+                let _ = x;
+                y
+            }
+            pub fn next(x: Self, mut y: ::core::slice::Iter<u8>) -> &u8 {
+                let _ = x;
+                y.next().unwrap()
+            }
+        }
+    });
+    type_leak_test_leaker::p9308::Pick9308!(copy [Local9308<'a, T>] {
+        impl<'a, T> Local9308<'a, T> {
+            pub fn pick(x: Self, y: &u8) -> &u8 {
+                let _ = x;
+                y
+            }
+        }
+    });
+    type_leak_test_leaker::__tl_type_Held9308!(show HELD_9308 [::type_leak_test_leaker::p9308::Held9308<'a, T>] {
+        impl<'a, T> Local9308<'a, T> {
+            pub fn first(x: Self, y: &u8) -> &u8 {
+                y
+            }
+            pub fn next(x: Self, y: ::core::slice::Iter<u8>) -> &u8 {
+                loop {}
+            }
+        }
+    });
+}

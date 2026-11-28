@@ -5,7 +5,7 @@ use crate::analyze::{
     attribute_paths, is_binding, read_macro_tokens, use_tree_roots, MacroArguments,
 };
 use crate::context::{Context, ContextId, Enclosing, Gat, Scope, SelfRequirement};
-use crate::elided::{after_fold, before_fold, merge_binders, FnSig, Lifetimeless};
+use crate::elided::{after_fold, before_fold, merge_binders, FnSig, Lifetimeless, MethodSig};
 use crate::encode::{
     complete_params, defaulted_params, with_static_bound, EncodeError, Substitute,
 };
@@ -2121,6 +2121,17 @@ where
             let copy = visitor.inputs_without_entries(sig);
             facts = facts.in_copy(&mut SignatureScopes(&visitor.state.scopes), sig, &copy);
         }
+        // The elided lifetime that the host or the entries break is named as one of the function.
+        let known = &mut &visitor.referrer.lifetimeless[..];
+        let mut method = MethodSig { sig, binder: None };
+        let scopes = &visitor.state.scopes[..];
+        let folding = before_fold(&mut method, visitor.replaced_self(), scopes, known);
+        let binder = method.binder;
+        let depth = visitor.state.scopes.len();
+        visitor
+            .state
+            .scopes
+            .extend(binder.as_ref().map(Scope::binder));
         for input in sig.inputs.iter_mut() {
             visitor.state.signature = Some(Rc::new(facts.for_input(input)));
             visitor.visit_fn_arg_mut(input);
@@ -2131,6 +2142,12 @@ where
         visitor.state.signature = Some(Rc::new(facts));
         visitor.visit_return_type_mut(&mut sig.output);
         visitor.state.signature = None;
+        visitor.state.scopes.truncate(depth);
+        let mut method = MethodSig { sig, binder };
+        if after_fold(&mut method, folding, &visitor.state.scopes[..]) {
+            visitor.recorder().host_broke();
+        }
+        method.declare();
         visitor
     }
 }

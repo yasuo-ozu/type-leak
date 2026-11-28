@@ -3760,3 +3760,32 @@ pub mod p9307 {
         pub cl: Cl9307<T>,
     }
 }
+
+/// Fixture 9308 (F140, #22 W2): methods whose inputs name `Self` and whose output is elided, copied
+/// for a host that has a lifetime. Elision does not count the lifetimes of `Self`, but those of the
+/// host: the copy names the output's lifetime as one of the method. It fails to build on the code
+/// before the fix (E0106 in the copy).
+pub mod p9308 {
+    use core::marker::PhantomData;
+    use type_leak_test_macro::{leak, leak_type};
+
+    pub struct Held9308<'a, T>(pub PhantomData<(&'a (), T)>);
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9308)]
+    impl<'a, T> Held9308<'a, T> {
+        pub fn first(x: Self, y: &u8) -> &u8 {
+            let _ = x;
+            y
+        }
+        #[allow(unknown_lints, mismatched_lifetime_syntaxes)]
+        pub fn next(x: Self, mut y: ::core::slice::Iter<u8>) -> &u8 {
+            let _ = x;
+            y.next().unwrap()
+        }
+    }
+
+    #[leak(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9308)]
+    pub trait Pick9308 {
+        fn pick(x: Self, y: &u8) -> &u8;
+    }
+}

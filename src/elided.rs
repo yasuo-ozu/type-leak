@@ -3,7 +3,8 @@
 //!
 //! A copy writes the host for `Self`, an argument for a type parameter and a path through the
 //! Repeater for an entry. With the host `::p::S<'a>`, `fn(&Self) -> &u8` becomes
-//! `for<'e> fn(&'e ::p::S<'a>) -> &'e u8`. A signature is named where its inputs show their one
+//! `for<'e> fn(&'e ::p::S<'a>) -> &'e u8`, and a method gets `'e` as a lifetime of its own
+//! ([`MethodSig`]). A signature is named where its inputs show their one
 //! lifetime ([`AnalyzeVisitor::self_elision_broken()`]), and, for the host, where one path that the
 //! copy leaves as written may hide it ([`hiding_input()`], [`output_paths()`]). See
 //! [Elided lifetimes](crate::Leaker#elided-lifetimes).
@@ -226,6 +227,64 @@ impl FnSig for TraitBound {
             )),
             _ => None,
         }
+    }
+}
+
+/// The signature of a function or a method, whose elided lifetime the copy names as a lifetime of
+/// its own ([`MethodSig::declare()`]). Its inputs are the typed arguments. Not named where a
+/// receiver has a lifetime: the output takes it (`&self`), or it is one more input lifetime.
+pub(crate) struct MethodSig<'a> {
+    pub(crate) sig: &'a mut Signature,
+    /// The lifetimes that the copy names, until [`MethodSig::declare()`].
+    pub(crate) binder: Option<BoundLifetimes>,
+}
+
+impl MethodSig<'_> {
+    /// Declares the lifetimes that the copy named after the lifetimes of the function.
+    pub(crate) fn declare(self) {
+        let lifetimes = match self.binder {
+            Some(binder) => binder.lifetimes,
+            None => return,
+        };
+        let generics = &mut self.sig.generics;
+        let at = (generics.params.iter())
+            .take_while(|param| matches!(param, GenericParam::Lifetime(_)))
+            .count();
+        for (n, param) in lifetimes.into_iter().enumerate() {
+            generics.params.insert(at + n, param);
+        }
+        generics.lt_token.get_or_insert_with(Default::default);
+        generics.gt_token.get_or_insert_with(Default::default);
+    }
+}
+
+impl ToTokens for MethodSig<'_> {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        self.binder.to_tokens(tokens);
+        self.sig.to_tokens(tokens);
+    }
+}
+
+impl FnSig for MethodSig<'_> {
+    fn binder(&self) -> Option<&BoundLifetimes> {
+        self.binder.as_ref()
+    }
+
+    fn parts(&mut self) -> Option<SigParts<'_>> {
+        let receiver_lifetime = self.sig.inputs.iter().any(|input| match input {
+            FnArg::Receiver(receiver) => !InputLifetimes::of(Some(&*receiver.ty)).is_empty(),
+            FnArg::Typed(_) => false,
+        });
+        if receiver_lifetime {
+            return None;
+        }
+        let inputs = (self.sig.inputs.iter_mut())
+            .filter_map(|input| match input {
+                FnArg::Typed(arg) => Some(&mut *arg.ty),
+                FnArg::Receiver(_) => None,
+            })
+            .collect();
+        Some((&mut self.binder, inputs, &mut self.sig.output))
     }
 }
 

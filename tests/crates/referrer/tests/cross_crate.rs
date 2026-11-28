@@ -3038,3 +3038,28 @@ fn a_copy_writes_the_types_of_a_where_predicate_as_written() {
     };
     assert_eq!((uses.w.0, uses.cl.0), (7, 8));
 }
+
+/// Fixture 9308 (F140, #22 W2): the copies for a host with a lifetime build, with the elided output
+/// named as a lifetime of the method, and return what the original does.
+#[test]
+fn a_host_with_a_lifetime_gets_the_elided_output_of_a_method_named() {
+    use std::marker::PhantomData;
+    use type_leak_test_leaker::p9308::Held9308;
+    use type_leak_test_referrer::p9308::{Local9308, HELD_9308};
+    let held = || Held9308::<u8>(PhantomData);
+    let n = [5u8, 6];
+    assert_eq!(*Local9308::<u8>::first(held(), &n[0]), 5);
+    assert_eq!(*Local9308::<u8>::next(held(), n.iter()), 5);
+    assert_eq!(*Local9308::<u8>::pick(Local9308(PhantomData), &n[1]), 6);
+    let copy = squash(HELD_9308);
+    assert!(
+        copy.contains("fnfirst<'__tl_e0>(x:::type_leak_test_leaker::p9308::Held9308<'a,T>,y:&'__tl_e0u8)->&'__tl_e0u8"),
+        "{}",
+        copy
+    );
+    assert!(
+        copy.contains("y:::core::slice::Iter<'__tl_h0,u8>)->&'__tl_h0u8"),
+        "{}",
+        copy
+    );
+}

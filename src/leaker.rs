@@ -118,8 +118,9 @@ use syn::*;
 /// (`Ref<'_, u8>`), or box the trait object.
 ///
 /// The host that a copy writes for `Self` adds its lifetimes too. The visitor names the output's
-/// lifetime with a `for<..>` binder where the inputs show one lifetime, or one path alone may hide
-/// it (`T: Fn(Iter<u8>, Self) -> &u8`; a projection and a type that the copy leaks hide none);
+/// lifetime with a `for<..>` binder (in a method: a lifetime of the method) where the inputs show
+/// one lifetime, or one path alone may hide it (`T: Fn(Iter<u8>, Self) -> &u8`; a projection and a
+/// type that the copy leaks hide none);
 /// [`Referrer::finish()`] reports the latter only where it could not. Where no path may hide one
 /// (`Fn(u8, Self) -> &u8`), the item itself is E0106 and `Self` is no error. A path in the output
 /// may take the lifetime too (`-> Ref<u8>`): the visitor names it in a std type with one lifetime

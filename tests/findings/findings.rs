@@ -20862,3 +20862,185 @@ fn f139_a_where_predicate_on_a_type_that_holds_a_leaked_type_is_copied_as_writte
     assert_eq!(recovered, ["Cl<T>"]);
     assert_eq!(impls, ["whereW<T>:::p::Tr"]);
 }
+
+// ── F140 ─────────────────────────────────────────────────────────────────────
+
+/// The copy `copy` that a macro makes of `item` (an impl or a trait) with the host `host` for
+/// `Self`, and the number of errors that `finish()` reports.
+fn f140_copy(item: &Item, mut copy: Item, host: Type) -> (Item, usize) {
+    let mut leaker = common::p_leaker();
+    let context = common::intern_item(&mut leaker, item);
+    let referrer = leaker.into_referrer();
+    let projection = common::projection(parse_quote!(::p::__repeater), 7);
+    (referrer.visitor(context, &projection).with_self(host))
+        .unwrap()
+        .visit_item_mut(&mut copy);
+    let errors = referrer.finish().err().map_or(0, |errors| errors.len());
+    (copy, errors)
+}
+
+/// F140 (fixed): the host broke the elided output of a method whose inputs name `Self` (ISSUES #22
+/// W2).
+///
+/// Trigger: `impl<'a, T> S<'a, T> { pub fn m(x: Self, y: &u8) -> &u8 { y } }` copied with the host
+/// `::p::S<'a, T>` (fixture 9308): elision does not count the lifetimes of `Self`, but it counts
+/// those of the host (E0106, with no error). Same for a trait's method copied with a host.
+/// Fix: the Visitor names the elided output as a lifetime of the method, after its lifetimes:
+/// `fn m<'__tl_e0>(x: ::p::S<'a, T>, y: &'__tl_e0 u8) -> &'__tl_e0 u8`; the output takes the lifetime
+/// that the inputs name, or the one that one path hides (`'__tl_h0`, as Fix 1 of F128 does for a
+/// function pointer). Not named, as before: a receiver with a lifetime (it gives the output its
+/// own), and where Fix 1 gives up (two paths, a macro or a trait object may hide the lifetime; a
+/// path in the output may hide one): the copy is E0106 there if the lifetime is real, and nothing
+/// reports it for an impl.
+#[test]
+fn f140_the_host_breaks_the_elided_output_of_a_method_that_names_self() {
+    let host: Type = parse_quote!(::p::S<'a, T>);
+    // Each method of `impl<'a, T> S<'a, T>`, and its copy.
+    let named: Vec<(ImplItemFn, ImplItemFn)> = vec![
+        (
+            parse_quote!(
+                pub fn m(x: Self, y: &u8) -> &u8 {
+                    y
+                }
+            ),
+            parse_quote!(
+                pub fn m<'__tl_e0>(x: ::p::S<'a, T>, y: &'__tl_e0 u8) -> &'__tl_e0 u8 {
+                    y
+                }
+            ),
+        ),
+        // The inputs name the lifetime: the output takes it.
+        (
+            parse_quote!(
+                pub fn k<'x>(x: Self, y: &'x u8) -> &u8 {
+                    y
+                }
+            ),
+            parse_quote!(
+                pub fn k<'x>(x: ::p::S<'a, T>, y: &'x u8) -> &'x u8 {
+                    y
+                }
+            ),
+        ),
+        // After the lifetimes of the method.
+        (
+            parse_quote!(
+                pub fn h<'b, U: 'b>(x: Self, y: &u8, z: U) -> &u8 {
+                    y
+                }
+            ),
+            parse_quote!(
+                pub fn h<'b, '__tl_e0, U: 'b>(
+                    x: ::p::S<'a, T>,
+                    y: &'__tl_e0 u8,
+                    z: U,
+                ) -> &'__tl_e0 u8 {
+                    y
+                }
+            ),
+        ),
+        // The one path that may hide the lifetime.
+        (
+            parse_quote!(
+                pub fn n(x: Self, y: ::core::slice::Iter<u8>) -> &u8 {
+                    loop {}
+                }
+            ),
+            parse_quote!(
+                pub fn n<'__tl_h0>(
+                    x: ::p::S<'a, T>,
+                    y: ::core::slice::Iter<'__tl_h0, u8>,
+                ) -> &'__tl_h0 u8 {
+                    loop {}
+                }
+            ),
+        ),
+        // A receiver without a lifetime counts none.
+        (
+            parse_quote!(
+                pub fn v(self, x: Self, y: &u8) -> &u8 {
+                    y
+                }
+            ),
+            parse_quote!(
+                pub fn v<'__tl_e0>(self, x: ::p::S<'a, T>, y: &'__tl_e0 u8) -> &'__tl_e0 u8 {
+                    y
+                }
+            ),
+        ),
+    ];
+    // Left with only `Self` written.
+    let left: Vec<ImplItemFn> = vec![
+        // The receiver gives the output its lifetime.
+        parse_quote!(
+            pub fn r(&self, x: Self, y: &u8) -> &u8 {
+                y
+            }
+        ),
+        // Two paths may hide the lifetime, which the copy cannot tell.
+        parse_quote!(
+            pub fn t(x: Self, y: ::p::A<u8>, z: ::p::B<u8>) -> &u8 {
+                loop {}
+            }
+        ),
+        // A path in the output may hide one.
+        parse_quote!(
+            pub fn o(x: Self, y: &u8) -> ::p::Out<u8> {
+                loop {}
+            }
+        ),
+    ];
+    let rows = (named.into_iter()).chain(left.into_iter().map(|method| {
+        let mut copy = method.clone();
+        copy.sig.inputs = (copy.sig.inputs.into_iter())
+            .map(|input| match input {
+                FnArg::Typed(arg) if s(&arg.ty) == "Self" => parse_quote!(x: ::p::S<'a, T>),
+                input => input,
+            })
+            .collect();
+        (method, copy)
+    }));
+    for (method, expected) in rows {
+        let item: Item = parse_quote!(impl<'a, T> S<'a, T> { #method });
+        let copy: Item = parse_quote!(impl<'a, T> L<'a, T> { #method });
+        let (copy, errors) = f140_copy(&item, copy, host.clone());
+        let expected: Item = parse_quote!(impl<'a, T> L<'a, T> { #expected });
+        // rustfmt writes a comma after the last input of a long one.
+        let expected = s(&expected).replace(" ,)", ")");
+        assert_eq!(s(&copy), expected, "{}", s(&method));
+        assert_eq!(errors, 0, "{}", s(&method));
+    }
+    // A trait impl, and a trait's method copied for a host.
+    for item in [
+        parse_quote!(
+            impl<'a, T> ::p::Tr for S<'a, T> {
+                fn m(x: Self, y: &u8) -> &u8 {
+                    y
+                }
+            }
+        ),
+        parse_quote!(
+            trait Tr {
+                fn m(x: Self, y: &u8) -> &u8;
+            }
+        ),
+    ] {
+        let copy: Item = parse_quote!(
+            impl<'a, T> ::p::Tr for L<'a, T> {
+                fn m(x: Self, y: &u8) -> &u8 {
+                    y
+                }
+            }
+        );
+        let (copy, errors) = f140_copy(&item, copy, host.clone());
+        let expected: Item = parse_quote!(
+            impl<'a, T> ::p::Tr for L<'a, T> {
+                fn m<'__tl_e0>(x: ::p::S<'a, T>, y: &'__tl_e0 u8) -> &'__tl_e0 u8 {
+                    y
+                }
+            }
+        );
+        assert_eq!(s(&copy), s(&expected), "{}", s(&item));
+        assert_eq!(errors, 0, "{}", s(&item));
+    }
+}
