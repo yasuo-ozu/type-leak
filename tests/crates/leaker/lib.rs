@@ -3651,3 +3651,50 @@ pub mod p9305 {
         pub t: T,
     }
 }
+
+/// Fixture 9306 (#22 W1): traits whose entries need `Self`, copied for a trait object host with no
+/// lifetime bound (`dyn Shape9306`). As the self type of an impl that means `+ 'static`: the copy
+/// writes `&Self`, and the `&'a Self` that `Self: 'a` adds to the arguments of an entry, with it.
+pub mod p9306 {
+    use core::marker::PhantomData;
+    use type_leak_test_macro::leak;
+
+    pub trait Shape9306 {}
+
+    pub struct Rel<T: ?Sized>(pub PhantomData<*const T>);
+
+    pub struct Wrap<'a, T: ?Sized + 'a>(pub PhantomData<&'a T>);
+
+    #[leak(
+        helper = crate::__macro,
+        repeater = crate::Repeater,
+        module = crate::p9306,
+    )]
+    pub trait Plain9306 {
+        fn rel(&self) -> Rel<Self>;
+    }
+
+    impl Plain9306 for dyn Shape9306 {
+        fn rel(&self) -> Rel<Self> {
+            Rel(PhantomData)
+        }
+    }
+
+    #[leak(
+        helper = crate::__macro,
+        repeater = crate::Repeater,
+        module = crate::p9306,
+    )]
+    pub trait Hosted9306<'a>
+    where
+        Self: 'a,
+    {
+        fn me(&self) -> Wrap<'a, Self>;
+    }
+
+    impl<'a> Hosted9306<'a> for dyn Shape9306 {
+        fn me(&self) -> Wrap<'a, Self> {
+            Wrap(PhantomData)
+        }
+    }
+}

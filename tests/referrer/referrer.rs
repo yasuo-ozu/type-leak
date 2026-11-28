@@ -966,28 +966,92 @@ fn test_visitor_names_the_elided_lifetime_of_a_bound_where_the_path_names_a_life
     );
 }
 
-/// `Visitor::with_self()` fails for a trait object with no lifetime bound only where an entry has
-/// `Self: 'a` in its context: that is the one path `DigitProjection::type_of()` refuses for it.
+/// `Visitor::with_self()` writes a trait object host with no lifetime bound as `(dyn Tr + 'static)`,
+/// wherever the copy has the host: `Self`, `Self::A`, `&Self`, the host of an entry and its `Self:
+/// 'a` argument. As the self type of an impl a bare `dyn Tr` means that, but behind `&'x` it would
+/// take `'x` (#22 W1). A host with a bound, or another type, is written as given.
 #[test]
-fn with_self_refuses_an_unbounded_trait_object_only_where_an_entry_needs_a_bound() {
-    // An entry with `Self: 'a` in its context refuses `dyn Shape` (F94 in
-    // tests/findings/findings.rs). A bound of `'static` is no argument of the path: no entry needs
-    // one, so the host is fine.
+fn with_self_writes_a_trait_object_host_without_a_lifetime_bound_with_static() {
     let projection = common::projection(parse_quote!(Repeater), 7);
-    let (referrer, context) = referrer_of(parse_quote! {
-        trait Tr where Self: 'static { fn f(&self) -> Rel<Self>; }
-    });
-    assert!(referrer
-        .visitor(context, &projection)
-        .with_self(parse_quote!(dyn Shape))
-        .is_ok());
+    let tr: ItemTrait = parse_quote! {
+        trait Tr<'a> where Self: 'a {
+            type A;
+            fn f(&self, x: &Self, y: ::std::boxed::Box<Self>, z: Self::A) -> Rel<'a, Self>;
+        }
+    };
+    let mut leaker = Leaker::with_rule(Rules::new().std_crates());
+    let context = leaker.intern_trait(&tr);
+    let referrer = leaker.into_referrer().clean();
+    assert_eq!(referrer.iter().count(), 1);
+    let entry = common::entry_id_at(&referrer, 0);
+    // The host given, the type written where `Self` is, and the type behind `&` and in `&'a ..`.
+    let cases: Vec<(Type, Type, Type)> = vec![
+        (
+            parse_quote!(dyn Shape),
+            parse_quote!((dyn Shape + 'static)),
+            parse_quote!((dyn Shape + 'static)),
+        ),
+        (
+            parse_quote!(dyn Shape + Send),
+            parse_quote!((dyn Shape + Send + 'static)),
+            parse_quote!((dyn Shape + Send + 'static)),
+        ),
+        (
+            parse_quote!((dyn Shape)),
+            parse_quote!((dyn Shape + 'static)),
+            parse_quote!((dyn Shape + 'static)),
+        ),
+        (
+            parse_quote!(dyn Shape + 'static),
+            parse_quote!(dyn Shape + 'static),
+            parse_quote!((dyn Shape + 'static)),
+        ),
+        (
+            parse_quote!(dyn Shape + 'h),
+            parse_quote!(dyn Shape + 'h),
+            parse_quote!((dyn Shape + 'h)),
+        ),
+        (
+            parse_quote!(::std::boxed::Box<dyn Shape>),
+            parse_quote!(::std::boxed::Box<dyn Shape>),
+            parse_quote!(::std::boxed::Box<dyn Shape>),
+        ),
+        (parse_quote!(Host), parse_quote!(Host), parse_quote!(Host)),
+    ];
+    for (given, written, behind) in cases {
+        let mut copy = tr.clone();
+        referrer
+            .visitor(context, &projection)
+            .with_self(given.clone())
+            .unwrap()
+            .visit_item_trait_mut(&mut copy);
+        let call = common::entry_path(
+            &parse_quote!(Repeater),
+            7,
+            entry,
+            &written,
+            quote!(&'a (), &'a #behind),
+        );
+        let expected: ItemTrait = parse_quote! {
+            trait Tr<'a> where #written: 'a {
+                type A;
+                fn f(&self, x: &#behind, y: ::std::boxed::Box<#written>, z: <#written>::A) -> #call;
+            }
+        };
+        assert_eq!(
+            common::compact(&copy),
+            common::compact(&expected),
+            "{}",
+            s(&given)
+        );
+    }
 }
 
 /// The const parameter `N` has an alias for its type, which has no slot: `Wrap<N>` is no entry, so
 /// the copy writes it as written, and the others through the Repeater. `DigitProjection::type_of()`
 /// refuses a context with such a const (`EncodeError::UnsupportedConstType`), which only a changed
 /// copy of a context can have. (`EncodeError::UnboundedTraitObject` cannot happen during a visit
-/// either: `with_self()` refuses the host before it.)
+/// either: `with_self()` writes `+ 'static` for the host.)
 #[test]
 fn a_type_that_uses_a_const_without_a_slot_is_written_as_written() {
     let tr: ItemTrait = parse_quote! {

@@ -4241,13 +4241,19 @@ fn f32_parentheses_only_where_rustc_needs_them() {
     let self_tys: Vec<(Type, &str)> = vec![
         (
             parse_quote!(dyn ::p::A + Send),
-            "pub trait Tr { fn p (& self , a : & (dyn :: p :: A + Send) , b : * const (dyn :: p :: A \
-             + Send)) where & 'static (dyn :: p :: A + Send) : Clone ; }",
+            "pub trait Tr { fn p (& self , a : & (dyn :: p :: A + Send + 'static) , b : * const (dyn \
+             :: p :: A + Send + 'static)) where & 'static (dyn :: p :: A + Send + 'static) : Clone ; }",
         ),
+        // A trait object without a bound gets one (`with_self()`).
         (
             parse_quote!(dyn ::p::A),
-            "pub trait Tr { fn p (& self , a : & dyn :: p :: A , b : * const dyn :: p :: A) where & \
-             'static dyn :: p :: A : Clone ; }",
+            "pub trait Tr { fn p (& self , a : & (dyn :: p :: A + 'static) , b : * const (dyn :: p :: \
+             A + 'static)) where & 'static (dyn :: p :: A + 'static) : Clone ; }",
+        ),
+        (
+            parse_quote!(dyn ::p::A + 'static),
+            "pub trait Tr { fn p (& self , a : & (dyn :: p :: A + 'static) , b : * const (dyn :: p :: \
+             A + 'static)) where & 'static (dyn :: p :: A + 'static) : Clone ; }",
         ),
         (
             parse_quote!(fn(u8)),
@@ -13912,13 +13918,15 @@ fn f95_a_conflict_that_holds_a_bare_identifier_is_copied_whole() {
 /// Trigger: one Leaker analyzes `trait Borrowing<'a> where Self: 'a { fn get(&self) -> Ref<'a,
 /// Self>; }` and `trait Plain { fn name(&self) -> Name<Self>; }`: `visitor(plain, ..).with_self(dyn
 /// Shape)` was `Err(UnboundedTraitObject)` (also for a nested item).
-/// Fix: `with_self()` checks only the entries whose `self_ty` is the visited context's. An entry of
-/// the visited `Self` with `Self: 'a` still refuses `dyn Shape`; `dyn Shape + 'static` fits.
+/// Fix: `with_self()` checked only the entries whose `self_ty` is the visited context's. Now it
+/// refuses nothing: `dyn Shape` is written `(dyn Shape + 'static)` (#22 W1), so no entry can refuse
+/// the host, and a host of another `Self` is never written.
 #[test]
 fn f94_with_self_checks_only_the_entries_of_the_visited_self() {
     let projection = common::projection(parse_quote!(Repeater), 7);
     let bare: Type = parse_quote!(dyn Shape);
     let bounded: Type = parse_quote!(dyn Shape + 'static);
+    let bare_written: Type = parse_quote!((dyn Shape + 'static));
     let refused = |referrer: &Referrer, context: ContextId, host: &Type| match referrer
         .visitor(context, &projection)
         .with_self(host.clone())
@@ -13963,9 +13971,15 @@ fn f94_with_self_checks_only_the_entries_of_the_visited_self() {
     let referrer = leaker.into_referrer().clean();
     assert!(has_outlives(&referrer, "Ref < 'a , Self >"));
     let name_entry = common::entry_id_at(&referrer, entry_index(&referrer, "Name < Self >"));
-    for host in [&bare, &bounded] {
+    for (host, written_host) in [(&bare, &bare_written), (&bounded, &bounded)] {
         assert_eq!(refused(&referrer, plain_id, host), None, "{}", s(host));
-        let call = common::entry_path(&parse_quote!(Repeater), 7, name_entry, host, quote!());
+        let call = common::entry_path(
+            &parse_quote!(Repeater),
+            7,
+            name_entry,
+            written_host,
+            quote!(),
+        );
         let expected: ItemTrait = parse_quote!(
             pub trait Plain {
                 fn name(&self) -> #call;
@@ -13978,9 +13992,38 @@ fn f94_with_self_checks_only_the_entries_of_the_visited_self() {
             s(host)
         );
     }
-    // The entry of the visited item itself still refuses the host without a bound.
-    assert_eq!(refused(&referrer, borrowing_id, &bare), Some(bare.clone()));
-    assert_eq!(refused(&referrer, borrowing_id, &bounded), None);
+    // The entry of the visited item itself, with `Self: 'a`, fits the host without a bound too.
+    for (host, written_host) in [(&bare, &bare_written), (&bounded, &bounded)] {
+        assert_eq!(refused(&referrer, borrowing_id, host), None, "{}", s(host));
+        let ref_entry = common::entry_id_at(&referrer, entry_index(&referrer, "Ref < 'a , Self >"));
+        let call = common::entry_path(
+            &parse_quote!(Repeater),
+            7,
+            ref_entry,
+            written_host,
+            quote!(&'a (), &'a #bare_written),
+        );
+        let expected: ItemTrait = parse_quote!(
+            pub trait Borrowing<'a>
+            where
+                #written_host: 'a,
+            {
+                fn get(&self) -> #call;
+            }
+        );
+        assert_eq!(
+            written(
+                &referrer,
+                borrowing_id,
+                host,
+                Item::Trait(borrowing.clone())
+            )
+            .replace(' ', ""),
+            common::compact(&expected),
+            "{}",
+            s(host)
+        );
+    }
 
     // (2) An entry of an item nested in the visited syntax: it has a `Self` of its own.
     let inner: Item = parse_quote!(
@@ -14053,9 +14096,15 @@ fn f94_with_self_checks_only_the_entries_of_the_visited_self() {
             }
         }
     );
-    for host in [&bare, &bounded] {
+    for (host, written_host) in [(&bare, &bare_written), (&bounded, &bounded)] {
         assert_eq!(refused(&referrer, outer_id, host), None, "{}", s(host));
-        let call = common::entry_path(&parse_quote!(Repeater), 7, name_entry, host, quote!());
+        let call = common::entry_path(
+            &parse_quote!(Repeater),
+            7,
+            name_entry,
+            written_host,
+            quote!(),
+        );
         let expected = common::compact(&outer).replace("Name<Self>", &common::compact(&call));
         assert_eq!(
             written(&referrer, outer_id, host, Item::Trait(outer.clone())).replace(' ', ""),
@@ -15321,7 +15370,10 @@ fn f108_self_with_a_path_after_it_in_macro_tokens_is_written_in_angle_brackets()
         ),
         (
             "dyn A + B",
-            quote!(::p::m!(<dyn A + B>::LEN, [<dyn A + B>::A; 2])),
+            quote!(::p::m!(
+                <(dyn A + B + 'static)>::LEN,
+                [<(dyn A + B + 'static)>::A; 2]
+            )),
         ),
         ("Host", quote!(::p::m!(Host::LEN, [Host::A; 2]))),
     ] {

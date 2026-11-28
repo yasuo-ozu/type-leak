@@ -7,7 +7,7 @@ use crate::analyze::{
 use crate::context::{Context, ContextId, Enclosing, Gat, Scope, SelfRequirement};
 use crate::elided::{after_fold, before_fold, merge_binders, FnSig, Lifetimeless};
 use crate::encode::{
-    complete_params, defaulted_params, encode_self_outlives, EncodeError, Substitute,
+    complete_params, defaulted_params, with_static_bound, EncodeError, Substitute,
 };
 use crate::error::{Allow, Answers, Assumption, ErrorItem, Key, ReferrerError, Syntax};
 use crate::fastpath::vouched_entry;
@@ -1894,25 +1894,13 @@ where
     /// are written with `()` whatever `self_ty` is ([`SelfRequirement::Public`]); a bound of the
     /// copy that names `Self` still gets `self_ty`.
     ///
-    /// # Errors
+    /// A trait object with no lifetime bound (`dyn Tr`) is written `(dyn Tr + 'static)`, which is
+    /// what it means as the self type of an impl: `&Self` keeps its meaning. Any other type is
+    /// written as given.
     ///
-    /// [`EncodeError::UnboundedTraitObject`] if `self_ty` is a trait object with no lifetime bound
-    /// (`dyn Tr`) and an entry for this `Self` needs `Self: 'a` ([`Context::self_outlives`]): write
-    /// `dyn Tr + 'static`. The entries of nested items are not checked.
+    /// The result is always `Ok`.
     pub fn with_self(mut self, self_ty: Type) -> std::result::Result<Self, EncodeError> {
-        for (_, _, context) in self.referrer.iter() {
-            // The host is written only for the `Self` of the visited context: an entry of another
-            // `Self` (another item of the Leaker, a nested item) is never found with it, and an
-            // entry of a `pub` item's own `Self` has none.
-            if context.self_ty == self.state.self_req
-                && context.needs_host()
-                && !context.self_outlives.is_empty()
-            {
-                let params: Vec<&GenericParam> = context.generics.params.iter().collect();
-                encode_self_outlives(&params, &self_ty, &context.self_outlives)?;
-            }
-        }
-        self.state.written_self = Some(self_ty);
+        self.state.written_self = Some(with_static_bound(self_ty));
         Ok(self)
     }
 

@@ -719,3 +719,60 @@ pub mod p9305 {
         }
     });
 }
+
+/// 9306 (#22 W1): copies for the host `dyn Shape9306`, which has no lifetime bound. `&Self` is `&'x
+/// (dyn Shape9306 + 'static)` as in the original (`same()` returns it as it takes it), and the path of
+/// the entry `Rel<Self>` has the host, so it is the `Rel` of the Leaker's crate (`rel()`). The second
+/// entry has `Self: 'a`, which adds `&'a host` to its path (`wrapped()`). `Rel` and `Wrap` are not in
+/// scope here.
+pub mod p9306 {
+    use core::marker::PhantomData;
+
+    pub struct Local9306<'a>(pub PhantomData<&'a ()>);
+
+    type_leak_test_leaker::p9306::Plain9306!(copy [dyn ::type_leak_test_leaker::p9306::Shape9306] {
+        impl Local9306<'static> {
+            pub fn same<'x>(
+                x: PhantomData<*mut &'x Self>,
+            ) -> PhantomData<*mut &'x (dyn ::type_leak_test_leaker::p9306::Shape9306 + 'static)> {
+                x
+            }
+            pub fn rel(
+                r: Rel<Self>,
+            ) -> ::type_leak_test_leaker::p9306::Rel<
+                dyn ::type_leak_test_leaker::p9306::Shape9306 + 'static,
+            > {
+                r
+            }
+        }
+    });
+    type_leak_test_leaker::p9306::Hosted9306!(copy [dyn ::type_leak_test_leaker::p9306::Shape9306] {
+        impl<'a> Local9306<'a> {
+            pub fn wrapped(
+                w: Wrap<'a, Self>,
+            ) -> ::type_leak_test_leaker::p9306::Wrap<
+                'a,
+                dyn ::type_leak_test_leaker::p9306::Shape9306 + 'static,
+            > {
+                w
+            }
+        }
+    });
+    type_leak_test_leaker::p9306::Plain9306!(show PLAIN_9306 [dyn ::type_leak_test_leaker::p9306::Shape9306] {
+        impl Local9306<'static> {
+            pub fn same<'x>(x: PhantomData<*mut &'x Self>) -> PhantomData<*mut &'x Self> {
+                x
+            }
+            pub fn rel(r: Rel<Self>) -> Rel<Self> {
+                r
+            }
+        }
+    });
+    type_leak_test_leaker::p9306::Hosted9306!(show HOSTED_9306 [dyn ::type_leak_test_leaker::p9306::Shape9306] {
+        impl<'a> Local9306<'a> {
+            pub fn wrapped(w: Wrap<'a, Self>) -> Wrap<'a, Self> {
+                w
+            }
+        }
+    });
+}

@@ -251,6 +251,33 @@ fn a_host_with_a_lifetime_is_the_host_of_the_entry_and_adds_a_named_lifetime_to_
     );
 }
 
+/// Fixture 9306 (#22 W1): a copy for the host `dyn Shape9306`, which has no lifetime bound, writes it
+/// with `+ 'static` wherever it writes the host: for `Self`, for the host of the entry and in the
+/// `&'a ..` that `Self: 'a` adds to its arguments. A bare `dyn Shape9306` is `&'x (dyn Shape9306 +
+/// 'x)` behind a reference, which is not the original's `Self`: the copy in this crate does not
+/// build with it (and `with_self()` refused it for the entry with `Self: 'a`).
+#[test]
+fn a_trait_object_host_without_a_lifetime_bound_is_written_with_static() {
+    let host = "(dyn::type_leak_test_leaker::p9306::Shape9306+'static)";
+    // `Self` behind `&'x`, and the host of the entry.
+    let copy = squash(type_leak_test_referrer::p9306::PLAIN_9306);
+    assert!(
+        copy.contains(&format!(
+            "same<'x>(x:PhantomData<*mut&'x{host}>)->PhantomData<*mut&'x{host}>"
+        )),
+        "{}",
+        copy
+    );
+    let path = format!("<{host}as$crate::Repeater::Repeater");
+    assert_eq!(copy.matches(&path).count(), 2, "{}", copy);
+    // `Self: 'a` adds `&'a host` to the arguments of the other entry.
+    let copy = squash(type_leak_test_referrer::p9306::HOSTED_9306);
+    assert_eq!(copy.matches(&path).count(), 2, "{}", copy);
+    assert!(copy.contains(&format!("(&'a(),&'a{host})")), "{}", copy);
+    // No host is written without the bound.
+    assert!(!copy.contains("dyn::type_leak_test_leaker::p9306::Shape9306)"));
+}
+
 /// Fixture 9283 (request 20): the copies of the `pub` items `Pub9283` and `PubEnum9283`, which are in
 /// a private module of the Leaker's crate, have the types of the original's fields, though this
 /// crate cannot name the items: their paths have the host `()`, and `Self: 'a` and the inferred

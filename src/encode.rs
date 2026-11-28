@@ -21,9 +21,8 @@ use template_quote::quote;
 
 /// An error of writing a path through the Repeater, or the arguments of an impl. Returned by
 /// [`Projection::type_of()`](crate::Projection::type_of),
-/// [`Referrer::complete_args()`](crate::Referrer::complete_args),
-/// [`Visitor::with_self()`](crate::Visitor::with_self) and [`substitute_args()`]. `syn::Error::from()`
-/// puts it at the tokens that it holds.
+/// [`Referrer::complete_args()`](crate::Referrer::complete_args) and [`substitute_args()`].
+/// `syn::Error::from()` puts it at the tokens that it holds.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum EncodeError {
@@ -38,7 +37,8 @@ pub enum EncodeError {
     /// A parameter has no argument and no default.
     MissingArgument(Box<GenericParam>),
     /// `Self` is a trait object with no lifetime bound (`dyn Tr`), and an entry needs `Self: 'a`.
-    /// Write a bound: `dyn Tr + 'static`.
+    /// Write a bound: `dyn Tr + 'static`. [`Visitor::with_self()`](crate::Visitor::with_self) does
+    /// that itself.
     UnboundedTraitObject(Box<Type>),
     /// `T::A`, where the argument of `T` is not one identifier (`T` is `IntoIter<u8>`): rustc reads
     /// `<IntoIter<u8>>::Item` only for a type parameter (E0223), and needs the trait
@@ -221,7 +221,7 @@ fn encode_outlives_bounds(params: &[&GenericParam]) -> Vec<Type> {
 /// The elements `&'a self_ty` for each lifetime `'a` of `lifetimes` that `params` declare. `&'a
 /// __S` implies `__S: 'a` where it is written; a declared `__S: 'a` would fail where nothing proves
 /// it (a free function signature).
-pub(crate) fn encode_self_outlives(
+fn encode_self_outlives(
     params: &[&GenericParam],
     self_ty: &Type,
     lifetimes: &[Lifetime],
@@ -379,6 +379,23 @@ fn referent_of_reference(ty: &Type) -> std::result::Result<Type, EncodeError> {
             }))
         }
         _ => Ok(ty.clone()),
+    }
+}
+
+/// `ty` as a host: a trait object with no lifetime bound gets `+ 'static`, in parentheses. A bare
+/// `dyn Tr` means `+ 'static` as the self type of an impl, but takes the lifetime of a reference
+/// (`&'x dyn Tr`) where the host is written.
+pub(crate) fn with_static_bound(ty: Type) -> Type {
+    match unwrap_type_group(&ty) {
+        Type::TraitObject(object) if !has_lifetime_bound(object) => {
+            let mut object = object.clone();
+            object.bounds.push(parse_quote!('static));
+            Type::Paren(TypeParen {
+                paren_token: Default::default(),
+                elem: Box::new(Type::TraitObject(object)),
+            })
+        }
+        _ => ty,
     }
 }
 
