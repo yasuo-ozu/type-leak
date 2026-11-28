@@ -11403,12 +11403,13 @@ fn f71_copy<A: Allow>(config: A, item: &Item) -> (Vec<String>, String) {
     )
 }
 
-/// Like `f71_copy()` for an item with errors: the errors (the reason, the syntax and the paths that
-/// they assume to resolve), then the entries and the copy once the errors are vouched for.
-fn f71_vouched<A: Allow>(
-    config: A,
-    item: &Item,
-) -> (Vec<(Reason, String, Vec<String>)>, Vec<String>, String) {
+/// An error as the tests of F71 and F139 compare it: the reason, the syntax, and the paths that it
+/// assumes to resolve.
+type Assumed = (Reason, String, Vec<String>);
+
+/// Like `f71_copy()` for an item with errors: the errors (`Assumed`), then the entries and the copy
+/// once the errors are vouched for.
+fn f71_vouched<A: Allow>(config: A, item: &Item) -> (Vec<Assumed>, Vec<String>, String) {
     let mut leaker = Leaker::with_rule(config);
     let context = common::intern_item(&mut leaker, item);
     let result = leaker.into_referrer();
@@ -20512,10 +20513,7 @@ fn f137_a_path_that_may_hide_the_lifetime_of_an_output_counts_for_a_leaked_type(
 /// What a macro makes of `item` (analyzed with primitive and prelude names allowed, or prelude only
 /// with `prelude_only`): the errors (the reason, the syntax and the paths that each assumes to
 /// resolve), the entries once the errors are vouched for, and the where clause of each Repeater impl.
-fn f139_leak(
-    item: &Item,
-    prelude_only: bool,
-) -> (Vec<(Reason, String, Vec<String>)>, Vec<String>, Vec<String>) {
+fn f139_leak(item: &Item, prelude_only: bool) -> (Vec<Assumed>, Vec<String>, Vec<String>) {
     let rule = Rules::new().prelude();
     let rule = if prelude_only { rule } else { rule.primitive() };
     let mut leaker = Leaker::with_rule(rule);
@@ -20569,7 +20567,7 @@ fn f139_a_where_predicate_on_a_type_that_holds_a_leaked_type_is_copied_as_writte
         )
     };
     // Each item, the rule (prelude only if `true`), its errors and its entries once vouched for.
-    let rows: Vec<(Item, bool, Vec<(Reason, String, Vec<String>)>, Vec<&str>)> = vec![
+    let rows: Vec<(Item, bool, Vec<Assumed>, Vec<&str>)> = vec![
         // The trigger, also with the type in a field (vouched for, the field is written as written).
         (
             parse_quote!(
