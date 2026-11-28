@@ -155,16 +155,17 @@ mod tests {
             unlisted_paths(&item, &errors, &primitive, false),
             ["Kept", "Other"]
         );
-        // Only the paths in the types of an impl entered with `enter_impl` are read.
+        // Only the arguments of the trait of an impl entered with `enter_impl` are read, and the
+        // self type of an impl never.
         let imp: Item = parse_quote!(
             impl Tr<Rel> for Own {
                 fn f(&self, x: Elsewhere) {}
             }
         );
-        assert_eq!(unlisted_paths(&imp, &[], &none, true), ["Own", "Rel"]);
+        assert_eq!(unlisted_paths(&imp, &[], &none, true), ["Rel"]);
         assert_eq!(
             unlisted_paths(&imp, &[], &none, false),
-            ["Tr", "Rel", "Own", "Elsewhere"]
+            ["Tr", "Rel", "Elsewhere"]
         );
     }
 

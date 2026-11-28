@@ -327,9 +327,9 @@ pub(crate) fn assumption_texts(error: &ErrorItem) -> String {
 /// and that are no generic of the copy and no `Self`. The copy writes them as written, and the
 /// Leaker neither leaked them nor reported them: the class of F125 (a default `U = Rel<T>` left as
 /// written although `Rel<T>` is an entry). Not the paths of values, which name locals, nor the types
-/// of the const parameters, which the Leaker asks nothing about. `fragments_only`: the copy is an
-/// impl that the Leaker entered with `enter_impl`, which reads only its self type and the arguments
-/// of its trait (`scope = "impl"`); the rest of the impl is no part of the analysis.
+/// of the const parameters, which the Leaker asks nothing about, nor the self type of an impl, which
+/// it does not read. `fragments_only`: the copy is an impl that the Leaker entered with
+/// `enter_impl`, which reads only the arguments of its trait (`scope = "impl"`).
 pub(crate) fn unlisted_paths(
     copy: &Item,
     errors: &[ErrorItem],
@@ -380,10 +380,14 @@ pub(crate) fn unlisted_paths(
             syn::visit::visit_trait_bound(self, i)
         }
         fn visit_item_impl(&mut self, i: &'ast ItemImpl) {
+            self.visit_generics(&i.generics);
             if let Some((_, path, _)) = &i.trait_ {
                 self.collect(path, usize::MAX);
+                self.visit_path(path);
             }
-            syn::visit::visit_item_impl(self, i)
+            for item in &i.items {
+                self.visit_impl_item(item);
+            }
         }
         // The Leaker asks nothing about the type of a const parameter, or about its default.
         fn visit_const_param(&mut self, _: &'ast ConstParam) {}
@@ -453,7 +457,6 @@ pub(crate) fn unlisted_paths(
     };
     match (&copy, fragments_only) {
         (Item::Impl(i), true) => {
-            relative.visit_type(&i.self_ty);
             if let Some((_, path, _)) = &i.trait_ {
                 for segment in &path.segments {
                     relative.visit_path_arguments(&segment.arguments);
