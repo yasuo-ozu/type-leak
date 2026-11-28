@@ -336,7 +336,7 @@ fn the_defaults_of_a_nested_scope_are_analyzed_with_the_parameters_before() {
     });
     assert_eq!(
         messages(leaker.into_referrer().errors()),
-        "use absolute path: 'Bad<'_, A>'"
+        "`Bad<'_, A>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name"
     );
 }
 
@@ -355,7 +355,7 @@ fn the_error_of_an_inner_scope_is_part_of_the_outer_one() {
     });
     let result = leaker.into_referrer();
     assert_eq!(messages(result.errors()).lines().count(), 1);
-    assert_eq!(messages(result.errors()), "use absolute path: 'Bad<'_>'");
+    assert_eq!(messages(result.errors()), "`Bad<'_>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name");
     assert_eq!(result.recovered().iter().count(), 1);
 
     // With nothing else in the outer scope, it has the error all the same.
@@ -366,7 +366,7 @@ fn the_error_of_an_inner_scope_is_part_of_the_outer_one() {
         });
     });
     let result = leaker.into_referrer();
-    assert_eq!(messages(result.errors()), "use absolute path: 'Bad<'_>'");
+    assert_eq!(messages(result.errors()), "`Bad<'_>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name");
     assert!(result.recovered().is_empty());
 
     // The errors come in the order in which they were found, those of the inner scopes among the
@@ -949,7 +949,10 @@ fn visit_signature_is_visit_item_of_a_nested_function() {
     leaker.enter_generics(&Generics::default(), |view| view.visit_signature(&bad));
     let result = leaker.into_referrer();
     let err = result.errors();
-    assert_eq!(messages(err), "use absolute path: 'Relative'");
+    assert_eq!(
+        messages(err),
+        "`Relative` is a trait path, and a Repeater carries types only"
+    );
     // The receiver is `Self`, which the scope has to declare.
     let method: Signature = parse_quote!(fn f(&self) -> Rel);
     let mut leaker = Leaker::with_rule(Rules::new().bare_types());
@@ -1045,7 +1048,10 @@ fn visit_type_param_bound_checks_the_root_of_a_trait_bound() {
         // The error is about the path of the trait, at the root.
         assert_eq!(
             messages(err),
-            format!("use absolute path: '{}'", s(&path).replace(' ', "")),
+            format!(
+                "`{}` is a trait path, and a Repeater carries types only",
+                s(&path).replace(' ', "")
+            ),
             "{}",
             s(&path)
         );
@@ -1068,7 +1074,9 @@ fn visit_type_param_bound_checks_the_root_of_a_trait_bound() {
     });
     let result = leaker.into_referrer();
     let err = result.errors();
-    assert!(messages(err).starts_with("use absolute path: 'Self::X'"));
+    assert!(
+        messages(err).starts_with("`Self::X` is a trait path, and a Repeater carries types only")
+    );
 }
 
 #[test]
@@ -1088,8 +1096,8 @@ fn an_impl_checks_the_path_of_its_trait_on_entering_the_scope() {
     let err = result.errors();
     assert_eq!(
         messages(err),
-        "use absolute path: 'm::Tr<Rel>'\nuse absolute path: 'Rel3'\n\
-         use absolute path: 'Rel4<'_>'"
+        "`m::Tr<Rel>` is a trait path, and a Repeater carries types only\n`Rel3` is a trait path, and a Repeater carries types only\n\
+         `Rel4<'_>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name"
     );
     // `enter_impl()` checks the trait it is given (F58 in tests/findings/findings.rs). Without a
     // trait (an inherent impl), the caller visits the bound to check the path.
@@ -1101,7 +1109,10 @@ fn an_impl_checks_the_path_of_its_trait_on_entering_the_scope() {
     });
     let result = leaker.into_referrer();
     let err = result.errors();
-    assert_eq!(messages(err), "use absolute path: 'Tr<Rel>'");
+    assert_eq!(
+        messages(err),
+        "`Tr<Rel>` is a trait path, and a Repeater carries types only"
+    );
     // The same path visited as `Visit::visit_path()` is not checked.
     let mut leaker = Leaker::with_rule(Rules::new().bare_types());
     leaker.enter_impl(&item.generics, &item.self_ty, None, |view| {
@@ -1460,7 +1471,7 @@ entry 2: RelA < Self , A > in 4
 entry 3: RelC < Self , C > in 5
 "#;
 /// The errors of one failing scope: the type, and the default of the generics.
-const BAD_ERRORS: &str = "use absolute path: 'Bad1<'_>'\nuse absolute path: 'Bad<'_, A>'";
+const BAD_ERRORS: &str = "`Bad1<'_>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name\n`Bad<'_, A>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name";
 
 /// A failing outermost scope keeps its corrected Referrer: the ids and the Referrer are the same
 /// whatever is accepted afterwards. The errors of the calls are in one list, in the order of the

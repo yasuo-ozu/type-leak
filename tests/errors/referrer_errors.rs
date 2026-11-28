@@ -521,7 +521,7 @@ fn a_referrer_error_displays_the_messages_one_per_line() {
         struct S(MyType<'_>);
     ));
     let one = leaker.into_referrer().finish().unwrap_err();
-    assert_eq!(one.to_string(), "use absolute path: 'MyType<'_>'");
+    assert_eq!(one.to_string(), "`MyType<'_>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name");
 }
 
 /// `{:#}` writes each error with its notes and its help, as the compile error does, one error after

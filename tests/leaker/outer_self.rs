@@ -162,7 +162,7 @@ fn an_unnameable_self_is_no_error_beside_another_conflict() {
     assert!(checked.is_own && !checked.optional);
     assert!(checked.headline.is_none());
     let result = leaker.into_referrer();
-    assert_eq!(messages(result.errors()), "use absolute path: 'Other<'_>'");
+    assert_eq!(messages(result.errors()), "`Other<'_>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name");
     let message = to_syn_error(result.errors()).to_string();
     assert!(!message.contains("Rel<T>"), "{}", message);
     // The scope around goes on, with nothing recorded.

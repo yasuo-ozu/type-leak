@@ -3766,7 +3766,7 @@ fn f28_hidden_lifetime_in_elided_signature_with_generics() {
         let err = assert_rejected(
             item,
             f12_copy_with(common::p_leaker(), item),
-            &["use absolute path: 'Rel<T>'"],
+            &["`Rel<T>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name"],
         );
         // The note says that the lifetime is hidden by a path, and the help how to write it.
         assert_eq!(
@@ -6881,7 +6881,7 @@ fn f40_a_type_in_the_default_of_an_associated_const_is_carried() {
     assert_eq!(
         f40_errors("trait Tr { const N: usize = inner::X; }"),
         [(
-            "use absolute path: 'inner::X'".to_string(),
+            "`inner::X` is a path in a value, and a Repeater carries types only".to_string(),
             "it is in the default value of `N`, which the copy writes as it is".to_string()
         )]
     );
@@ -7158,7 +7158,19 @@ fn f40_a_nested_trait_writes_the_entry_that_names_its_self() {
 /// body is the implementor; in a function nested in a scope it has no meaning.
 #[test]
 fn f40_what_is_not_a_type_position_stays_rejected() {
-    let rejected = |path: &str| format!("use absolute path: '{}'", plain(path));
+    let rejected = |path: &str| {
+        // The trait of a qualified path is a trait path.
+        let what = if path.ends_with("Tr") {
+            "a trait path"
+        } else {
+            "a path in a value"
+        };
+        format!(
+            "`{}` is {}, and a Repeater carries types only",
+            plain(path),
+            what
+        )
+    };
     let value = "it is in the default body of `f`, which the copy writes as it is";
     // Not a type: a function, an associated function, a struct literal, a variant, a constant,
     // the trait of a qualified path.
@@ -7242,12 +7254,18 @@ fn f40_what_is_not_a_type_position_stays_rejected() {
     let errors =
         f40_errors("trait Tr { fn f(&self) { let _: Rel<_> = ::core::unimplemented!(); } }");
     assert_eq!(errors.len(), 1);
-    assert_eq!(errors[0].0, rejected("Rel < _ >"));
+    assert_eq!(
+        errors[0].0,
+        "`Rel<_>` cannot be leaked because of `_`, which rustc infers only where it is written"
+    );
     assert_eq!(errors[0].1, "it cannot be leaked as a whole because of `_`");
     // A lifetime that is elided: the type that has it is not leaked whole, as in a signature.
     let errors =
         f40_errors("trait Tr { fn f(&self) { let _: Rel<'_> = ::core::unimplemented!(); } }");
-    assert_eq!(errors[0].0, rejected("Rel < '_ >"));
+    assert_eq!(
+        errors[0].0,
+        "`Rel<'_>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name"
+    );
     let (_, referrer, _) =
         f40_trait("trait Tr { fn f(&self) { let _: &inner::A = ::core::unimplemented!(); } }");
     assert_eq!(common::type_texts(&referrer), ["inner :: A"]);
@@ -8491,7 +8509,7 @@ fn f49_a_lifetime_that_another_input_keeps_breaks_elision() {
     let err = assert_rejected(
         &item,
         analyze_in(common::std_leaker(), &item),
-        &["use absolute path: 'Wrap<T>'"; 2],
+        &["`Wrap<T>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name"; 2],
     );
     let note = "the output `&u8` has an elided lifetime, which elision takes from the only \
                 lifetime of the inputs, but a leaked type in the inputs has `'a` among its \
@@ -8555,7 +8573,7 @@ fn f49_a_function_pointer_and_fn_sugar_count_each_input() {
     let err = assert_rejected(
         &bound,
         analyze_in(common::std_leaker(), &Item::Trait(bound.clone())),
-        &["use absolute path: 'Wrap<T>'"],
+        &["`Wrap<T>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name"],
     );
     assert!(
         all_notes(&err)[0].ends_with("as rustc counts the lifetimes of each input apart (E0106)")
@@ -9103,7 +9121,7 @@ fn f56_a_discriminant_and_the_default_of_a_const_parameter_are_read_like_a_value
     let err = assert_rejected(
         &item,
         leaker.into_referrer().finished(),
-        &["use absolute path: 'two!'"],
+        &["`two!` is a macro, and a Repeater carries types only"],
     );
     assert_eq!(
         all_notes(&err),
@@ -9117,7 +9135,7 @@ fn f56_a_discriminant_and_the_default_of_a_const_parameter_are_read_like_a_value
     let err = assert_rejected(
         &item,
         leaker.into_referrer().finished(),
-        &["use absolute path: 'Rel'"],
+        &["`Rel` is a path in a value, and a Repeater carries types only"],
     );
     assert_eq!(
         all_notes(&err),
@@ -9380,7 +9398,7 @@ fn f58_enter_impl_is_told_the_trait_of_the_impl() {
         let result = f58_impl_scope(nested, &item, trait_, false);
         assert_eq!(
             messages(result.errors()),
-            "use absolute path: 'RelTr'",
+            "`RelTr` is a trait path, and a Repeater carries types only",
             "{}",
             nested
         );
@@ -12537,7 +12555,10 @@ fn f82_a_reference_to_a_box_of_self_gives_no_lifetime_to_the_output() {
 
     // A receiver with no reference: the inputs have `y` and, in the copy, `'a`.
     let expected = analyze(parse_quote!(self: ::std::boxed::Box<Self>));
-    assert_eq!(expected, ["use absolute path: 'Rel<T>'"]);
+    assert_eq!(
+        expected,
+        ["`Rel<T>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name"]
+    );
     assert_eq!(analyze(parse_quote!(self)), expected);
     // A reference to a type that holds `Self`: rustc before 1.81 leaves it out of the count.
     let leaving: Vec<FnArg> = vec![
@@ -14793,7 +14814,7 @@ fn f103_the_default_of_a_const_parameter_is_read_when_its_type_is_relative() {
     let result = leaker.into_referrer();
     assert_eq!(
         messages(result.errors()),
-        "use absolute path: 'Idx'\nuse absolute path: 'rel::X'"
+        "`Idx` cannot be leaked because of a const parameter of a non-primitive type, which a Repeater cannot pass\n`rel::X` is a path in a value, and a Repeater carries types only"
     );
     // The rule given after the analysis leaves the second, as the one given to the Leaker does.
     let unchecked = "the default is accepted unchecked";
@@ -14801,7 +14822,10 @@ fn f103_the_default_of_a_const_parameter_is_read_when_its_type_is_relative() {
     let mut leaker = Leaker::with_rule(allow_idx());
     leaker.intern_struct(&item);
     let before = leaker.into_referrer().finish().expect_err(unchecked);
-    assert_eq!(messages(&after), "use absolute path: 'rel::X'");
+    assert_eq!(
+        messages(&after),
+        "`rel::X` is a path in a value, and a Repeater carries types only"
+    );
     assert_eq!(after.to_vec(), before.to_vec());
 }
 
@@ -15009,11 +15033,13 @@ fn f104_the_self_of_an_item_that_a_value_declares_is_its_own() {
             Reason::ElidedLifetime
         };
         assert_eq!(errors[0].0, reason, "{}: {:?}", name, errors);
-        assert_eq!(
-            errors[0].1, "use absolute path: 'Rel<'_, Self>'",
-            "{}",
-            name
-        );
+        let message = if reason == Reason::NotAType {
+            "`Rel<'_, Self>` is a path in a value, and a Repeater carries types only"
+        } else {
+            "`Rel<'_, Self>` cannot be leaked because of an elided lifetime, which a Repeater impl \
+             cannot name"
+        };
+        assert_eq!(errors[0].1, message, "{}", name);
     }
 }
 
@@ -15051,7 +15077,10 @@ fn f105_a_macro_of_alloc_or_a_relative_std_macro_is_one_of_the_library() {
         let item: Item = parse_str(&source).unwrap();
         // `format_args` formats: `x` and `y` are captured, so they are paths.
         let expected: &[&str] = if path.ends_with("format_args") {
-            &["use absolute path: 'x'", "use absolute path: 'y'"]
+            &[
+                "`x` is a path in a value, and a Repeater carries types only",
+                "`y` is a path in a value, and a Repeater carries types only",
+            ]
         } else {
             &[]
         };
@@ -15066,7 +15095,10 @@ fn f105_a_macro_of_alloc_or_a_relative_std_macro_is_one_of_the_library() {
     );
     assert_eq!(
         headlines(Rules::new(), &item),
-        ["use absolute path: 'std::vec!'", "use absolute path: 'x'"]
+        [
+            "`std::vec!` is a macro, and a Repeater carries types only",
+            "`x` is a path in a value, and a Repeater carries types only"
+        ]
     );
     // A `std` that the value declares is the user's own.
     let item: Item = parse_quote!(
@@ -15077,7 +15109,10 @@ fn f105_a_macro_of_alloc_or_a_relative_std_macro_is_one_of_the_library() {
             let _ = std::vec!["{x}"];
         }
     );
-    assert_eq!(headlines(std_crates(), &item), ["use absolute path: 'x'"]);
+    assert_eq!(
+        headlines(std_crates(), &item),
+        ["`x` is a path in a value, and a Repeater carries types only"]
+    );
 }
 
 // ── F106 ─────────────────────────────────────────────────────────────────────
@@ -16518,7 +16553,7 @@ fn f115_a_relative_macro_in_a_const_argument_of_a_bound_is_an_error() {
                 Reason::NotAType,
                 "m !".to_string(),
                 vec![m("m")],
-                "use absolute path: 'm!'".to_string(),
+                "`m!` is a macro, and a Repeater carries types only".to_string(),
                 vec![],
                 Some("write `m!` with an absolute path (`crate::m!` for this crate, `::other::m!` for another crate)".to_string()),
             )]
@@ -16894,7 +16929,7 @@ fn f120_a_derive_of_the_prelude_is_read_like_any_other_name() {
             .map(|error| (error.message.as_str(), error.help_text().unwrap_or("")))
             .collect::<Vec<_>>(),
         [(
-            "use absolute path: 'Debug'",
+            "`Debug` is a trait path, and a Repeater carries types only",
             "write `Debug` with an absolute path (`crate::Debug` for this crate, `::other::Debug` for another crate)"
         )]
     );
@@ -17115,7 +17150,10 @@ fn f120_the_attributes_in_a_value_and_in_a_body_are_read() {
     leaker.check_values = true;
     common::intern_item(&mut leaker, &item);
     let errors = errors_of(leaker);
-    assert_eq!(messages(&errors), "use absolute path: 'MyDerive'");
+    assert_eq!(
+        messages(&errors),
+        "`MyDerive` is a path in a value, and a Repeater carries types only"
+    );
     assert_eq!(s(&errors[0].syntax), "MyDerive");
     assert_eq!(
         all_notes(&errors),

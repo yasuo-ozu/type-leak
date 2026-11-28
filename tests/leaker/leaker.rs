@@ -636,7 +636,7 @@ fn reference_to_dyn_defaults_to_its_lifetime() {
     )
     .err()
     .unwrap();
-    assert!(err.contains("use absolute path: 'RelTr'"), "{}", err);
+    assert!(err.contains("`RelTr` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name"), "{}", err);
     assert!(
         err.contains(
             "= note: the lifetime of the trait object defaults to that of the enclosing \
@@ -799,7 +799,11 @@ fn impl_trait_path_is_checked_like_a_bound() {
             .map_err(|e| to_syn_error(&e).to_string())
     };
     let err = leak(&[parse_quote! { impl Tr for () {} }]).err().unwrap();
-    assert!(err.contains("use absolute path: 'Tr'"), "{}", err);
+    assert!(
+        err.contains("`Tr` is a trait path, and a Repeater carries types only"),
+        "{}",
+        err
+    );
     let err = leak(&[parse_quote! { impl Clone for () {} }])
         .err()
         .unwrap();
@@ -927,7 +931,7 @@ fn the_note_of_an_impl_trait_in_an_argument() {
     .err()
     .unwrap();
     assert!(
-        err.contains("use absolute path: 'Wrap<impl Into<u8>>'"),
+        err.contains("`Wrap<impl Into<u8>>` cannot be leaked because of `impl Trait`, which means something only where it is written"),
         "{}",
         err
     );
@@ -1032,7 +1036,7 @@ fn test_uninternable_types_are_decomposed() {
     };
     assert_eq!(
         leak(&item).unwrap_err().to_string(),
-        "use absolute path: 'MyType<'_>'"
+        "`MyType<'_>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name"
     );
 }
 

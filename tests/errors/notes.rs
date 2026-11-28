@@ -108,7 +108,10 @@ fn a_relative_trait_of_the_impl_is_written_as_an_absolute_path() {
     );
     let items = shown(&error(&item));
     assert_eq!(items.len(), 2, "{:?}", items);
-    assert_eq!(items[0].message, "use absolute path: 'Tr'");
+    assert_eq!(
+        items[0].message,
+        "`Tr` is a trait path, and a Repeater carries types only"
+    );
     assert_eq!(
         items[1],
         Shown::new(
@@ -399,7 +402,7 @@ fn the_note_of_a_hidden_lifetime_says_where_the_holder_is_not_leaked() {
     assert_eq!(
         shown(err),
         [Shown::new(
-            "use absolute path: 'Rel<T>'",
+            "`Rel<T>` cannot be leaked because of `impl Trait`, which means something only where it is written",
             "Rel < T >",
             &[
                 "the output `&u8` has an elided lifetime, which elision takes from the only \
@@ -433,37 +436,37 @@ const TIDY: &[(&str, Via, &str, &[&str])] = &[
         "no space inside `<..>` or before `,`, `'_` before a type",
         Via::Item,
         "struct S { a: Rel<'_, u8> }",
-        &["'Rel<'_, u8>'"],
+        &["`Rel<'_, u8>`"],
     ),
     (
         "an absolute path as an argument",
         Via::Item,
         "struct S { a: Other<'_, ::core::u8> }",
-        &["'Other<'_, ::core::u8>'"],
+        &["`Other<'_, ::core::u8>`"],
     ),
     (
         "`::` after the `>` of a type",
         Via::Item,
         "struct S { a: Rel<&'_ u8>::Item }",
-        &["'Rel<&'_ u8>::Item'"],
+        &["`Rel<&'_ u8>::Item`"],
     ),
     (
         "`::<` of a path in a value",
         Via::Values,
         "impl S { const X: usize = Rel::<&'_ u8>::new(); }",
-        &["'Rel::<&'_ u8>::new'"],
+        &["`Rel::<&'_ u8>::new`"],
     ),
     (
         "`<` after a lifetime keeps its space",
         Via::Item,
         "struct S<'a> { a: I1<'_, &'a <Self as Tr>::A> }",
-        &["'I1<'_, &'a <Self as Tr>::A>'"],
+        &["`I1<'_, &'a <Self as Tr>::A>`"],
     ),
     (
         "an absolute path with an argument",
         Via::Item,
         "struct S { a: Other<'_, ::p::Wrap<Rel>> }",
-        &["'Other<'_, ::p::Wrap<Rel>>'"],
+        &["`Other<'_, ::p::Wrap<Rel>>`"],
     ),
     (
         "`Self::A` in a type",
@@ -491,7 +494,7 @@ const TIDY: &[(&str, Via, &str, &[&str])] = &[
         Via::Item,
         "trait Tr { fn f(&self) -> Rel<&dyn ::core::fmt::Debug>; }",
         &[
-            "'Rel<&dyn ::core::fmt::Debug>'",
+            "`Rel<&dyn ::core::fmt::Debug>`",
             "because of `&dyn ::core::fmt::Debug`",
             "because of `dyn ::core::fmt::Debug`",
         ],
@@ -500,14 +503,14 @@ const TIDY: &[(&str, Via, &str, &[&str])] = &[
         "`->` of a function pointer, before an absolute path",
         Via::Item,
         "struct S { a: Other<'_, fn() -> ::p::X> }",
-        &["'Other<'_, fn () -> ::p::X>'"],
+        &["`Other<'_, fn () -> ::p::X>`"],
     ),
     (
         "a binder before an absolute path, and a space before a Fn sugar",
         Via::Item,
         "trait Tr { fn f(&self, x: Rel<impl for<'a> ::core::ops::Fn(&'a u8)>); }",
         &[
-            "'Rel<impl for<'a> ::core::ops::Fn (&'a u8)>'",
+            "`Rel<impl for<'a> ::core::ops::Fn (&'a u8)>`",
             "because of `impl for<'a> ::core::ops::Fn (&'a u8)`",
         ],
     ),
@@ -515,7 +518,7 @@ const TIDY: &[(&str, Via, &str, &[&str])] = &[
         "a binder inside the arguments before `::A`",
         Via::Item,
         "struct S { a: Other<'_, Tr<dyn for<'a> Fn(&'a u8)>::A> }",
-        &["'Other<'_, Tr<dyn for<'a> Fn (&'a u8)>::A>'"],
+        &["`Other<'_, Tr<dyn for<'a> Fn (&'a u8)>::A>`"],
     ),
     (
         "`!` of an absolute macro, ` : ` in the trait of the note",
@@ -546,7 +549,7 @@ const TIDY: &[(&str, Via, &str, &[&str])] = &[
         Via::Item,
         "trait Tr { fn f(&self, x: Box<dyn RelA + RelB<'_, ::core::u8>>); }",
         &[
-            "'RelA'",
+            "`RelA`",
             "`RelB<'_, ::core::u8>` also depends on the type context",
         ],
     ),

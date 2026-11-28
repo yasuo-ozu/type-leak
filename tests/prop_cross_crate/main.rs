@@ -2013,7 +2013,7 @@ fn family(error: &Rejection) -> Option<Family> {
             ],
         ),
         // A path that the copy writes as written, for what keeps the type around it from being
-        // leaked whole (`use absolute path: '..'`).
+        // leaked whole.
         "NotAType" | "ElidedLifetime" | "ImplTrait" | "Inferred" | "UnknownTrait"
         | "UnconstrainedLifetime" | "Unreadable" => relative_path_family(error),
         _ => None,
@@ -2075,9 +2075,9 @@ fn bare_args(tags: &BTreeSet<String>, source: &str) -> BTreeSet<String> {
     names.0
 }
 
-/// A relative path that the copy writes as written (the message `use absolute path: '..'`, with the
-/// reason of what keeps the type around it from being leaked whole): which shapes of the item
-/// explain it is read from its tokens and its note.
+/// A relative path that the copy writes as written (with the reason of what keeps the type around
+/// it from being leaked whole): which shapes of the item explain it is read from its tokens and its
+/// note.
 fn relative_path_family(error: &Rejection) -> Option<Family> {
     // The tokens of the path: a bound with a binder starts with it (`for<'h>Fn(..)`).
     let text: String = error.tokens.replace(char::is_whitespace, "");
@@ -5539,22 +5539,32 @@ mod checks {
             |message: &str, tokens: &str| family(&rejection(message, tokens)).map(|f| f.tags);
         // A bare trait of the prelude: its name is the tag, with the binder and the `?` left out.
         assert_eq!(
-            tags_of("use absolute path: 'Clone'", "Clone"),
+            tags_of(
+                "`Clone` is a trait path, and a Repeater carries types only",
+                "Clone"
+            ),
             Some(vec!["bare:Clone".to_string()])
         );
         assert_eq!(
-            tags_of("use absolute path: '? Sized'", "? Sized"),
+            tags_of(
+                "`? Sized` is a trait path, and a Repeater carries types only",
+                "? Sized"
+            ),
             Some(vec!["bare:?Sized".to_string()])
         );
         assert_eq!(
             tags_of(
-                "use absolute path: 'for<'h3> Fn(&'h3 u8) -> &'h3 u8'",
+                "`for<'h3> Fn(&'h3 u8) -> &'h3 u8` is a trait path, and a Repeater carries types only",
                 "for < 'h3 > Fn(& 'h3 u8) -> & 'h3 u8"
             ),
             Some(vec!["bare:Fn".to_string()])
         );
         // A path can be several reasons at once: the shapes of any of them explain it.
-        let tags = tags_of("use absolute path: 'Into<Self::A0>'", "Into < Self :: A0 >").unwrap();
+        let tags = tags_of(
+            "`Into<Self::A0>` is a trait path, and a Repeater carries types only",
+            "Into < Self :: A0 >",
+        )
+        .unwrap();
         assert!(tags.contains(&"bare:Into".to_string()), "{:?}", tags);
         assert!(
             tags.contains(&gen::TAG_SELF_ASSOC.to_string()),
@@ -5563,7 +5573,7 @@ mod checks {
         );
         // The binder of a bound is not a type that names one.
         let tags = tags_of(
-            "use absolute path: 'for<'h1> Fn(&'h1 u8) -> &'h1 u8'",
+            "`for<'h1> Fn(&'h1 u8) -> &'h1 u8` is a trait path, and a Repeater carries types only",
             "for < 'h1 > Fn(& 'h1 u8) -> & 'h1 u8",
         )
         .unwrap();
@@ -5574,26 +5584,38 @@ mod checks {
         );
         // The name of another trait is not the name of the prelude's (`Fn` of `FnMut`, `Fnord`).
         assert_eq!(
-            tags_of("use absolute path: 'Fnord'", "Fnord"),
+            tags_of(
+                "`Fnord` is a trait path, and a Repeater carries types only",
+                "Fnord"
+            ),
             None,
             "a relative path that is not a trait of the prelude is not explained"
         );
         assert_eq!(
-            tags_of("use absolute path: 'FnMut(u8)'", "FnMut(u8)"),
+            tags_of(
+                "`FnMut(u8)` is a trait path, and a Repeater carries types only",
+                "FnMut(u8)"
+            ),
             Some(vec!["bare:FnMut".to_string()])
         );
         // The other shapes of a relative path.
         assert_eq!(
-            tags_of("use absolute path: 'Rl<'h5>'", "Rl < 'h5 >"),
+            tags_of(
+                "`Rl<'h5>` is a trait path, and a Repeater carries types only",
+                "Rl < 'h5 >"
+            ),
             Some(vec![gen::TAG_BINDER_NO_ANCHOR.to_string()])
         );
         assert_eq!(
-            tags_of("use absolute path: 'Tr1_1<'a>::A0'", "Tr1_1 < 'a > :: A0"),
+            tags_of(
+                "`Tr1_1<'a>::A0` is a trait path, and a Repeater carries types only",
+                "Tr1_1 < 'a > :: A0"
+            ),
             Some(vec![gen::TAG_SELF_ASSOC.to_string()])
         );
         assert_eq!(
             tags_of(
-                "use absolute path: 'crate::base::BLEN'",
+                "`crate::base::BLEN` is a trait path, and a Repeater carries types only",
                 "crate :: base :: BLEN"
             )
             .map(|tags| tags.contains(&gen::TAG_CONST_DEFAULT.to_string())),
@@ -5683,7 +5705,13 @@ mod checks {
         ] {
             assert_eq!(by_reason(reason, "any words", "Self"), None, "{}", reason);
         }
-        assert_eq!(tags_of("use absolute path: 'Strange'", "Strange"), None);
+        assert_eq!(
+            tags_of(
+                "`Strange` is a trait path, and a Repeater carries types only",
+                "Strange"
+            ),
+            None
+        );
     }
 
     /// The table of the summary names the family of the first error.
@@ -5704,13 +5732,19 @@ mod checks {
                 "`Wrap<T>` is in a bound or where predicate",
                 "Wrap < T >",
             ),
-            rejection("use absolute path: 'Clone'", "Clone"),
+            rejection(
+                "`Clone` is a trait path, and a Repeater carries types only",
+                "Clone",
+            ),
         ]);
         assert_eq!(
             reason_head(&bound),
             "a leaked type in a bound or where predicate that rustc cannot normalize"
         );
-        let bare = report(vec![rejection("use absolute path: 'Clone'", "Clone")]);
+        let bare = report(vec![rejection(
+            "`Clone` is a trait path, and a Repeater carries types only",
+            "Clone",
+        )]);
         assert!(reason_head(&bare).starts_with("a bare trait"));
         // Nothing explains it: the message, cut.
         let unknown = report(vec![rejection_of("Strange", &"x".repeat(100), "X")]);
@@ -5730,7 +5764,10 @@ mod checks {
             rejections: errors,
             ..Default::default()
         };
-        let bare = report(vec![rejection("use absolute path: 'Default'", "Default")]);
+        let bare = report(vec![rejection(
+            "`Default` is a trait path, and a Repeater carries types only",
+            "Default",
+        )]);
         // The item has the shape: explained.
         assert!(unexplained(&tags(&["bare:Default"]), &bare).is_empty());
         // The item has none (it spells another trait bare, or none), so something else rejected it.
@@ -5743,7 +5780,10 @@ mod checks {
         );
         // A bare `?Sized` is explained by its own tag, which the generator never puts on: the Leaker
         // accepts it, so a rejection for it would be a defect.
-        let sized = report(vec![rejection("use absolute path: '? Sized'", "? Sized")]);
+        let sized = report(vec![rejection(
+            "`? Sized` is a trait path, and a Repeater carries types only",
+            "? Sized",
+        )]);
         assert!(unexplained(&tags(&["bare:Sized"]), &sized).len() == 1);
         assert!(unexplained(&tags(&["bare:?Sized"]), &sized).is_empty());
         // A reason that is not in the list.
@@ -5760,7 +5800,10 @@ mod checks {
         );
         // Every error counts: one that is explained does not explain the other.
         let two = report(vec![
-            rejection("use absolute path: 'Default'", "Default"),
+            rejection(
+                "`Default` is a trait path, and a Repeater carries types only",
+                "Default",
+            ),
             rejection_of("UnnameableSelf", "`Self` has no name here", "Self"),
         ]);
         assert_eq!(unexplained(&tags(&["bare:Default"]), &two).len(), 1);
@@ -7267,7 +7310,10 @@ mod checks {
         // A bare trait of the prelude is a reason, where the Leaker does not allow the prelude.
         let bare = Report {
             kind: "struct".into(),
-            rejections: vec![rejection("use absolute path: 'Clone'", "Clone")],
+            rejections: vec![rejection(
+                "`Clone` is a trait path, and a Repeater carries types only",
+                "Clone",
+            )],
             ..Default::default()
         };
         assert!(unexplained(&tags(&[gen::TAG_SELF_BOUND_ADT, "bare:Clone"]), &bare).is_empty());
@@ -8174,24 +8220,29 @@ mod checks {
             parse_report("3|struct|ok|entries=2 positions=5 checked=4 twin=1\u{1e}").unwrap();
         assert!(r.accepted && r.rejections.is_empty());
         assert!(r.twin);
-        let (id, r) = parse_report("8|mod|rej|use absolute path: 'X'").unwrap();
+        let (id, r) =
+            parse_report("8|mod|rej|`X` is a trait path, and a Repeater carries types only")
+                .unwrap();
         assert_eq!((id, r.accepted), (8, false));
         // The errors of a rejection follow the report.
-        let line = "8|trait|rej|use absolute path: 'Clone' use absolute path: 'Default'\u{1e}\
-                    use absolute path: 'Clone'\u{1f}Clone\u{1f}\u{1d}\
-                    use absolute path: 'Default'\u{1f}Default\u{1f}the note";
+        let line = "8|trait|rej|`Clone` is a trait path, and a Repeater carries types only `Default` is a trait path, and a Repeater carries types only\u{1e}\
+                    `Clone` is a trait path, and a Repeater carries types only\u{1f}Clone\u{1f}\u{1d}\
+                    `Default` is a trait path, and a Repeater carries types only\u{1f}Default\u{1f}the note";
         let (id, r) = parse_report(line).unwrap();
         assert_eq!((id, r.accepted), (8, false));
         assert_eq!(r.rejections.len(), 2);
         assert_eq!(r.rejections[1].tokens, "Default");
         assert_eq!(r.rejections[1].note, "the note");
-        let (_, r) = parse_report("7|mod|rej|x\u{1e}use absolute path: 'X'\u{1f}X\u{1f}").unwrap();
+        let (_, r) = parse_report(
+            "7|mod|rej|x\u{1e}`X` is a trait path, and a Repeater carries types only\u{1f}X\u{1f}",
+        )
+        .unwrap();
         assert!(!r.accepted && !r.allowed);
         assert_eq!(r.rejections[0].reason, "");
         // `acc` is not accepted as it is, and has the errors and what the macro wrote.
         let line = format!(
             "5|trait|acc|entries=3 positions=7 checked=2 twin=0\u{1e}{}",
-            "use absolute path: 'Rel'\u{1f}Rel\u{1f}a note\u{1f}NotAType\u{1f}Type"
+            "`Rel` is a trait path, and a Repeater carries types only\u{1f}Rel\u{1f}a note\u{1f}NotAType\u{1f}Type"
         );
         let (id, r) = parse_report(&line).unwrap();
         assert_eq!(id, 5);
@@ -8203,7 +8254,10 @@ mod checks {
         assert_eq!(r.rejections[0].kind, "Type");
         assert!(r.rewrite_error.is_none());
         // The reason of the rejection is the messages, as for a rejected item.
-        assert_eq!(r.detail, "use absolute path: 'Rel'");
+        assert_eq!(
+            r.detail,
+            "`Rel` is a trait path, and a Repeater carries types only"
+        );
         // The rewrite of the copy failed.
         let (_, r) =
             parse_report("5|trait|acc|entries=3 positions=7 rewrite-error=no host\u{1e}").unwrap();

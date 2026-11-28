@@ -977,7 +977,7 @@ macro_rules! check_dollar_crate {
         }
         // A relative path next to it is still an error.
         check_leak! {
-            { error: "use absolute path: 'RelTrait'" }
+            { error: "`RelTrait` is a trait path, and a Repeater carries types only" }
             { }
             trait R1<T: RelTrait> { fn f(&self) -> $crate::m::Portable; }
         }
@@ -2414,7 +2414,7 @@ pub mod kinds {
 
     /// Issue 3: `None`, `Some`, `Ok` and `Err` in values, and
     /// `DoubleEndedIterator + ExactSizeIterator` in a bound, are names of the prelude of every
-    /// edition. `Rules::prelude()` refused them (`use absolute path: 'None'`), so the Leaker
+    /// edition. `Rules::prelude()` refused them (`None` was an error), so the Leaker
     /// rejected the item, which the Referrer's crate then lacks (`PreludeNamesCopy`). The copy
     /// writes them as they are; the entries are the relative types.
     #[prop_leak(
@@ -2538,7 +2538,7 @@ pub mod kinds {
 
     /// F110: the blocks of the lengths declare a closure with the parameter `a`, and a function
     /// with the local `c`. The Leaker took `a` and `c` for relative paths, which the closure kept
-    /// from being leaked whole (`use absolute path: 'a'`), so the Referrer's crate lacked
+    /// from being leaked whole (`a` was an error), so the Referrer's crate lacked
     /// `ClosureLocals`. `Rel` is the entry, and the copy writes the lengths as they are.
     #[prop_leak(id = 9271)]
     pub struct ClosureLocals(
@@ -2710,7 +2710,7 @@ pub mod kinds {
 
     /// F116: the block of the length has a closure, which keeps the array from being leaked whole,
     /// and items with built-in attributes and derives. The Leaker read `allow` as a relative path
-    /// (`use absolute path: 'allow'`) and rejected the item, so the Referrer's crate lacked its
+    /// (`allow` was an error) and rejected the item, so the Referrer's crate lacked its
     /// copy. `Rel` is the entry, and the copy writes the length as it is. `Clone` and `Copy` are
     /// allowed by `prelude`, and `Debug` is written by the path of its trait (F120: a derive of the
     /// prelude is read like any name, and `Debug` is no name that `prelude` allows).
@@ -3164,7 +3164,7 @@ pub mod kinds {
     // the fix.
 
     /// F56: the discriminants bind names (`x`, `y`, `a`, `b`, `z`, `K`): they are local, not
-    /// relative paths. The Leaker rejected them (`use absolute path: 'x'`), so the Referrer's crate
+    /// relative paths. The Leaker rejected them (`x` was an error), so the Referrer's crate
     /// lacked `DiscriminantBindings`. The copy writes them as they are, in a crate that has none of
     /// the Leaker's names.
     #[prop_leak(id = 9215, scope = "nested")]

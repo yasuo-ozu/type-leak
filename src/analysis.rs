@@ -84,9 +84,9 @@ pub struct CheckResult {
     /// What to write instead. If it is `None`, the [`ErrorItem`] suggests the absolute path of the
     /// first of `must` ([`ErrorItem::help`](crate::ErrorItem::help)).
     pub help: Option<String>,
-    /// The message of the [`ErrorItem`] if the fault is not a relative path. If it is `None`, the
-    /// message is `use absolute path: '..'`, and the notes of the error say why the type cannot
-    /// be leaked whole (`MyType<'_>`, E0106).
+    /// The message of the [`ErrorItem`]. If it is `None`, the message says what the first of `must`
+    /// is and why it cannot be leaked (`Base` is a trait path), and the notes of the error say why
+    /// the type cannot be leaked whole (`MyType<'_>`, E0106).
     pub headline: Option<String>,
 }
 

@@ -759,7 +759,7 @@ fn trait_object_inheriting_a_local_lifetime() {
     ] {
         let item: ItemTrait = item;
         let err = error_of(&item);
-        assert!(err.contains("use absolute path: 'RelTr'"), "{}", err);
+        assert!(err.contains("`RelTr` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name"), "{}", err);
         assert!(err.contains(note), "{}", err);
     }
     // With nothing of the type context in the trait object, there is no error.
@@ -1139,7 +1139,7 @@ fn reference_to_a_trait_object_in_other_places() {
     ] {
         let item: ItemTrait = item;
         let err = error_of(&item);
-        assert!(err.contains("use absolute path: 'RelTr'"), "{}", err);
+        assert!(err.contains("`RelTr` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name"), "{}", err);
     }
     // An undeclared lifetime is one of the type context, which makes the reference the type to
     // intern, as before.
@@ -1482,7 +1482,7 @@ fn types_in_expressions() {
     let err = error_of(&parse_quote! {
         trait Tr { fn k(&self) -> [impl ::p::Tr; ::core::mem::size_of::<Big>()]; }
     });
-    assert!(err.contains("use absolute path: 'Big'"), "{}", err);
+    assert!(err.contains("`Big` cannot be leaked because of `impl Trait`, which means something only where it is written"), "{}", err);
 }
 
 /// A random type: `Ra`, `Rb` and `Rc` are red, as is every `Rg<..>`, and so is a reference to a

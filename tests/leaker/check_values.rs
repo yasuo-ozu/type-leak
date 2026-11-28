@@ -46,7 +46,18 @@ fn messages_of<A: Allow>(config: A, source: &str) -> Vec<String> {
 }
 
 fn rejected(path: &str) -> Vec<String> {
-    vec![format!("use absolute path: '{}'", path)]
+    vec![not_a_type(path, "")]
+}
+
+/// The message for the relative path `path` in a value, or for the trait of a qualified path in it
+/// (`<u8 as Rel>::f`: `source` has ` as `).
+fn not_a_type(path: &str, source: &str) -> String {
+    let what = if source.contains(" as ") {
+        "a trait path"
+    } else {
+        "a path in a value"
+    };
+    format!("`{}` is {}, and a Repeater carries types only", path, what)
 }
 
 #[test]
@@ -160,12 +171,7 @@ fn a_relative_path_is_rejected_wherever_it_is() {
         ("impl Rel for L {}", "Rel"),
     ] {
         let got = body_messages(body);
-        assert!(
-            got.contains(&format!("use absolute path: '{}'", path)),
-            "{}: {:?}",
-            body,
-            got
-        );
+        assert!(got.contains(&not_a_type(path, body)), "{}: {:?}", body, got);
     }
 }
 
@@ -187,8 +193,8 @@ fn every_relative_path_of_a_value_is_reported() {
     assert_eq!(
         body_messages("let a = Rel::new(); let b = other(); let _ = (a, b);"),
         [
-            "use absolute path: 'Rel::new'",
-            "use absolute path: 'other'"
+            "`Rel::new` is a path in a value, and a Repeater carries types only",
+            "`other` is a path in a value, and a Repeater carries types only"
         ]
     );
 }
@@ -207,7 +213,7 @@ fn the_std_prelude_and_the_primitives_are_allowed_only_if_asked() {
     let none = Rules::new();
     assert_eq!(
         messages_of(none.clone(), source),
-        ["use absolute path: 'Vec::new'"]
+        ["`Vec::new` is a path in a value, and a Repeater carries types only"]
     );
     let entries = |config, item: &ItemTrait| entries_of(config, true, true, item);
     let types: ItemTrait = parse_quote!(
@@ -223,7 +229,7 @@ fn the_std_prelude_and_the_primitives_are_allowed_only_if_asked() {
     let only_primitive = || Rules::new().primitive();
     assert_eq!(
         messages_of(only_primitive(), source),
-        ["use absolute path: 'Vec::new'"]
+        ["`Vec::new` is a path in a value, and a Repeater carries types only"]
     );
     assert_eq!(entries(only_primitive(), &types), ["Vec < u8 >"]);
     let only_prelude = || Rules::new().prelude();
@@ -482,7 +488,7 @@ fn an_associated_const_default_is_read() {
     ] {
         assert_eq!(
             messages_of(common::std_config(), source),
-            rejected(path),
+            [not_a_type(path, source)],
             "{}",
             source
         );
@@ -516,7 +522,7 @@ fn an_impl_is_read() {
     leaker.intern_impl(&item);
     assert_eq!(
         common::messages(leaker.into_referrer().errors()),
-        "use absolute path: 'Rel::N'\nuse absolute path: 'Rel::f'"
+        "`Rel::N` is a path in a value, and a Repeater carries types only\n`Rel::f` is a path in a value, and a Repeater carries types only"
     );
 }
 
@@ -548,7 +554,7 @@ fn a_nested_item_is_read_through_the_view() {
     });
     assert_eq!(
         common::messages(leaker.into_referrer().errors()),
-        "use absolute path: 'Rel::f::<T, V>'"
+        "`Rel::f::<T, V>` is a path in a value, and a Repeater carries types only"
     );
 }
 
@@ -569,7 +575,10 @@ fn a_bad_value_is_an_error_of_its_scope_and_the_one_around_it() {
     });
     let result = leaker.into_referrer();
     assert_eq!(result.errors().len(), 1);
-    assert_eq!(result.errors()[0].message, "use absolute path: 'rel'");
+    assert_eq!(
+        result.errors()[0].message,
+        "`rel` is a path in a value, and a Repeater carries types only"
+    );
     // `Other<u8>` of the scope with the bad value stays, like `Wrap<u8>`.
     let entries: Vec<String> = result
         .recovered()
@@ -718,7 +727,10 @@ fn check_values_is_read_by_each_call() {
     errors.sort();
     assert_eq!(
         errors,
-        ["use absolute path: 'relB'", "use absolute path: 'relD'"]
+        [
+            "`relB` is a path in a value, and a Repeater carries types only",
+            "`relD` is a path in a value, and a Repeater carries types only"
+        ]
     );
     let referrer = result.recovered();
     let mut entries: Vec<String> = common::type_texts(&referrer);

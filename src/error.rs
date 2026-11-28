@@ -1011,7 +1011,8 @@ impl Reason {
 /// leaker.intern_trait(&parse_quote!(trait Tr { fn f(&self, a: MyType<'_>); }));
 /// let referrer = leaker.into_referrer();
 /// let item = &referrer.errors()[0];
-/// assert_eq!(item.message, "use absolute path: 'MyType<'_>'");
+/// let message = "`MyType<'_>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name";
+/// assert_eq!(item.message, message);
 /// assert_eq!(item.reason, Reason::ElidedLifetime);
 /// assert_eq!(item.syntax.to_string(), "MyType < '_ >"); // the whole `MyType<'_>`
 /// assert_eq!(item.assumptions, [Assumption::Resolves(parse_quote!(MyType))]);
@@ -1035,7 +1036,8 @@ pub struct ErrorItem {
     pub syntax: TokenStream,
     /// What keeps the part from being leaked.
     pub reason: Reason,
-    /// What is wrong: `use absolute path: '..'` for a relative path, else the reason's headline.
+    /// What is wrong, in one line: the syntax and why it keeps the part from being leaked (`Base` is a
+    /// trait path, and a Repeater carries types only).
     pub message: String,
     /// Why, the most useful first, each with the tokens it is about: the reason's note, then what keeps
     /// the type from being leaked whole, then other paths that depend on where they are written. A
@@ -1301,7 +1303,8 @@ impl ToTokens for ErrorItem {
 /// assert_eq!(errors[0].syntax.to_string(), "MyType < '_ >");
 /// assert_eq!(
 ///     errors.to_string(),
-///     "use absolute path: 'MyType<'_>'\nuse absolute path: 'Other<'_>'"
+///     "`MyType<'_>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name\n\
+///      `Other<'_>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name"
 /// );
 /// // A `compile_error!` for each error, or one `syn::Error` for a macro's `?`.
 /// assert_eq!(errors.to_token_stream().to_string().matches("compile_error").count(), 2);
@@ -1494,10 +1497,62 @@ pub(crate) fn report(conflict: &Checked) -> Option<ErrorItem> {
         message: conflict
             .headline
             .clone()
-            .unwrap_or_else(|| format!("use absolute path: '{}'", tidy(&tokens))),
+            .unwrap_or_else(|| message_of(reason, first)),
         notes,
         help: Some(help),
     })
+}
+
+/// The message of an error that has no headline of its own: what `first`, the syntax that the copy
+/// writes as written, is, and why that keeps it from being leaked. One line.
+fn message_of(reason: Reason, first: &Syntax) -> String {
+    let mut name = tidy(&first.shown());
+    if matches!(first, Syntax::Macro(_)) {
+        name.push('!');
+    }
+    let not_a_type =
+        |what: &str| format!("`{}` is {}, and a Repeater carries types only", name, what);
+    let cannot = |because: &str| format!("`{}` cannot be leaked because of {}", name, because);
+    match reason {
+        Reason::NotAType => match first {
+            Syntax::Trait(_) => not_a_type("a trait path"),
+            Syntax::Expr(_) => not_a_type("a path in a value"),
+            Syntax::Macro(_) => not_a_type("a macro"),
+            Syntax::Unreadable(_) => not_a_type("a trait bound"),
+            // Not reported as such: the paths of the other kinds are of a type or of unknown kind.
+            Syntax::Type(_) | Syntax::Lifetime(_) | Syntax::Unknown(_) => not_a_type("not a type"),
+        },
+        Reason::ElidedLifetime => cannot("an elided lifetime, which a Repeater impl cannot name"),
+        Reason::ImplTrait => cannot("`impl Trait`, which means something only where it is written"),
+        Reason::Inferred => cannot("`_`, which rustc infers only where it is written"),
+        Reason::UnknownTrait => {
+            cannot("an associated type with no trait, which a Repeater impl cannot resolve")
+        }
+        Reason::UnconstrainedLifetime => {
+            cannot("a lifetime that no input keeps, which the copy would leave unconstrained")
+        }
+        Reason::ConstWithoutSlot => {
+            cannot("a const parameter of a non-primitive type, which a Repeater cannot pass")
+        }
+        Reason::Unreadable => cannot("syntax that the Leaker cannot read"),
+        // These have a headline of their own.
+        Reason::UnknownKind => {
+            format!(
+                "`{}` may be a const, and a Repeater carries types only",
+                name
+            )
+        }
+        Reason::BoundCycle => format!(
+            "`{}` is in a bound or where predicate that the copy cannot prove",
+            name
+        ),
+        Reason::DefaultNeedsItself => {
+            format!(
+                "`{}` is in the default of a parameter, and names `Self`",
+                name
+            )
+        }
+    }
 }
 
 /// What the copy of the error of `cause` assumes: that each of `paths` (the relative paths it writes

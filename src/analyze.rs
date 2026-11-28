@@ -4380,7 +4380,6 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
             && self.is_relative_path(&cause)
         {
             self.push_error(Checked {
-                headline: Some(macro_headline(&i.path)),
                 help: Some(macro_help(&i.path)),
                 paths: vec![cause.bare()],
                 ..Checked::conflict(vec![cause.clone()], vec![cause.clone()], Reason::NotAType)
@@ -5949,10 +5948,6 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
     }
 
     fn reject_as(&mut self, cause: Syntax, entry: Option<Syntax>, help: Option<String>) {
-        let headline = match &cause {
-            Syntax::Macro(path) => Some(macro_headline(path)),
-            _ => None,
-        };
         let mut note = format!("it is in {}, which the copy writes as it is", self.what);
         if let Some(name) = &self.declared_name {
             note.push_str(&format!(
@@ -5964,7 +5959,6 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
         self.visitor.push_error(Checked {
             note: Some(note),
             help,
-            headline,
             paths,
             ..Checked::conflict(vec![cause.clone()], vec![cause], Reason::NotAType)
         });
@@ -6729,12 +6723,6 @@ fn captured_names(format: &str) -> Vec<String> {
             && name.chars().next().map_or(false, |c| !c.is_ascii_digit())
     });
     names
-}
-
-/// The headline of the error of the relative macro `path` where it is written as it is: it names
-/// the macro with its `!`, whereas the path of a macro in a type is shown by its path alone.
-fn macro_headline(path: &Path) -> String {
-    format!("use absolute path: '{}!'", tidy(&quote!(#path)))
 }
 
 /// What to write for the relative macro `path`: the absolute path of a macro of the standard

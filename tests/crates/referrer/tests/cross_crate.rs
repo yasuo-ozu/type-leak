@@ -613,6 +613,14 @@ fn allowed(kind: &'static str, entries: usize, positions: usize, checked: usize)
     }
 }
 
+/// The message of a type that an elided lifetime keeps from being leaked, without whitespace.
+fn elided(ty: &str) -> String {
+    format!(
+        "`{}`cannotbeleakedbecauseofanelidedlifetime,whichaRepeaterimplcannotname",
+        ty
+    )
+}
+
 fn rejected(kind: &'static str, message: &str) -> Reported {
     Reported::Rejected {
         kind,
@@ -855,12 +863,15 @@ fn every_item_kind_is_leaked_across_crates() {
         (
             9217,
             __tl_report_9217!(),
-            rejected("enum", "useabsolutepath:'rel_two!'"),
+            rejected("enum", "`rel_two!`isamacro,andaRepeatercarriestypesonly"),
         ),
         (
             9218,
             __tl_report_9218!(),
-            rejected("struct", "useabsolutepath:'RelPoint'"),
+            rejected(
+                "struct",
+                "`RelPoint`isapathinavalue,andaRepeatercarriestypesonly",
+            ),
         ),
         // F85, F101: a relative constant in a value in the default of a type parameter is part of the
         // type: the array is the entry (the Leaker did not read it, and the copy could not resolve
@@ -883,14 +894,17 @@ fn every_item_kind_is_leaked_across_crates() {
         (
             9275,
             __tl_report_9275!(),
-            rejected("trait", "useabsolutepath:'rel9275'"),
+            rejected(
+                "trait",
+                "`rel9275`isapathinavalue,andaRepeatercarriestypesonly",
+            ),
         ),
         // F115: a relative macro in a const argument of a bound is an error: the item is rejected
         // (the copy could not find `rel9276!`).
         (
             9276,
             __tl_report_9276!(),
-            rejected("struct", "useabsolutepath:'rel9276!'"),
+            rejected("struct", "`rel9276!`isamacro,andaRepeatercarriestypesonly"),
         ),
         // F116: a built-in attribute in a block in the length of an array is not read: `Rel` is the
         // entry (the Leaker rejected the item, at `allow`).
@@ -904,7 +918,10 @@ fn every_item_kind_is_leaked_across_crates() {
         (
             9280,
             __tl_report_9280!(),
-            rejected("trait", "useabsolutepath:'Dbg9280'"),
+            rejected(
+                "trait",
+                "`Dbg9280`isapathinavalue,andaRepeatercarriestypesonly",
+            ),
         ),
         // F121: a leaked type in a where predicate that names `Self`, in a struct with generics, is an
         // error: the item is rejected (the copy had the predicate only as a path through the
@@ -2059,14 +2076,14 @@ fn errors_are_reported_item_by_item_through_a_macro() {
     let multi = rows(SCOPE_ERRORS_MULTI);
     assert_eq!(multi.len(), 3);
     let expected = [
-        ("useabsolutepath:'Three<'_>'", "Three<'_>", "Three"),
-        ("useabsolutepath:'One<'_>'", "One<'_>", "One"),
-        ("useabsolutepath:'Two<'_,T>'", "Two<'_,T>", "Two"),
+        (elided("Three<'_>"), "Three<'_>", "Three"),
+        (elided("One<'_>"), "One<'_>", "One"),
+        (elided("Two<'_,T>"), "Two<'_,T>", "Two"),
     ];
     for ((message, tokens, source, notes), (e_message, e_tokens, e_source)) in
         multi.iter().zip(expected)
     {
-        assert_eq!(message, e_message);
+        assert_eq!(message, &e_message);
         assert_eq!(tokens, e_tokens);
         assert!(source.starts_with(e_source), "{:?}", source);
         assert_eq!(notes, &[(because("'_"), "'_".to_string())]);
@@ -2079,7 +2096,7 @@ fn errors_are_reported_item_by_item_through_a_macro() {
     let without = rows(SCOPE_ERRORS_SELF_WITHOUT_MEANING);
     assert_eq!(without.len(), 1);
     let (message, tokens, source, notes) = &without[0];
-    assert_eq!(message, "useabsolutepath:'Wrap<'_,Self>'");
+    assert_eq!(message, &elided("Wrap<'_,Self>"));
     assert_eq!(tokens, "Wrap<'_,Self>");
     assert!(source.starts_with("Wrap"), "{:?}", source);
     assert_eq!(

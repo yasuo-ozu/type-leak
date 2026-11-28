@@ -9,7 +9,7 @@
 //!   one (its twin) must give the same entries, the same contexts and the same errors: the spelling
 //!   of a context-free trait is not a reason to leak anything else.
 //! - Without it, the bare spelling is a relative path that cannot be leaked: the item is rejected,
-//!   and for every bare name in it there is a "use absolute path" error that names it.
+//!   and for every bare name in it there is an error at a path that starts with it.
 //!
 //! A bare `?Sized` is the exception (`?` only applies to the real `Sized`): the Leaker accepts it
 //! whatever the prelude, so its twin is compared too.
@@ -379,10 +379,7 @@ pub(crate) fn check(
         };
         let reported: Vec<String> = error
             .iter()
-            .filter(|item| item.message.starts_with("use absolute path: '"))
-            .map(|item| {
-                item.message["use absolute path: '".len()..].replace(char::is_whitespace, "")
-            })
+            .map(|item| item.syntax.to_string().replace(char::is_whitespace, ""))
             // The tokens of a bound with a binder start with it (`for<'h>Fn(..)`).
             .map(|text| match text.strip_prefix("for<") {
                 Some(rest) => rest

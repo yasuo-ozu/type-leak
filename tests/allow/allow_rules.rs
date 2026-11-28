@@ -2446,27 +2446,40 @@ mod names {
             Form {
                 label: "const expression",
                 source: format!("trait Tr: ::p::Sup<{{ {} }}> {{}}", name),
-                headline: Some(format!("use absolute path: '{}'", name)),
+                headline: Some(format!(
+                    "`{}` is a path in a value, and a Repeater carries types only",
+                    name
+                )),
                 entry: None,
             },
             // The path of a const expression with more segments.
             Form {
                 label: "path of a const expression",
                 source: format!("trait Tr: ::p::Sup<{{ {}::X }}> {{}}", name),
-                headline: Some(format!("use absolute path: '{}::X'", name)),
+                headline: Some(format!(
+                    "`{}::X` is a path in a value, and a Repeater carries types only",
+                    name
+                )),
                 entry: None,
             },
             Form {
                 label: "supertrait",
                 source: format!("trait Tr: {} {{}}", name),
-                headline: Some(format!("use absolute path: '{}'", name)),
+                headline: Some(format!(
+                    "`{}` is a trait path, and a Repeater carries types only",
+                    name
+                )),
                 entry: None,
             },
             // A type with an elided lifetime in an argument, which cannot be leaked as a whole.
             Form {
                 label: "type with an elided lifetime",
                 source: format!("trait Tr {{ fn f(&self, x: {}<&'_ ()>); }}", name),
-                headline: Some(format!("use absolute path: '{}<&'_ ()>'", name)),
+                headline: Some(format!(
+                    "`{}<&'_ ()>` cannot be leaked because of an elided lifetime, which a Repeater \
+                     impl cannot name",
+                    name
+                )),
                 entry: None,
             },
             Form {

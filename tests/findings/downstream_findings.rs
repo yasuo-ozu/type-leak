@@ -451,7 +451,9 @@ fn five_array_lengths_are_carried_and_a_relative_macro_is_rejected() {
     // A macro call in the length: relative, it cannot be leaked; absolute, it is copied as written.
     assert_eq!(
         default_entries("trait Tr { fn f(&self) -> [::core::primitive::u8; two!()]; }"),
-        Err(vec!["use absolute path: 'two'".to_string()])
+        Err(vec![
+            "`two!` cannot be leaked because of syntax that the Leaker cannot read".to_string()
+        ])
     );
     assert_eq!(
         default_entries("trait Tr { fn f(&self) -> [::core::primitive::u8; ::p::two!()]; }"),
@@ -523,7 +525,7 @@ fn seven_a_binder_lifetime_is_declared_by_the_impl() {
     leaker.intern_struct(&item);
     let referrer = leaker.into_referrer();
     let err = referrer.errors();
-    assert_eq!(messages(err), "use absolute path: 'inner::LocalL<'b>'");
+    assert_eq!(messages(err), "`inner::LocalL<'b>` cannot be leaked because of a lifetime that no input keeps, which the copy would leave unconstrained");
     assert!(
         err[0]
             .notes
@@ -708,7 +710,10 @@ fn twelve_the_headline_names_the_path_not_the_modifier() {
     ] {
         assert_eq!(
             default_entries(source),
-            Err(vec![format!("use absolute path: '{}'", path)]),
+            Err(vec![format!(
+                "`{}` is a trait path, and a Repeater carries types only",
+                path
+            )]),
             "{}",
             source
         );
@@ -728,7 +733,11 @@ fn twelve_the_headline_names_the_path_not_the_modifier() {
         let err = result.errors();
         let items = err;
         assert_eq!(items.len(), 1, "{}", source);
-        assert_eq!(items[0].message, "use absolute path: 'Sized'", "{}", source);
+        assert_eq!(
+            items[0].message, "`Sized` is a trait path, and a Repeater carries types only",
+            "{}",
+            source
+        );
         assert_eq!(
             items[0].help_text(),
             Some("use `::core::marker::Sized` instead of `Sized`"),
@@ -828,12 +837,12 @@ fn fourteen_a_relative_path_in_an_associated_const_default_is_rejected() {
         value_errors("trait Tr { const N: usize = inner::X; const M: Wrap = Wrap::new(); }"),
         vec![
             (
-                "use absolute path: 'inner::X'".to_string(),
+                "`inner::X` is a path in a value, and a Repeater carries types only".to_string(),
                 "it is in the default value of `N`, which the copy writes as it is".to_string(),
                 help_for("inner::X"),
             ),
             (
-                "use absolute path: 'Wrap::new'".to_string(),
+                "`Wrap::new` is a path in a value, and a Repeater carries types only".to_string(),
                 "it is in the default value of `M`, which the copy writes as it is".to_string(),
                 help_for("Wrap::new"),
             ),
@@ -848,7 +857,7 @@ fn fourteen_a_relative_path_in_a_default_method_body_is_rejected() {
     assert_eq!(
         value_errors("trait Tr { fn f(&self) -> usize { inner::helper() + ::core::mem::size_of::<inner::Local>() } }"),
         vec![(
-            "use absolute path: 'inner::helper'".to_string(),
+            "`inner::helper` is a path in a value, and a Repeater carries types only".to_string(),
             "it is in the default body of `f`, which the copy writes as it is".to_string(),
             help_for("inner::helper"),
         )]
@@ -857,7 +866,7 @@ fn fourteen_a_relative_path_in_a_default_method_body_is_rejected() {
     assert_eq!(
         value_errors("trait Tr { fn f(&self) { println!(\"hi\"); } }"),
         vec![(
-            "use absolute path: 'println!'".to_string(),
+            "`println!` is a macro, and a Repeater carries types only".to_string(),
             "it is in the default body of `f`, which the copy writes as it is".to_string(),
             "use `::std::println!` instead of `println!`".to_string(),
         )]
@@ -877,7 +886,10 @@ fn fourteen_a_discriminant_and_an_array_length_are_always_read() {
         let result = leaker.into_referrer();
         let items = result.errors();
         assert_eq!(items.len(), 1);
-        assert_eq!(items[0].message, "use absolute path: 'inner::X'");
+        assert_eq!(
+            items[0].message,
+            "`inner::X` is a path in a value, and a Repeater carries types only"
+        );
         assert_eq!(items[0].help_text(), Some(help_for("inner::X").as_str()));
 
         let item: ItemEnum = parse_quote! {
@@ -921,7 +933,10 @@ fn issue_one_a_macro_cause_is_written_with_its_bang() {
     let result = leaker.into_referrer();
     let errors = result.errors();
     assert_eq!(errors.len(), 1, "{}", messages(errors));
-    assert_eq!(errors[0].message, "use absolute path: 'two'");
+    assert_eq!(
+        errors[0].message,
+        "`two!` cannot be leaked because of syntax that the Leaker cannot read"
+    );
     assert_eq!(s(&errors[0].syntax), "two !");
     assert_eq!(
         errors[0].assumptions,
@@ -1089,7 +1104,7 @@ fn issue_three_allow_prelude_accepts_the_names_of_every_edition() {
         "Err",
     ] {
         assert!(
-            shown.contains(&format!("use absolute path: '{}", name)),
+            shown.contains(&format!("`{}` is a", name)),
             "{}: {}",
             name,
             shown
@@ -1140,7 +1155,13 @@ fn issue_three_the_names_of_a_later_prelude_are_refused_with_their_absolute_path
             let result = leaker.into_referrer();
             let errors = result.errors();
             assert_eq!(errors.len(), 1, "{}", name);
-            assert_eq!(errors[0].message, format!("use absolute path: '{}'", name));
+            assert_eq!(
+                errors[0].message,
+                format!(
+                    "`{}` is a trait path, and a Repeater carries types only",
+                    name
+                )
+            );
             assert_eq!(
                 errors[0].help_text(),
                 Some(format!("use `{}` instead of `{}`", path, name).as_str())
@@ -1331,7 +1352,7 @@ fn issue_five_a_semicolon_is_joined_to_what_it_ends() {
     let result = leaker.into_referrer();
     assert_eq!(
         result.errors()[0].message,
-        "use absolute path: 'Rel<'_, [u8; 3]>'"
+        "`Rel<'_, [u8; 3]>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name"
     );
 }
 
@@ -1488,7 +1509,7 @@ fn issue_eight_every_way_to_report_an_error_gives_the_same_tokens() {
     assert_eq!(direct, converted);
     assert_eq!(errors[0].emit().to_string(), direct);
     assert!(
-        direct.contains("use absolute path: 'inner::Base'"),
+        direct.contains("`inner::Base` is a trait path, and a Repeater carries types only"),
         "{}",
         direct
     );
@@ -1516,7 +1537,7 @@ fn issue_fourteen_check_values_reads_the_const_defaults_and_not_the_bodies() {
         texts(leaker.into_referrer().errors())
     };
     let body = vec![(
-        "use absolute path: 'inner::N'".to_string(),
+        "`inner::N` is a path in a value, and a Repeater carries types only".to_string(),
         "it is in the default body of `f`, which the copy writes as it is".to_string(),
         help_for("inner::N"),
     )];
@@ -1541,7 +1562,10 @@ fn issue_fourteen_check_values_reads_the_const_defaults_and_not_the_bodies() {
     let result = leaker.into_referrer();
     let errors = result.errors();
     assert_eq!(errors.len(), 1, "{}", messages(errors));
-    assert_eq!(errors[0].message, "use absolute path: 'inner::N'");
+    assert_eq!(
+        errors[0].message,
+        "`inner::N` is a path in a value, and a Repeater carries types only"
+    );
     assert_eq!(
         errors[0].notes.first().map(|(_, note)| note.as_str()),
         Some("it is in the default value of `N`, which the copy writes as it is")

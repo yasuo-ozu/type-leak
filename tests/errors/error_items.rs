@@ -144,7 +144,10 @@ fn reason_not_a_type_and_elided_lifetime() {
     assert_eq!(items.len(), 2);
     assert_item(&items[0], Reason::NotAType, "Clone");
     assert_item(&items[1], Reason::ElidedLifetime, "MyType < '_ >");
-    assert_eq!(items[0].message, "use absolute path: 'Clone'");
+    assert_eq!(
+        items[0].message,
+        "`Clone` is a trait path, and a Repeater carries types only"
+    );
 }
 
 /// Types with a relative path around a `Self` that no scope declares: rustc reports the `Self` in
@@ -731,7 +734,10 @@ fn the_cause_of_a_macro_is_its_path_and_that_of_a_qualified_trait_is_a_trait() {
     assert_item(&items[0], Reason::NotAType, "mac !");
     assert_eq!(items[0].assumptions, [resolves(parse_quote!(mac))]);
     assert_item(&items[1], Reason::NotAType, "Rel");
-    assert_eq!(items[0].message, "use absolute path: 'mac!'");
+    assert_eq!(
+        items[0].message,
+        "`mac!` is a macro, and a Repeater carries types only"
+    );
 }
 
 /// A lifetime that no scope declares, in a type that cannot be leaked (`_` has no meaning in the
@@ -921,7 +927,10 @@ fn the_part_reported_may_be_smaller_than_the_type_that_cannot_be_leaked() {
     assert_eq!(items.len(), 1);
     assert_item(&items[0], Reason::Unreadable, "g");
     assert_eq!(note_at(&items[0], "g"), None);
-    assert_eq!(items[0].message, "use absolute path: 'g'");
+    assert_eq!(
+        items[0].message,
+        "`g` cannot be leaked because of syntax that the Leaker cannot read"
+    );
     assert_eq!(
         note_texts(&items[0]),
         ["it cannot be leaked as a whole because of `| a : u8 | g (a)`"]
@@ -1158,7 +1167,7 @@ fn the_serialized_form_is_one_brace_group_for_each_item() {
     // the notes and the help as string literals. The assumptions come last.
     assert_eq!(
         items[1].to_token_stream().to_string(),
-        "{ (MyType < '_ >) ElidedLifetime \"use absolute path: 'MyType<'_>'\" \
+        "{ (MyType < '_ >) ElidedLifetime \"`MyType<'_>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name\" \
          [('_) \"it cannot be leaked as a whole because of `'_`\"] \
          (MyType) \"write `MyType` with an absolute path (`crate::MyType` for this crate, `::other::MyType` for another crate)\" assumptions [resolves (MyType)] }"
     );
@@ -1597,7 +1606,7 @@ fn limit_const_in_bound() {
     .unwrap();
     assert_eq!(
         leak_limit(&item),
-        Err("use absolute path: 'SIZE'".to_string())
+        Err("`SIZE` is a path in a value, and a Repeater carries types only".to_string())
     );
 
     // The suggested fix works: an absolute path does not need to be leaked.
@@ -1673,7 +1682,7 @@ const ROWS: &[Row] = &[
             errors_in(Leaker::new(), |leaker| leaker.intern_trait(&item))
         },
         items: &[(
-            "use absolute path: 'Clone'",
+            "`Clone` is a trait path, and a Repeater carries types only",
             "use `::core::clone::Clone` instead of `Clone`",
         )],
     },
@@ -1686,7 +1695,7 @@ const ROWS: &[Row] = &[
             errors_in(Leaker::new(), |leaker| leaker.intern_trait(&item))
         },
         items: &[(
-            "use absolute path: 'usize::MAX'",
+            "`usize::MAX` is a path in a value, and a Repeater carries types only",
             "use `::core::primitive::usize` instead of `usize`",
         )],
     },
@@ -1699,7 +1708,7 @@ const ROWS: &[Row] = &[
             errors_in(Leaker::new(), |leaker| leaker.intern_trait(&item))
         },
         items: &[(
-            "use absolute path: 'MyBound'",
+            "`MyBound` is a trait path, and a Repeater carries types only",
             "write `MyBound` with an absolute path (`crate::MyBound` for this crate, `::other::MyBound` for another crate)",
         )],
     },
@@ -1714,11 +1723,11 @@ const ROWS: &[Row] = &[
         },
         items: &[
             (
-                "use absolute path: 'crate::m::Bound'",
+                "`crate::m::Bound` is a trait path, and a Repeater carries types only",
                 "write `crate::m::Bound` with an absolute path (`::<crate>::m::Bound`, with the name of this crate)",
             ),
             (
-                "use absolute path: 'super::Other'",
+                "`super::Other` is a trait path, and a Repeater carries types only",
                 "write `super::Other` with an absolute path (`::<crate>::Other`, with the name of this crate)",
             ),
         ],
@@ -1732,7 +1741,7 @@ const ROWS: &[Row] = &[
             errors_in(Leaker::new(), |leaker| leaker.intern_trait(&item))
         },
         items: &[(
-            "use absolute path: 'my_mod::Clone'",
+            "`my_mod::Clone` is a trait path, and a Repeater carries types only",
             "write `my_mod::Clone` with an absolute path (`crate::my_mod::Clone` for this crate, `::my_mod::Clone` for another crate)",
         )],
     },
@@ -1747,7 +1756,7 @@ const ROWS: &[Row] = &[
             errors_in(Leaker::new(), |leaker| leaker.intern_trait(&item))
         },
         items: &[(
-            "use absolute path: 'Iterator<Item = u8>'",
+            "`Iterator<Item = u8>` is a trait path, and a Repeater carries types only",
             "use `::core::iter::Iterator` instead of `Iterator`",
         )],
     },
@@ -1760,7 +1769,7 @@ const ROWS: &[Row] = &[
             errors_in(Leaker::new(), |leaker| leaker.intern_trait(&item))
         },
         items: &[(
-            "use absolute path: 'TryFrom<u8>'",
+            "`TryFrom<u8>` is a trait path, and a Repeater carries types only",
             "use `::core::convert::TryFrom` instead of `TryFrom`",
         )],
     },
@@ -1776,7 +1785,7 @@ const ROWS: &[Row] = &[
             errors_in(Leaker::new(), |leaker| leaker.intern_trait(&item))
         },
         items: &[(
-            "use absolute path: 'Clone'",
+            "`Clone` cannot be leaked because of `impl Trait`, which means something only where it is written",
             "use `::core::clone::Clone` instead of `Clone`",
         )],
     },
@@ -1790,7 +1799,7 @@ const ROWS: &[Row] = &[
             errors_in(Leaker::new(), |leaker| leaker.intern_trait(&item))
         },
         items: &[(
-            "use absolute path: 'for<'a> Fn (&'a u8)'",
+            "`for<'a> Fn (&'a u8)` is a trait bound, and a Repeater carries types only",
             "use `::core::ops::Fn` instead of `Fn`",
         )],
     },
@@ -1803,7 +1812,7 @@ const ROWS: &[Row] = &[
             errors_in(Leaker::new(), |leaker| leaker.intern_trait(&item))
         },
         items: &[(
-            "use absolute path: '(Clone)'",
+            "`(Clone)` is a trait bound, and a Repeater carries types only",
             "use `::core::clone::Clone` instead of `Clone`",
         )],
     },
@@ -1818,7 +1827,7 @@ const ROWS: &[Row] = &[
             errors_in(Leaker::new(), |leaker| leaker.intern_struct(&item))
         },
         items: &[(
-            "use absolute path: 'MyType<'_>'",
+            "`MyType<'_>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name",
             "write `MyType` with an absolute path (`crate::MyType` for this crate, `::other::MyType` for another crate)",
         )],
     },
@@ -1831,7 +1840,7 @@ const ROWS: &[Row] = &[
             errors_in(Leaker::new(), |leaker| leaker.intern_struct(&item))
         },
         items: &[(
-            "use absolute path: 'Idx'",
+            "`Idx` cannot be leaked because of a const parameter of a non-primitive type, which a Repeater cannot pass",
             "write `Idx` with an absolute path (`crate::Idx` for this crate, `::other::Idx` for another crate)",
         )],
     },
@@ -1848,11 +1857,11 @@ const ROWS: &[Row] = &[
         },
         items: &[
             (
-                "use absolute path: 'Box<dyn RelA + RelB<'_>>'",
+                "`Box<dyn RelA + RelB<'_>>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name",
                 "use `::std::boxed::Box` instead of `Box`",
             ),
             (
-                "use absolute path: 'RelA'",
+                "`RelA` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name",
                 "write `RelA` with an absolute path (`crate::RelA` for this crate, `::other::RelA` for another crate)",
             ),
         ],
@@ -1868,7 +1877,7 @@ const ROWS: &[Row] = &[
             errors_in(allowing(), |leaker| leaker.intern_trait(&item))
         },
         items: &[(
-            "use absolute path: 'RelTr'",
+            "`RelTr` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name",
             "write `RelTr` with an absolute path (`crate::RelTr` for this crate, `::other::RelTr` for another crate), or name the lifetime of the trait object (e.g. \
              `&'a dyn Trait` or `dyn Trait + 'a`)",
         )],
@@ -1880,7 +1889,7 @@ const ROWS: &[Row] = &[
         kind: "a relative path around a `Self` that no scope declares and `'_`",
         error: || errors(self_without_meaning),
         items: &[(
-            "use absolute path: 'Other<'_, Self>'",
+            "`Other<'_, Self>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name",
             "write `Other` with an absolute path (`crate::Other` for this crate, `::other::Other` for another crate)",
         )],
     },
@@ -2007,7 +2016,7 @@ const ROWS: &[Row] = &[
             errors_in(allowing(), |leaker| leaker.intern_trait(&item))
         },
         items: &[(
-            "use absolute path: 'Rel<'x>'",
+            "`Rel<'x>` cannot be leaked because of a lifetime that no input keeps, which the copy would leave unconstrained",
             "keep an input that names `'x` as written (for example `&'x u8`), or write \
              `Rel<'x>` with an absolute path",
         )],
@@ -2023,7 +2032,7 @@ const ROWS: &[Row] = &[
             errors_in(allowing(), |leaker| leaker.intern_trait(&item))
         },
         items: &[(
-            "use absolute path: 'Rel<T>'",
+            "`Rel<T>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name",
             "name the lifetime of the inputs and of the output, give the method a receiver \
              (`&self`), or write `Rel<T>` with an absolute path",
         )],
@@ -2037,7 +2046,7 @@ const ROWS: &[Row] = &[
             errors_in(allowing(), |leaker| leaker.intern_trait(&item))
         },
         items: &[(
-            "use absolute path: 'Rel<T>'",
+            "`Rel<T>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name",
             "name the lifetime of the inputs and of the output, or write `Rel<T>` with an \
              absolute path",
         )],
@@ -2051,7 +2060,7 @@ const ROWS: &[Row] = &[
             errors_in(allowing(), |leaker| leaker.intern_trait(&item))
         },
         items: &[(
-            "use absolute path: 'Rel<T>'",
+            "`Rel<T>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name",
             "write the lifetime that the path hides (`Ref<'x, u8>`), and name it in the output, \
              or write `Rel<T>` with an absolute path",
         )],
@@ -2067,7 +2076,7 @@ const ROWS: &[Row] = &[
             errors_in(allowing(), |leaker| leaker.intern_trait(&item))
         },
         items: &[(
-            "use absolute path: 'Rel<T>'",
+            "`Rel<T>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name",
             "name the lifetime of the inputs and of the output, or write `Rel<T>` with an \
              absolute path",
         )],
@@ -2184,5 +2193,119 @@ fn a_note_that_is_not_about_the_fix_has_no_advice() {
                 );
             }
         }
+    }
+}
+
+/// The message says what the syntax is and why it is a problem, in one line, with backticks. The
+/// table is each form of a message that the reason gives (the other reasons write their own).
+#[test]
+fn the_message_says_what_the_syntax_is_and_why_it_is_a_problem() {
+    let message = |source: &str, values: bool, bodies: bool, at: usize| -> String {
+        let mut leaker = Leaker::with_rule(Rules::new().external_crates());
+        leaker.check_values = values;
+        leaker.check_bodies = bodies;
+        let item: Item = parse_str(source).unwrap_or_else(|e| panic!("{}: {}", source, e));
+        common::intern_item(&mut leaker, &item);
+        let errors = leaker.into_referrer().errors().to_vec();
+        assert!(errors.len() > at, "no error: {}", source);
+        errors[at].message.clone()
+    };
+    let only_types = ", and a Repeater carries types only";
+    for (source, values, bodies, at, expected) in [
+        (
+            "trait Tr: Base {}",
+            false,
+            false,
+            0,
+            format!("`Base` is a trait path{}", only_types),
+        ),
+        (
+            "trait Tr: for<'a> Fn(&'a u8) {}",
+            false,
+            false,
+            0,
+            format!("`for<'a> Fn (&'a u8)` is a trait bound{}", only_types),
+        ),
+        (
+            "impl S { const C: usize = inner::X; }",
+            true,
+            false,
+            0,
+            format!("`inner::X` is a path in a value{}", only_types),
+        ),
+        (
+            "trait Tr: ::p::Sup<{ m!() }> {}",
+            false,
+            false,
+            0,
+            format!("`m!` is a macro{}", only_types),
+        ),
+        (
+            "struct S { a: MyType<'_> }",
+            false,
+            false,
+            0,
+            "`MyType<'_>` cannot be leaked because of an elided lifetime, which a Repeater impl \
+             cannot name"
+                .to_string(),
+        ),
+        (
+            "trait Tr { fn f(&self, x: MyType<impl ::p::Tr>); }",
+            false,
+            false,
+            0,
+            "`MyType<impl ::p::Tr>` cannot be leaked because of `impl Trait`, which means \
+             something only where it is written"
+                .to_string(),
+        ),
+        (
+            "trait Tr { fn f(&self) { let _: Rel<_> = ::core::unimplemented!(); } }",
+            true,
+            true,
+            0,
+            "`Rel<_>` cannot be leaked because of `_`, which rustc infers only where it is \
+             written"
+                .to_string(),
+        ),
+        (
+            "struct S { a: Option<::p::W<<::p::V>::X>> }",
+            false,
+            false,
+            0,
+            "`Option<::p::W<<::p::V>::X>>` cannot be leaked because of an associated type with no \
+             trait, which a Repeater impl cannot resolve"
+                .to_string(),
+        ),
+        (
+            "trait Tr { fn f<F: for<'x> ::core::ops::Fn(Rel<'x>) -> &'x u8>(&self, f: F); }",
+            false,
+            false,
+            0,
+            "`Rel<'x>` cannot be leaked because of a lifetime that no input keeps, which the copy \
+             would leave unconstrained"
+                .to_string(),
+        ),
+        (
+            "trait Tr<const N: Size> { fn f(&self) -> Rel<N>; }",
+            false,
+            false,
+            1,
+            "`Rel<N>` cannot be leaked because of a const parameter of a non-primitive type, which \
+             a Repeater cannot pass"
+                .to_string(),
+        ),
+        (
+            "struct S { a: Rel<[u8; { let _f = || 0; 3 }]> }",
+            false,
+            false,
+            0,
+            "`Rel<[u8; { let _f = | | 0; 3 }]>` cannot be leaked because of syntax that the Leaker \
+             cannot read"
+                .to_string(),
+        ),
+    ] {
+        let message = message(source, values, bodies, at);
+        assert_eq!(message, expected, "{}", source);
+        assert!(!message.contains('\n') && !message.contains("'`"), "{}", message);
     }
 }

@@ -168,7 +168,7 @@ fn a_bound_whose_output_mentions_the_lifetime_is_an_error() {
     ] {
         let item: ItemTrait = item;
         let (message, note) = error(item.clone());
-        assert_eq!(message, "use absolute path: 'Rel<'x>'", "{}", s(&item));
+        assert_eq!(message, "`Rel<'x>` cannot be leaked because of a lifetime that no input keeps, which the copy would leave unconstrained", "{}", s(&item));
         assert_eq!(note.as_deref(), Some(NOTE), "{}", s(&item));
     }
 
@@ -181,7 +181,7 @@ fn a_bound_whose_output_mentions_the_lifetime_is_an_error() {
     assert_eq!(
         to_syn_error(&err).to_string(),
         format!(
-            "use absolute path: 'Rel<'x>'\n  = note: {}\n  = note: it cannot be leaked as a \
+            "`Rel<'x>` cannot be leaked because of a lifetime that no input keeps, which the copy would leave unconstrained\n  = note: {}\n  = note: it cannot be leaked as a \
              whole because of `'x`\n  = help: {}",
             NOTE, HELP
         )
@@ -344,11 +344,11 @@ fn the_type_holding_the_binder_which_cannot_be_leaked_is_an_error() {
     })
     .err()
     .unwrap();
-    assert_eq!(messages(&err), "use absolute path: 'Rel<'x>'");
+    assert_eq!(messages(&err), "`Rel<'x>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name");
     assert_eq!(
         to_syn_error(&err).to_string(),
         format!(
-            "use absolute path: 'Rel<'x>'\n  = note: {}\n  = note: it cannot be leaked as a \
+            "`Rel<'x>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name\n  = note: {}\n  = note: it cannot be leaked as a \
              whole because of `dyn ::core::fmt::Debug`\n  = note: the lifetime of the trait \
              object defaults to that of the enclosing reference or path\n  = help: {}",
             NOTE_OWNED, HELP
@@ -360,7 +360,7 @@ fn the_type_holding_the_binder_which_cannot_be_leaked_is_an_error() {
             trait Tr { fn f(&self, f: impl for<'x> Fn(Rel<'x>) -> &'x u8); }
         }),
         (
-            "use absolute path: 'Rel<'x>'".to_string(),
+            "`Rel<'x>` cannot be leaked because of `impl Trait`, which means something only where it is written".to_string(),
             Some(NOTE_OWNED.to_string())
         )
     );
@@ -392,7 +392,8 @@ fn the_type_holding_the_binder_which_cannot_be_leaked_is_an_error() {
             }
         })
         .0,
-        "use absolute path: 'Rel<'x, 'y>'"
+        "`Rel<'x, 'y>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot \
+         name"
     );
     // With an elided lifetime of its own, the outer function pointer is leaked as a whole.
     assert_eq!(
@@ -695,7 +696,7 @@ fn an_occurrence_which_does_not_constrain_the_lifetime_is_not_an_anchor() {
             }
         };
         let (message, note) = error(item.clone());
-        assert_eq!(message, "use absolute path: 'Parser<'x>'", "{}", s(&item));
+        assert_eq!(message, "`Parser<'x>` cannot be leaked because of a lifetime that no input keeps, which the copy would leave unconstrained", "{}", s(&item));
         assert_eq!(note.as_deref(), Some(NOTE), "{}", s(&item));
     }
     // Only an occurrence in the output.
@@ -737,7 +738,7 @@ fn an_occurrence_in_a_type_leaked_as_a_whole_is_not_an_anchor() {
             trait Tr { fn f<F: for<'x> Fn(Rel2<&'x str>) -> &'x str>(&self, f: F); }
         }),
         (
-            "use absolute path: 'Rel2<&'x str>'".to_string(),
+            "`Rel2<&'x str>` cannot be leaked because of a lifetime that no input keeps, which the copy would leave unconstrained".to_string(),
             Some(NOTE.to_string())
         )
     );
@@ -1164,7 +1165,7 @@ fn external_crate_types_do_not_anchor_the_lifetime() {
         }
     };
     let (message, note) = error_by(leaker_allowing_nothing(), item.clone());
-    assert_eq!(message, "use absolute path: 'Parser<'x>'");
+    assert_eq!(message, "`Parser<'x>` cannot be leaked because of a lifetime that no input keeps, which the copy would leave unconstrained");
     assert_eq!(note.as_deref(), Some(NOTE));
     // The same in a predicate, a trait object in a type and a function pointer in a bound.
     for item in [
@@ -1876,7 +1877,7 @@ mod elided {
         ] {
             let item: ItemTrait = item;
             let (message, note) = error(item.clone());
-            assert_eq!(message, "use absolute path: 'Rel<T>'", "{}", s(&item));
+            assert_eq!(message, "`Rel<T>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name", "{}", s(&item));
             assert_eq!(note, NOTE, "{}", s(&item));
             assert_eq!(help(&item), HELP_METHOD, "{}", s(&item));
         }
@@ -1907,7 +1908,7 @@ mod elided {
         assert_eq!(
             to_syn_error(&err).to_string(),
             format!(
-                "use absolute path: 'Rel<T>'\n  = note: {}\n  = note: it cannot be leaked as a \
+                "`Rel<T>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name\n  = note: {}\n  = note: it cannot be leaked as a \
                  whole because of `&u8`\n  = help: {}",
                 NOTE, HELP_METHOD
             )
@@ -1954,7 +1955,7 @@ mod elided {
         ] {
             let item: ItemTrait = item;
             let (message, note) = error(item.clone());
-            assert_eq!(message, "use absolute path: 'Rel<T>'", "{}", s(&item));
+            assert_eq!(message, "`Rel<T>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name", "{}", s(&item));
             assert_eq!(note, NOTE, "{}", s(&item));
             assert_eq!(help(&item), HELP, "{}", s(&item));
         }
@@ -1975,7 +1976,7 @@ mod elided {
         let (message, note) = error(parse_quote! {
             trait Tr<'a, T: 'a> { fn f(&self, x: impl Fn(&Rel<T>) -> &u8); }
         });
-        assert_eq!(message, "use absolute path: 'Rel<T>'");
+        assert_eq!(message, "`Rel<T>` cannot be leaked because of `impl Trait`, which means something only where it is written");
         assert_eq!(note, NOTE_OWNED);
         // A trait object under an elided reference takes its lifetime from it, so it cannot be leaked
         // alone, and the reference has no lifetime to name.
@@ -1987,7 +1988,7 @@ mod elided {
         assert_eq!(
             to_syn_error(&err).to_string(),
             format!(
-                "use absolute path: 'Rel<T>'\n  = note: {}\n  = note: it cannot be leaked as a \
+                "`Rel<T>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name\n  = note: {}\n  = note: it cannot be leaked as a \
                  whole because of `dyn Fn (&Rel<T>) -> &u8`\n  = note: the lifetime of the trait \
                  object defaults to that of the enclosing reference or path\n  = help: {}",
                 NOTE_OWNED, HELP
@@ -2032,7 +2033,7 @@ mod elided {
         let (message, note) = error(parse_quote! {
             trait Tr { fn f(&self, f: Box<dyn Fn(Rel<&Rel2>) -> u8>); }
         });
-        assert_eq!(message, "use absolute path: 'Rel<&Rel2>'");
+        assert_eq!(message, "`Rel<&Rel2>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name");
         assert_eq!(note, "it cannot be leaked as a whole because of `&Rel2`");
         // The holder is not an entry for that reason alone: with no cause in it, it is copied.
         let referrer = analyze(&parse_quote! {
@@ -2135,7 +2136,7 @@ mod elided {
         ] {
             let item: ItemTrait = item;
             let (message, _) = error(item.clone());
-            assert_eq!(message, "use absolute path: 'Rel<'x>'", "{}", s(&item));
+            assert_eq!(message, "`Rel<'x>` cannot be leaked because of a lifetime that no input keeps, which the copy would leave unconstrained", "{}", s(&item));
         }
         // The lifetime of the trait is not declared by the binder, so it is not at stake.
         assert_eq!(

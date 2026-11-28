@@ -60,9 +60,17 @@ fn the_span_of_a_relative_path_is_the_path() {
     let items = result.errors();
     assert_eq!(items.len(), 2, "{}", messages(items));
     // The error is at the whole type, in the order of the source.
-    assert_eq!(items[0].message, "use absolute path: 'MyType<'_>'");
+    assert_eq!(
+        items[0].message,
+        "`MyType<'_>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot \
+         name"
+    );
     assert_span_at(items[0].span(), source, "MyType<'_>", 0);
-    assert_eq!(items[1].message, "use absolute path: 'Vec<&'_ u8>'");
+    assert_eq!(
+        items[1].message,
+        "`Vec<&'_ u8>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot \
+         name"
+    );
     assert_span_at(items[1].span(), source, "Vec<&'_ u8>", 0);
     // The first one: the note is the cause, at the lifetime that stops the type from being leaked
     // as a whole, and the help is at the name of the path, not at the whole type.

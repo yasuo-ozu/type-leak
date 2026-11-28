@@ -272,7 +272,7 @@ fn a_type_which_cannot_be_leaked_is_not_an_error() {
     let result = leaker.into_referrer();
     let err = result.errors();
     assert_eq!(err.len(), 1);
-    assert_eq!(err[0].message, "use absolute path: 'Rel<'_>'");
+    assert_eq!(err[0].message, "`Rel<'_>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name");
 }
 
 /// Entries of the same item with all the crates allowed (a Leaker with no external crates), and

@@ -864,7 +864,7 @@ pub mod m {
         }
     }
     check_leak! {
-        { error: "use absolute path: 'Hr<'x>'" }
+        { error: "`Hr<'x>` cannot be leaked because of a lifetime that no input keeps, which the copy would leave unconstrained" }
         { }
         trait ExternalAnchorBound {
             fn bound<F: for<'x> ::core::ops::Fn(::std::boxed::Box<dyn ::core::iter::Iterator<Item = &'x u8>>, Hr<'x>) -> &'x u8>(&self, f: F) -> usize;
@@ -912,7 +912,7 @@ pub mod m {
         }
     }
     check_leak! {
-        { error: "use absolute path: 'Rel2<&'x u8>'" }
+        { error: "`Rel2<&'x u8>` cannot be leaked because of a lifetime that no input keeps, which the copy would leave unconstrained" }
         { }
         trait LostBound {
             fn f<F: for<'x> ::core::ops::Fn(Rel2<&'x u8>) -> &'x u8>(&self, f: F) -> usize;
@@ -921,7 +921,7 @@ pub mod m {
     // A bound, which cannot be leaked as a whole, is an error, as the copy of `Hr<'x>` would not
     // compile.
     check_leak! {
-        { error: "use absolute path: 'Hr<'x>'" }
+        { error: "`Hr<'x>` cannot be leaked because of a lifetime that no input keeps, which the copy would leave unconstrained" }
         { }
         trait BoundOutput {
             fn f<F: for<'x> ::core::ops::Fn(Hr<'x>) -> &'x u8>(&self, f: F) -> usize;
@@ -1062,7 +1062,7 @@ pub mod m {
         }
     }
     check_leak! {
-        { error: "use absolute path: 'RelTr'" }
+        { error: "`RelTr` cannot be leaked because of a lifetime that no input keeps, which the copy would leave unconstrained" }
         { }
         trait LocalBinderBound {
             fn bound<F: for<'x> ::core::ops::Fn(&'x dyn RelTr) -> &'x u8>(&self, f: F) -> usize;
@@ -1199,14 +1199,14 @@ pub mod m {
         }
     }
     check_leak! {
-        { error: "use absolute path: 'RelTr'" }
+        { error: "`RelTr` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name" }
         { }
         trait LocalElided {
             fn f(&self, x: &dyn RelTr) -> usize;
         }
     }
     check_leak! {
-        { error: "use absolute path: 'RelTr'" }
+        { error: "`RelTr` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name" }
         { }
         trait LocalElidedPath {
             fn f(&self, x: ::core::cell::Ref<'_, dyn RelTr>) -> usize;

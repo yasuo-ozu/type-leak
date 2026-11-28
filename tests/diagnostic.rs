@@ -75,7 +75,7 @@ fn build_fixture() -> &'static str {
 /// An error as rustc printed it.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Reported {
-    /// `error: use absolute path: 'Clone'`, without whitespace.
+    /// `error: `Clone` is a trait path, and a Repeater carries types only`, without whitespace.
     headline: String,
     /// `line:column` of the first source preview, which is the span of the error.
     at: String,
@@ -175,7 +175,7 @@ fn note_is_rendered() {
         &[
             // The help has its own span: the first segment of the offending path.
             "\
-error: use absolute path: 'Clone'
+error: `Clone` is a trait path, and a Repeater carries types only
  --> lib.rs:2:20
   |
 2 | pub trait Prelude: Clone {}
@@ -231,7 +231,7 @@ help: write `RelA` with an absolute path (`crate::RelA` for this crate, `::other
     } else {
         &[
             "\
-error: use absolute path: 'Clone'
+error: `Clone` is a trait path, and a Repeater carries types only
          = help: use `::core::clone::Clone` instead of `Clone`
  --> lib.rs:2:20
   |
@@ -248,13 +248,13 @@ error: use absolute path: 'Clone'
 ",
             // The notes (why) come first, then the help (what to write).
             "\
-error: use absolute path: 'Box<dyn RelA + RelB<'_>>'
+error: `Box<dyn RelA + RelB<'_>>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name
          = note: it cannot be leaked as a whole because of `'_`
          = help: use `::std::boxed::Box` instead of `Box`
  --> lib.rs:9:20
 ",
             "\
-error: use absolute path: 'RelA'
+error: `RelA` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name
          = note: it cannot be leaked as a whole because of `'_`
          = note: `RelB<'_>` also depends on the type context
          = help: write `RelA` with an absolute path (`crate::RelA` for this crate, `::other::RelA` for another crate)
@@ -289,27 +289,27 @@ fn every_offending_path_is_an_error_of_its_own() {
     const GLOB_NOTE: &str = "a glob import hides which names it brings into scope. Every path in the default of `N` must be readable, since the copy writes it as it is";
     const GLOB_HELP: &str = "write it with paths and expressions only, or move it out of the item";
     let expected_notes_of_multi = [
-        error("use absolute path: 'Clone'", "14:18", &[], &[clone_help]),
+        error("`Clone` is a trait path, and a Repeater carries types only", "14:18", &[], &[clone_help]),
         error(
-            "use absolute path: 'Send'",
+            "`Send` is a trait path, and a Repeater carries types only",
             "14:26",
             &[],
             &["use `::core::marker::Send` instead of `Send`"],
         ),
         error(
-            "use absolute path: 'MyType<'_>'",
+            "`MyType<'_>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name",
             "15:20",
             &[because],
             &["write `MyType` with an absolute path (`crate::MyType` for this crate, `::other::MyType` for another crate)"],
         ),
         error(
-            "use absolute path: 'Other<'_, ::core::primitive::u8>'",
+            "`Other<'_, ::core::primitive::u8>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name",
             "15:35",
             &[because],
             &["write `Other` with an absolute path (`crate::Other` for this crate, `::other::Other` for another crate)"],
         ),
         error(
-            "use absolute path: 'Sync'",
+            "`Sync` is a trait path, and a Repeater carries types only",
             "16:13",
             &[],
             &["use `::core::marker::Sync` instead of `Sync`"],
@@ -330,21 +330,21 @@ fn every_offending_path_is_an_error_of_its_own() {
     // second, the five of `Multi`, the four unreadable Referrers, and the three of the macro call
     // and the statement. The types around a `Self` without meaning have none.
     let mut expected = vec![
-        error("use absolute path: 'Clone'", "2:20", &[], &[clone_help]),
+        error("`Clone` is a trait path, and a Repeater carries types only", "2:20", &[], &[clone_help]),
         error(
-            "use absolute path: 'for<'a> Fn(&'a u8)'",
+            "`for<'a> Fn(&'a u8)` is a trait bound, and a Repeater carries types only",
             "5:18",
             &[],
             &["use `::core::ops::Fn` instead of `Fn`"],
         ),
         error(
-            "use absolute path: 'Box<dyn RelA + RelB<'_>>'",
+            "`Box<dyn RelA + RelB<'_>>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name",
             "9:20",
             &[because],
             &["use `::std::boxed::Box` instead of `Box`"],
         ),
         error(
-            "use absolute path: 'RelA'",
+            "`RelA` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name",
             "9:28",
             &[because, "`RelB<'_>` also depends on the type context"],
             &["write `RelA` with an absolute path (`crate::RelA` for this crate, `::other::RelA` for another crate)"],
@@ -369,7 +369,7 @@ fn every_offending_path_is_an_error_of_its_own() {
             &[GLOB_HELP],
         ),
         error(
-            "use absolute path: 'inner'",
+            "`inner` is a path in a value, and a Repeater carries types only",
             "65:13",
             &["it is in the default of `N`, which the copy writes as it is"],
             &["write `inner` with an absolute path (`crate::inner` for this crate, `::other::inner` for another crate)"],
@@ -480,13 +480,13 @@ fn errors_the_referrers_macro_does_not_allow_are_reported_in_its_crate() {
     assert!(!built.success, "{}", built.stderr);
     let mut expected = vec![
         error(
-            "use absolute path: 'Held<'_>'",
+            "`Held<'_>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name",
             "11:1",
             &["it cannot be leaked as a whole because of `'_`"],
             &["write `Held` with an absolute path (`crate::Held` for this crate, `::other::Held` for another crate)"],
         ),
         error(
-            "use absolute path: 'core::fmt::Debug'",
+            "`core::fmt::Debug` is a trait path, and a Repeater carries types only",
             "11:1",
             &[],
             &["write `core::fmt::Debug` with an absolute path (`::core::fmt::Debug`)"],
@@ -870,7 +870,7 @@ mod located {
             built.stderr
         );
         assert!(
-            !built.stderr.contains("use absolute path") && !built.stderr.contains("no meaning"),
+            !built.stderr.contains("a Repeater") && !built.stderr.contains("no meaning"),
             "{}",
             built.stderr
         );
@@ -995,11 +995,15 @@ mod two_macros {
         };
         assert!(!success, "{}", stderr);
         assert!(
-            stderr.contains("error: use absolute path: 'Record<'_>'"),
+            stderr.contains("error: `Record<'_>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name"),
             "{}",
             stderr
         );
-        assert!(!stderr.contains("use absolute path: 'Clone'"), "{}", stderr);
+        assert!(
+            !stderr.contains("`Clone` is a trait path, and a Repeater carries types only"),
+            "{}",
+            stderr
+        );
         let source = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/examples/two-macros/app/lib.rs"
