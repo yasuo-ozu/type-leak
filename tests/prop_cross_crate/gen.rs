@@ -122,8 +122,8 @@
 //! would break the elision.
 //!
 //! An inherent impl of a struct of the module with `where T: Into<self::R0>` and a method with
-//! `where Y: AsRef<Self>` (`IMPL_SELF_CUT_PERCENT`, F127): the Leaker cuts the self type and rejects
-//! the item (`impl_self_cut`); a Leaker that left it an entry would fail in the Referrer's crate.
+//! `where Y: AsRef<Self>` (`IMPL_SELF_CUT_PERCENT`, F127, `impl_self_cut`): the self type is no
+//! entry, so the Leaker accepts it.
 //!
 //! A where predicate `T: ::krate::base::BTC<RLEN>` of a struct, an enum or a union
 //! (`BARE_CONST_BOUND_PERCENT`): a bare constant in the arguments of a trait bound. The macros'
@@ -710,8 +710,8 @@ pub const TAG_RELATIVE_STD: &str = "relative_std";
 ///   (`where Rel<Self>: Default`): `Reason::BoundCycle`, whose note says that the impl is for the
 ///   implementors of the trait.
 /// - `impl_header_self`: the generics or the where clause of an impl bound a generic by `Self`
-///   (`impl<T: AsRef<Self>> Rel<T>`) and the self type uses it: `Reason::BoundCycle`, whose note
-///   says that no type can be written for `Self`.
+///   (`impl<T: AsRef<Self>> Rel<T>`) and the self type uses it. Not forced: the self type is no
+///   entry.
 /// - `unreadable_value`: with `values`, a body has syntax that the Leaker cannot read (a glob
 ///   import, a `macro_rules!`): `Reason::Unreadable`.
 /// - `macro_path`: a relative macro in a type or a value (`two!()` in an array length): the
@@ -778,11 +778,8 @@ pub const TAG_HIDDEN_OUTPUT_PATH: &str = "forced:hidden_output_path";
 /// RLEN` (E0573). Strict runs reject it too; accept mode vouches that the path resolves.
 pub const TAG_BARE_CONST_BOUND: &str = "bare_const_bound";
 /// `impl_self_cut`: an inherent impl of a struct of the module, `impl<T> S<T> where T: Into<self::R0>`
-/// with a method `fn m<Y>(y: Y) where Y: AsRef<Self>` (F127). The self type `S<T>` is an entry whose
-/// context has a bound that names a leaked type, and `Self`, which is the self type, is in a
-/// bound: the copy would need the Repeater to normalize in that bound (E0277). The Leaker cuts the
-/// self type and must reject the item with a `BoundCycle` that says so (a forced shape); without
-/// the cut the copy fails in the Referrer's crate.
+/// with a method `fn m<Y>(y: Y) where Y: AsRef<Self>` (F127). The self type was an entry that the
+/// Leaker cut; it is no entry now, so the Leaker accepts the item. Not forced.
 pub const TAG_IMPL_SELF_CUT: &str = "impl_self_cut";
 /// `forced:hidden_output_hides`: the output is `(&u8, ::core::str::Split<char>)`, a path that hides a
 /// lifetime and that the Leaker does not know. The copy cannot name the lifetime, and the promise
@@ -806,10 +803,6 @@ pub const TAG_HIDDEN_FIELD: &str = "hidden_field";
 ///   leading `::` that names `Self` in its arguments (`where Rel<Self>: Default`; not a path of
 ///   `std`, `core` or `alloc` that `relative_std` writes, which the Leaker allows); the tag above is
 ///   also on a bound `T: AsRef<Self>`, and on the impls of such traits.
-/// - `forced:impl_header_self`: the self type of an impl is a path with no leading `::` (nor one of
-///   `std`, `core` or `alloc`) whose arguments name a generic that a bound of the impl bounds by
-///   `Self` (`impl<T: AsRef<Self>> Rel<T>`); the tag above is also on a self type that no leaked
-///   type of it names the generic in.
 /// - `forced:macro_path`: a macro is called by its bare name in the item (`[u8; two!()]`); an impl
 ///   does not write the macro of its type.
 /// - `forced:elided_arg`: `ae: Rel<'_>` in a method, `Rel` a path with no leading `::` (a type of
@@ -824,7 +817,6 @@ pub const TAG_HIDDEN_FIELD: &str = "hidden_field";
 ///   tag `value_path` is also on a discriminant, and on the impls of an item with such a body.
 pub const TAG_FORCED: &str = "forced:";
 pub const FORCED_SELF_IN_TRAIT_PRED: &str = "forced:self_in_trait_predicate";
-pub const FORCED_IMPL_HEADER_SELF: &str = "forced:impl_header_self";
 pub const FORCED_MACRO_PATH: &str = "forced:macro_path";
 pub const FORCED_ELIDED_ARG: &str = "forced:elided_arg";
 pub const FORCED_RELATIVE_DISCRIMINANT: &str = "forced:relative_discriminant";
@@ -7034,9 +7026,6 @@ pub fn forced_in(text: &str) -> Vec<&'static str> {
     if predicate_on_relative_type_with_self(text) {
         out.push(FORCED_SELF_IN_TRAIT_PRED);
     }
-    if impl_self_type_names_bounded_generic(text) {
-        out.push(FORCED_IMPL_HEADER_SELF);
-    }
     if text
         .match_indices("two!(")
         .any(|(at, _)| !text[..at].ends_with("::"))
@@ -7166,65 +7155,6 @@ fn predicate_on_relative_type_with_self(text: &str) -> bool {
             .and_then(|(bounded, _)| relative_path_arguments(bounded))
             .map_or(false, |args| has_word(args, "Self"))
     })
-}
-
-/// Whether the self type of the impl in `text` is a path of the kind of `relative_path_arguments()`
-/// that names a generic of the impl, which a bound of the generics or the where clause bounds by
-/// `Self` (`impl<T: AsRef<Self>> Rel<T>`).
-fn impl_self_type_names_bounded_generic(text: &str) -> bool {
-    let Some(line) = text
-        .lines()
-        .map(str::trim_start)
-        .find(|line| line.starts_with("impl<") || line.starts_with("impl "))
-    else {
-        return false;
-    };
-    let Some(args) = impl_self_type(text)
-        .as_deref()
-        .and_then(relative_path_arguments)
-        .map(str::to_string)
-    else {
-        return false;
-    };
-    let mut bounded: Vec<String> = Vec::new();
-    let mut take = |bounded_ty: &str, bounds: &str| {
-        let name = bounded_ty.trim();
-        if has_word(bounds, "Self")
-            && !name.is_empty()
-            && name.chars().all(|c| c.is_alphanumeric() || c == '_')
-        {
-            bounded.push(name.to_string());
-        }
-    };
-    if let Some(rest) = line["impl".len()..].strip_prefix('<') {
-        let (mut depth, mut previous, mut end) = (1i32, ' ', rest.len());
-        for (at, c) in rest.char_indices() {
-            match c {
-                '(' | '[' | '<' => depth += 1,
-                ')' | ']' => depth -= 1,
-                '>' if previous != '-' => depth -= 1,
-                _ => (),
-            }
-            if depth == 0 {
-                end = at;
-                break;
-            }
-            previous = c;
-        }
-        for param in split_top(&rest[..end], ',') {
-            if let Some((name, bounds)) = param.split_once(':') {
-                take(name, bounds);
-            }
-        }
-    }
-    if let Some((_, clause)) = line.split_once(" where ") {
-        for pred in split_predicates(where_clause(clause)) {
-            if let Some((name, bounds)) = pred.split_once(':') {
-                take(name, bounds);
-            }
-        }
-    }
-    bounded.iter().any(|name| has_word(&args, name))
 }
 
 /// Whether a method of `text` takes `ae: Rel<'_>`, `Rel` a path with no leading `::`

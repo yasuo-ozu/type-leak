@@ -106,14 +106,11 @@
 //!   `SHAPE_TAGS`): `DefaultNeedsItself` `self_in_default` (a trait whose default names `Self`), a
 //!   `BoundCycle` whose note says that the impl is for the implementors of the trait
 //!   `self_in_trait_predicate` (a type that names `Self` in the header of a trait or an impl, not
-//!   as the bounded type), a `BoundCycle` whose note says that no type can be written for `Self`
-//!   `impl_header_self` (the generics or the where clause of an impl name `Self`), an
-//!   `Unreadable` that cannot analyze syntax `unreadable_value` (a glob import or a
+//!   as the bounded type), an `Unreadable` that cannot analyze syntax `unreadable_value` (a glob import or a
 //!   `macro_rules!` in a body, with `values`), a cause of the kind `Macro` `macro_path`, a path
 //!   that holds an array whose length is a macro call `macro_call`, `Rl<'_>` `elided_arg`, an
-//!   `UnknownKind` for a bare `RLEN` in a trait bound `bare_const_bound`, a `BoundCycle` whose note
-//!   says that the impl needs a bound `impl_self_cut` (F127), and an `ElidedLifetime` of `Self`
-//!   `forced:hidden_output_hides`. A
+//!   `UnknownKind` for a bare `RLEN` in a trait bound `bare_const_bound`, and an `ElidedLifetime` of
+//!   `Self` `forced:hidden_output_hides`. A
 //!   `Self` that `enter_generics` gives no meaning (`self_without_meaning`) is no error of the
 //!   Leaker's, with or without a relative path around it: rustc reports it. The shapes of
 //!   `self_bound_adts` with a field that names `Self` (`nested_self_in_bounds`, and
@@ -322,8 +319,8 @@
 //! analyzed nested in `enter_generics` (`View::visit_item`, its generics are local) or in
 //! `enter_generics` (no `Self`), a tenth of the traits nested in `enter_generics`, another tenth with
 //! `enter_trait`, and a third of the impls whose generics name no leaked type with `enter_impl`,
-//! where only the self type and the arguments of the trait are visited (the shape of a macro that
-//! resolves the trait by its name), and only those are compared. What it cannot express: the
+//! where only the arguments of the trait are visited (the shape of a macro that resolves the trait
+//! by its name), and only those and the self type are compared. What it cannot express: the
 //! impls nested in `enter_generics` (the rewritten self type is the `Self` of the entries, which the nested
 //! contexts do not give; the macro cannot write a nested impl's own `Self`), and `enter_trait` for a
 //! trait with a generic associated type (the scope does not know its items). A struct, an enum, a
@@ -1928,16 +1925,8 @@ impl Family {
 /// of its trait (it was the reason `SelfInTraitPredicate`).
 const TRAIT_PREDICATE_NOTE: &str = "whose impl is for the implementors of the trait";
 
-/// What the note of a `BoundCycle` says of a type in the self type of an impl whose bound names
-/// `Self` (it was the reason `SelfInImplSelfType`).
-const IMPL_SELF_TYPE_NOTE: &str = "so no type can be written for `Self`";
-
 /// What the note of a `BoundCycle` says of a leaked type in a where predicate on a type (F139).
 const TYPE_PREDICATE_NOTE: &str = "whose impl needs that predicate";
-
-/// What the note of a `BoundCycle` says of the self type of an impl whose generics have a bound that
-/// names a leaked type, while `Self` is in a bound or where predicate (F127).
-const IMPL_SELF_CUT_NOTE: &str = "whose impl needs the bound";
 
 /// The reason of a rejection among the ones that the generator knows (the allow-list), or `None`.
 ///
@@ -1957,11 +1946,6 @@ fn family(error: &Rejection) -> Option<Family> {
         "BoundCycle" if error.note.contains(TRAIT_PREDICATE_NOTE) => family_of(
             "a leaked type that names `Self` in a bound or where predicate of its trait",
             &[gen::TAG_SELF_IN_TRAIT_PRED],
-        ),
-        // The generics or the where clause of the impl write `Self` (`impl<T: AsRef<Self>> Rel<T>`).
-        "BoundCycle" if error.note.contains(IMPL_SELF_TYPE_NOTE) => family_of(
-            "a type in the self type of an impl whose context depends on `Self` through a bound",
-            &[gen::TAG_IMPL_HEADER_SELF],
         ),
         // A bound that names its generic through a path that may be an alias of a projection, next
         // to a bound that fixes an associated type of it: the generic and the bound are ones the
@@ -2271,7 +2255,7 @@ fn unexplained(tags: &std::collections::BTreeSet<String>, report: &Report) -> Ve
 /// list).
 #[derive(Debug, PartialEq)]
 struct AcceptFamily {
-    /// The number of the failure in `accept_families()`: `(i)`, `(ii)` or `(iii)`.
+    /// The number of the failure in `accept_families()`: `(i)` or `(ii)`.
     class: &'static str,
     name: &'static str,
     tags: Vec<Vec<String>>,
@@ -2299,22 +2283,10 @@ fn accept_family(class: &'static str, name: &'static str, tags: &[&[&str]]) -> A
 /// - (ii) The same cause with an alias bound (`T: Fn(<T as Iterator>::Item) -> u8` next to a bound
 ///   that fixes the `Item`): E0277 too, but rustc cannot implement the trait with a generic impl at
 ///   all, so nothing makes it compile. The item has the alias bound (`alias_bound`).
-/// - (iii) The self type of an impl, which a bound cuts from the entries (`BoundCycle`, the cause
-///   is the type, F127): the copy writes it as written, at the self type only (a part with the
-///   position `self_type`: the same type elsewhere is an entry). The harness's accept mode allows
-///   its path blindly, but the Referrer's crate declares the copy of the struct of that name in
-///   the same module (the self type of an inherent impl is the struct of its module), so the path
-///   names that copy, a type other than the Leaker's: E0053, E0276, E0277 or E0308 where the copy
-///   and the original are compared, and the diagnostic names the head of the path of the cut type
-///   (`S4_1` for `S4_1<'a, T, U>`). In a crate that the user's rule promises resolves, it is the
-///   same type. The item is an impl with a predicate that names `Self` (`self_in_predicate`) and a
-///   bound that names a leaked type (`bound_cycle`, or `relative_std`), the shape of the cut. A
-///   failure that does not name that path is not this one: a cut type that the copy writes right
-///   (`x: S1<T>` in a method is an entry, F127) fails for no reason that is listed.
 ///
 /// This is the list of the failures: anything else is a defect, or a new limitation to add here,
 /// with its shape.
-fn accept_families(code: &str, text: &str, kind: &str, allowed: &[Rejection]) -> Vec<AcceptFamily> {
+fn accept_families(code: &str, allowed: &[Rejection]) -> Vec<AcceptFamily> {
     let cause = |reason: &str, matches: &dyn Fn(&str) -> bool| {
         allowed.iter().any(|error| {
             let tokens: String = error.tokens.replace(char::is_whitespace, "");
@@ -2346,44 +2318,7 @@ fn accept_families(code: &str, text: &str, kind: &str, allowed: &[Rejection]) ->
         }
         _ => (),
     }
-    // The head of the path of a type that the copy writes as written because a bound cuts it: the
-    // diagnostic of a collision with the copy of its struct names it.
-    let names_cut = allowed.iter().any(|error| {
-        error.reason == "BoundCycle"
-            && error.kind == "Type"
-            && relative_head(&error.tokens).map_or(false, |head| text.contains(&head))
-    });
-    let impl_cut = kind.starts_with("impl") && names_cut;
-    if impl_cut && matches!(code, "E0053" | "E0276" | "E0277" | "E0308") {
-        families.push(accept_family(
-            "(iii)",
-            "the self type of an impl, written as written, names the copy of the struct that the Referrer's crate declares",
-            &[
-                &[gen::TAG_SELF_IN_PREDICATE],
-                &[gen::TAG_BOUND_CYCLE, gen::TAG_RELATIVE_STD],
-            ],
-        ));
-    }
     families
-}
-
-/// The first name of the path of `tokens`, the tokens of a type, if the path is relative and its
-/// head is not a generic (a name of more than one character, not `Self`), behind `&`, a lifetime
-/// and `mut`.
-fn relative_head(tokens: &str) -> Option<String> {
-    let mut words = tokens
-        .split_whitespace()
-        .skip_while(|word| matches!(*word, "&" | "mut" | "dyn") || word.starts_with('\''));
-    let head: String = words
-        .next()?
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '_')
-        .collect();
-    let named = head
-        .chars()
-        .next()
-        .map_or(false, |c| c.is_alphabetic() || c == '_');
-    (named && head.chars().count() > 1 && head != "Self").then(|| head)
 }
 
 /// The errors that were allowed, on one line.
@@ -2407,8 +2342,8 @@ fn unexplained_accept(
 ) -> Result<&'static str, Vec<String>> {
     let mut problems = Vec::new();
     let mut class = "";
-    for (code, text) in diagnostics {
-        let families = accept_families(code, text, &report.kind, &report.rejections);
+    for (code, _) in diagnostics {
+        let families = accept_families(code, &report.rejections);
         if families.is_empty() {
             problems.push(format!(
                 "NOT A KNOWN FAILURE: {} on an item accepted by allow() for these errors: {}",
@@ -2931,7 +2866,7 @@ const SHAPE_TAGS: &[(&str, &str)] = &[
     ),
     (
         gen::TAG_IMPL_SELF_CUT,
-        "an impl whose self type a bound cuts, a method names `Self`",
+        "an impl whose bound names a leaked type, a method names `Self`",
     ),
     (
         gen::TAG_HIDDEN_OUTPUT_HIDES,
@@ -3092,13 +3027,6 @@ const FORCED: &[Forced] = &[
         values: false,
     },
     Forced {
-        tag: gen::FORCED_IMPL_HEADER_SELF,
-        shape: gen::TAG_IMPL_HEADER_SELF,
-        expect: &[Expect::reason("BoundCycle").note(IMPL_SELF_TYPE_NOTE)],
-        in_body: false,
-        values: false,
-    },
-    Forced {
         tag: gen::TAG_UNREADABLE,
         shape: gen::TAG_UNREADABLE,
         expect: &[Expect::reason("Unreadable")],
@@ -3160,15 +3088,6 @@ const FORCED: &[Forced] = &[
         tag: gen::TAG_BARE_CONST_BOUND,
         shape: gen::TAG_BARE_CONST_BOUND,
         expect: &[Expect::reason("UnknownKind")],
-        in_body: false,
-        values: false,
-    },
-    // F127: the self type of an impl is cut when a bound of its generics names a leaked type and a
-    // method's predicate names `Self`.
-    Forced {
-        tag: gen::TAG_IMPL_SELF_CUT,
-        shape: gen::TAG_IMPL_SELF_CUT,
-        expect: &[Expect::reason("BoundCycle").note(IMPL_SELF_CUT_NOTE)],
         in_body: false,
         values: false,
     },
@@ -5676,10 +5595,6 @@ mod checks {
             )),
             Some(vec![gen::TAG_SELF_IN_TRAIT_PRED.to_string()])
         );
-        assert_eq!(
-            cycle(&format!("`Self` is `S<T>` .., {}", IMPL_SELF_TYPE_NOTE)),
-            Some(vec![gen::TAG_IMPL_HEADER_SELF.to_string()])
-        );
         for (reason, message) in [
             (
                 "UnconstrainedLifetime",
@@ -6565,38 +6480,6 @@ mod checks {
             forced("impl<T> ::k::m0::Tr1_1<T> for u8 where R1<Self>: Default {\n}\n").is_empty()
         );
 
-        let impl_of = |text: &str| {
-            format!(
-                "#[@ATTR@(id = 2)]\n{} {{\npub fn m(&self) {{ loop {{}} }}\n}}\n",
-                text
-            )
-        };
-        for text in [
-            "impl<T: AsRef<Self>> R1<T>",
-            "impl<T: Clone + AsRef<Self>, U> self::R1<T, U>",
-            "impl<T> super::base::B1<T> where T: AsRef<Self>",
-            "impl<'a, T: Clone, U> ::k::m0::Tr<'a, U> for R2<U, T> where U: AsRef<Self>",
-        ] {
-            assert_eq!(
-                forced(&impl_of(text)),
-                [gen::FORCED_IMPL_HEADER_SELF],
-                "{}",
-                text
-            );
-        }
-        for text in [
-            "impl<T: Clone> R1<T>",
-            "impl<T: AsRef<Self>> ::k::base::B1<T>",
-            "impl<E: AsRef<Self>> ::k::m0::Tr for (::core::cell::Cell<bool>, E)",
-            // `relative_std` writes a path of `std`, `core` or `alloc` without the `::`.
-            "impl<E: AsRef<Self>> ::k::m0::Tr for core::cell::Cell<E>",
-            "impl<E: AsRef<Self>> ::k::m0::Tr for alloc::vec::Vec<E>",
-            "impl<E: AsRef<Self>, T> R1<T>",
-            "impl<T: AsRef<Self>> &'static unsafe fn(i32)",
-        ] {
-            assert!(forced(&impl_of(text)).is_empty(), "{}", text);
-        }
-
         assert_eq!(
             forced("pub struct S1_1 { pub f0: [u8; two!()] }"),
             [gen::FORCED_MACRO_PATH]
@@ -7063,19 +6946,6 @@ mod checks {
         }
         let report = report_with(false, vec![error_of("NotAType", "Expr", "RLEN")]);
         assert_eq!(forced_problems(&two, &report).len(), 1);
-        // A bound that names `Self` in the header of an impl: a `BoundCycle` whose note says that
-        // no type can be written for `Self` (it was `SelfInImplSelfType`).
-        let header = report_with(
-            false,
-            vec![Rejection {
-                note: format!("`Self` is `S1_1<T>` .., {}", IMPL_SELF_TYPE_NOTE),
-                ..error_of("BoundCycle", "Type", "S1_1 < T >")
-            }],
-        );
-        let other = report_with(false, vec![error_of("BoundCycle", "Type", "S1_1 < T >")]);
-        let impl_header = item_with("impl-inherent", "", &[gen::FORCED_IMPL_HEADER_SELF]);
-        assert!(forced_problems(&impl_header, &header).is_empty());
-        assert_eq!(forced_problems(&impl_header, &other).len(), 1);
         // A predicate on a type that names `Self` is a cycle first if a bound of the generics names a
         // leaked type; the error is still the one about that type.
         let predicate = report_with(
@@ -7096,7 +6966,7 @@ mod checks {
         assert!(forced_problems(&cyclic, &predicate).is_empty());
         let elsewhere = report_with(false, vec![error_of("BoundCycle", "Type", "Self :: A0")]);
         assert_eq!(forced_problems(&cyclic, &elsewhere).len(), 1);
-        // `enter_impl` visits the self type and the trait's arguments only: nothing is forced, even if
+        // `enter_impl` visits the trait's arguments only: nothing is forced, even if
         // the item is accepted; `enter_trait` does not read bodies.
         let through_impl = item_with("impl-trait", "impl", &[gen::FORCED_MACRO_PATH]);
         assert!(forced_of(&through_impl).is_empty());
@@ -7555,13 +7425,9 @@ mod checks {
     fn a_failure_of_an_accepted_copy_needs_a_documented_class_and_a_shape() {
         let unprovable_assoc = allowed_report(vec![allowed("BoundCycle", "Self :: A0")]);
         let unprovable_self = allowed_report(vec![allowed("BoundCycle", "Self")]);
-        // The diagnostic names the struct `S4_1`, as the one of a collision does.
-        let classify_text = |tags_of: &[&str], codes: &[&str], text: &str, report: &Report| {
-            let diagnostics: Vec<(&str, &str)> = codes.iter().map(|code| (*code, text)).collect();
-            unexplained_accept(&tags(tags_of), &diagnostics, report)
-        };
         let classify = |tags_of: &[&str], codes: &[&str], report: &Report| {
-            classify_text(tags_of, codes, "expected `m0::n0::S4_1<'a, T, U>`", report)
+            let diagnostics: Vec<(&str, &str)> = codes.iter().map(|code| (*code, "")).collect();
+            unexplained_accept(&tags(tags_of), &diagnostics, report)
         };
         // (i): a predicate that names `Self`, and a bound that names a leaked type.
         assert_eq!(
@@ -7595,73 +7461,6 @@ mod checks {
             Ok("(ii)")
         );
         assert!(classify(&["alias_bound"], &["E0277"], &unprovable_self).is_err());
-        // (iii): the self type of an impl that a bound cuts, whatever the error code that the copy
-        // gets, and only for an impl.
-        let cut = Report {
-            kind: "impl-inherent".into(),
-            allowed: true,
-            rejections: vec![allowed("BoundCycle", "S4_1 < 'a , T , U >")],
-            ..Default::default()
-        };
-        for code in ["E0053", "E0276", "E0277", "E0308"] {
-            assert_eq!(
-                classify(&["bound_cycle", "self_in_predicate"], &[code], &cut),
-                Ok("(iii)"),
-                "{}",
-                code
-            );
-        }
-        assert!(classify(&["bound_cycle", "self_in_predicate"], &["E0425"], &cut).is_err());
-        // A diagnostic that does not name the path of the cut type is not the collision, and a
-        // `Self` or a generic is no path of a struct.
-        let problems = classify_text(
-            &["bound_cycle", "self_in_predicate"],
-            &["E0308"],
-            "mismatched types: expected `u8`",
-            &cut,
-        )
-        .unwrap_err();
-        assert!(
-            problems[0].starts_with("NOT A KNOWN FAILURE"),
-            "{:?}",
-            problems
-        );
-        for tokens in [
-            "Self",
-            "T",
-            "T :: Item",
-            "< T as Tr > :: A",
-            ":: p :: S4_1 < T >",
-        ] {
-            let other = Report {
-                rejections: vec![allowed("BoundCycle", tokens)],
-                ..cut.clone()
-            };
-            assert!(
-                classify(&["bound_cycle", "self_in_predicate"], &["E0308"], &other).is_err(),
-                "{}",
-                tokens
-            );
-        }
-        // The head behind a reference.
-        let reference = Report {
-            rejections: vec![allowed("BoundCycle", "& 'a S4_1 < 'a , T , U >")],
-            ..cut.clone()
-        };
-        assert_eq!(
-            classify(
-                &["bound_cycle", "self_in_predicate"],
-                &["E0308"],
-                &reference
-            ),
-            Ok("(iii)")
-        );
-        let problems = classify(&["bound_cycle"], &["E0308"], &cut).unwrap_err();
-        assert!(
-            problems[0].starts_with("NO SHAPE THAT GIVES IT"),
-            "{:?}",
-            problems
-        );
         // Anything else is not a known failure: the lifetime that E0195 was about, another code, an
         // error that was not allowed, every diagnostic of the item counts.
         let all = &["bound_cycle", "self_in_predicate", "alias_bound"];
