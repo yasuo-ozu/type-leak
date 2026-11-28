@@ -913,10 +913,10 @@ pub enum Reason {
     /// - it is the self type of an impl, where `Self` stands for it: a bound of the impl names `Self`,
     ///   or a bound of its generics names a leaked type and a bound or where predicate of the impl or of
     ///   a method names `Self`;
-    /// - a where predicate in its context is on a type that is no generic, holds a leaked type and
-    ///   names a type or const generic (`Pair<T, T>: Clone`; not one of `Sized` only, nor one that
-    ///   names `Self`): the impl that proves it may need it (a derived `Clone` needs `T: Clone`), and
-    ///   the Leaker cannot tell. Each such type is written as written.
+    /// - it is in a where predicate on a type that is no generic, which holds a leaked type and names
+    ///   a type or const generic (`Pair<T, T>: Clone`; not one of `Sized` only, nor one that names
+    ///   `Self`): the impl that proves it may need it (a derived `Clone` needs `T: Clone`), and the
+    ///   Leaker cannot tell.
     ///
     /// ```ignore
     /// struct S<T>(T) where Rel<Self>: Copy;  // `Rel<Self>`: Resolves(Rel)

@@ -20516,6 +20516,11 @@ fn f137_a_path_that_may_hide_the_lifetime_of_an_output_counts_for_a_leaked_type(
 fn f139_leak(item: &Item, prelude_only: bool) -> (Vec<Assumed>, Vec<String>, Vec<String>) {
     let rule = Rules::new().prelude();
     let rule = if prelude_only { rule } else { rule.primitive() };
+    f139_leak_with(item, rule)
+}
+
+/// Like `f139_leak()`, with the rule `rule`.
+fn f139_leak_with<A: Allow>(item: &Item, rule: A) -> (Vec<Assumed>, Vec<String>, Vec<String>) {
     let mut leaker = Leaker::with_rule(rule);
     common::intern_item(&mut leaker, item);
     let result = leaker.into_referrer();
@@ -20544,12 +20549,13 @@ fn f139_leak(item: &Item, prelude_only: bool) -> (Vec<Assumed>, Vec<String>, Vec
 /// which needs the predicate, as the impl of `Cl<T>` does (E0277 `T: Clone`). Also a predicate that
 /// links two entries (`Pair<T, T>: PartialEq<Cl<T>>`), of a method, a trait or a GAT, with a
 /// binder, an outlives bound, a primitive type that the rule does not allow.
-/// Fix: a type in a bound or where predicate whose context has a where predicate on a type that is no
-/// generic, that holds a leaked type and names a type or const generic, is copied as written, with
-/// a `BoundCycle` error that assumes that its paths resolve; the impls keep the predicate. Not a
-/// predicate of `Sized` only (rustc proves it by the fields), one that names `Self` (F121's), nor
-/// one with no type or const generic. Limitation: the Leaker cannot tell whether the impl that
-/// proves the predicate needs it, so an item whose copy compiled is rejected too (`T: Clone`).
+/// Fix: a type in a where predicate of its context that is on a type that is no generic, holds a
+/// leaked type and names a type or const generic, is copied as written, with a `BoundCycle` error
+/// that assumes that its paths resolve; the impls keep the predicate. A type outside that predicate
+/// stays an entry. Not a predicate of `Sized` only (rustc proves it by the fields), one that names
+/// `Self` (F121's), nor one with no type or const generic. Limitation: the Leaker cannot tell
+/// whether the impl that proves the predicate needs it, so an item whose copy compiled is rejected
+/// too (`T: Clone`).
 #[test]
 fn f139_a_where_predicate_on_a_type_that_holds_a_leaked_type_is_copied_as_written() {
     let pair = || {
@@ -20760,6 +20766,52 @@ fn f139_a_where_predicate_on_a_type_that_holds_a_leaked_type_is_copied_as_writte
             s(item)
         );
     }
+
+    // Without the prelude, `<T as Iterator>::Item` is leaked: in the predicate it is copied as
+    // written (the copy was E0277 `<T as Iterator>::Item: Clone`). A leaked type outside the
+    // predicate stays an entry (here F26 leaves out the bound that holds it): the copy writes the
+    // predicate as written, which its impl needs.
+    let projection: Item = parse_quote!(
+        pub struct S<T: ::core::iter::Iterator>
+        where
+            ::core::option::Option<<T as Iterator>::Item>: ::core::clone::Clone,
+        {
+            pub cl: Cl<T>,
+        }
+    );
+    let (errors, recovered, _) = f139_leak_with(&projection, Rules::new().primitive());
+    assert_eq!(
+        (errors, recovered),
+        (
+            vec![(
+                Reason::BoundCycle,
+                "<TasIterator>::Item".to_string(),
+                vec!["Iterator".to_string()]
+            )],
+            vec!["Cl<T>".to_string()]
+        )
+    );
+    let outside: Item = parse_quote!(
+        pub struct S<T: ::p::WIter>
+        where
+            T: ::core::ops::Fn(<T as Iterator>::Item) -> u8,
+            Cl<T>: ::core::default::Default,
+        {
+            pub t: T,
+        }
+    );
+    let (errors, recovered, _) = f139_leak_with(&outside, Rules::new().primitive());
+    assert_eq!(
+        (errors, recovered),
+        (
+            vec![(
+                Reason::BoundCycle,
+                "Cl<T>".to_string(),
+                vec!["Cl".to_string()]
+            )],
+            vec!["<TasIterator>::Item".to_string()]
+        )
+    );
 
     // The error says why, and what to write.
     let item: Item = parse_quote!(

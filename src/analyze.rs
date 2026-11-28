@@ -2089,7 +2089,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 let bound = match self.trait_cycle(context) {
                     Some(bound) => bound,
                     None => {
-                        return (self.type_predicate(context))
+                        return (self.type_predicate(ty, context))
                             .map(|predicate| type_predicate_error(ty, &predicate))
                     }
                 };
@@ -2215,14 +2215,15 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             .cloned()
     }
 
-    /// Returns the where predicate of `context` on a type that is no generic and holds a type that
-    /// must be leaked (`Pair<T, T>: Clone`), if a predicate of the item is being visited: the copy
-    /// writes it with a path through the Repeater, whose impl needs the predicate, and the impl that
-    /// proves it may need it too (a derived `Clone` needs `T: Clone`; E0277). Not one of `Sized`
-    /// only, which rustc proves by the fields, nor one that names `Self` (`self_predicate()`,
-    /// `trait_cycle()`), nor in a context without a type or const generic, where an impl proves it
-    /// for its types.
-    fn type_predicate(&mut self, context: &Context) -> Option<WherePredicate> {
+    /// Returns the where predicate of `context` that holds `ty`, is on a type that is no generic and
+    /// holds a type that must be leaked (`Pair<T, T>: Clone`), if a predicate of the item is being
+    /// visited: the copy writes it with a path through the Repeater, whose impl needs the
+    /// predicate, and the impl that proves it may need it too (a derived `Clone` needs `T: Clone`;
+    /// E0277). Not one of `Sized` only, which rustc proves by the fields, nor one that names `Self`
+    /// (`self_predicate()`, `trait_cycle()`), nor in a context without a type or const generic,
+    /// where an impl proves it for its types. A type outside the predicate is not concerned: the
+    /// copy writes the leaked types in it as written.
+    fn type_predicate(&mut self, ty: &Type, context: &Context) -> Option<WherePredicate> {
         let generic = |param: &GenericParam| !matches!(param, GenericParam::Lifetime(_));
         let parameter_self = matches!(
             context.self_ty,
@@ -2233,7 +2234,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         }
         predicates_of(&context.generics)
             .find(|predicate| {
-                !needs_environment(predicate, context)
+                predicate_contains(predicate, ty)
+                    && !needs_environment(predicate, context)
                     && !only_sized(predicate)
                     && !where_predicate_mentions_self(predicate)
                     && self.probe_names_leaked(context, false, true, |probe| {
@@ -2247,7 +2249,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.env_unstable_bound(context, optional).is_some()
             || self.trait_cycle(context).is_some()
             || self.self_predicate(ty, context).is_some()
-            || self.type_predicate(context).is_some()
+            || self.type_predicate(ty, context).is_some()
     }
 
     fn in_context<R>(
