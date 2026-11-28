@@ -873,3 +873,24 @@ pub mod p9309 {
         }
     });
 }
+
+/// 9310 (F142): the impl for `Arg9310<'b>`, whose methods `complete_args()` writes, names the elided
+/// output as a lifetime of the method (`'__tl_s0`).
+pub mod p9310 {
+    use type_leak_test_leaker::p9310::Take9310;
+
+    pub struct Arg9310<'a>(pub &'a u8);
+
+    pub struct Inner9310;
+
+    impl<'b> Take9310<Arg9310<'b>> for Inner9310 {
+        fn take<'y>(self, x: Arg9310<'b>, y: &'y u8) -> &'y u8 {
+            let _ = x;
+            y
+        }
+    }
+
+    pub struct Outer9310(pub Inner9310);
+
+    type_leak_test_leaker::p9310::Take9310!(impl<'b> Take9310<Arg9310<'b>> for Outer9310 => 0);
+}

@@ -21161,3 +21161,72 @@ fn f141_an_entry_that_adds_a_lifetime_to_a_method_with_an_elided_output_is_named
         assert_eq!(errors, ["Rel < Self >"], "{}", s(item));
     }
 }
+
+// ── F142 ─────────────────────────────────────────────────────────────────────
+
+/// F142 (fixed): an argument with a lifetime broke the elided output of a method that `Substitute`
+/// wrote for a use site.
+///
+/// Trigger: `trait Tr<T> { fn m(x: T, y: &u8) -> &u8; }` implemented as `impl<'b> Tr<L<'b>> for W`,
+/// with the methods written by the `Substitute` of `complete_args()` (fixture 9310): `fn m(x: L<'b>,
+/// y: &u8) -> &u8` (E0106). Same for a path through the Repeater whose arguments name `T`.
+/// Fix: `Substitute` writes the types of a signature as one function pointer, whose elided output
+/// it names where the arguments add lifetimes to the inputs (F70), and declares the name on the
+/// method: `fn m<'__tl_s0>(x: L<'b>, y: &'__tl_s0 u8) -> &'__tl_s0 u8`. Not where a receiver has a
+/// lifetime, and not by `substitute_args()`, which writes types one by one.
+#[test]
+fn f142_an_argument_with_a_lifetime_breaks_the_elided_output_of_a_method_at_a_use_site() {
+    let item: ItemTrait = parse_quote!(
+        trait Tr<T> {
+            fn m(x: T, y: &u8) -> &u8;
+            fn n(x: Rel<T>, y: &u8) -> &u8;
+            fn k(&self, x: T, y: &u8) -> &u8;
+            fn b(self: &Box<Self>, x: T, y: &u8) -> &u8;
+        }
+    );
+    let mut leaker = common::std_leaker();
+    let context = leaker.intern_trait(&item);
+    let referrer = leaker.into_referrer();
+    let projection = common::projection(repeater(), 7);
+    let mut copy = item.clone();
+    referrer
+        .visitor(context, &projection)
+        .visit_item_trait_mut(&mut copy);
+    let given: Vec<GenericArgument> = vec![parse_quote!(L<'b>)];
+    let mut substitute = referrer
+        .complete_args(context, &given, &projection)
+        .unwrap();
+    let _ = referrer.finish();
+    let mut signatures = Vec::new();
+    for member in &mut copy.items {
+        if let TraitItem::Fn(f) = member {
+            substitute.visit_signature_mut(&mut f.sig);
+            let inputs: Vec<String> = (f.sig.inputs.iter())
+                .map(|input| match input {
+                    FnArg::Typed(arg) if s(&arg.ty).starts_with("< ()") => "P".to_string(),
+                    input => s(input),
+                })
+                .collect();
+            signatures.push(format!(
+                "{} {} ({}) {}",
+                f.sig.ident,
+                s(&f.sig.generics),
+                inputs.join(", "),
+                s(&f.sig.output)
+            ));
+        }
+    }
+    assert_eq!(
+        signatures,
+        [
+            "m < '__tl_s0 > (x : L < 'b >, y : & '__tl_s0 u8) -> & '__tl_s0 u8",
+            "n < '__tl_s0 > (P, y : & '__tl_s0 u8) -> & '__tl_s0 u8",
+            // The receiver gives the output its lifetime.
+            "k  (& self, x : L < 'b >, y : & u8) -> & u8",
+            // A receiver with a lifetime: each type alone, as before.
+            "b  (self : & Box < Self >, x : L < 'b >, y : & u8) -> & u8",
+        ]
+    );
+    // The path of `n` has the argument.
+    assert!(s(&copy).contains("(L < 'b > ,)"), "{}", s(&copy));
+}

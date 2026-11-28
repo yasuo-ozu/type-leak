@@ -1,7 +1,9 @@
 //! Encoding generic parameters and arguments into types, and the arguments of a use site.
 
 use crate::context::{Context, SelfRequirement};
-use crate::elided::{fold_bare_fn, fold_bound, merge_binders, FreshLifetimes, Site};
+use crate::elided::{
+    fold_bare_fn, fold_bound, merge_binders, write_as_fn_pointer, FreshLifetimes, Site,
+};
 use crate::referrer::BoundRecording;
 use crate::repeater::slot_const;
 use crate::util::{
@@ -992,7 +994,9 @@ fn substitute_in<F: FnMut(&Ident, Kind) -> Option<GenericArgument>>(
 /// has its own scope. A signature or a type can be visited alone.
 ///
 /// It writes the types and the lifetimes outside types (`&'a self`, `T: 'a`, `where Self: 'a`). It
-/// finds a parameter by name and kind (`'T` and `T` are two). `Self` and other names stay.
+/// finds a parameter by name and kind (`'T` and `T` are two). `Self` and other names stay. Where an
+/// argument adds lifetimes to the inputs of a signature, its elided output gets a lifetime of the
+/// function (`fn m<'__tl_s0>(x: L<'b>, y: &'__tl_s0 u8) -> &'__tl_s0 u8`), unless a receiver has one.
 ///
 /// `T::A` becomes `<V as Trait>::A` with the one trait bound of `T` (inline or in the where clause);
 /// without exactly one bound it is `<V>::A`, which rustc refuses (E0223) unless `V` is a type
@@ -1123,6 +1127,34 @@ impl VisitMut for Substitute {
             if let Some(TypeParamBound::Trait(written)) = bounds.into_iter().next() {
                 *bound = written;
             }
+        }
+    }
+
+    // The types of a signature are written as one function pointer: where a value adds lifetimes to
+    // its inputs, its elided output gets a lifetime of the function.
+    fn visit_signature_mut(&mut self, sig: &mut Signature) {
+        self.visit_generics_mut(&mut sig.generics);
+        for input in sig.inputs.iter_mut() {
+            match input {
+                FnArg::Receiver(receiver) => self.visit_receiver_mut(receiver),
+                FnArg::Typed(arg) => {
+                    for attr in &mut arg.attrs {
+                        self.visit_attribute_mut(attr);
+                    }
+                    self.visit_pat_mut(&mut arg.pat);
+                }
+            }
+        }
+        if let Some(variadic) = &mut sig.variadic {
+            self.visit_variadic_mut(variadic);
+        }
+        if !write_as_fn_pointer(sig, |ty| self.visit_type_mut(ty)) {
+            for input in sig.inputs.iter_mut() {
+                if let FnArg::Typed(arg) = input {
+                    self.visit_type_mut(&mut arg.ty);
+                }
+            }
+            self.visit_return_type_mut(&mut sig.output);
         }
     }
 

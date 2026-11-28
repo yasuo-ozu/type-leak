@@ -258,6 +258,46 @@ impl MethodSig<'_> {
     }
 }
 
+/// Writes the types of `sig` as one function pointer with `write`, which names its elided lifetime
+/// as it does for a function pointer ([`fold_bare_fn()`]): the name is declared on the function.
+/// Returns `false`, writing nothing, where a receiver has a lifetime.
+pub(crate) fn write_as_fn_pointer(sig: &mut Signature, write: impl FnOnce(&mut Type)) -> bool {
+    let mut method = MethodSig { sig, binder: None };
+    let mut ty = match method.parts() {
+        Some((_, inputs, output)) => Type::BareFn(TypeBareFn {
+            lifetimes: None,
+            unsafety: None,
+            abi: None,
+            fn_token: Default::default(),
+            paren_token: Default::default(),
+            inputs: (inputs.iter())
+                .map(|input| BareFnArg {
+                    attrs: Vec::new(),
+                    name: None,
+                    ty: (**input).clone(),
+                })
+                .collect(),
+            variadic: None,
+            output: output.clone(),
+        }),
+        None => return false,
+    };
+    write(&mut ty);
+    let written = match ty {
+        Type::BareFn(written) => written,
+        _ => unreachable!("a function pointer is written as one"),
+    };
+    if let Some((_, inputs, output)) = method.parts() {
+        for (input, arg) in inputs.into_iter().zip(written.inputs) {
+            *input = arg.ty;
+        }
+        *output = written.output;
+    }
+    method.binder = written.lifetimes;
+    method.declare();
+    true
+}
+
 impl ToTokens for MethodSig<'_> {
     fn to_tokens(&self, tokens: &mut TokenStream) {
         self.binder.to_tokens(tokens);

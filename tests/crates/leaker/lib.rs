@@ -3812,3 +3812,15 @@ pub mod p9309 {
         }
     }
 }
+
+/// Fixture 9310 (F142): a trait whose method takes a value of its parameter and elides its output,
+/// implemented in the Referrer's crate for an argument with a lifetime through `complete_args()`.
+/// It fails to build on the code before the fix (E0106 in the impl).
+pub mod p9310 {
+    use type_leak_test_macro::leak;
+
+    #[leak(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9310)]
+    pub trait Take9310<T> {
+        fn take(self, x: T, y: &u8) -> &u8;
+    }
+}

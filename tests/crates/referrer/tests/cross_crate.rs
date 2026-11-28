@@ -3073,3 +3073,13 @@ fn an_entry_that_adds_a_lifetime_to_a_method_gets_the_elided_output_named() {
     assert_eq!(*Local9309::<u8>::pick(Rel9309(PhantomData), &n), 5);
     let _: Rel9309<_> = Local9309::<u8>::same(Rel9309(PhantomData));
 }
+
+/// Fixture 9310 (F142): the impl that `complete_args()` writes for an argument with a lifetime
+/// builds, and forwards to the field.
+#[test]
+fn an_argument_with_a_lifetime_gets_the_elided_output_of_a_method_named() {
+    use type_leak_test_leaker::p9310::Take9310;
+    use type_leak_test_referrer::p9310::{Arg9310, Inner9310, Outer9310};
+    let (x, y) = (1u8, 2u8);
+    assert_eq!(*Outer9310(Inner9310).take(Arg9310(&x), &y), 2);
+}
