@@ -3083,3 +3083,16 @@ fn an_argument_with_a_lifetime_gets_the_elided_output_of_a_method_named() {
     let (x, y) = (1u8, 2u8);
     assert_eq!(*Outer9310(Inner9310).take(Arg9310(&x), &y), 2);
 }
+
+/// Fixture 9311 (F143, #22 R1): the copies build, and their methods return the original types.
+#[test]
+fn a_predicate_on_self_gives_no_self_to_an_entry_that_does_not_name_it() {
+    use type_leak_test_leaker::p9311::Wrap9311;
+    use type_leak_test_referrer::p9311::{Local9311, LocalPair9311};
+    let local = Local9311(5u8);
+    let wrap: Wrap9311<'_, u8> = local.wrap();
+    assert_eq!(*wrap.0, 5);
+    let pair = LocalPair9311(6u8, 7u8);
+    let first: Wrap9311<'_, u8> = pair.first();
+    assert_eq!(*first.0, 6);
+}

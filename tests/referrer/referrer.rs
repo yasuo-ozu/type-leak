@@ -476,17 +476,17 @@ fn test_has_self() {
     assert!(!referrer.has_self());
 }
 
-/// `has_self()` is true if some entry names `Self` or its context's generics do, also if its
-/// context has `Self` only in `Self: 'a`, which is not a leaked type nor a generic of the context.
+/// `has_self()` is true if some entry names `Self` or its context's generics do (`T: AsRef<Self>`),
+/// not if the context would have `Self` only in `Self: 'a` (F143).
 #[test]
 fn has_self_is_true_if_some_entry_needs_self() {
     let mut leaker = Leaker::new();
     leaker.intern_trait(&parse_quote!(
-        trait Tr<'a>
+        trait Tr<'a, T: ::core::convert::AsRef<Self>>
         where
             Self: 'a,
         {
-            fn f(&'a self) -> &'a Rel;
+            fn f(&'a self) -> &'a Rel<T>;
         }
     ));
     let referrer = leaker.into_referrer().clean();
@@ -497,6 +497,18 @@ fn has_self_is_true_if_some_entry_needs_self() {
     assert!(referrer.has_self());
     let parsed: Referrer = parse2(quote!(#referrer)).unwrap();
     assert!(parsed.has_self());
+    let mut leaker = Leaker::new();
+    leaker.intern_trait(&parse_quote!(
+        trait Tr<'a>
+        where
+            Self: 'a,
+        {
+            fn f(&'a self) -> &'a Rel;
+        }
+    ));
+    let referrer = leaker.into_referrer().clean();
+    assert!(!referrer.is_empty());
+    assert!(!referrer.has_self());
 }
 
 #[test]

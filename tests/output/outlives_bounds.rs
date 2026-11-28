@@ -2198,14 +2198,14 @@ mod self_outlives {
                 "< 'a , 'b , 'c > where Self : :: core :: marker :: Sized",
                 &["'a", "'c"],
             ),
-            // Written alone, with no bound which the type implies (`Rel<'a, T>` has no `Self`, and a
-            // path with a lifetime implies no bound on `T` either).
+            // Written alone, for a type that does not name `Self` (`Rel<'a, T>`; a path with a
+            // lifetime implies no bound on `T` either): no part of its context (F143).
             (
                 parse_quote! {
                     trait Tr { fn f<'a, T>(&self, x: Rel<'a, T>) where Self: 'a; }
                 },
                 "< 'a , T >",
-                &["'a"],
+                &[],
             ),
             // The reference implies `Self: 'a`.
             (
@@ -2391,7 +2391,8 @@ mod self_outlives {
                     fn g<'a>(&self, x: Rel<'a, Self>) where Self: ::core::marker::Sized;
                 }
             },
-            // Written, and not implied by the type: it makes the context depend on `Self`.
+            // Written, and not implied by the type, which does not name `Self`: no part of its
+            // context (F143).
             parse_quote! {
                 trait Tr {
                     fn f<'a, T>(&self, x: Rel<'a, T>) where Self: 'a;
@@ -2489,15 +2490,16 @@ mod self_outlives {
     }
 
     #[test]
-    fn a_written_bound_makes_the_entry_need_self() {
+    fn a_written_bound_makes_only_an_entry_that_names_self_need_it() {
         // The bound is not among the predicates of the generics, but the implementation needs
-        // `Self` to encode it (`&'a __S`), so the entry names `Self` through its context.
+        // `Self` to encode it (`&'a __S`): an entry that names `Self` takes it. One that does not
+        // name `Self` does not (F143).
         let leak = |items: proc_macro2::TokenStream| {
             let mut leaker = Leaker::new();
             common::intern_fns(&mut leaker, &Generics::default(), items);
             leaker.into_referrer().clean()
         };
-        let referrer = leak(quote! { fn f<'a, T>(&self, x: Rel<'a, T>) where Self: 'a; });
+        let referrer = leak(quote! { fn f<'a>(&self, x: Rel<'a, Self>) where Self: 'a; });
         assert_eq!(
             common::entry(&referrer, 0).self_outlives.as_slice(),
             lifetimes(&["'a"])
@@ -2506,11 +2508,12 @@ mod self_outlives {
             &referrer,
             common::entry_id_at(&referrer, 0)
         ));
-        // Without it, or with a bound which the type does not mention, nothing in the context
-        // mentions `Self`.
+        // Without it, with a bound which the type does not mention, or for a type that does not
+        // name `Self`, nothing in the context mentions `Self`.
         for items in [
             quote! { fn f<'a, T>(&self, x: Rel<'a, T>); },
             quote! { fn f<'a, T>(&self, x: Rel<'a, T>) where Self: 'static; },
+            quote! { fn f<'a, T>(&self, x: Rel<'a, T>) where Self: 'a; },
         ] {
             let referrer = leak(items.clone());
             assert!(

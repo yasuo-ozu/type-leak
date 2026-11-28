@@ -894,3 +894,50 @@ pub mod p9310 {
 
     type_leak_test_leaker::p9310::Take9310!(impl<'b> Take9310<Arg9310<'b>> for Outer9310 => 0);
 }
+
+/// 9311 (F143): the copies of the impls, with the host for `Held9311` and none for `Pair9311`, and of
+/// `Ask9311`'s method for `Local9311`, which does not implement it. The leaked types are not in
+/// scope here: the paths through the Repeater replace them (the bodies name `Wrap9311`).
+pub mod p9311 {
+    use type_leak_test_leaker::p9311::Wrap9311 as MakeWrap;
+
+    pub struct Local9311<T>(pub T);
+
+    type_leak_test_leaker::__tl_type_Held9311!(copy [::type_leak_test_leaker::p9311::Held9311<T>] {
+        impl<'a, T: 'a> Local9311<T>
+        where
+            Self: 'a,
+        {
+            pub fn me(&'a self) -> Rel9311<&'a Self> {
+                unimplemented!()
+            }
+            pub fn wrap(&'a self) -> Wrap9311<'a, T> {
+                MakeWrap(&self.0)
+            }
+        }
+    });
+
+    pub struct LocalPair9311<T>(pub T, pub T);
+
+    type_leak_test_leaker::__tl_type_Pair9311!(copy [] {
+        impl<'a, T> LocalPair9311<T>
+        where
+            Self: 'a,
+        {
+            pub fn first(&'a self) -> Wrap9311<'a, T> {
+                MakeWrap(&self.0)
+            }
+        }
+    });
+
+    type_leak_test_leaker::p9311::Ask9311!(copy [] {
+        impl<'a, T: 'a> Local9311<T>
+        where
+            Self: 'a,
+        {
+            pub fn ask(&self) -> Rel9311<&'a T> {
+                unimplemented!()
+            }
+        }
+    });
+}

@@ -758,7 +758,8 @@ pub struct Context {
     /// `Self` is not a generic, so these bounds are not in `generics`.
     ///
     /// ```ignore
-    /// // In crate a: `&'a Self` in the entry needs `Self: 'a`, as does `where Self: 'a` on the trait.
+    /// // In crate a: `&'a Self` in the entry needs `Self: 'a`, as does `where Self: 'a` on the trait
+    /// // for an entry that names `Self` (in its type or its context).
     /// pub trait Tr { fn f<'a>(&'a self) -> Rel<&'a Self>; }
     /// // `self_outlives` of the context of `Rel<&'a Self>`:
     /// ['a]
@@ -919,7 +920,7 @@ impl Context {
         }
         // The self type, or an associated type of its trait, is well-formed only with the bounds
         // that the item declares (E0277 in the Leaker's crate otherwise). A type that depends on
-        // `Self` only through a bound or `Self: 'x` keeps those of the generics `Self` names.
+        // `Self` only through a bound keeps those of the generics `Self` names.
         let keep = if names_self_type || type_mentions_self(ty) {
             Whole::Everything
         } else {
@@ -1027,8 +1028,21 @@ impl Context {
                 }
             }
         }
+        let outlived = if mentions_self {
+            Vec::new()
+        } else {
+            gather.self_outlived()
+        };
         let mut params: Vec<GenericParam> = gather.params.into_values().collect();
         let mut predicates: Vec<WherePredicate> = gather.predicates.into_values().collect();
+        // A `Self: 'a` says what the generics of the type that `Self` is outlive: `impl<'a, T>
+        // Tr<'a> for S<T> where Self: 'a` has `T: 'a`, which a context without `Self` keeps.
+        let substituted = match self_req.and_then(SelfRequirement::item_type) {
+            Some(self_ty) => {
+                self_type_outlives(self_ty, &outlived, scopes, &mut params, &predicates)
+            }
+            None => false,
+        };
         let mut self_outlives = Vec::new();
         // A written `Self: 'a` moves into `self_outlives`, so written and implied give one context.
         if self_req.is_some() {
@@ -1052,7 +1066,12 @@ impl Context {
             Some(_) if free_self => Some(SelfRequirement::Any),
             self_req => self_req.cloned(),
         };
-        Some(Self::new(generics, self_ty).with_self_outlives(self_outlives))
+        let mut context = Self::new(generics, self_ty).with_self_outlives(self_outlives);
+        // The Referrer needs the self type to add them too (`names_self()`).
+        if substituted {
+            context.substituted = self_req.cloned();
+        }
+        Some(context)
     }
 
     pub(crate) fn none() -> Self {
@@ -1269,6 +1288,11 @@ fn bounded_generic(predicate: &WherePredicate) -> Option<String> {
     }
 }
 
+/// Returns `true` if the bounded type of `predicate` names `Self` (`Self: 'a`, `Self::A: Tr`).
+fn bounds_self(predicate: &WherePredicate) -> bool {
+    matches!(predicate, WherePredicate::Type(predicate) if type_mentions_self(&predicate.bounded_ty))
+}
+
 /// Returns `true` if `predicate` of `scopes[at]` bounds a generic in scope there or an associated
 /// type of one (`T`, `T::Item`, `<T as Tr>::Item`, `'a`), which only the environment proves.
 fn bounds_generic(scopes: &[Scope], at: usize, predicate: &WherePredicate) -> bool {
@@ -1301,6 +1325,7 @@ impl<'a> Gather<'a> {
     }
 
     /// Takes the where predicates on `Self` (`where Self: Sized`): the impl must declare them too.
+    /// Only what names `Self` takes them.
     fn sweep_self(&mut self) {
         let scopes = self.scopes;
         for (ix, scope) in scopes.iter().enumerate() {
@@ -1309,17 +1334,41 @@ impl<'a> Gather<'a> {
                 continue;
             }
             for (k, predicate) in scope.predicates.iter().enumerate() {
-                let bounds_self = match predicate {
-                    WherePredicate::Type(predicate) => type_mentions_self(&predicate.bounded_ty),
-                    _ => false,
-                };
-                if bounds_self && !self.predicates.contains_key(&(ix, k)) {
+                if bounds_self(predicate) && !self.predicates.contains_key(&(ix, k)) {
                     let names = names_in(predicate);
                     self.predicates.insert((ix, k), predicate.clone());
                     push_names(&mut self.work, scopes, ix, names);
                 }
             }
         }
+    }
+
+    /// The lifetimes of the predicates `Self: 'a` of the scopes whose `Self` is the type's.
+    fn self_outlived(&self) -> Vec<Lifetime> {
+        let mut outlived: Vec<Lifetime> = Vec::new();
+        for (ix, scope) in self.scopes.iter().enumerate() {
+            if self.foreign(ix).is_some() {
+                continue;
+            }
+            for predicate in &scope.predicates {
+                let bounds = match predicate {
+                    WherePredicate::Type(predicate)
+                        if predicate.lifetimes.is_none() && is_bare_self(&predicate.bounded_ty) =>
+                    {
+                        &predicate.bounds
+                    }
+                    _ => continue,
+                };
+                for bound in bounds {
+                    if let TypeParamBound::Lifetime(lifetime) = bound {
+                        if !has_lifetime(&outlived, lifetime) {
+                            outlived.push(lifetime.clone());
+                        }
+                    }
+                }
+            }
+        }
+        outlived
     }
 
     /// Takes the generic `name`, the parameter `pos` of `scopes[ix]`, and the where predicates that
@@ -1370,13 +1419,14 @@ impl<'a> Gather<'a> {
                 };
                 let names = names_in(predicate);
                 // A predicate on a generic is a bound of it, as `canonicalize()` makes it: it is in
-                // the context of what uses that generic, not of what its arguments name. Any other
-                // predicate belongs to each generic it names.
+                // the context of what uses that generic, not of what its arguments name. A
+                // predicate on `Self` belongs to what names `Self` (`sweep_self()`), unless it is
+                // another scope's `Self`. Any other predicate belongs to each generic it names.
                 let bounded = bounded_generic(predicate)
                     .and_then(|bounded| declared_at(scopes, at, &bounded));
                 let belongs = match bounded {
                     Some(bounded) => bounded == (ix, pos),
-                    None => names.contains(name),
+                    None => names.contains(name) && (foreign || !bounds_self(predicate)),
                 };
                 if belongs {
                     let mentions_self = where_predicate_mentions_self(predicate);
@@ -2117,6 +2167,53 @@ fn add_implied_outlives(
             }
         }
     }
+}
+
+/// Adds to `params` the bounds that `self_ty: 'a` gives them, for each lifetime `'a` of `outlived`
+/// among them. Returns `true` if it added one.
+fn self_type_outlives(
+    self_ty: &Type,
+    outlived: &[Lifetime],
+    scopes: &[Scope],
+    params: &mut [GenericParam],
+    predicates: &[WherePredicate],
+) -> bool {
+    let env = Binding::of(params, predicates);
+    let mut found = Vec::new();
+    for lifetime in outlived {
+        if params
+            .iter()
+            .any(|param| is_lifetime_param(param, lifetime))
+        {
+            let referent: Type = parse_quote!(&#lifetime #self_ty);
+            found.extend(implied_outlives(&referent, scopes, params, &env, None, &[]));
+        }
+    }
+    let mut added = false;
+    for (bounded, lifetime) in found {
+        let has = |bound: &TypeParamBound| matches!(bound, TypeParamBound::Lifetime(known) if same_lifetime(known, &lifetime));
+        for param in params.iter_mut() {
+            match (param, &bounded) {
+                (GenericParam::Type(param), Bounded::Type(name))
+                    if &ident_name(&param.ident) == name && !param.bounds.iter().any(has) =>
+                {
+                    param
+                        .bounds
+                        .push(TypeParamBound::Lifetime(lifetime.clone()));
+                    added = true;
+                }
+                (GenericParam::Lifetime(param), Bounded::Lifetime(name))
+                    if same_lifetime(&param.lifetime, name)
+                        && !(param.bounds.iter()).any(|known| same_lifetime(known, &lifetime)) =>
+                {
+                    param.bounds.push(lifetime.clone());
+                    added = true;
+                }
+                _ => (),
+            }
+        }
+    }
+    added
 }
 
 /// The outlives bounds that rustc infers for the ADT with `generics` (`Self` is `self_req`) from

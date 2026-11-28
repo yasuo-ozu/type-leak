@@ -1014,8 +1014,9 @@ fn projection_of_writes_the_host_of_the_impl_of_every_entry() {
 }
 
 /// `DigitProjection::type_of()` writes `Self` as the host for an entry that needs it, whatever the
-/// reason: the type of the entry names it, only the generics of its context do, or only `Self: 'a`
-/// does. The others get `()`, so the path does not mention the host that they do not need.
+/// reason: the type of the entry names it, or only the generics of its context do. The others get
+/// `()`, so the path does not mention the host that they do not need: also those of a context that
+/// `Self: 'a` alone would have tied (F143).
 #[test]
 fn projection_of_writes_the_host_only_for_an_entry_that_needs_self() {
     let items: [(ItemTrait, &[(&str, bool)]); 3] = [
@@ -1039,7 +1040,7 @@ fn projection_of_writes_the_host_only_for_an_entry_that_needs_self() {
             // The default of `U` and the return type of `f`.
             &[("Rel < T >", true), ("Rel < T >", true)],
         ),
-        // Only `Self: 'a` does.
+        // `Self: 'a` alone does not.
         (
             parse_quote!(
                 trait Tr<'a>
@@ -1050,7 +1051,7 @@ fn projection_of_writes_the_host_only_for_an_entry_that_needs_self() {
                     fn g(&self) -> Wrap<'a, u8>;
                 }
             ),
-            &[("Rel < 'a >", true), ("Wrap < 'a , u8 >", true)],
+            &[("Rel < 'a >", false), ("Wrap < 'a , u8 >", false)],
         ),
     ];
     let host: Type = parse_quote!(Host);
@@ -1090,7 +1091,7 @@ fn projection_of_writes_the_host_only_for_an_entry_that_needs_self() {
             );
         }
     }
-    assert_eq!(hosted, 5);
+    assert_eq!(hosted, 3);
 }
 
 // ── An entry whose generics name Self ────────────────────────────────────────────────────────

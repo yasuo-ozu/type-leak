@@ -97,7 +97,9 @@ use syn::*;
 /// `Rel<T>` in `&'a Rel<T>`), but not those that a path implies: write them
 /// (`fn f<'a, T: 'a>(x: Rel<'a, T>)` for `struct Rel<'a, T>(&'a T)`), or the Repeater impl fails
 /// (E0309). Give [`Referrer::visitor()`] the whole item, so that it sees the same bounds. For
-/// `Self: 'a`, see [`Context::self_outlives`](crate::Context::self_outlives).
+/// `Self: 'a`, see [`Context::self_outlives`](crate::Context::self_outlives): it counts only for an
+/// entry that names `Self`; another takes what it says of the generics of the self type (`T: 'a`
+/// in `impl<'a, T> Tr<'a> for S<T> where Self: 'a`).
 ///
 /// ## Binder lifetimes
 ///

@@ -524,8 +524,8 @@ fn a_type_of_a_crate_with_a_relative_type_in_it_is_replaced_as_a_whole() {
 
 /// The type of a crate that has a relative type in it is an entry, so the Referrer finds it in the
 /// scope of the item, and must know what `Self` is there when its context needs `Self` (`X:
-/// Into<Self::A1>`, `Self: 'y`): the top-level context of the trait records it, as it does for any
-/// entry. The type holds only a type that is leaked alone (`Rel<u8>`), so it is no candidate by its
+/// Into<Self::A1>`; not `Self: 'y`, which is no part of a context without `Self`): the top-level
+/// context of the trait records it, as it does for any entry. The type holds only a type that is leaked alone (`Rel<u8>`), so it is no candidate by its
 /// own cause, but a type of another crate is a candidate of either kind.
 #[test]
 fn a_type_of_a_crate_that_needs_self_is_replaced_by_the_referrer() {
@@ -544,9 +544,10 @@ fn a_type_of_a_crate_that_needs_self_is_replaced_by_the_referrer() {
     let context = analyzer.intern_trait(&item);
     let referrer = analyzer.into_referrer().clean();
     assert_eq!(referrer.iter().count(), 2);
-    assert!(referrer
-        .iter()
-        .all(|(_, _, context)| context.self_ty.is_some()));
+    let needs_self: Vec<bool> = (referrer.iter())
+        .map(|(_, _, context)| context.self_ty.is_some())
+        .collect();
+    assert_eq!(needs_self, [true, false]);
     let mut copy = item.clone();
     common::visitor(&referrer, context, common::placeholder).visit_item_trait_mut(&mut copy);
     let expected: ItemTrait = parse_quote!(

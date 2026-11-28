@@ -1814,11 +1814,11 @@ pub mod kinds {
             Wrap<U>: Default;
     }
 
-    // `Self: 'x` brings `Self` into the context of an entry that does not name it (F47): the bound
-    // of the method's generic that F26 leaves out stays out, as the entry does not need it. The
-    // predicates are of `Sized`: with another trait they are F139's.
+    // `Self: 'x` brought `Self` into the context of an entry that does not name it (F47; since F143
+    // it does not): the bound of the method's generic that F26 leaves out stays out, as the entry
+    // does not need it. The predicates are of `Sized`: with another trait they are F139's.
 
-    /// `Y: 'x` pulls `Self: 'x` into the context of `Wrap<Y>`.
+    /// `Y: 'x` pulled `Self: 'x` into the context of `Wrap<Y>`.
     #[prop_leak(id = 9200, prelude = true)]
     pub trait SelfOutlives {
         fn m<'x, Y: 'x + Iterator<Item = u8>>(&self)
@@ -3822,5 +3822,55 @@ pub mod p9310 {
     #[leak(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9310)]
     pub trait Take9310<T> {
         fn take(self, x: T, y: &u8) -> &u8;
+    }
+}
+
+/// Fixture 9311 (F143, #22 R1): a `Self: 'a` beside `T: 'a` in an impl. It gave `'a` and so the
+/// self type's context `Self`, a `BoundCycle`: this crate failed to build on the code before the
+/// fix. Now only the entries that name `Self` need the host: the copies of `Pair9311`'s method with
+/// no host and of `Ask9311`'s method for a type that does not implement it build (E0277 before).
+/// `Wrap9311<'a, T>` in `Pair9311` takes `T: 'a` from `Self: 'a` (E0309 in the impl of the
+/// Repeater without it).
+pub mod p9311 {
+    use core::marker::PhantomData;
+    use type_leak_test_macro::{leak, leak_type};
+
+    pub struct Rel9311<T: ?Sized>(pub PhantomData<*const T>);
+
+    pub struct Wrap9311<'a, T>(pub &'a T);
+
+    pub struct Held9311<T>(pub T);
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9311)]
+    impl<'a, T: 'a> Held9311<T>
+    where
+        Self: 'a,
+    {
+        pub fn me(&'a self) -> Rel9311<&'a Self> {
+            Rel9311(PhantomData)
+        }
+        pub fn wrap(&'a self) -> Wrap9311<'a, T> {
+            Wrap9311(&self.0)
+        }
+    }
+
+    pub struct Pair9311<T>(pub T, pub T);
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9311)]
+    impl<'a, T> Pair9311<T>
+    where
+        Self: 'a,
+    {
+        pub fn first(&'a self) -> Wrap9311<'a, T> {
+            Wrap9311(&self.0)
+        }
+    }
+
+    #[leak(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9311)]
+    pub trait Ask9311<'a, T: 'a>
+    where
+        Self: 'a,
+    {
+        fn ask(&self) -> Rel9311<&'a T>;
     }
 }

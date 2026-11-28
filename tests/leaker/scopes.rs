@@ -754,8 +754,10 @@ fn self_in_the_generics_of_a_scope_which_has_none_keeps_the_types_that_use_them_
         assert_eq!(paths_of(result.errors()), Vec::<&str>::new(), "{}", text);
         // The type that uses the generics is no entry, with no error: a bound that names `Self`
         // keeps it from being leaked. A default is no bound: the type that uses the parameter is an
-        // entry, and the default is written as written.
+        // entry, and the default is written as written. A predicate on `Self` is in no context of a
+        // type that does not name `Self` (F143): the type is an entry too.
         let has_default = s(generics).contains("= Rel < Self >");
+        let on_self = s(&generics.where_clause).contains("Self : 'a");
         let result = common::run(Leaker::new(), |leaker| {
             leaker.enter_generics(generics, |view| {
                 view.visit_type(user);
@@ -764,6 +766,8 @@ fn self_in_the_generics_of_a_scope_which_has_none_keeps_the_types_that_use_them_
         });
         let left = if has_default {
             vec![e("Wrap < T >", "< T >"), e("Rel", "")]
+        } else if on_self {
+            vec![e("Wrap < & 'a T >", "< 'a , T : 'a >"), e("Rel", "")]
         } else {
             vec![e("Rel", "")]
         };

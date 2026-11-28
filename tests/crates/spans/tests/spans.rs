@@ -563,12 +563,13 @@ fn the_check_of_a_primitive_name_is_at_the_name() {
     assert_eq!(names, ["u8", "u16"]);
 }
 
-/// The error of a `Self` in the self type of an impl is at the `Self` of `Self: 'a`, which ties the
-/// entry to `Self`, not at the first `Self` of the where clause (`Self::Y`, whose predicate has
-/// nothing to do with the entry).
+/// The error of a `Self` in the self type of an impl is at the `Self` of `T: AsRef<Self>`, which ties
+/// the entry to `Self`, not at the first `Self` of the where clause (`Self::Y`, whose predicate has
+/// nothing to do with the entry). (`Self: 'a` alone ties nothing.)
 #[test]
 fn the_span_of_the_self_that_ties_an_entry_is_the_one_of_its_outlives_predicate() {
-    let source = "impl<'a, T, U> Tr<U> for W<'a, Rel<'a, T>> where U: Into<Self::Y>, Self: 'a {}";
+    let source =
+        "impl<'a, T, U> Tr<U> for W<'a, Rel<'a, T>> where U: Into<Self::Y>, T: AsRef<Self> {}";
     let item: ItemImpl = parse_str(source).unwrap();
     let mut leaker = Leaker::new();
     leaker.intern_impl(&item);
