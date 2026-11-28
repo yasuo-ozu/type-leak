@@ -166,6 +166,10 @@ fn macro_name(module: &Ident) -> Ident {
 /// crate B must resolve to the `Type` of the impl that `impl_of()` writes in crate A. A Referrer
 /// with no entries calls neither, so a macro without a Repeater module can pass its own type.
 pub trait Projection {
+    /// What [`type_of()`](Projection::type_of) returns when it cannot write an entry.
+    /// [`Referrer::complete_args()`] returns it too.
+    type Error;
+
     /// Returns the type that stands for `entry` in a copy, where `Self` is `self_ty`. `context` is
     /// the [`Context`] of the entry. On an error, the visitor leaves the entry as written.
     fn type_of(
@@ -173,7 +177,7 @@ pub trait Projection {
         self_ty: &Type,
         context: &Context,
         entry: EntryId,
-    ) -> std::result::Result<Type, EncodeError>;
+    ) -> std::result::Result<Type, Self::Error>;
 
     /// Returns the Repeater impl of `entry`, whose type is `ty` and whose context is `context`.
     fn impl_of(&self, entry: EntryId, ty: &Type, context: &Context) -> ItemImpl;
@@ -294,6 +298,8 @@ impl RepeaterModule {
 }
 
 impl Projection for RepeaterModule {
+    type Error = EncodeError;
+
     /// Returns a call of the macro of the module: `CRATE::MODULE_proj!(D0 D1 D2 D3 HOST KEY (ARGS))`.
     ///
     /// - `self_ty` is what `Self` means in the copy: `Self` in an impl, or a host type.

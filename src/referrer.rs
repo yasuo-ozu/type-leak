@@ -1108,10 +1108,11 @@ impl Referrer {
     ///
     /// # Errors
     ///
-    /// [`EncodeError::MissingArgument`] (no argument of its kind and no default),
-    /// [`EncodeError::UnexpectedArgument`] (an argument is left over or does not fit),
+    /// The error of [`Projection::type_of()`] for a leaked type in a default, or, converted with
+    /// `From`, [`EncodeError::MissingArgument`] (no argument of its kind and no default),
+    /// [`EncodeError::UnexpectedArgument`] (an argument is left over or does not fit) or
     /// [`EncodeError::AmbiguousAssociatedType`] (`T` does not have exactly one trait bound for
-    /// `<V as Trait>::A`), or an error of [`Projection::type_of()`] for a leaked type in a default.
+    /// `<V as Trait>::A`).
     ///
     /// # Panics
     ///
@@ -1141,12 +1142,16 @@ impl Referrer {
     ///     parse_quote!(fn get(&self, key: u8) -> ::a::__repeater_proj!(3 0 5 4 () #key (u8,)))
     /// );
     /// ```
-    pub fn complete_args<'a, P: Projection + ?Sized>(
+    pub fn complete_args<'a, P>(
         &self,
         context: ContextId,
         given: impl IntoIterator<Item = &'a GenericArgument>,
         projection: &P,
-    ) -> std::result::Result<Substitute, EncodeError> {
+    ) -> std::result::Result<Substitute, P::Error>
+    where
+        P: Projection + ?Sized,
+        P::Error: From<EncodeError>,
+    {
         let found = self.context(context);
         let declared = found.declared.clone().unwrap_or_else(|| {
             panic!(
@@ -1521,7 +1526,7 @@ impl Nested {
 }
 
 /// Folds a type, replacing the leaked types in it (see `Visitor::visit_type_mut()`).
-struct EntryFolder<'a, 'b, P: ?Sized, N> {
+struct EntryFolder<'a, 'b, P: Projection + ?Sized, N> {
     referrer: &'a Referrer,
     at: Lookup<'b>,
     scopes: &'a mut Vec<Scope>,
@@ -1529,7 +1534,7 @@ struct EntryFolder<'a, 'b, P: ?Sized, N> {
     /// The host that replaces `Self`, if any.
     self_ty: Option<&'a Type>,
     /// The first failure of `projection`.
-    failed: &'a RefCell<Option<EncodeError>>,
+    failed: &'a RefCell<Option<P::Error>>,
     /// The nested item that declares the `Self` in force, if the visit is in one.
     nested: Option<&'a Nested>,
     nested_self: Option<&'a RefCell<N>>,
@@ -1772,12 +1777,16 @@ where
 /// });
 /// ```
 #[must_use]
-pub struct Visitor<'r, P: ?Sized = RepeaterModule, N = fn(&SelfRequirement) -> Option<Type>> {
+pub struct Visitor<
+    'r,
+    P: Projection + ?Sized = RepeaterModule,
+    N = fn(&SelfRequirement) -> Option<Type>,
+> {
     referrer: &'r Referrer,
     projection: &'r P,
     /// The first error of `Projection::type_of()`, with the visitors made from this one. The entry
     /// is left as written; `complete_args()` reads it.
-    failed: Rc<RefCell<Option<EncodeError>>>,
+    failed: Rc<RefCell<Option<P::Error>>>,
     /// The closure of [`Visitor::with_nested_self()`], if it was called.
     nested_self: Option<Rc<RefCell<N>>>,
     /// The keys to record ([`Pending`]). `None`: record nothing.
@@ -1866,7 +1875,7 @@ impl Shadows {
     }
 }
 
-impl<'r, P: ?Sized, N> Clone for Visitor<'r, P, N> {
+impl<'r, P: Projection + ?Sized, N> Clone for Visitor<'r, P, N> {
     fn clone(&self) -> Self {
         Self {
             referrer: self.referrer,
@@ -1879,7 +1888,7 @@ impl<'r, P: ?Sized, N> Clone for Visitor<'r, P, N> {
     }
 }
 
-impl<'r, P: std::fmt::Debug + ?Sized, N> std::fmt::Debug for Visitor<'r, P, N> {
+impl<'r, P: Projection + std::fmt::Debug + ?Sized, N> std::fmt::Debug for Visitor<'r, P, N> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Visitor")
             .field("referrer", &self.referrer)

@@ -379,6 +379,8 @@ pub fn projection(path: Path, id: u64) -> RepeaterModule {
 pub struct NoEntries;
 
 impl Projection for NoEntries {
+    type Error = EncodeError;
+
     fn type_of(
         &self,
         _: &Type,
@@ -984,7 +986,7 @@ pub fn completed_args_for<'a>(
     context: ContextId,
     generics: &Generics,
     given: impl IntoIterator<Item = &'a GenericArgument>,
-    projection: &impl Projection,
+    projection: &impl Projection<Error = EncodeError>,
 ) -> std::result::Result<Vec<GenericArgument>, EncodeError> {
     use syn::visit_mut::VisitMut;
     let mut substitute = referrer.complete_args(context, given, projection)?;

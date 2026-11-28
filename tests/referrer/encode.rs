@@ -2804,20 +2804,36 @@ fn a_projection_of_your_own_completes_the_arguments_of_a_use_site() {
     assert!(matches!(err, EncodeError::MissingArgument(_)), "{}", err);
 }
 
-/// A projection of your own: it writes `<() as MODULE::Repeater{N}<(ARGS), KEY>>::Type` for an
-/// entry that needs no `Self`, with the trait of the impl that the module writes. The Visitor and
-/// `repeater_impls()` take it as they take a `RepeaterModule`.
+/// A projection of your own, with an error of its own: it writes
+/// `<() as MODULE::Repeater{N}<(ARGS), KEY>>::Type` for an entry that needs no `Self` (the trait of
+/// the impl that the module writes), and refuses the others. The Visitor leaves a refused entry as
+/// written, `repeater_impls()` takes it as it takes a `RepeaterModule`, and `complete_args()`
+/// returns its error, with its own errors converted by `From`.
 #[test]
 fn a_projection_of_your_own_writes_the_entries() {
+    #[derive(Debug)]
+    enum Refused {
+        NeedsSelf,
+        Encode(EncodeError),
+    }
+    impl From<EncodeError> for Refused {
+        fn from(error: EncodeError) -> Self {
+            Refused::Encode(error)
+        }
+    }
     struct TraitPath(RepeaterModule);
     impl Projection for TraitPath {
+        type Error = Refused;
         fn type_of(
             &self,
             _: &Type,
             context: &Context,
             entry: EntryId,
-        ) -> std::result::Result<Type, EncodeError> {
+        ) -> std::result::Result<Type, Refused> {
             let imp = self.0.impl_of(entry, &parse_quote!(()), context);
+            if s(&imp.self_ty) != "()" {
+                return Err(Refused::NeedsSelf);
+            }
             let (_, path, _) = imp.trait_.expect("an impl of a trait");
             Ok(parse_quote!(<() as #path>::Type))
         }
@@ -2826,8 +2842,9 @@ fn a_projection_of_your_own_writes_the_entries() {
         }
     }
     let mut item: ItemTrait = parse_quote!(
-        trait Tr<T> {
+        trait Tr<T, D = Wrap<T>> {
             fn f(&self) -> Wrap<T>;
+            fn g(&self) -> Rel<Self>;
         }
     );
     let mut leaker = Leaker::new();
@@ -2842,11 +2859,29 @@ fn a_projection_of_your_own_writes_the_entries() {
         .visit_item_trait_mut(&mut item);
     let (_, path, _) = impls[0].trait_.clone().unwrap();
     let expected: ItemTrait = parse_quote!(
-        trait Tr<T> {
+        trait Tr<T, D = <() as #path>::Type> {
             fn f(&self) -> <() as #path>::Type;
+            fn g(&self) -> Rel<Self>;
         }
     );
     assert_eq!(item, expected);
+    // `impl Tr<u8> for W`: `D` is the default, written by the projection.
+    let mut substitute = referrer
+        .complete_args(context, &arguments(&["u8"]), &projection)
+        .unwrap();
+    let mut ty: Type = parse_quote!(D);
+    substitute.visit_type_mut(&mut ty);
+    let at_site = s(&path).replace("(T ,)", "(u8 ,)");
+    assert_eq!(s(&ty), format!("< () as {} > :: Type", at_site));
+    let missing = referrer.complete_args(context, &[], &projection);
+    assert!(
+        matches!(
+            missing,
+            Err(Refused::Encode(EncodeError::MissingArgument(_)))
+        ),
+        "{:?}",
+        missing.map(|_| ())
+    );
     referrer.finish().unwrap();
 }
 
