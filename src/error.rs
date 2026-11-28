@@ -1018,12 +1018,15 @@ impl Reason {
 /// assert_eq!(item.notes[0].1, "it cannot be leaked as a whole because of `'_`");
 /// let help = "write `MyType` with an absolute path (e.g. `::my_crate::MyType`)";
 /// assert_eq!(item.help_text(), Some(help));
+/// assert_eq!(format!("{}", item), item.message);
+/// assert!(format!("{:#}", item).ends_with(&format!("\n  = help: {}", help)));
 /// ```
 ///
 /// Report an error from a macro with [`emit()`](ErrorItem::emit) (the nightly diagnostic, else
 /// [`to_compile_error()`](ErrorItem::to_compile_error)); `syn::Error::from(error)` is a
-/// [`syn::Error`] at the span of the syntax. [`ToTokens`] and [`Parse`] write and read an error as
-/// one brace group, to pass it to a macro of the same type-leak version.
+/// [`syn::Error`] at the span of the syntax. `{}` shows the message alone, `{:#}` also the notes and
+/// the help, as the compile error does. [`ToTokens`] and [`Parse`] write and read an error as one
+/// brace group, to pass it to a macro of the same type-leak version.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct ErrorItem {
@@ -1165,10 +1168,15 @@ fn same_tokens(a: &TokenStream, b: &TokenStream) -> bool {
     TokenText::of(a.clone()) == TokenText::of(b.clone())
 }
 
-/// The message of the error.
+/// Writes the message. `{:#}` adds the notes and the help, as the compile error shows them: a
+/// `= note: ..` line for each note, then a `= help: ..` line.
 impl std::fmt::Display for ErrorItem {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
+        if f.alternate() {
+            f.write_str(&self.full_text())
+        } else {
+            f.write_str(&self.message)
+        }
     }
 }
 
@@ -1277,7 +1285,8 @@ impl ToTokens for ErrorItem {
 /// The errors that [`Referrer::finish()`] returns: at least one, in the order found.
 ///
 /// - It reads as a slice of [`ErrorItem`]s, or as a `Vec` with [`into_vec()`](ReferrerError::into_vec).
-/// - It is a `std::error::Error` whose text is the messages, one per line.
+/// - It is a `std::error::Error` whose text is the messages, one per line (`{:#}`: with the notes
+///   and the help).
 /// - [`ToTokens`] writes a `compile_error!` for each error.
 /// - `From` makes one [`syn::Error`] of them, so a proc macro can use `?`.
 ///
@@ -1337,7 +1346,8 @@ impl<'a> IntoIterator for &'a ReferrerError {
     }
 }
 
-/// Writes the messages of the errors, one per line.
+/// Writes the messages of the errors, one per line. `{:#}` writes each error as
+/// [`ErrorItem`] does.
 impl std::fmt::Display for ReferrerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         for (ix, error) in self.0.iter().enumerate() {

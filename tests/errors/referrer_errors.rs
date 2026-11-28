@@ -524,6 +524,28 @@ fn a_referrer_error_displays_the_messages_one_per_line() {
     assert_eq!(one.to_string(), "use absolute path: 'MyType<'_>'");
 }
 
+/// `{:#}` writes each error with its notes and its help, as the compile error does, one error after
+/// the other; `{}` stays the message.
+#[test]
+fn the_alternate_display_of_the_errors_has_the_notes_and_the_help() {
+    let errors = with_errors().finish().unwrap_err();
+    let full: Vec<String> = errors.iter().map(|error| format!("{:#}", error)).collect();
+    for (error, text) in errors.iter().zip(&full) {
+        let mut expected = error.message.clone();
+        for (_, note) in &error.notes {
+            expected += &format!("\n  = note: {}", note);
+        }
+        expected += &format!("\n  = help: {}", error.help_text().unwrap());
+        assert_eq!(text, &expected);
+        assert_eq!(format!("{}", error), error.message);
+        // The same text as the one of the `syn::Error`.
+        assert_eq!(&syn::Error::from(error.clone()).to_string(), text);
+    }
+    assert!(full.iter().any(|text| text.contains("= note: ")));
+    assert_eq!(format!("{:#}", errors), full.join("\n"));
+    assert_ne!(format!("{:#}", errors), errors.to_string());
+}
+
 /// It is a `std::error::Error`: a `Box<dyn Error>`, and `?` into one, hold it.
 #[test]
 fn a_referrer_error_is_a_std_error() {
