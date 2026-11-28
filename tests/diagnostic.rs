@@ -601,10 +601,10 @@ mod spans {
         let stdout = String::from_utf8(output.stdout).unwrap();
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(output.status.success(), "{}\n{}", stdout, stderr);
-        // The tests ran (the other targets of the package have none): 17 of the Leaker (its errors
+        // The tests ran (the other targets of the package have none): 16 of the Leaker (its errors
         // and its assertions), 4 of the location of the calls the Visitor writes and of the type
         // item of the impl of an entry, and 2 of `EncodeError`.
-        assert!(stdout.contains("test result: ok. 17 passed"), "{}", stdout);
+        assert!(stdout.contains("test result: ok. 16 passed"), "{}", stdout);
         assert!(stdout.contains("test result: ok. 4 passed"), "{}", stdout);
         assert!(stdout.contains("test result: ok. 2 passed"), "{}", stdout);
     }

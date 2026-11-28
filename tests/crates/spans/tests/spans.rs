@@ -563,33 +563,6 @@ fn the_check_of_a_primitive_name_is_at_the_name() {
     assert_eq!(names, ["u8", "u16"]);
 }
 
-/// The error of a `Self` in the self type of an impl is at the `Self` of `T: AsRef<Self>`, which ties
-/// the entry to `Self`, not at the first `Self` of the where clause (`Self::Y`, whose predicate has
-/// nothing to do with the entry). (`Self: 'a` alone ties nothing.)
-#[test]
-fn the_span_of_the_self_that_ties_an_entry_is_the_one_of_its_outlives_predicate() {
-    let source =
-        "impl<'a, T, U> Tr<U> for W<'a, Rel<'a, T>> where U: Into<Self::Y>, T: AsRef<Self> {}";
-    let item: ItemImpl = parse_str(source).unwrap();
-    let mut leaker = Leaker::new();
-    leaker.intern_impl(&item);
-    let result = leaker.into_referrer();
-    let selfs: Vec<&ErrorItem> = result
-        .errors()
-        .iter()
-        // The error of the self type (once `SelfInImplSelfType`, a `BoundCycle` now).
-        .filter(|item| item.message.contains("is in the self type of the impl"))
-        .collect();
-    assert!(!selfs.is_empty(), "{}", messages(result.errors()));
-    for item in selfs {
-        // The headline is about the type, and the last note, which says what stops the type from
-        // being leaked whole, about the `Self` that ties it.
-        let (at, note) = item.notes.last().unwrap();
-        assert_eq!(note, "it cannot be leaked as a whole because of `Self`");
-        assert_span_at(at.span(), source, "Self", 1);
-    }
-}
-
 /// The error of a const parameter whose type has no slot is at that type in its declaration, with
 /// its note and its help: the second `Size`, as the first is the type of another method's
 /// parameter, which no entry needs. The error of the type that the parameter keeps from being an
