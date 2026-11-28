@@ -1423,7 +1423,7 @@ fn the_associated_types_of_a_trait_with_outlives_are_in_its_top_level_context() 
 }
 
 /// What follows the tag is refused with a clear error: a context declared twice, the associated
-/// types of a trait, `Self` as a call, and the module words of earlier versions of the format.
+/// types of a trait, `Self` as a host, and the module words of earlier versions of the format.
 #[test]
 fn malformed_serialized_referrers_are_errors() {
     let tag = common::format_tag();
@@ -1467,7 +1467,7 @@ fn malformed_serialized_referrers_are_errors() {
             .unwrap_or_else(|| panic!("accepted: {}", text));
         assert_eq!(err.to_string(), *message, "{}", text);
     }
-    // `Self` has no meaning outside the scopes which declare it, so there is no `Self` of a call
+    // `Self` has no meaning outside the scopes which declare it, so there is no `Self` of a path
     // (`Self = # 2 ;` was one, in the first format). `Self = ` is followed by a type, and `#`
     // starts none (syn lists the tokens that do).
     let err = parse("Self = # 2 ; (Rel < Self >)").unwrap_err();
@@ -1485,7 +1485,7 @@ fn malformed_serialized_referrers_are_errors() {
 
 /// A context whose const parameter has a type without a slot (an alias) has no entry: the parser
 /// refuses one, in any group of the context and with or without its declared generics, so that no
-/// Repeater impl or call is asked for it. The top-level context of a scope may have such a const,
+/// Repeater impl or path is asked for it. The top-level context of a scope may have such a const,
 /// with no entries.
 #[test]
 fn a_context_with_a_const_without_a_slot_has_no_entries() {
@@ -1621,7 +1621,7 @@ fn a_visitor_borrows_the_referrer_so_its_closure_may_use_it() {
     let mut second = common::visitor(&referrer, top_level, common::placeholder);
     first.visit_item_trait_mut(&mut with_args);
     second.visit_item_trait_mut(&mut plain);
-    // `Wrap<T>` needs no `Self`: the host of its call is `()`.
+    // `Wrap<T>` needs no `Self`: its host is `()`.
     let call = common::entry_path(
         &repeater,
         7,
@@ -2030,7 +2030,7 @@ fn with_outer_generics_replaces_despite_other_bounds() {
         .visitor(context, &projection)
         .with_outer_generics()
         .visit_item_impl_mut(&mut copy);
-    // `Wrap<T>` needs no `Self`: the host of the call is `()`.
+    // `Wrap<T>` needs no `Self`: the host is `()`.
     let call = common::entry_path(
         &parse_quote!(Repeater),
         7,

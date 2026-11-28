@@ -9848,9 +9848,9 @@ fn f60_a_type_is_written_at_the_use_site() {
 ///
 /// Trigger: `<X as Repeater<#args, #id, #ix>>::Type` in a macro broke when the Repeater's
 /// parameters changed.
-/// Fix: `Projection::of(self_ty, context, entry)` writes the projection. Format 17 writes a call of
-/// the module's macro, `MODULE_proj!(D0 D1 D2 D3 HOST KEY (ARGS))`, with `HOST` the given type only
-/// for an entry that needs `Self`.
+/// Fix: `Projection::type_of(self_ty, context, entry)` writes the projection,
+/// `<HOST as MODULE::Repeater{N}<(ARGS), KEY>>::Type`, with `HOST` the given type only for an entry
+/// that needs `Self`.
 #[test]
 fn f62_the_repeater_path_and_the_projection_are_what_a_macro_wrote_by_hand() {
     let tr: ItemTrait = parse_quote! {

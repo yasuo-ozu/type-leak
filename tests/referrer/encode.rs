@@ -1357,8 +1357,8 @@ fn projection_of_writes_the_generics_of_the_entry_by_their_names() {
     let repeater = repeater();
     let host: Type = parse_quote!(Host);
     // Lifetimes, an unsized type, the consts (by name) in the slots, and the bounds of the
-    // generics. A const that has no slot is the error of the call (`the_text_of_every_variant`).
-    // The entry needs no `Self`, so the host of the call is `()`.
+    // generics. A const that has no slot is the error of `type_of()` (`the_text_of_every_variant`).
+    // The entry needs no `Self`, so the host is `()`.
     let projection = common::projection(repeater.clone(), 7)
         .type_of(&host, context, ix)
         .unwrap();
@@ -1953,7 +1953,7 @@ fn entry_of(referrer: &Referrer, text: &str) -> EntryId {
     common::entry_id_at(referrer, common::entry_index(referrer, text))
 }
 
-/// The call that writes the entry with the text `entry` (the Leaker 9, the module
+/// The path that writes the entry with the text `entry` (the Leaker 9, the module
 /// `crate::__repeater`, `Self` where the entry needs it, else `()`), whose `args` are the tuple
 /// `(ARGS)`.
 fn projection(referrer: &Referrer, entry: &str, args: &str) -> String {
@@ -2959,7 +2959,7 @@ fn test_defaults_of_several_calls_are_shared() {
     // optional entry is replaced too).
     let completed =
         common::completed_args(&referrer, top_tr, &tr.generics, &arguments(&["u8"])).unwrap();
-    // The optional entry `Vec<T>` needs no `Self`, so its call has the host `()`.
+    // The optional entry `Vec<T>` needs no `Self`, so its host is `()`.
     let projection = common::entry_path(
         &common::repeater(),
         0,
@@ -2998,7 +2998,7 @@ fn test_complete_args_substitutes_the_copied_part_only() {
         trait Tr<T, U = ::p::W<Rel<T>, &'_ T, Rel<T>>> {}
     );
     let referrer = referrer_of(&tr);
-    // `Rel<T>` needs no `Self`, so its call has the host `()`.
+    // `Rel<T>` needs no `Self`, so its host is `()`.
     let projection = |t: Type| {
         let ty = common::entry_path(
             &common::repeater(),
