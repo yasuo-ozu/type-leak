@@ -20,8 +20,6 @@ doc = false
 # `proc-macro2/span-locations`, which the other crates of the workspace must not get (workspace
 # resolver "2" keeps the features of the build-dependency to the build script).
 subcrate = { version = "0.2", default-features = false }
-# The gates of the cases that depend on the version of rustc (`#[rustversion::..]` above `#[subcrate]`).
-rustversion = "1"
 # The test macro crate as an ordinary library (see its docs), for `#[subcrate(::type_leak_ui_shim)]`.
 type-leak-ui-shim = { path = "shim" }
 

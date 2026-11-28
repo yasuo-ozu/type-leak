@@ -13,18 +13,9 @@
 //! ordinary library: `subcrate` links only such a crate as a `::name` dependency, not a proc-macro
 //! crate).
 //!
-//! The Visitor of a Referrer writes each entry as a call of a macro of the Leaker's crate, and gives
-//! the call the location of the type it replaces. rustc reports an error at such a call at the
-//! span of the call, so on rustc 1.94 and newer an error is at the type in the copy (an argument, a
-//! return type, a field). Older rustc replaces the span of an expansion of a macro of another crate
-//! with the outermost invocation. So the cases that assert such a span are gated with
-//! `#[rustversion::..]` above `#[subcrate]`, and `copies_at_the_calls` asserts only the errors, on
-//! every rustc. For an older rustc the gate removes the module, and the build helper, which builds
-//! every module, skips one that fails there (even if an expectation is wrong: the gate hides it on
-//! that rustc). Where the gate keeps the module, a failure is an error of the compile of this
-//! package ("carries a `#[rustversion]` gate and did not build"), and the build fails as for the
-//! other cases. The impl of an entry (`type Type = ..;`) is written by a macro of the crate of the
-//! type, so its span is at the type on every rustc.
+//! The Visitor of a Referrer writes each entry as a path through the Repeater module, and gives the
+//! path the location of the type it replaces: an error at it is at the type in the copy (an
+//! argument, a return type, a field). The impl of an entry (`type Type = ..;`) is at the type too.
 //!
 //! What stays in `tests/diagnostic.rs` (`located`): a `Self` without meaning that rustc reports at
 //! the user's token. That test asserts that the Leaker reports nothing and rustc reports exactly
@@ -85,43 +76,8 @@ pub mod copy_with_predicate {
     });
 }
 
-/// The four copies below with a type that an entry replaces, in one crate: the errors that every
-/// rustc makes, whatever the span. `Self` of a copy of a trait is no implementor of `Tr` (the
-/// argument and the return type), and a host that does not implement it (an argument and a field)
-/// is not either.
-#[subcrate(
-    leaker,
-    should_error = "E0277",
-    should_error = "the trait bound `Self: Tr` is not satisfied",
-    should_error = "the trait bound `Foo: Tr` is not satisfied"
-)]
-pub mod copies_at_the_calls {
-    leaker::m::Tr!(copy [Self] {
-        pub trait Tr3 {
-            fn g(&self, x: Rel<Self>) -> u8;
-        }
-    });
-    leaker::m::Tr!(copy [Self] {
-        pub trait Tr4 {
-            fn h(&self) -> Rel<Self>;
-        }
-    });
-    pub struct Foo;
-    leaker::m::Tr!(copy [Foo] {
-        pub fn k(x: Rel<Self>) -> u8 {
-            let _ = x;
-            0
-        }
-    });
-    leaker::m::Tr!(copy [Foo] {
-        pub struct Holds(pub Rel<Self>);
-    });
-}
-
-/// An argument of a method of a trait: the span of rustc's error is the type that the entry replaces
-/// (not the invocation of the macro), on rustc 1.94 and newer (the release; a nightly of 1.94 may be
-/// before the change).
-#[rustversion::all(since(1.94), any(stable, beta, since(1.95)))]
+/// An argument of a method of a trait: `Self` of a copy of a trait is no implementor of `Tr`, and the
+/// span of rustc's error is the type that the entry replaces (not the invocation of the macro).
 #[subcrate(
     leaker,
     should_error = "the trait bound `Self: Tr` is not satisfied",
@@ -137,7 +93,6 @@ pub mod copy_argument {
 
 /// A return type of a method of a trait: the span is the type that the entry replaces (see
 /// `copy_argument`).
-#[rustversion::all(since(1.94), any(stable, beta, since(1.95)))]
 #[subcrate(
     leaker,
     should_error = "the trait bound `Self: Tr` is not satisfied",
@@ -153,7 +108,6 @@ pub mod copy_return {
 
 /// An argument of a function with a host (`Foo`) that does not implement the trait: the span is the
 /// type that the entry replaces (see `copy_argument`).
-#[rustversion::all(since(1.94), any(stable, beta, since(1.95)))]
 #[subcrate(
     leaker,
     should_error = "the trait bound `Foo: Tr` is not satisfied",
@@ -171,7 +125,6 @@ pub mod copy_host_argument {
 
 /// A field of a struct with a host (`Foo`) that does not implement the trait: the span is the type
 /// that the entry replaces (see `copy_argument`).
-#[rustversion::all(since(1.94), any(stable, beta, since(1.95)))]
 #[subcrate(
     leaker,
     should_error = "the trait bound `Foo: Tr` is not satisfied",
@@ -215,7 +168,7 @@ pub mod impl_of_a_hidden_type {
     }
 }
 
-/// A path that `repeater_definition()` refuses is an error of the macro, at the path.
+/// A path that `DigitRepeater::define()` refuses is an error of the macro, at the path.
 #[subcrate(
     ::type_leak_ui_shim,
     should_error = "starts with `crate` or `$crate`",
@@ -251,8 +204,7 @@ pub mod dollar_crate_path_to_nothing {
     define!();
 }
 
-/// The path names another Repeater module (here one that is written by hand, as a second
-/// `define_repeater!` would repeat the name of the macro): E0308, at the last name of the path.
+/// The path names another Repeater module: E0308, at the last name of the path.
 #[subcrate(
     ::type_leak_ui_shim,
     should_error = "E0308",
@@ -260,14 +212,44 @@ pub mod dollar_crate_path_to_nothing {
 )]
 pub mod path_to_another_module {
     pub mod other {
-        #[allow(non_snake_case)]
-        pub mod Repeater {
-            pub trait Repeater0<T: ?Sized, const KEY: u128> {
-                type Type: ?Sized;
+        type_leak_ui_shim::macros::define_repeater!(pub crate::other::Repeater);
+    }
+    type_leak_ui_shim::macros::define_repeater!(pub crate::other::Repeater);
+}
+
+/// A crate that writes the Repeater module with a macro and copies an item into itself through it
+/// builds with no lint allowed (the copy is a plain path), with a module of one trait too.
+#[subcrate(::type_leak_ui_shim)]
+pub mod copy_in_the_leakers_crate {
+    pub use type_leak_ui_shim::macros as __macro;
+
+    type_leak_ui_shim::macros::define_repeater!(pub crate::Few, 1);
+
+    pub mod m {
+        use type_leak_ui_shim::macros::leak_type;
+
+        pub struct Rel<T: ?Sized>(pub ::core::marker::PhantomData<T>);
+
+        #[leak_type(helper = crate::__macro, repeater = crate::Few, module = crate::m, traits = 1)]
+        pub struct S<T> {
+            pub r: Rel<T>,
+            pub t: T,
+        }
+
+        /// `Rel` is not in scope here: the path through the Repeater replaces it.
+        pub mod copies {
+            __tl_type_S!(copy [] {
+                pub struct S<T> {
+                    pub r: Rel<T>,
+                    pub t: T,
+                }
+            });
+
+            pub fn same<T>(copy: S<T>) -> super::Rel<T> {
+                copy.r
             }
         }
     }
-    type_leak_ui_shim::macros::define_repeater!(pub crate::other::Repeater);
 }
 
 /// A crate that denies `unused_qualifications` builds the Repeater module: the check in the module
