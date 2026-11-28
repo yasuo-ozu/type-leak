@@ -1862,8 +1862,9 @@ mod elided {
     }
 
     #[test]
-    fn a_method_with_no_lifetime_from_its_receiver_is_an_error() {
-        // Nothing holds a method, so the type that adds the lifetime is an error.
+    fn a_method_with_no_lifetime_from_its_receiver_gets_one_in_the_copy() {
+        // The copy names the elided output as a lifetime of the method (F141): the type that adds
+        // the lifetime is an entry.
         for item in [
             parse_quote! { trait Tr<'a, T: 'a> { fn g(x: &Rel<T>) -> &u8; } },
             parse_quote! { trait Tr<'a, T: 'a> { fn g(x: &Rel<T>, y: u8) -> &u8; } },
@@ -1874,18 +1875,27 @@ mod elided {
             // The type is not at the top of the input.
             parse_quote! { trait Tr<'a, T: 'a> { fn g(x: &(u8, Rel<T>)) -> &u8; } },
             parse_quote! { trait Tr<'a, T: 'a> { fn g(x: &[Rel<T>]) -> &u8; } },
+            // Another output with an elided lifetime that the copy names.
+            parse_quote! { trait Tr<'a, T: 'a> { fn g(x: &Rel<T>) -> ::p::Ref<'_, u8>; } },
         ] {
             let item: ItemTrait = item;
-            let (message, note) = error(item.clone());
-            assert_eq!(message, "`Rel<T>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name", "{}", s(&item));
-            assert_eq!(note, NOTE, "{}", s(&item));
-            assert_eq!(help(&item), HELP_METHOD, "{}", s(&item));
+            assert_eq!(
+                leaked(item.clone()),
+                [e("Rel < T >", "< 'a , T : 'a >")],
+                "{}",
+                s(&item)
+            );
         }
-        // Another output with an elided lifetime.
+    }
+
+    #[test]
+    fn a_method_whose_copy_cannot_name_the_lifetime_is_an_error() {
+        // A path in the output may hide a lifetime, a trait object may: the copy does not name them,
+        // so the type that adds the lifetime is an error.
         for (item, output) in [
             (
-                parse_quote! { trait Tr<'a, T: 'a> { fn g(x: &Rel<T>) -> ::p::Ref<'_, u8>; } },
-                "::p::Ref<'_, u8>",
+                parse_quote! { trait Tr<'a, T: 'a> { fn g(x: &Rel<T>) -> &::core::cell::Ref<u8>; } },
+                "&::core::cell::Ref<u8>",
             ),
             (
                 parse_quote! { trait Tr<'a, T: 'a> { fn g(x: &Rel<T>) -> Box<dyn Iterator<Item = &u8>>; } },
@@ -1893,28 +1903,37 @@ mod elided {
             ),
         ] {
             let item: ItemTrait = item;
-            let (_, note) = error(item.clone());
+            let (message, note) = error(item.clone());
+            assert_eq!(message, "`Rel<T>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name", "{}", s(&item));
             assert_eq!(
                 note,
                 NOTE.replace("`&u8`", &format!("`{}`", output)),
                 "{}",
                 s(&item)
             );
+            assert_eq!(help(&item), HELP_METHOD, "{}", s(&item));
         }
+        // A receiver with a lifetime that is no reference to `Self` counts as an input.
+        let item: ItemTrait = parse_quote! { trait Tr<'a, T: 'a> { fn g(self: &Box<Self>, x: Rel<T>, y: &u8) -> &u8; } };
+        let (_, note) = error(item.clone());
+        assert_eq!(note, NOTE, "{}", s(&item));
         // The message, as rustc shows it: the lifetime that is elided is the cause.
-        let err = analyze(&parse_quote! { trait Tr<'a, T: 'a> { fn g(x: &Rel<T>) -> &u8; } })
-            .err()
-            .unwrap();
+        let item: ItemTrait =
+            parse_quote! { trait Tr<'a, T: 'a> { fn g(x: &Rel<T>) -> &::core::cell::Ref<u8>; } };
+        let err = analyze(&item).err().unwrap();
+        let note = NOTE.replace("`&u8`", "`&::core::cell::Ref<u8>`");
         assert_eq!(
             to_syn_error(&err).to_string(),
             format!(
                 "`Rel<T>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name\n  = note: {}\n  = note: it cannot be leaked as a \
-                 whole because of `&u8`\n  = help: {}",
-                NOTE, HELP_METHOD
+                 whole because of `&::core::cell::Ref<u8>`\n  = help: {}",
+                note, HELP_METHOD
             )
         );
         // A free function has no receiver either.
-        let item: ItemFn = parse_quote! { pub fn g<'a, T: 'a>(x: &Rel<T>) -> &u8 { loop {} } };
+        let item: ItemFn = parse_quote! {
+            pub fn g<'a, T: 'a>(x: &Rel<T>) -> &::core::cell::Ref<u8> { loop {} }
+        };
         let mut fn_leaker = crate::common::std_leaker();
         fn_leaker.enter_generics(&Generics::default(), |view| {
             view.visit_item(&Item::Fn(item.clone()))
@@ -1924,11 +1943,13 @@ mod elided {
                 .notes
                 .first()
                 .map(|(_, n)| n.as_str()),
-            Some(NOTE)
+            Some(note.as_str())
         );
         // And an impl.
         let item: ItemImpl = parse_quote! {
-            impl<'a, T: 'a> ::p::Tr<'a, T> for u8 { fn g(x: &Rel<T>) -> &u8 { loop {} } }
+            impl<'a, T: 'a> ::p::Tr<'a, T> for u8 {
+                fn g(x: &Rel<T>) -> &::core::cell::Ref<u8> { loop {} }
+            }
         };
         let mut impl_leaker = crate::common::std_leaker();
         impl_leaker.intern_impl(&item);
@@ -1937,7 +1958,7 @@ mod elided {
                 .notes
                 .first()
                 .map(|(_, n)| n.as_str()),
-            Some(NOTE)
+            Some(note.as_str())
         );
     }
 
@@ -2079,16 +2100,17 @@ mod elided {
     fn a_view_walks_the_signature_like_the_leaker() {
         use syn::visit::Visit;
         // `visit_signature` of the view analyzes the arguments of a method with its elision.
-        let sig: Signature = parse_quote!(fn g(x: &Rel<T>) -> &u8);
+        let sig: Signature = parse_quote!(fn g(x: &Rel<T>) -> &::core::cell::Ref<u8>);
         let generics: Generics = parse_quote!(<'a, T: 'a>);
         let mut leaker = crate::common::std_leaker();
         leaker.enter_generics(&generics, |view| view.visit_signature(&sig));
+        let note = NOTE.replace("`&u8`", "`&::core::cell::Ref<u8>`");
         assert_eq!(
             leaker.into_referrer().errors()[0]
                 .notes
                 .first()
                 .map(|(_, n)| n.as_str()),
-            Some(NOTE)
+            Some(note.as_str())
         );
         // And the sugar and the function pointers in a type visited alone.
         let ty: Type = parse_quote!(Box<dyn Fn(&Rel<T>) -> &u8>);

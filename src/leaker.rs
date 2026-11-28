@@ -110,8 +110,10 @@ use syn::*;
 /// An elided output lifetime (`-> &u8`, or one that a path in the output may hide: `-> Ref<u8>`)
 /// comes from the one lifetime of the inputs. A leaked type whose context has a lifetime (`Wrap<T>`
 /// with `T: 'a`) adds it to the inputs of the copy (E0106), so the whole function pointer or trait
-/// object is leaked instead. This is an error in a bound, in `impl Fn(..)`, in a trait object under
-/// an elided reference, and in a method without a reference receiver. An output path hides none
+/// object is leaked instead. This is an error in a bound, in `impl Fn(..)` and in a trait object
+/// under an elided reference. In a method without a reference receiver, the visitor names the
+/// output as a lifetime of the method; it is an error only where a path may hide the lifetime of
+/// the inputs or of the output, or the receiver has a lifetime. An output path hides none
 /// if the rule vouches for it ([`Assumption::NoLifetimes`](crate::Assumption::NoLifetimes)) or the
 /// copy leaks it too. Elision counts no lifetime of an `impl Trait` argument. Name the lifetimes
 /// (`fn g<'x>(x: &'x u8, y: Wrap<T>) -> &'x u8`), write the lifetime that a path hides

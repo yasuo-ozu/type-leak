@@ -850,3 +850,26 @@ pub mod p9308 {
         }
     });
 }
+
+/// 9309 (F141): the copy writes the entry `Rel9309<Self>` through the Repeater (`Rel9309` is not in
+/// scope here) and names the elided output as a lifetime of the method.
+pub mod p9309 {
+    use core::marker::PhantomData;
+
+    pub struct Local9309<'a, T>(pub PhantomData<(&'a (), T)>);
+
+    type_leak_test_leaker::__tl_type_Held9309!(copy [::type_leak_test_leaker::p9309::Held9309<'a, T>] {
+        impl<'a, T> Local9309<'a, T> {
+            pub fn pick(x: Rel9309<Self>, y: &u8) -> &u8 {
+                let _ = x;
+                y
+            }
+            pub fn same(
+                x: Rel9309<Self>,
+            ) -> ::type_leak_test_leaker::p9309::Rel9309<::type_leak_test_leaker::p9309::Held9309<'a, T>>
+            {
+                x
+            }
+        }
+    });
+}

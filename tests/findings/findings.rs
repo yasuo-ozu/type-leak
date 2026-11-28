@@ -1106,7 +1106,7 @@ fn f12_copy_with<A: Allow>(
 /// Trigger: `Box<dyn Fn(&Rel<T>) -> &u8>` in `trait Tr<'a, T: 'a>`: the replacement of `Rel<T>`
 /// names `'a`, so elision sees more input lifetimes (E0106).
 /// Fix: the whole holder is the entry, which keeps the elision as written. Where nothing can hold
-/// it (a bound, a receiver that is no reference), an error with the E0106 note.
+/// it (a bound), an error with the E0106 note. A method gets a lifetime of its own (F141).
 #[test]
 fn f12_elided_lifetime_in_fn_sugar_with_generics() {
     // Where the entry has lifetimes, the holder is the entry, whatever it is.
@@ -1177,11 +1177,22 @@ fn f12_elided_lifetime_in_fn_sugar_with_generics() {
         let signatures = signatures_of(&copy);
         assert!(signatures.broken.is_empty(), "{:?}", signatures.broken);
     }
-    // Where nothing can hold the signature (a bound, a method with no lifetime of its receiver),
-    // the item is rejected, not copied wrongly.
+    // A method with no lifetime of its receiver: the copy names the elided output as a lifetime of
+    // the method (F141).
     for item in [
         parse_quote! { pub trait Tr<'a, T: 'a> { fn f(x: &Rel<T>) -> &u8; } },
         parse_quote! { pub trait Tr<'a, T: 'a> { fn f(self: Box<Self>, x: &Rel<T>) -> &u8; } },
+    ] {
+        let item: ItemTrait = item;
+        let (entries, copy) = assert_accepted(&item, f12_copy(&item));
+        assert_eq!(entries, ["Rel < T >"], "{}", s(&item));
+        let copy = s(&copy);
+        assert!(copy.contains("fn f < '__tl_e0 > ("), "{}", copy);
+        assert!(copy.contains("x : & '__tl_e0 <"), "{}", copy);
+        assert!(copy.contains(") -> & '__tl_e0 u8 ;"), "{}", copy);
+    }
+    // Where nothing can hold the signature (a bound), the item is rejected, not copied wrongly.
+    for item in [
         parse_quote! { pub trait Tr<'a, T: 'a> { fn f<F: Fn(&Rel<T>) -> &u8>(&self, f: F); } },
         parse_quote! { pub trait Tr<'a, T: 'a, F: Fn(&Rel<T>) -> &u8> {} },
         // Also where the holder cannot be leaked: a trait object under an elided reference.
@@ -7949,21 +7960,6 @@ fn assert_parts_refused(rows: &[(&str, &str)], generics: &str) {
     }
 }
 
-/// The Referrer without the parts it carries and its errors: what the visitor did before the parts
-/// were known.
-fn without_parts(referrer: &Referrer) -> Referrer {
-    use proc_macro2::{Delimiter, TokenTree};
-    let tokens: Vec<TokenTree> = template_quote::ToTokens::to_token_stream(referrer)
-        .into_iter()
-        .filter(|token| match token {
-            TokenTree::Group(g) => g.delimiter() != Delimiter::Bracket,
-            TokenTree::Punct(p) => p.as_char() != '@',
-            _ => true,
-        })
-        .collect();
-    parse2(tokens.into_iter().collect()).unwrap()
-}
-
 // ── F44 ──────────────────────────────────────────────────────────────────────
 
 /// The copy of the trait, once with `Self`, once with `with_self(Host)`.
@@ -8346,7 +8342,8 @@ fn f48_copies(referrer: &Referrer, contexts: &[ContextId], items: &[Item]) -> Ve
 /// Trigger: `fn f<'x>(&self, a: Wrap<'x>) -> &'x u8` in a trait: `Wrap<'x>` leaked would leave `'x`
 /// unconstrained (E0195), so it is an error and, allowed, copied as written. The part had no
 /// anchor, so every `Wrap<'x>` of the context stayed as written (`fn g<'x>(&self, a: Wrap<'x>)`, a
-/// field: E0412). Same for E0106 (`fn f(x: &u8, y: Wrap<T>) -> &u8` in `trait Tr<'a, T: 'a>`).
+/// field: E0412). Same for E0106 (`fn f(x: Iter<u8>, y: Wrap<T>) -> &u8` in `trait Tr<'a, T: 'a>`,
+/// where `Iter` hides the lifetime; with `x: &u8` the copy names it since F141).
 /// Fix: the part carries a mark: `sig ('x)` (method lifetimes that the output names and no bound
 /// does) or `sig (elided)` (the signature relies on elision and the type adds lifetimes). The
 /// Visitor applies it only in the inputs of a signature with the same fault (F72).
@@ -8404,12 +8401,12 @@ fn f48_a_type_corrected_for_a_signature_is_left_only_in_a_signature_like_it() {
     assert!(copies[0].contains("fn g < 'x > (& self , a : Wrap < 'x >)"));
 
     // E0106. `f` has no receiver and an elided output, and `Wrap<T>` adds `'a` to its one input
-    // lifetime. `g` and `k` have a receiver that gives its lifetime to the output, and `h` has no
-    // output.
+    // lifetime, which a path hides. `g` and `k` have a receiver that gives its lifetime to the
+    // output, and `h` has no output.
     let items: Vec<Item> = vec![
         parse_quote!(
             trait Tr<'a, T: 'a> {
-                fn f(x: &u8, y: Wrap<T>) -> &u8;
+                fn f(x: ::core::slice::Iter<u8>, y: Wrap<T>) -> &u8;
                 fn g(&self, y: Wrap<T>);
                 fn h(y: Wrap<T>);
                 fn k(&self, y: Wrap<T>) -> &u8;
@@ -8425,7 +8422,7 @@ fn f48_a_type_corrected_for_a_signature_is_left_only_in_a_signature_like_it() {
     assert_eq!(
         f48_copies(&referrer, &contexts, &items),
         [
-            "trait Tr < 'a , T : 'a > { fn f (x : & u8 , y : Wrap < T >) -> & u8 ; fn g (& self , y : P < 0usize >) ; fn h (y : P < 0usize >) ; fn k (& self , y : P < 0usize >) -> & u8 ; }",
+            "trait Tr < 'a , T : 'a > { fn f (x : :: core :: slice :: Iter < u8 > , y : Wrap < T >) -> & u8 ; fn g (& self , y : P < 0usize >) ; fn h (y : P < 0usize >) ; fn k (& self , y : P < 0usize >) -> & u8 ; }",
             "struct S < 'a , T : 'a > (:: core :: marker :: PhantomData < & 'a T > , P < 0usize >) ;",
         ]
     );
@@ -8481,8 +8478,9 @@ fn f48_a_mark_is_serialized_and_read_back() {
 /// Cause: rustc counts each input apart: an elided output needs exactly one input with a lifetime,
 /// with one distinct lifetime; a reference receiver gives its lifetime to the output.
 /// Fix: the Leaker and the Referrer count per input (method, function pointer, `Fn(..)`). A type in
-/// an input that does not hold the lifetime the inputs keep adds it: copied as written and reported
-/// (`sig (elided)`, F48), or the function pointer is leaked whole.
+/// an input that does not hold the lifetime the inputs keep adds it: in a method the copy names the
+/// output with that lifetime (F141; it was an error, `sig (elided)`, F48), a function pointer is
+/// leaked whole, and a bound is an error.
 #[test]
 fn f49_a_lifetime_that_another_input_keeps_breaks_elision() {
     // `f` and `g` are broken, in either order. The others are controls: `Wrap<T>` is the entry.
@@ -8498,50 +8496,34 @@ fn f49_a_lifetime_that_another_input_keeps_breaks_elision() {
             fn m(x: &'a u8, y: Wrap<u8>) -> &u8;
         }
     );
-    let item = Item::Trait(item);
-    let (referrer, contexts, reasons) = f48_leak(std::slice::from_ref(&item));
-    assert_eq!(reasons, [Reason::ElidedLifetime; 2]);
-    assert_eq!(parts_of(&referrer), ["type (Wrap < T >) 0 sig (elided)"]);
-    let copies = f48_copies(&referrer, &contexts, std::slice::from_ref(&item));
+    let (referrer, contexts, reasons) = f48_leak(&[Item::Trait(item.clone())]);
+    assert!(reasons.is_empty(), "{:?}", reasons);
+    assert!(parts_of(&referrer).is_empty());
+    // The copy of `f` and `g` names the output with `'a`, which `x` keeps.
+    let referrer = referrer.clone();
+    let mut copy = item.clone();
+    let projection = common::projection(repeater(), 7);
+    (referrer.visitor(contexts[0], &projection)).visit_item_trait_mut(&mut copy);
+    let _ = referrer.finish();
+    let outputs: Vec<String> = (copy.items.iter())
+        .filter_map(|member| match member {
+            TraitItem::Fn(f) => Some(format!("{} {}", f.sig.ident, s(&f.sig.output))),
+            _ => None,
+        })
+        .collect();
     assert_eq!(
-        copies,
+        outputs,
         [
-            "trait Tr < 'a , T : 'a > { fn f (x : & 'a u8 , y : Wrap < T >) -> & u8 ; \
-          fn g (y : Wrap < T > , x : & 'a u8) -> & u8 ; \
-          fn h (x : P < 0usize >) -> & u8 ; \
-          fn i (x : (& 'a u8 , P < 1usize >)) -> & u8 ; \
-          fn j (x : & 'a u8 , y : P < 1usize >) -> & 'a u8 ; \
-          fn k (& self , x : & 'a u8 , y : P < 1usize >) -> & u8 ; \
-          fn l (x : & 'a u8 , y : P < 1usize >) ; \
-          fn m (x : & 'a u8 , y : P < 2usize >) -> & u8 ; }"
+            "f -> & 'a u8",
+            "g -> & 'a u8",
+            "h -> & u8",
+            "i -> & u8",
+            "j -> & 'a u8",
+            "k -> & u8",
+            "l ",
+            "m -> & u8"
         ]
     );
-    // Before the fix there was no error and no part: `f` and `g` had the entry, whose projection
-    // names `'a`.
-    let before = f48_copies(
-        &without_parts(&referrer),
-        &contexts,
-        std::slice::from_ref(&item),
-    );
-    assert!(before[0].contains("fn f (x : & 'a u8 , y : P < 1usize >) -> & u8 ;"));
-    assert!(before[0].contains("fn g (y : P < 1usize > , x : & 'a u8) -> & u8 ;"));
-
-    // The error says that rustc counts the lifetimes of each input, and what to write.
-    let err = assert_rejected(
-        &item,
-        analyze_in(common::std_leaker(), &item),
-        &["`Wrap<T>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name"; 2],
-    );
-    let note = "the output `&u8` has an elided lifetime, which elision takes from the only \
-                lifetime of the inputs, but a leaked type in the inputs has `'a` among its \
-                generics, and the copy names it in the arguments of its projection, so the inputs \
-                have more than one lifetime, as rustc counts the lifetimes of each input apart \
-                (E0106)";
-    let whole = "it cannot be leaked as a whole because of `&u8`";
-    assert_eq!(all_notes(&err), [note, whole, note, whole]);
-    let help = "name the lifetime of the inputs and of the output, give the method a receiver \
-                (`&self`), or write `Wrap<T>` with an absolute path";
-    assert_eq!(all_helps(&err), [help, help]);
 }
 
 /// F49: a function pointer and `Fn(..)` count each input too: in a type the whole signature is
@@ -12582,7 +12564,8 @@ fn f79_a_rule_on_self_is_never_asked_and_accepts_nothing() {
 /// counted, so the inputs have two lifetimes (E0106).
 /// Fix: only a reference to `Self` (`&self`, `self: &mut Self`, `Pin<&Self>`, `Box<&Self>`) or to
 /// another type that may be the impl's (`&S`) counts; another receiver is left out, so `Rel<T>` is
-/// an error. Limitation: `&Box<S>` counts as a reference to another type.
+/// an error where the receiver has a lifetime (without one the copy names the output, F141).
+/// Limitation: `&Box<S>` counts as a reference to another type.
 #[test]
 fn f82_a_reference_to_a_box_of_self_gives_no_lifetime_to_the_output() {
     let analyze = |receiver: FnArg| -> Vec<String> {
@@ -12624,14 +12607,17 @@ fn f82_a_reference_to_a_box_of_self_gives_no_lifetime_to_the_output() {
         assert_eq!(analyze(receiver), Vec::<String>::new(), "{}", what);
     }
 
-    // A receiver with no reference: the inputs have `y` and, in the copy, `'a`.
-    let expected = analyze(parse_quote!(self: ::std::boxed::Box<Self>));
+    // A receiver with no lifetime: the inputs have `y` and, in the copy, `'a`, and the copy names
+    // the output with the one of `y` (F141).
     assert_eq!(
-        expected,
-        ["`Rel<T>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name"]
+        analyze(parse_quote!(self: ::std::boxed::Box<Self>)),
+        Vec::<String>::new()
     );
-    assert_eq!(analyze(parse_quote!(self)), expected);
-    // A reference to a type that holds `Self`: rustc before 1.81 leaves it out of the count.
+    assert_eq!(analyze(parse_quote!(self)), Vec::<String>::new());
+    // A reference to a type that holds `Self`: rustc before 1.81 leaves it out of the count, and
+    // the copy cannot name the output, whose lifetime it does not know.
+    let expected =
+        ["`Rel<T>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name"];
     let leaving: Vec<FnArg> = vec![
         parse_quote!(self: &::std::boxed::Box<Self>),
         parse_quote!(self: &::std::rc::Rc<Self>),
@@ -21042,5 +21028,136 @@ fn f140_the_host_breaks_the_elided_output_of_a_method_that_names_self() {
         );
         assert_eq!(s(&copy), s(&expected), "{}", s(&item));
         assert_eq!(errors, 0, "{}", s(&item));
+    }
+}
+
+// ── F141 ─────────────────────────────────────────────────────────────────────
+
+/// The errors of `item` (their syntax), and the signatures of the methods of its copy (with the
+/// paths through the Repeater) as `name<generics> output`.
+fn f141_copy(item: &Item) -> (Vec<String>, Vec<String>) {
+    let mut leaker = common::std_leaker();
+    let context = common::intern_item(&mut leaker, item);
+    let referrer = leaker.into_referrer();
+    let errors = common::syntax_texts(referrer.errors());
+    let mut copy = item.clone();
+    let projection = common::projection(repeater(), 7);
+    referrer
+        .visitor(context, &projection)
+        .visit_item_mut(&mut copy);
+    let _ = referrer.finish();
+    let signatures: Vec<&Signature> = match &copy {
+        Item::Impl(imp) => (imp.items.iter())
+            .filter_map(|member| match member {
+                ImplItem::Fn(f) => Some(&f.sig),
+                _ => None,
+            })
+            .collect(),
+        Item::Trait(tr) => (tr.items.iter())
+            .filter_map(|member| match member {
+                TraitItem::Fn(f) => Some(&f.sig),
+                _ => None,
+            })
+            .collect(),
+        _ => unreachable!(),
+    };
+    let signatures = (signatures.into_iter())
+        .map(|sig| format!("{} {} {}", sig.ident, s(&sig.generics), s(&sig.output)))
+        .collect();
+    (errors, signatures)
+}
+
+/// F141 (fixed): an entry that adds a lifetime to the inputs of a method whose output is elided was
+/// an error (ISSUES #22 R3).
+///
+/// Trigger: `impl<'a, T> S<'a, T> { pub fn g(x: Rel<Self>, y: &u8) -> &u8 { y } }`: the projection of
+/// `Rel<Self>` names `'a`, a generic of `Self`, so the inputs of the copy have two lifetimes. It
+/// was `ElidedLifetime`, but the copy can name the output (fixture 9309).
+/// Fix: no error where the Visitor names the elided output as a lifetime of the method, after the
+/// entries are written (it counts the lifetimes of each input apart, F49): the inputs show their
+/// one lifetime, no receiver has one, and no path in the output may hide one (unless the rule
+/// vouches `NoLifetimes`). Still an error: a path hides the lifetime of the inputs, the output has
+/// a path or a trait object that may hide one, a receiver has a lifetime. Limitation: a macro that
+/// writes the types of a method one by one does not name it (E0106 in its copy).
+#[test]
+fn f141_an_entry_that_adds_a_lifetime_to_a_method_with_an_elided_output_is_named() {
+    // The item, and the signature of its method in the copy.
+    let named: Vec<(Item, &str)> = vec![
+        (
+            parse_quote!(
+                impl<'a, T> S<'a, T> {
+                    pub fn g(x: Rel<Self>, y: &u8) -> &u8 {
+                        y
+                    }
+                }
+            ),
+            "g < '__tl_e0 > -> & '__tl_e0 u8",
+        ),
+        (
+            parse_quote!(
+                trait Tr<'a, T: 'a> {
+                    fn g(x: Rel<T>, y: &u8) -> &u8;
+                }
+            ),
+            "g < '__tl_e0 > -> & '__tl_e0 u8",
+        ),
+        // The inputs name the lifetime.
+        (
+            parse_quote!(
+                impl<'a, T> S<'a, T> {
+                    pub fn g<'x>(x: Rel<Self>, y: &'x u8) -> &u8 {
+                        y
+                    }
+                }
+            ),
+            "g < 'x > -> & 'x u8",
+        ),
+        // A receiver without a lifetime.
+        (
+            parse_quote!(
+                impl<'a, T> S<'a, T> {
+                    pub fn g(self, x: Rel<Self>, y: &u8) -> &u8 {
+                        y
+                    }
+                }
+            ),
+            "g < '__tl_e0 > -> & '__tl_e0 u8",
+        ),
+    ];
+    for (item, signature) in &named {
+        let (errors, signatures) = f141_copy(item);
+        assert!(errors.is_empty(), "{}: {:?}", s(item), errors);
+        assert_eq!(signatures, [*signature], "{}", s(item));
+    }
+    // The error stays where the copy cannot name the lifetime.
+    let rejected: Vec<Item> = vec![
+        // A path hides the lifetime of the inputs.
+        parse_quote!(
+            impl<'a, T> S<'a, T> {
+                pub fn g(x: Rel<Self>, y: ::core::slice::Iter<u8>) -> &u8 {
+                    loop {}
+                }
+            }
+        ),
+        // A path in the output may hide one.
+        parse_quote!(
+            impl<'a, T> S<'a, T> {
+                pub fn g(x: Rel<Self>, y: &u8) -> &::core::cell::Ref<u8> {
+                    loop {}
+                }
+            }
+        ),
+        // A receiver with a lifetime.
+        parse_quote!(
+            impl<'a, T> S<'a, T> {
+                pub fn g(self: &Box<Self>, x: Rel<Self>, y: &u8) -> &u8 {
+                    loop {}
+                }
+            }
+        ),
+    ];
+    for item in &rejected {
+        let (errors, _) = f141_copy(item);
+        assert_eq!(errors, ["Rel < Self >"], "{}", s(item));
     }
 }

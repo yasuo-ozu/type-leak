@@ -2236,9 +2236,10 @@ fn a_type_copied_as_written_for_a_signature_is_left_in_a_signature_like_it_only(
     same(&copy.1, &l::Wrap::<u8>(PhantomData));
 }
 
-/// F49 (E0106): a lifetime that another input keeps. `f` keeps the entry `Wrap<T>` as written,
-/// where `'a` is also in `x`; `g`, `h` and `k` and the struct have the entry (the struct is copied
-/// in the module that names neither `Held` nor `Wrap`).
+/// F49 (E0106): a lifetime that another input keeps. `f` has the entry `Wrap<T>`, whose projection
+/// names `'a` that `x` keeps too, so the copy names `'a` in its output (F141; it kept the type as
+/// written); `g`, `h` and `k` and the struct have the entry (the struct is copied in the module that
+/// names neither `Held` nor `Wrap`).
 #[test]
 fn a_lifetime_that_another_input_keeps_breaks_the_elision_of_the_copy() {
     use std::marker::PhantomData;
@@ -2246,10 +2247,7 @@ fn a_lifetime_that_another_input_keeps_breaks_the_elision_of_the_copy() {
     use type_leak_test_leaker::*;
     use type_leak_test_referrer::{accepted, unnamed};
 
-    assert_eq!(
-        __shared_report_9204!(),
-        "9204|entries=2|errors=ElidedLifetime"
-    );
+    assert_eq!(__shared_report_9204!(), "9204|entries=2|errors=");
 
     // The copy of the trait is an implementation of the Leaker's: rustc compares the signatures.
     fn kept<T: l::KeptInOtherInput<'static, u8>>() {}
@@ -3062,4 +3060,16 @@ fn a_host_with_a_lifetime_gets_the_elided_output_of_a_method_named() {
         "{}",
         copy
     );
+}
+
+/// Fixture 9309 (F141, #22 R3): the method whose entry adds `'a` to its inputs is copied with the
+/// entry and the elided output named, and returns what the original does.
+#[test]
+fn an_entry_that_adds_a_lifetime_to_a_method_gets_the_elided_output_named() {
+    use std::marker::PhantomData;
+    use type_leak_test_leaker::p9309::Rel9309;
+    use type_leak_test_referrer::p9309::Local9309;
+    let n = 5u8;
+    assert_eq!(*Local9309::<u8>::pick(Rel9309(PhantomData), &n), 5);
+    let _: Rel9309<_> = Local9309::<u8>::same(Rel9309(PhantomData));
 }

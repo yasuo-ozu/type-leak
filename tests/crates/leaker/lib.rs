@@ -2148,13 +2148,15 @@ pub mod kinds {
         ];
     }
 
-    // E0106: the entry `Wrap<T>` adds `'a` to the one lifetime of the inputs of `f`, whose output
-    // is elided (`T: 'a` is in its context). `g` and `k` have a receiver, `h` has no output.
+    // E0106: the entry `Wrap<T>` adds `'a` to the one lifetime of the inputs of `f`, which a path
+    // hides, whose output is elided (`T: 'a` is in its context). `g` and `k` have a receiver, `h` has
+    // no output. (With `x: &u8` the copy names the lifetime, F141.)
     type_leak_test_macro::shared_leak! {
         id = 9203;
         items [
+            #[allow(unknown_lints, mismatched_lifetime_syntaxes)]
             pub trait ElidedInOneMethod<'a, T: 'a> {
-                fn f(x: &u8, y: Wrap<T>) -> &u8;
+                fn f(x: ::core::slice::Iter<u8>, y: Wrap<T>) -> &u8;
                 fn g(&self, y: Wrap<T>);
                 fn h(y: Wrap<T>);
                 fn k(&self, y: Wrap<T>) -> &u8;
@@ -2163,9 +2165,10 @@ pub mod kinds {
         ];
     }
 
-    // E0106: the lifetime `'a` that `x` keeps is in the projection of the entry `Wrap<T>` in `y`
-    // too, and rustc counts the lifetimes of each input apart (F49). `g` has the type in the input
-    // that keeps `'a`, `h` names `'a` in the output, and `k` has a receiver.
+    // The lifetime `'a` that `x` keeps is in the projection of the entry `Wrap<T>` in `y` too, and
+    // rustc counts the lifetimes of each input apart (F49): the copy of `f` names `'a` in the output
+    // (F141). `g` has the type in the input that keeps `'a`, `h` names `'a` in the output, and `k`
+    // has a receiver.
     type_leak_test_macro::shared_leak! {
         id = 9204;
         items [
@@ -3787,5 +3790,25 @@ pub mod p9308 {
     #[leak(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9308)]
     pub trait Pick9308 {
         fn pick(x: Self, y: &u8) -> &u8;
+    }
+}
+
+/// Fixture 9309 (F141, #22 R3): an entry that adds a lifetime to the inputs of a method whose
+/// output is elided. The Leaker reported it (`ElidedLifetime`), so this crate failed to build on
+/// the code before the fix; the copy names the output's lifetime as one of the method.
+pub mod p9309 {
+    use core::marker::PhantomData;
+    use type_leak_test_macro::leak_type;
+
+    pub struct Rel9309<T>(pub PhantomData<T>);
+
+    pub struct Held9309<'a, T>(pub PhantomData<(&'a (), T)>);
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9309)]
+    impl<'a, T> Held9309<'a, T> {
+        pub fn pick(x: Rel9309<Self>, y: &u8) -> &u8 {
+            let _ = x;
+            y
+        }
     }
 }

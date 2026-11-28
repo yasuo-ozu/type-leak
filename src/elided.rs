@@ -976,6 +976,9 @@ pub(crate) struct Elision {
     /// Where `hidden`, the paths in the inputs that may hide their one lifetime; `None` if something
     /// else may ([`Elision::inputs_hold()`]).
     input_paths: Option<Vec<Path>>,
+    /// For a function whose copy names the lifetime ([`Elision::named_by_copy()`]), the paths in
+    /// the output that may hide one; `None` where the copy does not name it.
+    method_paths: Option<Vec<Path>>,
     /// The signature is in a bound or a where predicate, where the copy writes an optional type as
     /// written.
     pub(crate) in_predicate: bool,
@@ -1088,6 +1091,15 @@ impl Elision {
         })
     }
 
+    /// Returns `true` if the copy names the elided lifetime of this function as one of its own
+    /// (`fn f<'e>(x: S<'a>, y: &'e u8) -> &'e u8`, [`MethodSig`]): the inputs show their one
+    /// lifetime, no receiver has one, and no path in the output may hide one (`known` clears them).
+    pub(crate) fn named_by_copy(&self, known: &mut impl Lifetimeless) -> bool {
+        (self.method_paths.as_ref()).map_or(false, |paths| {
+            (paths.iter()).all(|path| !has_one_lifetime(path) && known.holds(path))
+        })
+    }
+
     /// Returns `true` if the output has an elided lifetime, or a path in it may hide one: a std type
     /// of [`ONE_LIFETIME`], or one that `known` does not clear (asked only here, where it counts).
     pub(crate) fn output_elided(&self, known: &mut impl Lifetimeless) -> bool {
@@ -1122,6 +1134,7 @@ impl Elision {
             output_hidden: false,
             output_paths: Vec::new(),
             input_paths: None,
+            method_paths: None,
             in_predicate: false,
             unsure: Vec::new(),
             output: Syntax::Type(output.clone()),
@@ -1172,6 +1185,7 @@ impl Elision {
             return None;
         }
         let mut inputs: Vec<&Type> = Vec::new();
+        let mut receiver_lifetime = false;
         for input in &sig.inputs {
             match input {
                 FnArg::Receiver(receiver) => {
@@ -1180,6 +1194,7 @@ impl Elision {
                     if references.0 {
                         return None;
                     }
+                    receiver_lifetime |= !InputLifetimes::of(Some(&*receiver.ty)).is_empty();
                 }
                 FnArg::Typed(arg) => inputs.push(&arg.ty),
             }
@@ -1196,7 +1211,20 @@ impl Elision {
                 false,
             )
         });
-        elision.map(|elision| elision.with_input_paths(inputs, scopes))
+        let named =
+            |elision: &Self| !(receiver_lifetime || elision.hidden || elision.output_hidden);
+        elision.map(|mut elision| {
+            if named(&elision) {
+                let mut known: &[Path] = &[];
+                let mut scan = Hiders::new(scopes, &mut known, true);
+                if let ReturnType::Type(_, output) = &sig.output {
+                    scan.ty(output);
+                }
+                let found = scan.found.iter().map(without_arguments).collect();
+                elision.method_paths = scan.sure.then(|| found);
+            }
+            elision.with_input_paths(inputs, scopes)
+        })
     }
 
     /// Returns the lifetimes that the copy of a type with `context` adds to the input it is in
@@ -1250,7 +1278,11 @@ impl Elision {
             None => return,
         };
         let shown = InputLifetimes::of(inputs.iter().map(|input| &**input));
-        if shown.is_one() {
+        // rustc counts the lifetimes of each input apart.
+        let with_lifetimes = (inputs.iter())
+            .filter(|input| !InputLifetimes::of(Some(&***input)).is_empty())
+            .count();
+        if shown.is_one() && with_lifetimes == 1 {
             return;
         }
         match &self.kept {

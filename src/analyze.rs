@@ -1010,7 +1010,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         let in_predicate = elision.in_predicate;
         let mut known = |path: &Path| self.hides_none(path, in_predicate);
         // A valid item whose inputs hold no lifetime has no elided output.
-        let broken = elision.inputs_hold(&mut known) && elision.output_elided(&mut known);
+        let broken = elision.inputs_hold(&mut known)
+            && elision.output_elided(&mut known)
+            && !elision.named_by_copy(&mut known);
         broken.then(|| (elision, added))
     }
 

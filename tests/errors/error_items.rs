@@ -2024,9 +2024,10 @@ const ROWS: &[Row] = &[
     Row {
         kind: "an elided output lifetime of a method with no receiver",
         error: || {
+            // The copy names `&u8`, not a lifetime that a path in the output hides (F141).
             let item: ItemTrait = parse_quote!(
                 trait Tr<'a, T: 'a> {
-                    fn g(x: &Rel<T>) -> &u8;
+                    fn g(x: &Rel<T>) -> ::core::cell::Ref<u8>;
                 }
             );
             errors_in(allowing(), |leaker| leaker.intern_trait(&item))
