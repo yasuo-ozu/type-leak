@@ -62,12 +62,16 @@ struct LeakArgs {
     allow: Option<Path>,
     /// The number of traits of the Repeater module (`traits = 1`), [`TRAITS`] if not given.
     traits: usize,
+    /// `accept = true`: `leak_type` assumes the assumptions of every error ([`recovered()`]), so the
+    /// Referrer's crate must make the paths that the copy writes as written resolve.
+    accept: bool,
 }
 
 impl Parse for LeakArgs {
     fn parse(input: ParseStream) -> Result<Self> {
         let mut map: HashMap<String, Path> = HashMap::new();
         let mut traits = TRAITS;
+        let mut accept = false;
         for kv in Punctuated::<MetaNameValue, Token![,]>::parse_terminated(input)? {
             let key = kv
                 .path
@@ -80,6 +84,12 @@ impl Parse for LeakArgs {
                     lit: Lit::Int(n), ..
                 }) if key == "traits" => {
                     traits = n.base10_parse()?;
+                    continue;
+                }
+                Expr::Lit(ExprLit {
+                    lit: Lit::Bool(b), ..
+                }) if key == "accept" => {
+                    accept = b.value;
                     continue;
                 }
                 other => return Err(Error::new(other.span(), "expected a path")),
@@ -97,6 +107,7 @@ impl Parse for LeakArgs {
             module: take("module")?,
             allow,
             traits,
+            accept,
         })
     }
 }
@@ -1185,6 +1196,7 @@ fn implement_impl(input: ImplementInput) -> Result<TokenStream> {
 /// `macro_rules! __tl_type_<Name>`, which the Referrer's crate calls as
 /// `__tl_type_<Name>!(copy [SelfTy] { items })` (with `SelfTy` given to `Visitor::with_self()`, if
 /// there is one) or `show NAME [SelfTy] { items }`, as the `copy` of `#[leak(..)]` (fixture 9283).
+/// With `accept = true` it vouches for the errors (fixture 9307).
 #[proc_macro_attribute]
 pub fn leak_type(
     attr: proc_macro::TokenStream,
@@ -1212,6 +1224,11 @@ fn leak_type_impl(args: LeakArgs, item: Item) -> Result<TokenStream> {
         }
     };
     let result = leaker.into_referrer();
+    let result = if args.accept {
+        recovered(result)
+    } else {
+        result
+    };
     let assertions = result.assertions();
     let referrer = result.clone().finished().map_err(syn::Error::from)?;
     let id = trait_id(&args.module, ident);

@@ -3701,3 +3701,62 @@ pub mod p9306 {
         }
     }
 }
+
+/// Fixture 9307 (F139): where predicates that hold leaked types. `Pair9307<T, T>: Clone` needs
+/// `T: Clone` (derived), `Pair9307<T, T>: PartialEq<Cl9307<T>>` links two entries and needs
+/// `T: PartialEq`, and `SelfNamed9307` is declared with a predicate on itself. Each such type is
+/// copied as written, with an error that the macro vouches for (`accept = true`): this crate builds,
+/// and the copies build where the paths resolve. The first two fail to build on the code before the
+/// fix (E0277 in the copy).
+pub mod p9307 {
+    use type_leak_test_macro::leak_type;
+
+    #[derive(Clone)]
+    pub struct Pair9307<A, B>(pub A, pub B);
+
+    pub struct Cl9307<T>(pub T);
+
+    impl<T: PartialEq> PartialEq<Cl9307<T>> for Pair9307<T, T> {
+        fn eq(&self, other: &Cl9307<T>) -> bool {
+            self.0 == other.0 && self.1 == other.0
+        }
+    }
+
+    pub struct Held9307<T>(pub T);
+
+    pub trait Named9307 {}
+
+    pub struct SelfNamed9307<T>(pub T)
+    where
+        Self: Named9307;
+
+    impl<T: Clone> Named9307 for SelfNamed9307<T> {}
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9307, accept = true)]
+    pub struct Clones9307<T>
+    where
+        Pair9307<T, T>: Clone,
+    {
+        pub cl: Cl9307<T>,
+        pub p: Pair9307<T, T>,
+    }
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9307, accept = true)]
+    pub struct Compares9307<T>
+    where
+        Pair9307<T, T>: PartialEq<Cl9307<T>>,
+    {
+        pub cl: Cl9307<T>,
+        pub p: Pair9307<T, T>,
+        pub h: Held9307<T>,
+    }
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9307, accept = true)]
+    pub struct Uses9307<T>
+    where
+        SelfNamed9307<T>: Named9307,
+    {
+        pub w: SelfNamed9307<T>,
+        pub cl: Cl9307<T>,
+    }
+}

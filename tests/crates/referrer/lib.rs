@@ -776,3 +776,38 @@ pub mod p9306 {
         }
     });
 }
+
+/// 9307 (F139): the copies write the types of the where predicates as written, so this module names
+/// them. The other entries (`Cl9307` in `Clones9307` and `Uses9307`, `Held9307`) are replaced.
+pub mod p9307 {
+    use type_leak_test_leaker::p9307::{Cl9307, Named9307, Pair9307, SelfNamed9307};
+
+    type_leak_test_leaker::__tl_type_Clones9307!(copy [] {
+        pub struct Clones9307<T>
+        where
+            Pair9307<T, T>: Clone,
+        {
+            pub cl: Cl9307<T>,
+            pub p: Pair9307<T, T>,
+        }
+    });
+    type_leak_test_leaker::__tl_type_Compares9307!(copy [] {
+        pub struct Compares9307<T>
+        where
+            Pair9307<T, T>: PartialEq<Cl9307<T>>,
+        {
+            pub cl: Cl9307<T>,
+            pub p: Pair9307<T, T>,
+            pub h: Held9307<T>,
+        }
+    });
+    type_leak_test_leaker::__tl_type_Uses9307!(copy [] {
+        pub struct Uses9307<T>
+        where
+            SelfNamed9307<T>: Named9307,
+        {
+            pub w: SelfNamed9307<T>,
+            pub cl: Cl9307<T>,
+        }
+    });
+}

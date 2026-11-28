@@ -3004,3 +3004,37 @@ fn a_generic_copy_with_an_entry_takes_a_built_in_derive() {
         "Derive9305 { a: Local9305(1), t: 2 }"
     );
 }
+
+/// Fixture 9307 (F139): the copies whose where predicates hold leaked types build, with the types
+/// of the predicates written as written, and their fields have the original types. The predicates
+/// hold for a generic `T` through the original types.
+#[test]
+fn a_copy_writes_the_types_of_a_where_predicate_as_written() {
+    use type_leak_test_leaker::p9307::{Cl9307, Held9307, Pair9307, SelfNamed9307};
+    use type_leak_test_referrer::p9307::{Clones9307, Compares9307, Uses9307};
+    let clones = Clones9307 {
+        cl: Cl9307(1u8),
+        p: Pair9307(2u8, 3u8),
+    };
+    let p: Pair9307<u8, u8> = clones.p.clone();
+    assert_eq!((clones.cl.0, p.0, p.1), (1, 2, 3));
+    fn same<T: PartialEq>(copy: &Compares9307<T>) -> bool {
+        copy.p == copy.cl
+    }
+    let compares = Compares9307 {
+        cl: Cl9307(4u8),
+        p: Pair9307(4u8, 4u8),
+        h: Held9307(0u8),
+    };
+    assert!(same(&compares));
+    assert!(!same(&Compares9307 {
+        cl: Cl9307(5u8),
+        p: Pair9307(5u8, 6u8),
+        h: Held9307(0u8),
+    }));
+    let uses = Uses9307 {
+        w: SelfNamed9307(7u8),
+        cl: Cl9307(8u8),
+    };
+    assert_eq!((uses.w.0, uses.cl.0), (7, 8));
+}
