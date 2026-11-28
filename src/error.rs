@@ -912,7 +912,11 @@ pub enum Reason {
     /// - a supertrait that names `Self` holds it;
     /// - it is the self type of an impl, where `Self` stands for it: a bound of the impl names `Self`,
     ///   or a bound of its generics names a leaked type and a bound or where predicate of the impl or of
-    ///   a method names `Self`.
+    ///   a method names `Self`;
+    /// - a where predicate in its context is on a type that is no generic, holds a leaked type and
+    ///   names a type or const generic (`Pair<T, T>: Clone`; not one of `Sized` only, nor one that
+    ///   names `Self`): the impl that proves it may need it (a derived `Clone` needs `T: Clone`), and
+    ///   the Leaker cannot tell. Each such type is written as written.
     ///
     /// ```ignore
     /// struct S<T>(T) where Rel<Self>: Copy;  // `Rel<Self>`: Resolves(Rel)
@@ -930,11 +934,9 @@ pub enum Reason {
     /// the contexts leave out the bounds that name `T` (`T: Fn(Wrap<T>)`), so the Repeater impl fails
     /// (E0277) if the leaked type needs one. An entry that names `Self` keeps them, and in a predicate
     /// it is an error (`T: Fn(Wrap<T>)`, not `T: From<T>`), as `Wrap` may be an alias of a projection.
-    /// A where predicate on a leaked type (`Pair<T, T>: Clone`) stays in the contexts, but the copy has
-    /// it only through the Repeater: if no impl proves it without the predicate, the copy fails (E0277).
     ///
-    /// Write the type with an absolute path, or use it outside the bounds: vouching for the error does
-    /// not make the copy compile.
+    /// Write the type with an absolute path, or use it outside the bounds. Vouching for the error
+    /// makes the copy compile only for a where predicate on a type.
     BoundCycle,
     /// A type in the default of a trait parameter names `Self`: its entry needs `Self` to implement the
     /// trait, and so the parameter that it is the default of.

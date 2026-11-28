@@ -135,11 +135,12 @@ fn what_needs_no_environment_is_accepted() {
             where
                 Wrap<T>: Sized;
         ),
-        // A predicate on another type than a generic is proved by an impl, not by the environment.
+        // A predicate of `Sized` only on another type than a generic is proved by the fields (with
+        // another trait the predicate is F139's).
         parse_quote!(
             pub struct S<T>(T)
             where
-                Vec<Rel2<T, T>>: Clone;
+                Vec<Rel2<T, T>>: Sized;
         ),
         // `Self` of a struct is the struct itself, which the copy declares.
         parse_quote!(
@@ -159,7 +160,7 @@ fn what_needs_no_environment_is_accepted() {
                 fn m<X>(&self)
                 where
                     X: Fn(Self) -> u8,
-                    Rel<X>: Default,
+                    Rel<X>: Sized,
                 {
                 }
             }
@@ -167,7 +168,7 @@ fn what_needs_no_environment_is_accepted() {
         parse_quote!(
             pub struct S<X: Fn(Self) -> u8>(X)
             where
-                Rel<X>: Default;
+                Rel<X>: Sized;
         ),
     ];
     for item in items {
@@ -314,14 +315,15 @@ fn an_optional_entry_that_a_cycle_needs_is_copied_as_written() {
             &[],
         ),
         // The optional types of a self type that a bound of an entry names (`Self`); without a
-        // predicate that names the entry, the self type is an optional entry as ever.
+        // predicate that names the entry, the self type is an optional entry as ever. (`Sized`:
+        // with another trait the predicate is F139's.)
         (
             parse_quote!(
                 impl ::ext::S {
                     fn m<X>(&self)
                     where
                         X: Fn(Self) -> u8,
-                        Rel<X>: Default,
+                        Rel<X>: Sized,
                     {
                     }
                 }

@@ -2061,7 +2061,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Returns the conflict if `ty`, leaked whole in `context`, would make a cycle in the copy: it
     /// is in a predicate and a bound of its generics is unstable ([`crate::unstable`]), it names
-    /// `Self` in a predicate of its trait, or [`AnalyzeVisitor::self_predicate()`] finds it.
+    /// `Self` in a predicate of its trait, or [`AnalyzeVisitor::self_predicate()`] or
+    /// [`AnalyzeVisitor::type_predicate()`] finds it.
     fn env_cycle(&mut self, ty: &Type, context: &Context) -> Option<Checked> {
         match self.env_unstable_bound(context, false) {
             Some(unstable) => {
@@ -2085,7 +2086,13 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 if let Some(predicate) = self.self_predicate(ty, context) {
                     return Some(self_predicate_error(ty, &predicate));
                 }
-                let bound = self.trait_cycle(context)?;
+                let bound = match self.trait_cycle(context) {
+                    Some(bound) => bound,
+                    None => {
+                        return (self.type_predicate(context))
+                            .map(|predicate| type_predicate_error(ty, &predicate))
+                    }
+                };
                 let why = format!(
                     "the copy writes it as a path through the Repeater, whose impl is for the \
                      implementors of the trait (`{}`), and rustc cannot prove that the host \
@@ -2208,10 +2215,39 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             .cloned()
     }
 
+    /// Returns the where predicate of `context` on a type that is no generic and holds a type that
+    /// must be leaked (`Pair<T, T>: Clone`), if a predicate of the item is being visited: the copy
+    /// writes it with a path through the Repeater, whose impl needs the predicate, and the impl that
+    /// proves it may need it too (a derived `Clone` needs `T: Clone`; E0277). Not one of `Sized`
+    /// only, which rustc proves by the fields, nor one that names `Self` (`self_predicate()`,
+    /// `trait_cycle()`), nor in a context without a type or const generic, where an impl proves it
+    /// for its types.
+    fn type_predicate(&mut self, context: &Context) -> Option<WherePredicate> {
+        let generic = |param: &GenericParam| !matches!(param, GenericParam::Lifetime(_));
+        let parameter_self = matches!(
+            context.self_ty,
+            Some(SelfRequirement::Bound(_) | SelfRequirement::Any)
+        );
+        if !self.checks_env() || !(context.generics.params.iter().any(generic) || parameter_self) {
+            return None;
+        }
+        predicates_of(&context.generics)
+            .find(|predicate| {
+                !needs_environment(predicate, context)
+                    && !only_sized(predicate)
+                    && !where_predicate_mentions_self(predicate)
+                    && self.probe_names_leaked(context, false, true, |probe| {
+                        probe.visit_where_predicate(predicate)
+                    })
+            })
+            .cloned()
+    }
+
     fn env_blocked(&mut self, ty: &Type, context: &Context, optional: bool) -> bool {
         self.env_unstable_bound(context, optional).is_some()
             || self.trait_cycle(context).is_some()
             || self.self_predicate(ty, context).is_some()
+            || self.type_predicate(context).is_some()
     }
 
     fn in_context<R>(
@@ -3386,6 +3422,22 @@ fn needs_environment(predicate: &WherePredicate, context: &Context) -> bool {
             .iter()
             .any(|param| is_type_param_named(param, &head)),
         None => false,
+    }
+}
+
+/// Returns `true` if `predicate` bounds a type by `Sized` only.
+fn only_sized(predicate: &WherePredicate) -> bool {
+    match predicate {
+        WherePredicate::Type(predicate) => predicate.bounds.iter().all(|bound| match bound {
+            TypeParamBound::Trait(bound) => {
+                let path = &bound.path;
+                (path.segments.len() == 1 || is_std_crate_path(path))
+                    && matches!(path.segments.last(), Some(seg)
+                        if is_named(&seg.ident, "Sized") && seg.arguments.is_none())
+            }
+            _ => false,
+        }),
+        _ => false,
     }
 }
 
@@ -5314,6 +5366,26 @@ fn self_predicate_error(ty: &Type, predicate: &WherePredicate) -> Checked {
     );
     let headline = format!(
         "`{}` is in a where predicate that names `Self`, in an item with generics",
+        ty_text
+    );
+    bound_cycle(ty, None, headline, note, help)
+}
+
+/// The error for `ty`, which is in a where predicate of an item whose context has `predicate`, a
+/// predicate on a type that holds a leaked type ([`AnalyzeVisitor::type_predicate()`]).
+fn type_predicate_error(ty: &Type, predicate: &WherePredicate) -> Checked {
+    let ty_text = tidy(&quote!(#ty));
+    let note = format!(
+        "the copy writes the leaked type in `{}` as a path through the Repeater, whose impl needs \
+         that predicate, and rustc cannot prove it while it checks the predicates (E0277)",
+        tidy(&quote!(#predicate))
+    );
+    let help = format!(
+        "write `{}` with absolute paths, or use it outside the where predicates",
+        ty_text
+    );
+    let headline = format!(
+        "`{}` is in a where predicate that holds a leaked type, which the copy cannot prove",
         ty_text
     );
     bound_cycle(ty, None, headline, note, help)

@@ -1365,9 +1365,10 @@ fn f13_impl_bound_names_self_of_leaked_self_type() {
                 fn f(&self, a: Rel2<T>) {}
             }
         ),
-        // An entry in a predicate that does not depend on `Self`.
+        // An entry in a predicate that does not depend on `Self` (`Sized`: with another trait the
+        // predicate is F139's).
         parse_quote!(
-            impl<T: AsRef<Self>, U> ::p::Tr for ::p::W<T, Rel<U>> where Rel2<U>: Default {}
+            impl<T: AsRef<Self>, U> ::p::Tr for ::p::W<T, Rel<U>> where Rel2<U>: Sized {}
         ),
         // The parts of the self type are the entries, not the tuple that holds them: it would be
         // cheaper, but depends on `Self`.
@@ -2257,14 +2258,14 @@ fn f19_impl_self_in_bound_of_entry_in_predicate() {
             ),
             &["S", "Rel<X>"],
         ),
-        // The bound does not name `Self`.
+        // The bound does not name `Self` (`Sized`: with another trait the predicate is F139's).
         (
             parse_quote!(
                 impl S {
                     fn m<X>(&self)
                     where
                         X: Fn(u8) -> u8,
-                        Rel<X>: Default,
+                        Rel<X>: Sized,
                     {
                     }
                 }
@@ -2352,7 +2353,8 @@ fn f19_impl_self_in_bound_of_entry_in_predicate() {
         );
     }
     let by_parts_controls: Vec<(Item, &[&str])> = vec![
-        // The predicate names an entry that does not use `T`, whose bound names `Self`.
+        // The predicate names an entry that does not use `T`, whose bound names `Self` (`Sized` in
+        // the impl's: with another trait it is F139's).
         (
             parse_quote!(
                 impl<T: AsRef<Self>, U> ::p::W<T, U, Rel<U>> {
@@ -2367,7 +2369,7 @@ fn f19_impl_self_in_bound_of_entry_in_predicate() {
         ),
         (
             parse_quote!(
-                impl<T: AsRef<Self>, U> ::p::Tr<Rel2<U>> for ::p::W<T, U, Rel<U>> where Rel3<U>: Default {}
+                impl<T: AsRef<Self>, U> ::p::Tr<Rel2<U>> for ::p::W<T, U, Rel<U>> where Rel3<U>: Sized {}
             ),
             &["Rel<U>", "Rel2<U>", "Rel3<U>"],
         ),
@@ -2466,6 +2468,7 @@ fn f20_trait_assoc_in_bound_of_entry_in_predicate() {
             ),
             &["Rel<X>"],
         ),
+        // `Sized`: with another trait the predicate is F139's.
         (
             parse_quote!(
                 pub trait Tr {
@@ -2473,7 +2476,7 @@ fn f20_trait_assoc_in_bound_of_entry_in_predicate() {
                     fn m<X>(&self)
                     where
                         X: Fn(&u8) -> u8,
-                        Rel<X>: Default;
+                        Rel<X>: Sized;
                 }
             ),
             &["Rel<X>"],
@@ -3102,11 +3105,12 @@ fn f25_supertrait_item_in_bound_of_entry_in_predicate() {
                     Rel<T>: Default;
             }
         ),
+        // A method's generic: `Sized`, as the predicate of another trait is F139's.
         parse_quote!(
             pub trait Tr {
                 fn m<T: ::p::WIter + Fn(T::Item)>(&self)
                 where
-                    Rel<T>: Default;
+                    Rel<T>: Sized;
             }
         ),
         parse_quote!(
@@ -3249,12 +3253,12 @@ fn f26_alias_hides_projection_in_bound_of_entry_in_predicate() {
                     Rel<T>: Default;
             }
         ),
-        // The method's generic.
+        // The method's generic: `Sized`, as the predicate of another trait is F139's.
         parse_quote!(
             pub trait Tr {
                 fn m<T: Iterator<Item = u8> + Fn(::p::WIt<T>)>(&self)
                 where
-                    Rel<T>: Default;
+                    Rel<T>: Sized;
             }
         ),
     ];
@@ -4285,19 +4289,34 @@ fn f32_parentheses_only_where_rustc_needs_them() {
 /// defines. Limitation: a predicate that compiles (`T: Iterator<Item = u8>`) is rejected too.
 #[test]
 fn f33_where_predicate_names_item_that_a_predicate_in_scope_defines() {
-    let items: Vec<Item> = vec![
-        // The finding of the property test.
-        parse_quote!(
-            pub trait Tr18_1<T: Clone + ::core::fmt::Debug + Iterator>
+    // The finding of the property test. The types in the predicate of the trait are F139's.
+    let found: Item = parse_quote!(
+        pub trait Tr18_1<T: Clone + ::core::fmt::Debug + Iterator>
+        where
+            R2<[T::Item; 3], B1<T>>: Default,
+        {
+            fn m<U>(&self, a: U)
             where
-                R2<[T::Item; 3], B1<T>>: Default,
-            {
-                fn m<U>(&self, a: U)
-                where
-                    T: Fn(T::Item) -> u8,
-                    T: Iterator<Item = (J1<T>, u8)>;
-            }
-        ),
+                T: Fn(T::Item) -> u8,
+                T: Iterator<Item = (J1<T>, u8)>;
+        }
+    );
+    let f139 = |ty: &str| {
+        format!(
+            "`{}` is in a where predicate that holds a leaked type, which the copy cannot prove",
+            ty
+        )
+    };
+    assert_rejected(
+        &found,
+        f19_copy_with(common::p_leaker(), &found),
+        &[
+            &f139("R2<[T::Item; 3], B1<T>>"),
+            &f139("B1<T>"),
+            "`J1<T>` is in a bound or where predicate, and a bound of its generics names a leaked type",
+        ],
+    );
+    let items: Vec<Item> = vec![
         parse_quote!(
             pub trait Tr<T: Iterator>
             where
@@ -4413,11 +4432,11 @@ fn f33_where_predicate_names_item_that_a_predicate_in_scope_defines() {
                     Rel<T>: Default;
             }
         ),
-        // Nothing defines the `Item`.
+        // Nothing defines the `Item` (`Sized`: with another trait the predicate is F139's).
         parse_quote!(
             pub trait Tr<T: Iterator>
             where
-                Rel<[T::Item; 3]>: Default,
+                Rel<[T::Item; 3]>: Sized,
             {
                 fn m(&self);
             }
@@ -4511,14 +4530,9 @@ fn f33_where_predicate_names_item_that_a_predicate_in_scope_defines() {
         ),
     ];
     // Each is rejected: no copy of it exists whose predicate names such an entry. An equation of
-    // the method that names the entry is F2's cycle since F119 (the first row and the last).
+    // the method that names the entry is F2's cycle since F119 (the last row).
     let item = Blames::Projection("T :: Item");
     let blamed = [
-        (
-            "J1 < T >",
-            "T : :: core :: fmt :: Debug + Clone + Iterator + Iterator < Item = (J1 < T > , u8) >",
-            Blames::Leaked,
-        ),
         ("Rel < T >", "Vec < T :: Item > : Default", item),
         ("Rel < T >", "Vec < T :: Item > : Default", item),
         (
@@ -8196,7 +8210,8 @@ fn f46_the_help_for_a_relative_std_path_suggests_the_crate_itself() {
 #[test]
 fn f47_self_in_an_outlives_predicate_keeps_the_bounds_of_the_description_of_self_only() {
     let leaked = |item: &Item| f19_copy_with(common::p_leaker(), item).unwrap();
-    // `Self: 'x` only: `Y: Fn(WIt<Y>)` is left out, in a trait and in an impl.
+    // `Self: 'x` only: `Y: Fn(WIt<Y>)` is left out, in a trait and in an impl. (`Sized`: with
+    // another trait the predicate is F139's.)
     let outlives: Vec<(Item, SelfRequirement)> = vec![
         (
             parse_quote!(
@@ -8205,7 +8220,7 @@ fn f47_self_in_an_outlives_predicate_keeps_the_bounds_of_the_description_of_self
                     where
                         Self: 'x,
                         Y: Fn(::p::WIt<Y>) -> u8,
-                        Rel<Y>: Default;
+                        Rel<Y>: Sized;
                 }
             ),
             SelfRequirement::Bound(parse_quote!(Tr)),
@@ -8217,7 +8232,7 @@ fn f47_self_in_an_outlives_predicate_keeps_the_bounds_of_the_description_of_self
                     where
                         Self: 'x,
                         Y: Fn(::p::WIt<Y>) -> u8,
-                        Rel<Y>: Default,
+                        Rel<Y>: Sized,
                     {
                         loop {}
                     }
@@ -8231,7 +8246,7 @@ fn f47_self_in_an_outlives_predicate_keeps_the_bounds_of_the_description_of_self
         let ix = entry_index(&referrer, "Rel < Y >");
         assert_eq!(
             context_text_with_where(&referrer, ix),
-            "< 'x , Y : 'x + Iterator < Item = u8 > > where Rel < Y > : Default",
+            "< 'x , Y : 'x + Iterator < Item = u8 > > where Rel < Y > : Sized",
             "{}",
             s(item)
         );
@@ -10307,18 +10322,19 @@ fn f64_an_alias_in_a_bound_that_the_context_keeps_is_rejected_in_a_predicate() {
         }
     }
     // The equation as a bound of the method's generic: it is in the scope that declares the
-    // generic, so F26 leaves the bound out and the entry is accepted.
+    // generic, so F26 leaves the bound out and the entry is accepted. (`Sized`: with another trait
+    // the predicate is F139's.)
     let method_generic: Item = parse_quote!(
         pub trait Tr {
             fn m<T: Iterator<Item = u8> + Fn(::p::WIt<T>)>(&self, a: u8)
             where
-                Rel<T>: Default;
+                Rel<T>: Sized;
         }
     );
     let (referrer, _) = f19_copy_with(common::p_leaker(), &method_generic).unwrap();
     assert_eq!(
         context_text_with_where(&referrer, entry_index(&referrer, "Rel < T >")),
-        "< T : Iterator < Item = u8 > > where Rel < T > : Default"
+        "< T : Iterator < Item = u8 > > where Rel < T > : Sized"
     );
     // The equation in a predicate of the method, on a generic of the impl: since F119 it is a bound
     // of `T` in the context of the entry, so F26 leaves the alias bound out as above and the entry
@@ -10777,7 +10793,8 @@ fn f68_every_unstable_bound_keeps_an_optional_self_type_from_being_an_entry() {
     let b1 = "crate :: base :: B1 < X >".to_string();
     let kept = ":: ext :: BI < 0 >";
     // The item, and the self type of its copy. The only entry is `B1<X>`; the self type, and `B0`,
-    // are no optional entries, and the copy writes the self type as it is.
+    // are no optional entries, and the copy writes the self type as it is. (`Sized`: with another
+    // trait the predicate is F139's.)
     let cases: Vec<(ItemImpl, &str)> = vec![
         (
             parse_quote!(
@@ -10786,7 +10803,7 @@ fn f68_every_unstable_bound_keeps_an_optional_self_type_from_being_an_entry() {
                     where
                         X: ::core::convert::AsRef<(&'static ::ext::B0, bool)>,
                         X: ::core::ops::Fn(&Self) -> u8,
-                        crate::base::B1<X>: ::core::default::Default,
+                        crate::base::B1<X>: ::core::marker::Sized,
                     {
                         loop {}
                     }
@@ -10804,7 +10821,7 @@ fn f68_every_unstable_bound_keeps_an_optional_self_type_from_being_an_entry() {
                     where
                         X: ::core::ops::Fn(&Self) -> u8,
                         X: ::core::convert::AsRef<(&'static ::ext::B0, bool)>,
-                        crate::base::B1<X>: ::core::default::Default,
+                        crate::base::B1<X>: ::core::marker::Sized,
                     {
                         loop {}
                     }
@@ -10817,7 +10834,7 @@ fn f68_every_unstable_bound_keeps_an_optional_self_type_from_being_an_entry() {
                 impl ::ext::BI<0> {
                     fn m<X: ::core::convert::AsRef<(&'static ::ext::B0, bool)> + ::core::ops::Fn(&Self) -> u8>(&self, a0: X)
                     where
-                        crate::base::B1<X>: ::core::default::Default,
+                        crate::base::B1<X>: ::core::marker::Sized,
                     {
                         loop {}
                     }
@@ -10833,7 +10850,7 @@ fn f68_every_unstable_bound_keeps_an_optional_self_type_from_being_an_entry() {
                         X: ::core::iter::Iterator,
                         X: ::core::ops::Fn(<X as ::core::iter::Iterator>::Item) -> u8,
                         X: ::core::ops::Fn(&Self) -> u8,
-                        crate::base::B1<X>: ::core::default::Default,
+                        crate::base::B1<X>: ::core::marker::Sized,
                     {
                         loop {}
                     }
@@ -10848,7 +10865,7 @@ fn f68_every_unstable_bound_keeps_an_optional_self_type_from_being_an_entry() {
                     fn m<X>(&self, a0: X)
                     where
                         X: ::core::ops::Fn(&Self) -> u8,
-                        crate::base::B1<X>: ::core::default::Default,
+                        crate::base::B1<X>: ::core::marker::Sized,
                     {
                         loop {}
                     }
@@ -10865,7 +10882,7 @@ fn f68_every_unstable_bound_keeps_an_optional_self_type_from_being_an_entry() {
                     where
                         X: ::core::convert::AsRef<(&'static ::ext::B0, bool)>,
                         X: ::core::ops::Fn(&Self) -> u8,
-                        crate::base::B1<X>: ::core::default::Default,
+                        crate::base::B1<X>: ::core::marker::Sized,
                     {
                         loop {}
                     }
@@ -11386,14 +11403,42 @@ fn f71_copy<A: Allow>(config: A, item: &Item) -> (Vec<String>, String) {
     )
 }
 
+/// Like `f71_copy()` for an item with errors: the errors (the reason, the syntax and the paths that
+/// they assume to resolve), then the entries and the copy once the errors are vouched for.
+fn f71_vouched<A: Allow>(
+    config: A,
+    item: &Item,
+) -> (Vec<(Reason, String, Vec<String>)>, Vec<String>, String) {
+    let mut leaker = Leaker::with_rule(config);
+    let context = common::intern_item(&mut leaker, item);
+    let result = leaker.into_referrer();
+    let errors = (result.errors().iter())
+        .map(|error| {
+            let paths = (error.assumptions.iter())
+                .map(|assumption| match assumption {
+                    Assumption::Resolves(path) => s(path),
+                    other => format!("{:?}", other),
+                })
+                .collect();
+            (error.reason, s(&error.syntax), paths)
+        })
+        .collect();
+    let referrer = result.recovered();
+    (
+        errors,
+        common::type_texts(&referrer),
+        rewrite(&referrer, context, item.clone()),
+    )
+}
+
 /// F71 (fixed): an optional type in a where predicate that a context carries is written as it is.
 ///
 /// Trigger: `struct S<T> where ::std::vec::Vec<T>: Clone { cl: Cl<T> }`: `Vec<T>` and `Cl<T>` were
 /// entries, each impl with `where Vec<T>: Clone`, which the copy cannot prove (E0277).
 /// Fix: an optional type in any where predicate of a context is no entry (as F17, F18, F68). A type
-/// that names no generic (`Vec<u8>: Into<U>`) has an empty context and stays an entry. Limitation:
-/// a type that must be an entry there (a relative `Pair<T, T>: Clone`) is still replaced: E0277 in
-/// the copy, not rejected.
+/// that names no generic (`Vec<u8>: Into<U>`) has an empty context and stays an entry. A type that
+/// must be an entry there (a relative `Pair<T, T>: Clone`) is F139's: it is written as written too,
+/// with an error.
 #[test]
 fn f71_an_optional_type_in_a_where_predicate_that_a_context_carries_is_written_as_it_is() {
     // The entries of the item, and the copy: the item with each entry replaced by `P<ix>`.
@@ -11626,7 +11671,8 @@ fn f71_an_optional_type_in_a_where_predicate_that_a_context_carries_is_written_a
     let (entries, _) = f71_copy(Rules::new().primitive().prelude(), &bound);
     assert_eq!(entries, ["Cl < T >"]);
 
-    // The limitation: a type that must be an entry is in the predicate, and the copy replaces it.
+    // A type that must be an entry in the predicate is F139's: it is written as written, with an
+    // error that assumes that its path resolves.
     let required: Item = parse_quote!(
         pub struct S<T>
         where
@@ -11635,10 +11681,21 @@ fn f71_an_optional_type_in_a_where_predicate_that_a_context_carries_is_written_a
             pub cl: Cl<T>,
         }
     );
-    let (entries, _) = f71_copy(Rules::new().primitive().prelude(), &required);
-    assert_eq!(entries, ["Cl < T >", "Pair < T , T >"]);
+    let cl = |item: &Item| s(item).replace("Cl < T >", "P < 0usize >");
+    assert_eq!(
+        f71_vouched(Rules::new().primitive().prelude(), &required),
+        (
+            vec![(
+                Reason::BoundCycle,
+                "Pair < T , T >".to_string(),
+                vec!["Pair".to_string()]
+            )],
+            vec!["Cl < T >".to_string()],
+            cl(&required)
+        )
+    );
     // The same for a primitive type that the rule does not allow, which must be an entry: the map
-    // that holds it is one (and the map without it is not).
+    // that holds it is written whole. With the primitive types allowed, the map is no entry.
     let primitive: Item = parse_quote!(
         pub struct S<T>
         where
@@ -11647,10 +11704,17 @@ fn f71_an_optional_type_in_a_where_predicate_that_a_context_carries_is_written_a
             pub cl: Cl<T>,
         }
     );
-    let (entries, _) = f71_copy(Rules::new().prelude(), &primitive);
     assert_eq!(
-        entries,
-        [":: std :: collections :: BTreeMap < T , u8 >", "Cl < T >"]
+        f71_vouched(Rules::new().prelude(), &primitive),
+        (
+            vec![(
+                Reason::BoundCycle,
+                ":: std :: collections :: BTreeMap < T , u8 >".to_string(),
+                vec!["u8".to_string()]
+            )],
+            vec!["Cl < T >".to_string()],
+            cl(&primitive)
+        )
     );
     let (entries, _) = f71_copy(Rules::new().primitive().prelude(), &primitive);
     assert_eq!(entries, ["Cl < T >"]);
@@ -18012,13 +18076,19 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
             "ok 2",
         ),
         // A predicate that names no `Self` is not one, though a bound of `T` brings `Self` into the
-        // context (the limit of F71, in "Bounds that name leaked types").
+        // context: it is F139's.
         (
             format!("pub struct S<T: {into}<Self>>(pub T) where Rel<T>: ::core::clone::Clone;"),
             true,
+            vec![(
+                Reason::BoundCycle,
+                "Rel<T>",
+                "`Rel<T>` is in a where predicate that holds a leaked type, which the copy cannot \
+                 prove"
+                    .to_string(),
+            )],
             vec![],
-            vec!["Rel<T>"],
-            "ok 1",
+            "ok 0",
         ),
         // A trait has its own error.
         (

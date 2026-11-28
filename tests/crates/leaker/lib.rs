@@ -1722,7 +1722,7 @@ pub mod kinds {
     }
 
     /// The `Item` is fixed by a supertrait of a bound (F25), in the where clause of the trait and
-    /// in the generics of a method.
+    /// in the generics of a method (`Sized` there: with another trait the predicate is F139's).
     #[prop_leak(id = 9175, prelude = true)]
     pub trait SuperItem<T: ::type_leak_test_leaker::kinds::WIter>
     where
@@ -1733,7 +1733,7 @@ pub mod kinds {
             Wrap<T>: Default;
         fn n<U: ::type_leak_test_leaker::kinds::WIter + Fn(U::Item)>(&self)
         where
-            Wrap<(Rel, U)>: Default;
+            Wrap<(Rel, U)>: Sized;
     }
 
     /// A trait with an associated type of its own, which the Leaker cannot tell from `WIter`.
@@ -1747,12 +1747,13 @@ pub mod kinds {
             Wrap<T>: Default;
     }
 
-    /// A struct with the predicates, and a field.
+    /// A struct with the predicates, and a field (`Sized`: with another trait the predicate is
+    /// F139's).
     #[prop_leak(id = 9177, prelude = true)]
     pub struct AliasStruct<T: Iterator<Item = u8>>(pub PhantomData<Wrap<T>>)
     where
         T: Fn(::type_leak_test_leaker::kinds::WIt<T>),
-        Wrap<T>: Default;
+        Wrap<T>: Sized;
 
     /// The bound that names the leaked type is the one that is left out (F2): the entry would be
     /// in a cycle with itself otherwise.
@@ -1814,7 +1815,8 @@ pub mod kinds {
     }
 
     // `Self: 'x` brings `Self` into the context of an entry that does not name it (F47): the bound
-    // of the method's generic that F26 leaves out stays out, as the entry does not need it.
+    // of the method's generic that F26 leaves out stays out, as the entry does not need it. The
+    // predicates are of `Sized`: with another trait they are F139's.
 
     /// `Y: 'x` pulls `Self: 'x` into the context of `Wrap<Y>`.
     #[prop_leak(id = 9200, prelude = true)]
@@ -1823,7 +1825,7 @@ pub mod kinds {
         where
             Self: 'x,
             Y: Fn(::type_leak_test_leaker::kinds::WIt<Y>) -> u8,
-            Wrap<Y>: Default;
+            Wrap<Y>: Sized;
     }
 
     /// The same for an impl of a trait: `Self` is its self type.
@@ -1832,7 +1834,7 @@ pub mod kinds {
         where
             Self: 'x,
             Y: Fn(::type_leak_test_leaker::kinds::WIt<Y>) -> u8,
-            ::type_leak_test_leaker::kinds::Wrap<Y>: Default;
+            ::type_leak_test_leaker::kinds::Wrap<Y>: Sized;
     }
 
     pub struct SelfOutlivesHost;
@@ -1845,7 +1847,7 @@ pub mod kinds {
         where
             Self: 'x,
             Y: Fn(::type_leak_test_leaker::kinds::WIt<Y>) -> u8,
-            Wrap<Y>: Default,
+            Wrap<Y>: Sized,
         {
             loop {}
         }
@@ -3335,17 +3337,18 @@ pub mod kinds {
     pub struct OptSelf<const N: usize>;
     pub struct OptBound;
 
-    /// F68: `Wrap<X>: Default` is a predicate on an entry whose context has `X: Fn(&Self)`, and
+    /// F68: `Wrap<X>: Sized` is a predicate on an entry whose context has `X: Fn(&Self)`, and
     /// `Self` is the optional type `OptSelf<0>`, which the bound `X: AsRef<(&'static OptBound,
     /// bool)>` hid from the check. The strict copy was E0277 ("expected an `Fn(&OptSelf<0>)`
-    /// closure, found `X`"). `OptSelf<0>` is no entry now, and the copy writes it as it is.
+    /// closure, found `X`"). `OptSelf<0>` is no entry now, and the copy writes it as it is. (The
+    /// predicate is of `Sized`: with another trait it is F139's.)
     #[prop_leak(id = 9230, prelude = true)]
     impl ::type_leak_test_leaker::kinds::OptSelf<0> {
         pub fn m<X>(&self, _a0: X)
         where
             X: ::core::convert::AsRef<(&'static ::type_leak_test_leaker::kinds::OptBound, bool)>,
             X: ::core::ops::Fn(&Self) -> u8,
-            Wrap<X>: ::core::default::Default,
+            Wrap<X>: ::core::marker::Sized,
         {
         }
     }
