@@ -67,7 +67,8 @@ crate A that expands to `<Self as ::a::__repeater::Repeater9<..>>::Type`.
   The module can be anywhere in crate A that crate B can reach. The macro is at the root of crate A.
   If a macro writes the module and crate A also writes copies into itself, crate A needs
   `#![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)]` at its root (an item's
-  `#[allow]` does not work).
+  `#[allow]` does not work). The lint is a future-incompatibility warning (rust-lang/rust#52234):
+  the allow stops working when rustc makes it a hard error.
 - A [`Projection`] is the path of that module and the Leaker's id. Both crates need the same id, and
   each gives the path as it names the module: `crate::__repeater` in A, `::a::__repeater` in B.
 

@@ -338,7 +338,8 @@ impl Projection {
     /// [`Referrer::visitor()`] calls this method for each entry, and gives the call the location of the
     /// type that it replaces: on rustc 1.94 and newer an error in the copy points at that type, on older
     /// rustc at the macro invocation. At a use site, [`Substitute`](crate::Substitute) writes the
-    /// arguments of the site into `HOST` and `ARGS`.
+    /// arguments of the site into `HOST` and `ARGS`. A `syn` visitor does not look into the tokens
+    /// of a macro, so it does not see the generics in the call: replace them with `Substitute`.
     ///
     /// # Errors
     ///
@@ -509,7 +510,9 @@ fn key_of(id: u64, entry: EntryId) -> u128 {
 /// If a macro writes the module (a proc macro that returns this `ItemMod`), and the same crate
 /// writes copies into itself, that crate needs
 /// `#![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)]` at its root: the copies call
-/// `NAME_proj!` by an absolute path. An `#[allow]` on an item does not work.
+/// `NAME_proj!` by an absolute path. An `#[allow]` on an item does not work. The lint is a
+/// future-incompatibility warning (rust-lang/rust#52234): the allow stops working when rustc makes
+/// it a hard error.
 ///
 /// # Errors
 ///

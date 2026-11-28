@@ -1036,7 +1036,8 @@ impl Referrer {
     ///
     /// Call [`finish()`](Referrer::finish) after visiting. For an impl at a use site, visit the
     /// copy first, then write the arguments of the impl with the [`Substitute`] that
-    /// [`complete_args()`](Referrer::complete_args) returns.
+    /// [`complete_args()`](Referrer::complete_args) returns. To change the generics of a copy in
+    /// any other way, use a `Substitute` too: a `syn` visitor does not see them in an entry's call.
     ///
     /// If `Projection::of()` fails for an entry, the visitor leaves it as written, and rustc
     /// reports it. With the projection of crate A, this happens only for a type that the closure of
@@ -1747,6 +1748,9 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> Fold for EntryFolder<'a
 /// - Where the written types add lifetimes to the inputs of a `fn(..)` or `Fn(..)`, its elided
 ///   output lifetime gets a fresh binder: `for<'__tl_e0> fn(&'__tl_e0 ..) -> &'__tl_e0 u8`. The
 ///   lifetimes in the host and the arguments of a call count.
+/// - An entry becomes a macro call ([`Projection::of()`]) that holds the item's generics in its
+///   tokens. A `syn` visitor of your own does not see them there: write other generics with
+///   [`Substitute`] ([`substitute_args()`](crate::substitute_args)).
 ///
 /// It records what the copy leaves as written, for [`Referrer::finish()`]. `N` is the type of the
 /// closure of [`with_nested_self()`](Visitor::with_nested_self).
