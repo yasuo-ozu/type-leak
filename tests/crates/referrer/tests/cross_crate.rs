@@ -14,7 +14,7 @@
 //! The tests here read what the macros reported and what they wrote.
 
 use syn::parse_quote;
-use type_leak::{EntryId, Projection};
+use type_leak::{EntryId, RepeaterModule};
 use type_leak_test_leaker::m::{
     Braced9246, Consts, Defaulted, Defaults, DollarCrate, Edge, Holder, Inner, Plain, RelDefault,
     RelType, Shadowed9303,
@@ -483,7 +483,7 @@ fn key_text(id: u64, entry: usize) -> String {
     let entry: EntryId = parse_quote!(#entry);
     format!(
         "{}u128",
-        Projection::new(parse_quote!(Repeater), id).key(entry)
+        RepeaterModule::new(parse_quote!(Repeater), id).key(entry)
     )
 }
 
@@ -498,7 +498,7 @@ fn the_const_key_is_the_key_of_the_library() {
         let entry: EntryId = parse_quote!(#index);
         assert_eq!(
             key(id, index),
-            Projection::new(parse_quote!(Repeater), id).key(entry)
+            RepeaterModule::new(parse_quote!(Repeater), id).key(entry)
         );
     }
 }
@@ -1895,8 +1895,8 @@ fn the_copy_of_a_fragment_in_a_crate_without_the_dependency_does_not_name_it() {
 /// `coinduction`'s shape: `enter_impl(..)` with `visit_path_arguments()`, the
 /// Repeater's impls (for `()`: no entry names `Self`) of the entries, and the Referrer's copy
 /// of the self type, the trait and its
-/// arguments with `Referrer::visitor(context, ..)` and `Projection::of()` with the generics
-/// passed by their own names. The Referrer's crate checks the copy: each type is the
+/// arguments with `Referrer::visitor(context, ..)` and `RepeaterModule::type_of()` with the
+/// generics passed by their own names. The Referrer's crate checks the copy: each type is the
 /// original (a witness), and rustc finds
 /// the Leaker's impl of the trait for the rewritten self type.
 #[test]
@@ -1965,8 +1965,9 @@ fn the_scope_api_with_a_marker() {
 }
 
 /// `newer-type`'s shape: `Self` is allowed, and the Repeater's impl of an entry that names it is for
-/// the self type (`Holder<T, u8>`), where the impl of the other is for `()`. `Projection::of()`
-/// writes the self type as the host of the first, and `()` for the other.
+/// the self type (`Holder<T, u8>`), where the impl of the other is for `()`.
+/// `RepeaterModule::type_of()` writes the self type as the host of the first, and `()` for the
+/// other.
 #[test]
 fn the_scope_api_with_self() {
     assert_eq!(

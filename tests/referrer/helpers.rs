@@ -1,9 +1,9 @@
 //! Tests for the helpers for macro authors: the description of the Repeater impl of an entry
 //! (`Referrer::repeater_impls()`) and the call that writes an entry through the Repeater module
-//! (`Projection::of()`).
+//! (`RepeaterModule::type_of()`).
 //!
 //! The pieces of the impl and the arguments of an entry are compared with the entry, its context
-//! and `Projection::of()`, over all the entries of a set of items (the last tests of the
+//! and `RepeaterModule::type_of()`, over all the entries of a set of items (the last tests of the
 //! section on the pieces of the impls).
 
 use crate::common;
@@ -17,10 +17,8 @@ use type_leak::*;
 
 /// The Repeater impl of the `ix`-th entry for the Leaker 7 and the Repeater module
 /// `crate::__repeater`.
-fn impl_of(result: &Referrer, ix: usize) -> RepeaterImpl {
-    result
-        .repeater_impls(&Projection::new(repeater(), 7))
-        .remove(ix)
+fn impl_of(result: &Referrer, ix: usize) -> common::Impl {
+    common::impls(result, &RepeaterModule::new(repeater(), 7)).remove(ix)
 }
 
 /// Analyzes a whole item the way a downstream macro does. A `mod` stands for the items it holds,
@@ -107,7 +105,7 @@ fn samples() -> Vec<Item> {
 
 /// The impl of an entry with no generics and no `Self` is for `()` and declares nothing: no
 /// generics or where clause, and `()` as its arguments.
-fn assert_declares_nothing(r: &RepeaterImpl) {
+fn assert_declares_nothing(r: &common::Impl) {
     assert_eq!(declared(&r.generics), "");
     assert_eq!(s(&r.self_ty), "()");
     assert_eq!(s(&common::impl_args(r)), "()");
@@ -259,7 +257,7 @@ fn repeater_impls_has_no_impl_for_a_type_that_uses_a_const_without_a_slot() {
         let errors: Vec<(Reason, String)> = (result.errors().iter())
             .map(|error| (error.reason, s(&error.syntax)))
             .collect();
-        let impls = result.repeater_impls(&common::projection(repeater(), 7));
+        let impls = common::impls(&result, &common::projection(repeater(), 7));
         let types: Vec<String> = impls.iter().map(|r| s(&r.ty)).collect();
         (types, errors)
     };
@@ -300,7 +298,7 @@ fn assert_declared_in_order(generics: &Generics, what: &str) {
     );
 }
 
-/// `ToTokens` (and `ItemImpl::from(r)`, which it writes) is the impl written by hand from the
+/// `ToTokens` (and `r.item`, which it writes) is the impl written by hand from the
 /// pieces, with the path `Repeater{N}<args, KEY>`, token for token, for every Leaker. The generics
 /// are declared in the order of every rustc (F53 in `tests/findings/findings.rs`: the parameter for
 /// the implementor came after the const parameters).
@@ -311,7 +309,7 @@ fn the_tokens_of_a_repeater_impl_are_the_impl_written_by_hand() {
     for item in samples().into_iter().chain(host_samples()) {
         let (result, _) = analyze_referrer(&item);
         for id in [5, 6, 77] {
-            let impls = result.repeater_impls(&Projection::new(repeater(), id));
+            let impls = common::impls(&result, &RepeaterModule::new(repeater(), id));
             for r in impls {
                 let what = format!("{}: {} ({})", s(&item), r.entry, id);
                 assert_declared_in_order(&r.generics, &what);
@@ -381,11 +379,11 @@ fn declared(generics: &Generics) -> String {
     with_where(generics).trim().to_string()
 }
 
-/// The first argument of the Repeater that `Projection::of()` writes for an entry, with
+/// The first argument of the Repeater that `RepeaterModule::type_of()` writes for an entry, with
 /// `self_ty` for `Self` (the entry's own generics, by their names).
 fn projected(context: &Context, entry: EntryId, self_ty: &Type) -> Type {
     let projection = common::projection(repeater(), 7)
-        .of(self_ty, context, entry)
+        .type_of(self_ty, context, entry)
         .unwrap();
     // The call writes a const as a call of the macro, which expands to the slot that the impl
     // names.
@@ -592,11 +590,11 @@ fn replace_self(text: &str) -> String {
 }
 
 /// The pieces of the impl of every entry of every sample, for a parameter that stands for the
-/// implementor: the entry, the trait and its argument (the one that `Projection::of()` writes with
-/// the same `Self`), the type (`Self` is the parameter where the implementor is one), the type it
-/// is for, and the generics it declares: the generics of the context with the parameter for the
-/// implementor before the consts, no bound that the argument encodes, and no `Self` left where it
-/// is a parameter
+/// implementor: the entry, the trait and its argument (the one that `RepeaterModule::type_of()`
+/// writes with the same `Self`), the type (`Self` is the parameter where the implementor is one),
+/// the type it is for, and the generics it declares: the generics of the context with the parameter
+/// for the implementor before the consts, no bound that the argument encodes, and no `Self` left
+/// where it is a parameter
 #[test]
 fn the_pieces_of_every_repeater_impl_agree_with_the_entry_and_its_projection() {
     let self_param: Ident = parse_quote!(__S);
@@ -604,7 +602,7 @@ fn the_pieces_of_every_repeater_impl_agree_with_the_entry_and_its_projection() {
     for item in samples() {
         let (result, _) = analyze_referrer(&item);
         let referrer = result.clone().clean();
-        let impls = result.repeater_impls(&Projection::new(repeater(), 7));
+        let impls = common::impls(&result, &RepeaterModule::new(repeater(), 7));
         for (n, r) in impls.into_iter().enumerate() {
             let (entry, ty, context) = referrer.iter().nth(n).unwrap();
             let what = format!("{}: {}", s(&item), s(ty));
@@ -875,12 +873,13 @@ fn names_self(generics: &Generics) -> bool {
     has_self(quote!(#generics #where_clause))
 }
 
-/// `Projection::of()` and `repeater_impls()` agree for every entry: the host of the call is `Self`
-/// exactly if the entry needs it, that is, its context has a self type (not a `pub` item's own) or
-/// its generics name `Self` (`common::needs_self()` reads it from the call), and the impl of an
-/// entry whose call has the host `()` is for `()` and declares no parameter, whatever the Leaker's
-/// id, in a trait that depends on the id only. The impl of an entry whose call has a host is for
-/// the self type, or a parameter that the bound of the context holds for: never for `()`.
+/// `RepeaterModule::type_of()` and `repeater_impls()` agree for every entry: the host of the call
+/// is `Self` exactly if the entry needs it, that is, its context has a self type (not a `pub`
+/// item's own) or its generics name `Self` (`common::needs_self()` reads it from the call), and the
+/// impl of an entry whose call has the host `()` is for `()` and declares no parameter, whatever
+/// the Leaker's id, in a trait that depends on the id only. The impl of an entry whose call has a
+/// host is for the self type, or a parameter that the bound of the context holds for: never for
+/// `()`.
 #[test]
 fn the_host_of_a_call_is_self_exactly_for_an_entry_that_needs_it() {
     let (mut hosted, mut other, mut generic_self, mut public, mut typed) = (0, 0, 0, 0, 0);
@@ -889,7 +888,7 @@ fn the_host_of_a_call_is_self_exactly_for_an_entry_that_needs_it() {
         let (result, _) = analyze_referrer(&item);
         let referrer = result.clone().clean();
         for id in [0, 1, 7, 12345, u64::MAX] {
-            let impls = result.repeater_impls(&Projection::new(repeater(), id));
+            let impls = common::impls(&result, &RepeaterModule::new(repeater(), id));
             for (ix, r) in impls.iter().enumerate() {
                 let what = format!("{}: {} ({})", s(&item), ix, id);
                 let entry = common::entry_id_at(&referrer, ix);
@@ -933,9 +932,8 @@ fn the_host_of_a_call_is_self_exactly_for_an_entry_that_needs_it() {
                     assert!(!s(&r.generics).contains("__S"), "{}", what);
                     public += public_self as usize;
                     // The same impl for every id, but for its trait and key.
-                    let first = result
-                        .repeater_impls(&Projection::new(repeater(), 1))
-                        .remove(ix);
+                    let first =
+                        common::impls(&result, &RepeaterModule::new(repeater(), 1)).remove(ix);
                     assert_eq!(r.generics, first.generics, "{}", what);
                     assert_eq!(r.ty, first.ty, "{}", what);
                     assert_eq!(
@@ -957,10 +955,10 @@ fn the_host_of_a_call_is_self_exactly_for_an_entry_that_needs_it() {
     assert!(traits.len() > 5, "{:?}", traits);
 }
 
-/// `Projection::of()` writes the host of the call for every entry: `Self` as given where the entry
-/// needs it, `()` for the others. With the self type of the impl given for `Self`, the call is the
-/// impl's trait path: the arguments and the `KEY` agree, and the host is the self type of the impl
-/// (`Self` for the impl of a type) or `()`.
+/// `RepeaterModule::type_of()` writes the host of the call for every entry: `Self` as given where
+/// the entry needs it, `()` for the others. With the self type of the impl given for `Self`, the
+/// call is the impl's trait path: the arguments and the `KEY` agree, and the host is the self type
+/// of the impl (`Self` for the impl of a type) or `()`.
 #[test]
 fn projection_of_writes_the_host_of_the_impl_of_every_entry() {
     let host: Type = parse_quote!(Host);
@@ -970,12 +968,12 @@ fn projection_of_writes_the_host_of_the_impl_of_every_entry() {
         let (result, _) = analyze_referrer(&item);
         let referrer = result.clone().clean();
         for id in [0, 7, 12345] {
-            let projection = Projection::new(repeater(), id);
-            let impls = result.repeater_impls(&projection);
+            let projection = RepeaterModule::new(repeater(), id);
+            let impls = common::impls(&result, &projection);
             for (entry, _, context) in referrer.iter() {
                 let what = format!("{}: {} ({})", s(&item), entry, id);
                 let written = projection
-                    .of(&host, context, entry)
+                    .type_of(&host, context, entry)
                     .unwrap_or_else(|e| panic!("{}: {}", what, e));
                 let needs_self = common::needs_self(&referrer, entry);
                 let expected: Type = if needs_self {
@@ -993,7 +991,7 @@ fn projection_of_writes_the_host_of_the_impl_of_every_entry() {
                     Some(SelfRequirement::Type(_)) => parse_quote!(Self),
                     _ => r.self_ty.clone(),
                 };
-                let in_impl = projection.of(&self_in_impl, context, entry).unwrap();
+                let in_impl = projection.type_of(&self_in_impl, context, entry).unwrap();
                 match common::call_of(&in_impl) {
                     Some(common::Call::Entry {
                         key, host, args, ..
@@ -1029,9 +1027,9 @@ fn projection_of_writes_the_host_of_the_impl_of_every_entry() {
     assert!(counts.iter().all(|count| *count > 30), "{:?}", counts);
 }
 
-/// `Projection::of()` writes `Self` as the host for an entry that needs it, whatever the reason:
-/// the type of the entry names it, only the generics of its context do, or only `Self: 'a` does.
-/// The others get `()`, so the call does not mention the host that they do not need.
+/// `RepeaterModule::type_of()` writes `Self` as the host for an entry that needs it, whatever the
+/// reason: the type of the entry names it, only the generics of its context do, or only `Self: 'a`
+/// does. The others get `()`, so the call does not mention the host that they do not need.
 #[test]
 fn projection_of_writes_the_host_only_for_an_entry_that_needs_self() {
     let items: [(ItemTrait, &[(&str, bool)]); 3] = [
@@ -1070,7 +1068,7 @@ fn projection_of_writes_the_host_only_for_an_entry_that_needs_self() {
         ),
     ];
     let host: Type = parse_quote!(Host);
-    let projection = Projection::new(repeater(), 7);
+    let projection = RepeaterModule::new(repeater(), 7);
     let mut hosted = 0;
     for (item, expected) in items {
         let what = s(&item);
@@ -1079,7 +1077,7 @@ fn projection_of_writes_the_host_only_for_an_entry_that_needs_self() {
         assert_eq!(referrer.iter().count(), expected.len(), "{}", what);
         for ((entry, ty, context), (text, needs_self)) in referrer.iter().zip(expected) {
             assert_eq!(&s(ty), text, "{}", what);
-            let written = projection.of(&host, context, entry).unwrap();
+            let written = projection.type_of(&host, context, entry).unwrap();
             let expected: Type = if *needs_self {
                 hosted += 1;
                 host.clone()
@@ -1096,7 +1094,7 @@ fn projection_of_writes_the_host_only_for_an_entry_that_needs_self() {
             // The host is `Self` of the trait in an impl of the copy, and any type works for the
             // entries that need none: it is not written for them.
             let other: Type = parse_quote!(Other<u8>);
-            let again = projection.of(&other, context, entry).unwrap();
+            let again = projection.type_of(&other, context, entry).unwrap();
             assert_eq!(
                 s(&common::projection_self(&again)) == s(&other),
                 *needs_self,
@@ -1115,8 +1113,8 @@ fn projection_of_writes_the_host_only_for_an_entry_that_needs_self() {
 /// `id` has.
 fn call_digits(referrer: &Referrer, id: u64, ix: EntryId) -> Vec<u8> {
     let (_, _, context) = referrer.iter().find(|(entry, _, _)| *entry == ix).unwrap();
-    let call = Projection::new(parse_quote!(::a::__repeater), id)
-        .of(&parse_quote!(Self), context, ix)
+    let call = RepeaterModule::new(parse_quote!(::a::__repeater), id)
+        .type_of(&parse_quote!(Self), context, ix)
         .unwrap();
     call_tokens(&call)
         .take(4)
@@ -1216,9 +1214,7 @@ fn the_traits_of_the_impls_spread_over_ids_and_entries() {
     leaker.intern_struct(&parse_quote! { struct S { a: Rel } });
     let result = leaker.into_referrer();
     let trait_of = |id: u64| {
-        let r = result
-            .repeater_impls(&Projection::new(repeater(), id))
-            .remove(0);
+        let r = common::impls(&result, &RepeaterModule::new(repeater(), id)).remove(0);
         s(&common::repeater_trait(&r))
     };
     assert_spread((0..255u64).map(trait_of), "ids 0..255");
@@ -1240,7 +1236,7 @@ fn the_traits_of_the_impls_spread_over_ids_and_entries() {
     leaker.intern_struct(&parse_quote! { struct Big { #(#fields)* } });
     let result = leaker.into_referrer();
     for id in [0u64, 7, u64::MAX] {
-        let impls = result.repeater_impls(&Projection::new(repeater(), id));
+        let impls = common::impls(&result, &RepeaterModule::new(repeater(), id));
         assert_eq!(impls.len(), 255);
         assert_spread(
             impls.iter().map(|r| s(&common::repeater_trait(r))),
@@ -1285,7 +1281,7 @@ fn the_const_parameters_of_an_impl_that_replaces_self_are_encoded_as_any_other()
             fn f(&self) -> Wrap<N, Self>;
         }
     });
-    let impls = result.repeater_impls(&common::projection(repeater(), 7));
+    let impls = common::impls(&result, &common::projection(repeater(), 7));
     assert_eq!(impls.len(), 1);
     assert_eq!(
         s(&common::impl_args(&impls[0])),

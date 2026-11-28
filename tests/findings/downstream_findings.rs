@@ -4,9 +4,9 @@
 //! `announce` is a macro crate which re-emits an item in another crate. It found that its own
 //! table of Repeater impls chose the generics of an entry by name across all the scopes of the item
 //! (findings A, 1, 2, 3 and 4), which `type-leak` 0.8 does not do: `Referrer::repeater_impls()`
-//! and `Projection::of()` give every entry the generics, bounds and where clause of the scope in
-//! which it is written. The tests here pin that for each repro of the report, so a macro that
-//! builds its impls from them gets them right:
+//! and `RepeaterModule::type_of()` give every entry the generics, bounds and where clause of the
+//! scope in which it is written. The tests here pin that for each repro of the report, so a macro
+//! that builds its impls from them gets them right:
 //!
 //! - A: two methods with a same-named generic `X` with different bounds get different impls; a
 //!   method generic named like a relative type (`Local`) is not mistaken for it.
@@ -36,7 +36,8 @@
 //! The last tests are the issues that announce found when it ported to the error-recovery branch
 //! (1 to 4 of `ISSUES-from-announce.md`, named `issue_one_`, ..) and to `api-reduction` (5, 6, 8,
 //! 9, 10 and 14, `issue_five_`, ..): what an error shows to the user, not the entries; the error of
-//! `finish()` for `?` (9); a Referrer without entries, which takes `Projection::unused()` (10); and
+//! `finish()` for `?` (9); a Referrer without entries, which takes a projection of the macro's own
+//! (10); and
 //! `Leaker::check_bodies`, apart from `check_values` (14).
 
 use crate::common;
@@ -63,18 +64,22 @@ fn key_of_first(result: &Referrer) -> u128 {
 
 /// The Repeater impl of the entry `ix`, for `()` (the implementor `__S` if the entry needs `Self`),
 /// as a macro writes it from `Referrer::repeater_impls()`. The key is that of the entry 0
-/// whatever the index is: the impls are compared by what they declare, so the entry that `ToTokens`
-/// writes the key of is the first.
+/// whatever the index is: the impls are compared by what they declare.
 fn impl_of(result: &Referrer, ix: usize) -> ItemImpl {
-    let first = common::entry_id_at(&result.clone().clean(), 0);
     let repeater = common::repeater();
     let mut r = result
-        .repeater_impls(&Projection::new(repeater.clone(), 7))
+        .repeater_impls(&RepeaterModule::new(repeater.clone(), 7))
         .remove(ix);
-    r.entry = first;
+    let (_, path, _) = r.trait_.as_mut().expect("an impl of a trait");
+    if let Some(PathArguments::AngleBracketed(args)) =
+        path.segments.last_mut().map(|last| &mut last.arguments)
+    {
+        let key = key_of_first(result);
+        *args.args.last_mut().expect("the key") = parse_quote!(#key);
+    }
     // The tables name the trait `crate::Repeater`: the module's trait is the one that the digits of
     // the entry choose.
-    common::with_plain_repeater(parse_quote!(#r), &repeater, &parse_quote!(crate::Repeater))
+    common::with_plain_repeater(r, &repeater, &parse_quote!(crate::Repeater))
 }
 
 /// The impl of the entry `ty`, and the arguments that a use site in the scope of the analysis
@@ -83,9 +88,7 @@ fn impl_and_args(result: &Referrer, ty: Type) -> ItemImpl {
     let referrer = result.clone().clean();
     let ix = common::entry_index(&referrer, &s(&ty));
     let repeater = common::repeater();
-    let r = result
-        .repeater_impls(&Projection::new(repeater.clone(), 7))
-        .remove(ix);
+    let r = common::impls(result, &RepeaterModule::new(repeater.clone(), 7)).remove(ix);
     // (A const is a call of the macro at a site, which expands to the slot that the impl names.)
     let at_site =
         common::repeater_args(common::entry(&referrer, ix), common::identity, None).unwrap();
@@ -1271,11 +1274,11 @@ fn issue_nine_the_errors_of_finish_make_one_syn_error_for_question_mark() {
 
 /// Issue 10: announce writes a table without a Repeater for an item that has errors and no entries,
 /// and used to invent a placeholder (`Projection::new(Repeater, 0, ImplSelf::Marker(()))`) to
-/// complete the arguments of its use sites. `Projection::unused()` is that placeholder, and the
-/// methods that take a projection refuse it only where an entry needs one (the tests are in
-/// `tests/referrer/encode.rs`, section `Projection::unused()`).
+/// complete the arguments of its use sites. Such a macro implements `Projection` itself
+/// (`common::NoEntries`): the methods that take a projection call it only for an entry (the tests
+/// are in `tests/referrer/encode.rs`, section "a projection of your own").
 #[test]
-fn issue_ten_a_referrer_without_entries_takes_an_unused_projection() {
+fn issue_ten_a_referrer_without_entries_takes_a_projection_of_its_own() {
     use common::Recovered;
     // `Base<Local>` is copied whole, and the item has no entry.
     let item: ItemStruct = parse_quote!(
@@ -1285,12 +1288,13 @@ fn issue_ten_a_referrer_without_entries_takes_an_unused_projection() {
     let context = leaker.intern_struct(&item);
     let result = leaker.into_referrer();
     assert_eq!(result.errors().len(), 1, "{}", messages(result.errors()));
-    assert!(result.repeater_impls(&Projection::unused()).is_empty());
+    assert!(result.repeater_impls(&common::NoEntries).is_empty());
     let referrer = result.recovered();
     assert!(referrer.is_empty());
-    let unused = Projection::unused();
     let given: Vec<GenericArgument> = vec![parse_quote!(W)];
-    let mut substitute = referrer.complete_args(context, &given, &unused).unwrap();
+    let mut substitute = referrer
+        .complete_args(context, &given, &common::NoEntries)
+        .unwrap();
     let mut ty: Type = parse_quote!((T, U));
     substitute.visit_type_mut(&mut ty);
     let expected: Type = parse_quote!((W, u8));

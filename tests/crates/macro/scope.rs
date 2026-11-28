@@ -22,7 +22,7 @@
 //! In the Referrer's crate, `leaker::__scope_apply_7001!(path = ::leaker::m)` expands
 //! `__scope_apply!`: it rewrites the self type, the trait path and the type arguments with
 //! `Referrer::visitor(context, ..)`, which writes each entry as a call of the projection macro
-//! with `Projection::of()` on the entry's context, and emits
+//! with `RepeaterModule::type_of()` on the entry's context, and emits
 //!
 //! - `fn __tl_chk_<id>_<j>() -> PhantomData<rewritten>`, which compiles only if the rewritten type
 //!   is the original one (the witness of the Leaker's crate returns the original),
@@ -222,15 +222,14 @@ pub(crate) fn leak(input: TokenStream) -> Result<TokenStream> {
         id, marker, item, ..
     } = &input;
     let repeater: Path = parse_quote!(crate::Repeater);
-    let projection = Projection::new(repeater, *id);
+    let projection = RepeaterModule::new(repeater, *id);
 
     // The Repeater's implementation of each entry, as `coinduction` writes them.
     let mut impls = TokenStream::new();
     // The head of each impl, as text, for the tests.
     let mut heads: Vec<String> = Vec::new();
     let targets = result.repeater_impls(&projection);
-    for r in targets {
-        let mut imp = ItemImpl::from(r);
+    for mut imp in targets {
         let tokens = imp.to_token_stream();
         // The head is the impl without its attributes and its body, the last token.
         imp.attrs.clear();
@@ -404,7 +403,7 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
         qself: None,
         path: marker_path,
     });
-    let projection = Projection::new(repeater, id);
+    let projection = RepeaterModule::new(repeater, id);
 
     let mut absolutize = Absolutize(&krate);
     let mut self_ty: Type = (*item.self_ty).clone();

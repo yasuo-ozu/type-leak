@@ -20,7 +20,7 @@ use syn::*;
 use template_quote::quote;
 
 /// An error of writing a path through the Repeater, or the arguments of an impl. Returned by
-/// [`Projection::of()`](crate::Projection::of),
+/// [`Projection::type_of()`](crate::Projection::type_of),
 /// [`Referrer::complete_args()`](crate::Referrer::complete_args),
 /// [`Visitor::with_self()`](crate::Visitor::with_self) and [`substitute_args()`]. `syn::Error::from()`
 /// puts it at the tokens that it holds.
@@ -99,9 +99,10 @@ impl From<EncodeError> for syn::Error {
 }
 
 /// The elements of `ARGS` for an entry of `context`, whose generics are `generics` (with `Self` as
-/// the impl writes it), and `self_ty` for `Self`: see [`Projection::of()`](crate::Projection::of).
-/// Fails with `UnboundedTraitObject` if `Self: 'a` needs a lifetime bound that `self_ty` lacks, and
-/// with `UnsupportedConstType` for a const whose type has no slot.
+/// the impl writes it), and `self_ty` for `Self`: see
+/// [`RepeaterModule::type_of()`](crate::RepeaterModule#method.type_of). Fails with `UnboundedTraitObject`
+/// if `Self: 'a` needs a lifetime bound that `self_ty` lacks, and with `UnsupportedConstType` for a
+/// const whose type has no slot.
 pub(crate) fn encode_entry_args(
     generics: &Generics,
     context: &Context,
@@ -855,9 +856,10 @@ fn braced_const(value: &Expr) -> Expr {
 /// - `Self` in a type, as the first segment in an expression (`Self::A`), and in the tokens of a
 ///   macro. `Self` alone in an expression is a value, and is not asked.
 ///
-/// In a call of the projection macro ([`Projection::of()`](crate::Projection::of)), the host and the
-/// arguments are types, and the value of a `@const` is a const: names are asked as in the type the
-/// call expands to. The digits and the `KEY` are not names.
+/// In a call of the projection macro
+/// ([`RepeaterModule::type_of()`](crate::RepeaterModule#method.type_of)), the host and the arguments are
+/// types, and the value of a `@const` is a const: names are asked as in the type the call expands
+/// to. The digits and the `KEY` are not names.
 ///
 /// `f` is also asked for names that are not parameters: a type of one identifier (`u8`, `String`)
 /// and the first segment of a longer path (`std`, `crate`). Return `None` for them. The names that
@@ -1003,7 +1005,7 @@ fn substitute_in<F: FnMut(&Ident, Kind) -> Option<GenericArgument>>(
 ///
 /// // `impl Tr<'static, u8> for Host`: the lifetime outside a type is written too.
 /// let given: Vec<GenericArgument> = vec![parse_quote!('static), parse_quote!(u8)];
-/// let projection = Projection::new(parse_quote!(__repeater), 1);
+/// let projection = RepeaterModule::new(parse_quote!(__repeater), 1);
 /// let mut substitute = referrer
 ///     .complete_args(top_level, &given, &projection)
 ///     .unwrap();

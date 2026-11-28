@@ -1,6 +1,6 @@
 //! The digit partition of the Repeater module: the arms of the macro that `repeater_definition()`
 //! writes, against the traits of the impls that `repeater_impls()` writes and the calls that
-//! `Projection::of()` writes. Only the public API: the arms are simulated on their tokens.
+//! `RepeaterModule::type_of()` writes. Only the public API: the arms are simulated on their tokens.
 
 use proc_macro2::{TokenStream, TokenTree};
 use quote::ToTokens;
@@ -298,11 +298,13 @@ fn the_call_of_each_string_of_digits_reaches_the_trait_of_the_impl() {
     // The id changes the hash: ids 0, 1, .. until every string of digits is seen.
     let mut seen: HashMap<Vec<u8>, usize> = HashMap::new();
     for id in 0u64..200_000 {
-        let impl_side = Projection::new(parse_quote!(crate::__repeater), id);
-        let call_side = Projection::new(parse_quote!(::a::__repeater), id);
-        let call = call_side.of(&parse_quote!(Self), context, entry).unwrap();
+        let impl_side = RepeaterModule::new(parse_quote!(crate::__repeater), id);
+        let call_side = RepeaterModule::new(parse_quote!(::a::__repeater), id);
+        let call = call_side
+            .type_of(&parse_quote!(Self), context, entry)
+            .unwrap();
         let digits = call_digits(&call);
-        let imp = result.repeater_impls(&impl_side).remove(0);
+        let imp = common::impls(&result, &impl_side).remove(0);
         let class = trait_class(&imp.path);
         // The call that crate B wrote reaches the trait of the impl of crate A.
         assert_eq!(
@@ -344,9 +346,11 @@ fn the_const_arms_write_the_slot_types_of_the_impls() {
     let mut leaker = Leaker::new();
     leaker.intern_struct(&item);
     let result = leaker.into_referrer();
-    let imp = result
-        .repeater_impls(&Projection::new(parse_quote!(crate::__repeater), 1))
-        .remove(0);
+    let imp = common::impls(
+        &result,
+        &RepeaterModule::new(parse_quote!(crate::__repeater), 1),
+    )
+    .remove(0);
     let elems = match &imp.path.segments.last().unwrap().arguments {
         PathArguments::AngleBracketed(args) => match &args.args[0] {
             GenericArgument::Type(Type::Tuple(tuple)) => tuple.elems.clone(),
@@ -377,8 +381,8 @@ fn the_const_arms_write_the_slot_types_of_the_impls() {
     // The call writes each const as `@const PRIM NAME`, which these arms match.
     let referrer = result.clean();
     let (entry, _, context) = referrer.iter().next().unwrap();
-    let call = Projection::new(parse_quote!(::a::__repeater), 1)
-        .of(&parse_quote!(Self), context, entry)
+    let call = RepeaterModule::new(parse_quote!(::a::__repeater), 1)
+        .type_of(&parse_quote!(Self), context, entry)
         .unwrap();
     for (name, prim) in names.iter().zip(prims.iter()) {
         let expected = format!("::a::__repeater_proj!(@const {} {}),", prim, name);

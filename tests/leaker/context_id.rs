@@ -13,7 +13,7 @@ use std::collections::{BTreeSet, HashSet};
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::{quote, ToTokens};
-use type_leak::{ContextId, Leaker, Projection, Referrer, SelfRequirement};
+use type_leak::{ContextId, Leaker, Referrer, RepeaterModule, SelfRequirement};
 
 fn ids(referrer: &Referrer) -> Vec<usize> {
     common::context_ids(referrer)
@@ -861,9 +861,7 @@ fn the_top_level_generics_do_not_have_the_bounds_the_entries_imply() {
         "< 'a , T , const N : usize >"
     );
     let repeater = common::repeater();
-    let r = result
-        .repeater_impls(&Projection::new(repeater.clone(), 7))
-        .remove(ix);
+    let r = common::impls(&result, &RepeaterModule::new(repeater.clone(), 7)).remove(ix);
     // The impl of an entry without `Self` is for `()`: the generics declare no parameter for it.
     assert_eq!(s(&r.generics), "< 'a , T >");
     assert_eq!(s(&r.self_ty), "()");

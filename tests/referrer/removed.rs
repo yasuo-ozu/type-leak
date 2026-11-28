@@ -99,15 +99,14 @@ fn the_removed_entries_are_spread_over_the_groups_in_order() {
 }
 
 /// A Referrer with every entry removed is empty, has no impl and no `Self` entry, and takes a
-/// projection that is unused.
+/// projection that writes no entry.
 #[test]
 fn a_referrer_without_a_live_entry_is_empty() {
     let referrer = read(&tokens("removed [0, 1]", "()")).unwrap();
     assert!(referrer.is_empty());
     assert!(!referrer.has_self());
     assert!(referrer.iter().next().is_none());
-    let unused = Projection::unused();
-    assert!(referrer.repeater_impls(&unused).is_empty());
+    assert!(referrer.repeater_impls(&common::NoEntries).is_empty());
     // A Referrer that has a live entry has a `Self` entry only if one is left.
     let has_self = read(&tokens("removed [0]", "Self : Tr ; (Wrap<Self>)")).unwrap();
     assert!(has_self.has_self());

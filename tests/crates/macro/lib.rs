@@ -157,18 +157,18 @@ fn param_as_arg(param: &GenericParam) -> TokenStream {
     }
 }
 
-/// Whether the entry `ix` needs `Self`: the call that `Projection::of()` writes for it has the
-/// type it is given for `Self` as its host, where an entry that names no `Self` has `()`.
+/// Whether the entry `ix` needs `Self`: the call that `RepeaterModule::type_of()` writes for it has
+/// the type it is given for `Self` as its host, where an entry that names no `Self` has `()`.
 pub(crate) fn needs_self(referrer: &Referrer, id: u64, ix: EntryId) -> bool {
-    let projection = Projection::new(parse_quote!(Repeater), id);
+    let projection = RepeaterModule::new(parse_quote!(Repeater), id);
     let probe: Type = parse_quote!(__Probe);
     let call = projection
-        .of(&probe, entry_context(referrer, ix), ix)
+        .type_of(&probe, entry_context(referrer, ix), ix)
         .expect("an entry that can be written");
     written_call(&call).expect("a call").host == probe
 }
 
-/// A call of the projection macro that `Projection::of()` writes for an entry,
+/// A call of the projection macro that `RepeaterModule::type_of()` writes for an entry,
 /// `CRATE::MODULE_proj!(D0 D1 D2 D3 HOST KEY (ARGS))`, in parts.
 pub(crate) struct Written {
     /// The Leaker id, in the high half of the `KEY`.
@@ -822,7 +822,7 @@ fn leak_impl(args: LeakArgs, item_trait: ItemTrait) -> Result<TokenStream> {
     // for `()`: that is what `Referrer::repeater_impls()` describes, with the consts
     // encoded by the slots.
     let mut repeater_impls = TokenStream::new();
-    let projection = Projection::new(repeater.clone(), id);
+    let projection = RepeaterModule::new(repeater.clone(), id);
     let impls = result.repeater_impls(&projection);
     for r in impls {
         repeater_impls.extend(r.to_token_stream());
@@ -874,7 +874,7 @@ struct Header {
     /// The top-level context of the trait: the scope of the copies.
     context: ContextId,
     /// The Repeater, as the crate of the copy names it.
-    projection: Projection,
+    projection: RepeaterModule,
     module: Path,
 }
 
@@ -896,7 +896,7 @@ struct ImplementInput {
     item_trait: ItemTrait,
     referrer: Referrer,
     context: ContextId,
-    projection: Projection,
+    projection: RepeaterModule,
     module: Path,
     generics: Generics,
     trait_args: AngleBracketedGenericArguments,
@@ -931,7 +931,7 @@ impl Parse for Input {
             item_trait,
             referrer,
             context,
-            projection: Projection::new(repeater, id),
+            projection: RepeaterModule::new(repeater, id),
             module,
         };
         if input.peek(Ident) && !input.peek(Token![impl]) {
@@ -1254,7 +1254,7 @@ fn leak_type_impl(args: LeakArgs, item: Item) -> Result<TokenStream> {
     let assertions = result.assertions();
     let referrer = result.clone().finished().map_err(syn::Error::from)?;
     let id = trait_id(&args.module, ident);
-    let projection = Projection::new(args.repeater.clone(), id);
+    let projection = RepeaterModule::new(args.repeater.clone(), id);
     let impls = result.repeater_impls(&projection);
     let mac_name = Ident::new(&format!("__tl_type_{}", ident), Span::call_site());
     let dollar = Punct::new('$', Spacing::Alone);
@@ -1287,7 +1287,7 @@ pub fn __copy_type(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     struct TypeCopy {
         referrer: Referrer,
         context: ContextId,
-        projection: Projection,
+        projection: RepeaterModule,
         show: Option<Ident>,
         self_ty: Option<Type>,
         items: Vec<Item>,
@@ -1325,7 +1325,7 @@ pub fn __copy_type(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
             Ok(Self {
                 referrer: result.finished().map_err(syn::Error::from)?,
                 context,
-                projection: Projection::new(repeater, id),
+                projection: RepeaterModule::new(repeater, id),
                 show,
                 self_ty,
                 items,

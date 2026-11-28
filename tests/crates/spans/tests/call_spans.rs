@@ -21,8 +21,8 @@ use syn::*;
 use template_quote::ToTokens;
 use type_leak::*;
 
-fn projection() -> Projection {
-    Projection::new(parse_quote!(::a::__repeater), 7)
+fn projection() -> RepeaterModule {
+    RepeaterModule::new(parse_quote!(::a::__repeater), 7)
 }
 
 /// What a span covers.

@@ -11,8 +11,8 @@ use support::assert_span_at;
 use syn::*;
 use type_leak::*;
 
-fn projection() -> Projection {
-    Projection::new(parse_quote!(crate::__repeater), 7)
+fn projection() -> RepeaterModule {
+    RepeaterModule::new(parse_quote!(crate::__repeater), 7)
 }
 
 /// The error of completing the arguments in `args` for the parameters in `generics`.
@@ -43,7 +43,7 @@ fn unbounded_self_error(source: &str) -> EncodeError {
     assert!(referrer.errors().is_empty());
     let self_ty: Type = parse_str(source).unwrap();
     let (ix, _, context) = referrer.iter().next().unwrap();
-    projection().of(&self_ty, context, ix).unwrap_err()
+    projection().type_of(&self_ty, context, ix).unwrap_err()
 }
 
 /// The error of encoding the const parameter `N` of `generics` for the entry `Wrap<{ N }>`.
@@ -59,7 +59,7 @@ fn params_error(generics: &str) -> EncodeError {
     let mut context = context.clone();
     context.generics = parse_str(generics).unwrap();
     projection()
-        .of(&parse_quote!(Self), &context, entry)
+        .type_of(&parse_quote!(Self), &context, entry)
         .unwrap_err()
 }
 

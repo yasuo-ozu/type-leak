@@ -1,18 +1,18 @@
 //! Tests for the Repeater definition and its const slots, for the errors
 //! of the encoders and of the helpers that encode (`EncodeError`): their text, the conversion to
 //! `syn::Error`, and the `std::error::Error` impls, and for the encoding of the generics of an
-//! entry: `Projection::of()`, and `Referrer::complete_args()` and `substitute_args()` for a site.
-//! The last sections are about `complete_args()` and the generics as declared that the top-level
-//! context of a scope keeps for it (where they are kept, how they tell two scopes apart, and how
-//! they are written as tokens and read back), `Projection::unused()`, and the defaults of type
-//! parameters, analyzed with the parameters before them. The spans of the errors are checked in
-//! `tests/crates/spans`, which `tests/diagnostic.rs` runs: they need a feature of `proc-macro2`
+//! entry: `RepeaterModule::type_of()`, and `Referrer::complete_args()` and `substitute_args()` for
+//! a site. The last sections are about `complete_args()` and the generics as declared that the
+//! top-level context of a scope keeps for it (where they are kept, how they tell two scopes apart,
+//! and how they are written as tokens and read back), a projection of your own, and the defaults of
+//! type parameters, analyzed with the parameters before them. The spans of the errors are checked
+//! in `tests/crates/spans`, which `tests/diagnostic.rs` runs: they need a feature of `proc-macro2`
 //! that the tests of this package cannot have.
 
 use crate::common;
 use crate::common::Clean;
 
-use common::{arguments, panic_message, repeater, s, t, Kept, Recovered};
+use common::{arguments, repeater, s, t, Kept, Recovered};
 
 use proc_macro2::TokenStream;
 use syn::parse::Parser;
@@ -249,8 +249,10 @@ fn the_call_names_the_macro_at_the_root_of_crate_a_whatever_the_path_of_the_modu
         (parse_quote!(::m), parse_quote!(::m_proj)),
     ];
     for (path, mac) in rows {
-        let projection = Projection::new(path.clone(), 7);
-        let ty = projection.of(&parse_quote!(Self), context, entry).unwrap();
+        let projection = RepeaterModule::new(path.clone(), 7);
+        let ty = projection
+            .type_of(&parse_quote!(Self), context, entry)
+            .unwrap();
         match &ty {
             Type::Macro(TypeMacro { mac: written }) => {
                 assert_eq!(written.path, mac, "{}", s(&path))
@@ -267,7 +269,7 @@ fn the_call_names_the_macro_at_the_root_of_crate_a_whatever_the_path_of_the_modu
         // The call is what the format says: the helper of the tests writes it from the path.
         assert_eq!(common::macro_path(&path), mac, "{}", s(&path));
         // The impl is in the trait `path::Repeater{N}`, as the path is given.
-        let impls = result.repeater_impls(&projection);
+        let impls = common::impls(&result, &projection);
         assert_eq!(impls.len(), 1);
         let mut expected = path.clone();
         expected.segments.push(
@@ -328,18 +330,18 @@ fn a_path_that_is_not_a_module_of_crate_a_is_refused_by_the_definition() {
         let found = repeater_definition(&path).unwrap_err().to_string();
         assert!(found.contains(message), "{}: {}", s(&path), found);
     }
-    // An empty `<>` is no argument, as for `Projection::try_new()`: the module is written, and its
-    // check names the path as given (rustc accepts `<>` on a module).
+    // An empty `<>` is no argument, as for `RepeaterModule::try_new()`: the module is written, and
+    // its check names the path as given (rustc accepts `<>` on a module).
     let empty: Path = parse_str("crate::detail::__repeater<>").unwrap();
     let module = repeater_definition(&empty).unwrap();
     assert_eq!(module.ident, "__repeater");
     let check = module.content.unwrap().1.pop().unwrap();
     assert!(s(&check).contains("crate :: detail :: __repeater < > :: Repeater0"));
-    assert!(Projection::try_new(empty, 7).is_ok());
+    assert!(RepeaterModule::try_new(empty, 7).is_ok());
 }
 
-/// A projection is written as `PATH ID` (the id a `u64` literal), or `()` if it is unused, and read
-/// back with other tokens after it. The read projection writes the same calls and keys.
+/// A projection is written as `PATH ID` (the id a `u64` literal), and read back with other tokens
+/// after it. The read projection writes the same calls and keys.
 #[test]
 fn a_projection_is_written_and_read_back_with_other_tokens_after_it() {
     let mut leaker = common::std_leaker();
@@ -348,9 +350,9 @@ fn a_projection_is_written_and_read_back_with_other_tokens_after_it() {
     ));
     let referrer = leaker.into_referrer();
     let (entry, _, context) = referrer.iter().next().unwrap();
-    let read = |tokens: TokenStream| -> Result<(Projection, String)> {
+    let read = |tokens: TokenStream| -> Result<(RepeaterModule, String)> {
         (|input: syn::parse::ParseStream| {
-            let projection: Projection = input.parse()?;
+            let projection: RepeaterModule = input.parse()?;
             let rest: TokenStream = input.parse()?;
             Ok((projection, rest.to_string()))
         })
@@ -366,35 +368,24 @@ fn a_projection_is_written_and_read_back_with_other_tokens_after_it() {
     ] {
         for id in [0, 7, u64::MAX] {
             let path: Path = parse_str(path).unwrap();
-            let projection = Projection::new(path.clone(), id);
+            let projection = RepeaterModule::new(path.clone(), id);
             let tokens = projection.to_token_stream();
             // The id is a literal with the suffix `u64`.
             assert_eq!(tokens.to_string(), format!("{} {}u64", s(&path), id));
             let (back, rest) = read(quote!(#tokens #after)).unwrap();
             assert_eq!(rest, after.to_string());
             assert_eq!(format!("{:?}", back), format!("{:?}", projection));
-            let call = |p: &Projection| p.of(&parse_quote!(Self), context, entry).unwrap();
+            let call = |p: &RepeaterModule| p.type_of(&parse_quote!(Self), context, entry).unwrap();
             assert_eq!(call(&back), call(&projection), "{}", s(&path));
             assert_eq!(back.key(entry), projection.key(entry));
             compared += 1;
         }
     }
     assert_eq!(compared, 12);
-
-    // `Projection::unused()` is `()`: it is read back unused.
-    let tokens = Projection::unused().to_token_stream();
-    assert_eq!(tokens.to_string(), "()");
-    let (back, rest) = read(quote!(#tokens #after)).unwrap();
-    assert_eq!(rest, after.to_string());
-    assert_eq!(format!("{:?}", back), format!("{:?}", Projection::unused()));
-    assert!(panic_message(|| {
-        let _ = back.key(entry);
-    })
-    .contains("Projection::unused()"));
 }
 
-/// What is no projection is a `syn::Error`: a path that `Projection::try_new()` refuses (with its
-/// text), no id, an id that is no `u64`, and a group that is not `()`.
+/// What is no projection is a `syn::Error`: a path that `RepeaterModule::try_new()` refuses (with
+/// its text), no id, an id that is no `u64`, and a group.
 #[test]
 fn a_projection_that_cannot_be_read_is_an_error() {
     let rows: [(TokenStream, &str); 8] = [
@@ -410,21 +401,21 @@ fn a_projection_that_cannot_be_read_is_an_error() {
             "the id is a `u64`",
         ),
         (quote!(crate::__repeater - 1), "the id is a `u64`"),
-        (quote!((7)), "expected `()`"),
+        (quote!(()), "expected identifier"),
         (quote!(7u64), "expected identifier"),
     ];
     for (tokens, message) in rows {
-        let found = parse2::<Projection>(tokens.clone())
+        let found = parse2::<RepeaterModule>(tokens.clone())
             .unwrap_err()
             .to_string();
         assert!(found.contains(message), "{}: {}", tokens, found);
     }
-    // An empty `<>` is no argument (`Projection::try_new()`); the suffix is optional.
+    // An empty `<>` is no argument (`RepeaterModule::try_new()`); the suffix is optional.
     let path: Path = parse_str("crate::__repeater<>").unwrap();
-    let projection = parse2::<Projection>(quote!(#path 7)).unwrap();
+    let projection = parse2::<RepeaterModule>(quote!(#path 7)).unwrap();
     assert_eq!(projection.id, 7);
     // Tokens after the id are not read by `parse2`, which wants the end.
-    assert!(parse2::<Projection>(quote!(crate::m 7u64 x)).is_err());
+    assert!(parse2::<RepeaterModule>(quote!(crate::m 7u64 x)).is_err());
 }
 
 /// The value that a site gives for a const goes into its call braced unless it is a literal-like
@@ -590,7 +581,7 @@ fn unbounded_self_error(self_ty: &str) -> EncodeError {
     let self_ty: Type = parse_str(self_ty).unwrap();
     let entry = referrer.iter().next().unwrap();
     common::projection(repeater(), 7)
-        .of(&self_ty, entry.2, entry.0)
+        .type_of(&self_ty, entry.2, entry.0)
         .unwrap_err()
 }
 
@@ -1487,7 +1478,7 @@ fn complete_args_panics_for_a_context_that_is_not_the_referrers() {
     ));
     let referrer = Leaker::new().into_referrer().clean();
     let repeater = repeater();
-    let _ = referrer.complete_args(context, &[], &Projection::new(repeater.clone(), 0));
+    let _ = referrer.complete_args(context, &[], &RepeaterModule::new(repeater.clone(), 0));
 }
 
 #[test]
@@ -1496,7 +1487,8 @@ fn the_substitute_is_clone_and_debug() {
     is_clone_and_debug::<Substitute>();
 }
 
-// ── Projection::of() ─────────────────────────────────────────────────────────────────────────
+// ── RepeaterModule::type_of()
+// ─────────────────────────────────────────────────────────────────────────
 
 #[test]
 fn projection_of_writes_the_generics_of_the_entry_by_their_names() {
@@ -1515,7 +1507,7 @@ fn projection_of_writes_the_generics_of_the_entry_by_their_names() {
     // generics. A const that has no slot is the error of the call (`the_text_of_every_variant`).
     // The entry needs no `Self`, so the host of the call is `()`.
     let projection = common::projection(repeater.clone(), 7)
-        .of(&host, context, ix)
+        .type_of(&host, context, ix)
         .unwrap();
     let expected = common::call(
         &repeater,
@@ -1536,9 +1528,9 @@ fn projection_of_writes_the_generics_of_the_entry_by_their_names() {
 // ── the encoding of the generics of an entry ─────────────────────────────────────────────────────
 //
 // The Leaker analyzes `trait Tr<generics> { fn f(&self) -> All<..>; }`, whose one entry names every
-// generic, so the `Context` of the entry has them (`using()`), and `Projection::of()` encodes
-// them by their own names. A site writes the arguments it gives with `complete_args()`, which
-// takes the defaults, and `substitute_args()` (`at_site()`).
+// generic, so the `Context` of the entry has them (`using()`), and `RepeaterModule::type_of()`
+// encodes them by their own names. A site writes the arguments it gives with `complete_args()`,
+// which takes the defaults, and `substitute_args()` (`at_site()`).
 
 /// The generics without their defaults, which the context of an entry has none of.
 fn without_defaults(generics: &Generics) -> Generics {
@@ -1598,12 +1590,12 @@ fn using(generics: &Generics, outlives: &[&str]) -> Referrer {
     result.clean()
 }
 
-/// The first argument of the Repeater that `Projection::of()` writes for the only entry of
+/// The first argument of the Repeater that `RepeaterModule::type_of()` writes for the only entry of
 /// `referrer`, `ARGS` of `<self_ty as Repeater<ARGS, KEY>>::Type`: the generics of its context, by
 /// their own names.
 fn args_of(referrer: &Referrer, self_ty: &Type) -> std::result::Result<Type, EncodeError> {
     let (ix, _, context) = referrer.iter().next().unwrap();
-    let projection = common::projection(repeater(), 7).of(self_ty, context, ix)?;
+    let projection = common::projection(repeater(), 7).type_of(self_ty, context, ix)?;
     Ok(common::projection_args(&projection))
 }
 
@@ -1975,7 +1967,7 @@ fn self_outlives_is_encoded_after_the_lifetime_bounds_with_the_type_for_self() {
     let project = |outlives: &[&str]| {
         let (ix, context) = with_outlives(&with_self, outlives);
         let projection = common::projection(repeater(), 7)
-            .of(&self_ty, &context, ix)
+            .type_of(&self_ty, &context, ix)
             .unwrap();
         s(&common::projection_args(&projection))
     };
@@ -2245,7 +2237,7 @@ fn complete_args_takes_the_arguments_in_the_declared_order() {
         .complete_args(
             context,
             &arguments(&["'x", "u8", "u16", "3"]),
-            &Projection::new(repeater(), 9),
+            &RepeaterModule::new(repeater(), 9),
         )
         .unwrap();
     substitute.visit_signature_mut(&mut sig);
@@ -2332,7 +2324,7 @@ fn two_traits_with_equal_canonical_generics_and_other_declarations_are_two_conte
                 .complete_args(
                     context,
                     &arguments(&["u8", "u16"]),
-                    &Projection::new(repeater(), 9),
+                    &RepeaterModule::new(repeater(), 9),
                 )
                 .unwrap()
                 .visit_signature_mut(&mut sig);
@@ -2663,9 +2655,9 @@ fn a_default_is_written_for_the_self_type_of_the_impl_of_its_entry() {
     let referrer = result.clone().clean();
     let page = entry_of(&referrer, "Page < K >");
     let given: Vec<GenericArgument> = vec![parse_quote!('static), parse_quote!(u8)];
-    let projection = Projection::new(repeater(), 7);
+    let projection = RepeaterModule::new(repeater(), 7);
     // The impl of `Page<K>`, in crate A: for `()`.
-    let impls = result.repeater_impls(&projection);
+    let impls = common::impls(&result, &projection);
     let imp = impls.iter().find(|r| r.entry == page).unwrap();
     assert_eq!(s(&imp.self_ty), "()");
     // The omitted `D` of `impl Store<'static, u8> for ..`, in crate B.
@@ -2702,8 +2694,8 @@ fn a_default_is_written_for_the_self_type_of_the_impl_of_its_entry() {
     let referrer = result.clone().clean();
     let rel = entry_of(&referrer, "Rel < T >");
     assert!(common::needs_self(&referrer, rel));
-    let projection = Projection::new(repeater(), 7);
-    let impls = result.repeater_impls(&projection);
+    let projection = RepeaterModule::new(repeater(), 7);
+    let impls = common::impls(&result, &projection);
     let completed = common::completed_args_for(
         &referrer,
         context,
@@ -2729,7 +2721,7 @@ fn a_default_is_written_for_the_self_type_of_the_impl_of_its_entry() {
     assert_eq!(s(&impls[0].self_ty), "__S");
 }
 
-// ── Projection::unused() ─────────────────────────────────────────────────────────────────────
+// ── a projection of your own ─────────────────────────────────────────────────────────────────
 
 /// A trait with no entry (`u8` is a primitive type), its context and its Referrer.
 fn without_entries() -> (ItemTrait, ContextId, Referrer) {
@@ -2743,22 +2735,10 @@ fn without_entries() -> (ItemTrait, ContextId, Referrer) {
     (tr, context, result)
 }
 
-/// A trait with an entry, its context and its Referrer.
-fn with_entry() -> (ItemTrait, ContextId, Referrer) {
-    let tr: ItemTrait = parse_quote! {
-        trait Tr<K, D = Wrap<K>> { fn get(&self, key: K) -> D; }
-    };
-    let mut leaker = Leaker::new();
-    let context = leaker.intern_trait(&tr);
-    let result = leaker.into_referrer();
-    assert!(!result.clone().clean().is_empty());
-    (tr, context, result)
-}
-
 /// Issue 10 of announce: the Referrer of an item with no entry needs no Repeater, so a visit with
-/// an unused projection leaves the copy as it is, as one with a real projection does.
+/// a projection that writes no entry (`common::NoEntries`) leaves the copy as a real one does.
 #[test]
-fn an_unused_projection_visits_a_copy_of_a_referrer_without_entries() {
+fn a_projection_of_your_own_visits_a_copy_of_a_referrer_without_entries() {
     let (_, context, result) = without_entries();
     let referrer = result.clean();
     let mut imp: ItemImpl = parse_quote! {
@@ -2768,7 +2748,7 @@ fn an_unused_projection_visits_a_copy_of_a_referrer_without_entries() {
     };
     let before = imp.clone();
     referrer
-        .visitor(context, &Projection::unused())
+        .visitor(context, &common::NoEntries)
         .visit_item_impl_mut(&mut imp);
     assert_eq!(s(&imp), s(&before));
     let mut real = before.clone();
@@ -2778,10 +2758,10 @@ fn an_unused_projection_visits_a_copy_of_a_referrer_without_entries() {
     assert_eq!(s(&imp), s(&real));
 }
 
-/// Issue 10 of announce: `complete_args()` takes the arguments and fills in the defaults with an
-/// unused projection as with a real one, and fails for the same arguments.
+/// Issue 10 of announce: `complete_args()` takes the arguments and fills in the defaults with a
+/// projection that writes no entry as with a real one, and fails for the same arguments.
 #[test]
-fn an_unused_projection_completes_the_arguments_of_a_use_site() {
+fn a_projection_of_your_own_completes_the_arguments_of_a_use_site() {
     let (tr, context, result) = without_entries();
     let referrer = result.clean();
     let real = common::projection(repeater(), 3);
@@ -2791,18 +2771,18 @@ fn an_unused_projection_completes_the_arguments_of_a_use_site() {
         ("every argument", &["'x", "Foo", "7", "char"][..]),
     ] {
         let given = arguments(given);
-        let unused = common::completed_args_for(
+        let own = common::completed_args_for(
             &referrer,
             context,
             &tr.generics,
             &given,
-            &Projection::unused(),
+            &common::NoEntries,
         )
         .unwrap();
         let expected =
             common::completed_args_for(&referrer, context, &tr.generics, &given, &real).unwrap();
         assert_eq!(
-            unused.iter().map(s).collect::<Vec<_>>(),
+            own.iter().map(s).collect::<Vec<_>>(),
             expected.iter().map(s).collect::<Vec<_>>(),
             "{}",
             case
@@ -2811,7 +2791,7 @@ fn an_unused_projection_completes_the_arguments_of_a_use_site() {
     // The defaults `3` and `u8` are in the signature.
     let given = arguments(&["'x", "Foo"]);
     let mut substitute = referrer
-        .complete_args(context, &given, &Projection::unused())
+        .complete_args(context, &given, &common::NoEntries)
         .unwrap();
     let mut sig: Signature = parse_quote!(fn get(&self, key: &'a K) -> [D; N]);
     substitute.visit_signature_mut(&mut sig);
@@ -2819,76 +2799,55 @@ fn an_unused_projection_completes_the_arguments_of_a_use_site() {
     assert_eq!(s(&sig), s(&expected));
     // The errors are those of the arguments.
     let err = referrer
-        .complete_args(context, &arguments(&["'x"]), &Projection::unused())
+        .complete_args(context, &arguments(&["'x"]), &common::NoEntries)
         .unwrap_err();
     assert!(matches!(err, EncodeError::MissingArgument(_)), "{}", err);
 }
 
-/// Issue 10 of announce: the three methods that take a projection refuse an unused one for a
-/// Referrer with an entry, before they look at anything else.
+/// A projection of your own: it writes `<() as MODULE::Repeater{N}<(ARGS), KEY>>::Type` for an
+/// entry that needs no `Self`, with the trait of the impl that the module writes. The Visitor and
+/// `repeater_impls()` take it as they take a `RepeaterModule`.
 #[test]
-fn an_unused_projection_is_refused_for_a_referrer_with_entries() {
-    let (_, context, result) = with_entry();
-    let referrer = result.clone().clean();
-    let unused = Projection::unused();
-    let expected = "the Referrer has entries: pass the Projection of crate A, not \
-                    Projection::unused()";
-    let (_, other, _) = without_entries();
-    for (case, message) in [
-        (
-            "visitor",
-            panic_message(|| {
-                let _ = referrer.visitor(context, &unused);
-            }),
-        ),
-        (
-            "complete_args",
-            panic_message(|| {
-                let _ = referrer.complete_args(context, &arguments(&["u8"]), &unused);
-            }),
-        ),
-        (
-            "repeater_impls",
-            panic_message(|| {
-                let _ = result.repeater_impls(&unused);
-            }),
-        ),
-        (
-            "complete_args, a context of another Referrer",
-            panic_message(|| {
-                let _ = referrer.complete_args(other, &[], &unused);
-            }),
-        ),
-    ] {
-        assert_eq!(message, expected, "{}", case);
+fn a_projection_of_your_own_writes_the_entries() {
+    struct TraitPath(RepeaterModule);
+    impl Projection for TraitPath {
+        fn type_of(
+            &self,
+            _: &Type,
+            context: &Context,
+            entry: EntryId,
+        ) -> std::result::Result<Type, EncodeError> {
+            let imp = self.0.impl_of(entry, &parse_quote!(()), context);
+            let (_, path, _) = imp.trait_.expect("an impl of a trait");
+            Ok(parse_quote!(<() as #path>::Type))
+        }
+        fn impl_of(&self, entry: EntryId, ty: &Type, context: &Context) -> ItemImpl {
+            self.0.impl_of(entry, ty, context)
+        }
     }
-}
-
-/// Issue 10 of announce: `of()` and `key()` write an entry, which an unused projection has no
-/// Repeater for. It has the placeholders in its fields, and `new()` makes a used one.
-#[test]
-fn an_unused_projection_writes_no_entry() {
-    let (_, _, result) = with_entry();
-    let referrer = result.clean();
-    let (entry, _, context) = referrer.iter().next().unwrap();
-    let unused = Projection::unused();
-    let expected = "Projection::unused() has no Repeater to write an entry with: pass the \
-                    Projection of crate A";
-    let message = panic_message(|| {
-        let _ = unused.of(&parse_quote!(Self), context, entry);
-    });
-    assert_eq!(message, expected, "of");
-    let message = panic_message(|| {
-        let _ = unused.key(entry);
-    });
-    assert_eq!(message, expected, "key");
-    let placeholders = unused.clone();
-    assert_eq!(s(&placeholders.path), "__repeater");
-    assert_eq!(placeholders.id, 0);
-    assert!(format!("{:?}", unused).starts_with("Projection"));
-    // A used one has a key for it.
-    let used = common::projection(parse_quote!(Repeater), 0);
-    let _ = used.key(entry);
+    let mut item: ItemTrait = parse_quote!(
+        trait Tr<T> {
+            fn f(&self) -> Wrap<T>;
+        }
+    );
+    let mut leaker = Leaker::new();
+    let context = leaker.intern_trait(&item);
+    let referrer = leaker.into_referrer();
+    let module = common::projection(repeater(), 7);
+    let projection = TraitPath(module.clone());
+    let impls = referrer.repeater_impls(&projection);
+    assert_eq!(impls, referrer.repeater_impls(&module));
+    referrer
+        .visitor(context, &projection)
+        .visit_item_trait_mut(&mut item);
+    let (_, path, _) = impls[0].trait_.clone().unwrap();
+    let expected: ItemTrait = parse_quote!(
+        trait Tr<T> {
+            fn f(&self) -> <() as #path>::Type;
+        }
+    );
+    assert_eq!(item, expected);
+    referrer.finish().unwrap();
 }
 
 // ── the defaults of the parameters ───────────────────────────────────────────────────────────

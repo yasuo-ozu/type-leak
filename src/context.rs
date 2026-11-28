@@ -207,9 +207,10 @@ fn without_self_bounds(predicate: &WherePredicate) -> Option<WherePredicate> {
 /// What `Self` means for an entry ([`Context::self_ty`]).
 ///
 /// The Repeater impl of an entry that needs `Self` must be for the type that `Self` means, and the
-/// copy writes that type as the host of the call ([`Projection::of()`](crate::Projection::of)). The
-/// impl of a `pub` struct, enum or union names its type itself ([`Public`](SelfRequirement::Public)),
-/// so the copy needs no host.
+/// copy writes that type as the host of the call
+/// ([`RepeaterModule::type_of()`](crate::RepeaterModule#method.type_of)). The impl of a `pub` struct,
+/// enum or union names its type itself ([`Public`](SelfRequirement::Public)), so the copy needs no
+/// host.
 ///
 /// ```
 /// # use type_leak::*;
@@ -795,7 +796,7 @@ impl Context {
 
     /// Returns `true` if an entry of this context needs what `Self` stands for: the context has a
     /// self type, or its generics name `Self`, even only in `Self: 'a`. The Referrer and
-    /// `Projection::of()` (the host of the call) decide it here.
+    /// `RepeaterModule::type_of()` (the host of the call) decide it here.
     pub(crate) fn needs_self(&self) -> bool {
         self.self_ty.is_some() || first_self_in_generics(&self.generics).is_some()
     }

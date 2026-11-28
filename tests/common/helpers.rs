@@ -9,7 +9,8 @@ use std::result::Result;
 use syn::punctuated::Punctuated;
 use syn::*;
 use type_leak::{
-    substitute_args, Assumption, EncodeError, ErrorItem, Reason, Referrer, ReferrerError,
+    substitute_args, Assumption, EncodeError, EntryId, ErrorItem, Projection, Reason, Referrer,
+    ReferrerError,
 };
 
 /// The messages of the errors, one per line.
@@ -141,5 +142,63 @@ pub trait Finished {
 impl Finished for Referrer {
     fn finished(self) -> Result<Referrer, ReferrerError> {
         self.clone().finish().map(|()| self)
+    }
+}
+
+/// A Repeater impl that `Referrer::repeater_impls()` wrote, in parts, with its entry. `ToTokens`
+/// writes the whole impl.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Impl {
+    pub entry: EntryId,
+    pub generics: Generics,
+    pub self_ty: Type,
+    /// The path of the trait without the `KEY`, its last argument.
+    pub path: Path,
+    /// The `Type` of the impl.
+    pub ty: Type,
+    /// The whole impl.
+    pub item: ItemImpl,
+}
+
+/// The impls of `referrer.repeater_impls(projection)`, each with its entry: there is one for each
+/// entry of `iter()`, in that order.
+pub fn impls<P: Projection + ?Sized>(referrer: &Referrer, projection: &P) -> Vec<Impl> {
+    let items = referrer.repeater_impls(projection);
+    assert_eq!(
+        items.len(),
+        referrer.iter().count(),
+        "one impl for each entry"
+    );
+    (referrer.iter().zip(items))
+        .map(|((entry, _, _), item)| {
+            let (_, mut path, _) = item.trait_.clone().expect("an impl of a trait");
+            if let Some(PathArguments::AngleBracketed(args)) =
+                path.segments.last_mut().map(|last| &mut last.arguments)
+            {
+                args.args.pop();
+                // `<(T,), KEY>` without the `KEY` is `<(T,)>`, with no comma left.
+                if let Some(pair) = args.args.pop() {
+                    args.args.push(pair.into_value());
+                }
+            }
+            let ty = match item.items.as_slice() {
+                [ImplItem::Type(ty)] => ty.ty.clone(),
+                items => panic!("not one `type Type`: {} items", items.len()),
+            };
+            Impl {
+                entry,
+                generics: item.generics.clone(),
+                self_ty: (*item.self_ty).clone(),
+                path,
+                ty,
+                item,
+            }
+        })
+        .collect()
+}
+
+impl template_quote::ToTokens for Impl {
+    fn to_tokens(&self, tokens: &mut proc_macro2::TokenStream) {
+        self.item.to_tokens(tokens);
     }
 }

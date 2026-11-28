@@ -364,18 +364,14 @@ fn first_note(error: &ErrorItem) -> &str {
 }
 
 /// The Repeater impl of the entry `ix`, for the id 7.
-fn impl_of(result: &Referrer, ix: usize) -> RepeaterImpl {
-    result
-        .repeater_impls(&Projection::new(repeater(), 7))
-        .remove(ix)
+fn impl_of(result: &Referrer, ix: usize) -> common::Impl {
+    common::impls(result, &RepeaterModule::new(repeater(), 7)).remove(ix)
 }
 
 /// The Repeater's impl of the entry `ix`, for `()` or the implementor `__S`, with the key of `id`
 /// and the entry. Its trait is written `crate::Repeater`, as the tables name it.
 fn repeater_impl_item(result: &Referrer, ix: usize, id: u64) -> ItemImpl {
-    let r = result
-        .repeater_impls(&Projection::new(repeater(), id))
-        .remove(ix);
+    let r = common::impls(result, &RepeaterModule::new(repeater(), id)).remove(ix);
     common::with_plain_repeater(
         parse_quote!(#r),
         &repeater(),
@@ -1097,7 +1093,7 @@ fn f12_copy_with<A: Allow>(
     common::visitor(&referrer, context, |_, ix, entry| {
         let self_ty: Type = parse_quote!(());
         common::projection(repeater.clone(), 0)
-            .of(&self_ty, entry, ix)
+            .type_of(&self_ty, entry, ix)
             .unwrap()
     })
     .visit_item_mut(&mut copy);
@@ -5623,7 +5619,7 @@ fn nested_analysis(item: &Item) -> Referrer {
 /// Asserts that `result`, the analysis of `item`, has the entry `ty` for any type
 /// (`SelfRequirement::Any`) with an impl for `__S`, and that the serialized Referrer keeps it.
 /// Returns the entry's index and the impl.
-fn assert_any_entry(item: &Item, result: &Referrer, ty: &str) -> (usize, RepeaterImpl) {
+fn assert_any_entry(item: &Item, result: &Referrer, ty: &str) -> (usize, common::Impl) {
     let what = format!("`{}`", s(item));
     let referrer = assert_accepted_as(&what, result.clone().finished());
     let ix = common::types(&referrer)
@@ -7487,7 +7483,7 @@ fn f41_the_copy_writes_an_ordinary_default() {
     let repeater: Path = parse_quote!(Repeater);
     common::visitor(&referrer, context, |_, ix, context| {
         common::projection(repeater.clone(), 7)
-            .of(&parse_quote!(()), context, ix)
+            .type_of(&parse_quote!(()), context, ix)
             .unwrap()
     })
     .visit_item_mod_mut(&mut module);
@@ -8885,9 +8881,7 @@ fn f53_declared(result: &Referrer, entry: &str) -> (String, String) {
     let ix = common::types(&referrer)
         .position(|ty| s(ty) == entry)
         .unwrap();
-    let r = result
-        .repeater_impls(&Projection::new(repeater(), 3))
-        .remove(ix);
+    let r = common::impls(result, &RepeaterModule::new(repeater(), 3)).remove(ix);
     (with_where(&r.generics), s(&r.self_ty))
 }
 
@@ -9886,7 +9880,7 @@ fn f62_the_repeater_path_and_the_projection_are_what_a_macro_wrote_by_hand() {
                 quote!(&'a (), T, [(); N], &'a T,),
             );
             let written = common::projection(repeater.clone(), id)
-                .of(&host, entry, ix)
+                .type_of(&host, entry, ix)
                 .unwrap();
             assert_eq!(common::compact(&written), common::compact(&by_hand));
         }
@@ -9898,13 +9892,13 @@ fn f62_the_repeater_path_and_the_projection_are_what_a_macro_wrote_by_hand() {
     let referrer = leaker.into_referrer().clean();
     let (self_entry, _, self_context) = referrer.iter().next().unwrap();
     let written = common::projection(repeater.clone(), 7)
-        .of(&host, self_context, self_entry)
+        .type_of(&host, self_context, self_entry)
         .unwrap();
     let by_hand = common::call(&repeater, 7, self_entry, &host, quote!(T,));
     assert_eq!(common::compact(&written), common::compact(&by_hand));
 }
 
-/// F62: the impl that `RepeaterImpl` writes as tokens (with the `KEY`, which `path` lacks) is the
+/// F62: the impl that `common::Impl` writes as tokens (with the `KEY`, which `path` lacks) is the
 /// impl a macro writes by hand, for several Leakers.
 #[test]
 fn f62_the_impl_written_through_the_path_is_the_impl_written_by_hand() {
@@ -9930,7 +9924,7 @@ fn f62_the_impl_written_through_the_path_is_the_impl_written_by_hand() {
         let result = leaker.into_referrer();
         result.clone().clean();
         for id in [42u64, 43, 44] {
-            let impls = result.repeater_impls(&Projection::new(repeater.clone(), id));
+            let impls = common::impls(&result, &RepeaterModule::new(repeater.clone(), id));
             for r in impls {
                 let entry = r.entry;
                 let (impl_generics, _, where_clause) = r.generics.split_for_impl();
@@ -11108,7 +11102,7 @@ fn f70_copy(item: &ItemStruct, args: &[&str], self_ty: Option<Type>) -> ItemStru
     let mut visitor = common::visitor(&referrer, context, |_, ix, entry| {
         let self_ty: Type = parse_quote!(Self);
         common::projection(repeater.clone(), 7)
-            .of(&self_ty, entry, ix)
+            .type_of(&self_ty, entry, ix)
             .unwrap()
     });
     if let Some(self_ty) = self_ty {
@@ -11336,7 +11330,7 @@ fn f70_a_const_in_the_path_of_an_entry_is_read_like_its_types() {
     let mut copy = item.clone();
     common::visitor(&referrer, context, |_, ix, entry| {
         common::projection(common::repeater(), 7)
-            .of(&parse_quote!(Self), entry, ix)
+            .type_of(&parse_quote!(Self), entry, ix)
             .unwrap()
     })
     .visit_item_struct_mut(&mut copy);
@@ -11904,8 +11898,8 @@ fn f73_complete_args_braces_a_braced_const_argument_once() {
 
 // ── F75 ──────────────────────────────────────────────────────────────────────
 
-/// F75 (fixed): a `RepeaterImpl` that declared the parameter for the implementor had generics
-/// without angle brackets, so `ItemImpl::from(r)` differed from the impl written by hand.
+/// F75 (fixed): a `common::Impl` that declared the parameter for the implementor had generics
+/// without angle brackets, so `r.item` differed from the impl written by hand.
 ///
 /// Trigger: `trait Tr { fn f(&self) -> Rel<Self>; }`: the impl declares `__S` alone; the tokens
 /// were right, but `syn` compares `<` and `>` as `Option`s.
@@ -11920,9 +11914,7 @@ fn f75_the_generics_of_a_repeater_impl_have_their_angle_brackets() {
     leaker.intern_struct(&item);
     let result = leaker.into_referrer();
     let repeater = common::repeater();
-    let r = result
-        .repeater_impls(&Projection::new(repeater.clone(), 5))
-        .remove(0);
+    let r = common::impls(&result, &RepeaterModule::new(repeater.clone(), 5)).remove(0);
     let key = common::key(5, r.entry);
     let module_trait = common::repeater_trait(&r);
     let expected: ItemImpl = parse_quote!(
@@ -11930,17 +11922,18 @@ fn f75_the_generics_of_a_repeater_impl_have_their_angle_brackets() {
             type Type = Rel;
         }
     );
-    assert_eq!(ItemImpl::from(r), common::attributed(expected));
+    assert_eq!(r.item, common::attributed(expected));
     let mut leaker = common::std_leaker();
     leaker.intern_trait(&parse_quote!(
         trait Tr {
             fn f(&self) -> Rel<Self>;
         }
     ));
-    let r = leaker
-        .into_referrer()
-        .repeater_impls(&Projection::new(repeater.clone(), 5))
-        .remove(0);
+    let r = common::impls(
+        &leaker.into_referrer(),
+        &RepeaterModule::new(repeater.clone(), 5),
+    )
+    .remove(0);
     let key = common::key(5, r.entry);
     let module_trait = common::repeater_trait(&r);
     let expected: ItemImpl = parse_quote!(
@@ -11948,7 +11941,7 @@ fn f75_the_generics_of_a_repeater_impl_have_their_angle_brackets() {
             type Type = Rel<__S>;
         }
     );
-    assert_eq!(ItemImpl::from(r), common::attributed(expected));
+    assert_eq!(r.item, common::attributed(expected));
 
     // The impl is what `syn` reads from its tokens, whether the context has generics or not, and
     // for each way to name the implementor.
@@ -11979,11 +11972,11 @@ fn f75_the_generics_of_a_repeater_impl_have_their_angle_brackets() {
         common::intern_item(&mut leaker, &item);
         let result = leaker.into_referrer();
         for id in [5, 6, 7] {
-            let impls = result.repeater_impls(&Projection::new(repeater.clone(), id));
+            let impls = common::impls(&result, &RepeaterModule::new(repeater.clone(), id));
             for r in impls {
                 let what = format!("{}: {} ({})", s(&item), r.entry, id);
                 let read: ItemImpl = parse2(quote!(#r)).unwrap();
-                assert_eq!(ItemImpl::from(r), read, "{}", what);
+                assert_eq!(r.item, read, "{}", what);
                 compared += 1;
             }
         }
@@ -12084,12 +12077,8 @@ fn f76_the_parameter_for_self_does_not_clash_with_a_generic_of_the_entry() {
         common::intern_item(&mut leaker, &item);
         let result = leaker.into_referrer();
         assert!(result.errors().is_empty(), "{}", s(&item));
-        let impls = result.repeater_impls(&Projection::new(repeater.clone(), 5));
-        impls
-            .into_iter()
-            .map(ItemImpl::from)
-            .map(plain_repeater)
-            .collect()
+        let impls = result.repeater_impls(&RepeaterModule::new(repeater.clone(), 5));
+        impls.into_iter().map(plain_repeater).collect()
     };
     let key0 = common::key(5, parse_quote!(0));
 
@@ -12189,12 +12178,8 @@ fn f76_the_name_in_the_tokens_of_a_macro_is_taken_and_so_is_the_one_of_an_any_en
     let repeater = common::repeater();
     let impls_of = |result: Referrer| -> Vec<ItemImpl> {
         assert!(result.errors().is_empty());
-        let impls = result.repeater_impls(&Projection::new(repeater.clone(), 5));
-        impls
-            .into_iter()
-            .map(ItemImpl::from)
-            .map(plain_repeater)
-            .collect()
+        let impls = result.repeater_impls(&RepeaterModule::new(repeater.clone(), 5));
+        impls.into_iter().map(plain_repeater).collect()
     };
     let top_level = |item: Item| -> Referrer {
         let mut leaker = common::std_leaker();
@@ -12312,7 +12297,8 @@ fn f76_the_name_in_the_tokens_of_a_macro_is_taken_and_so_is_the_one_of_an_any_en
 /// `crate::Repeater<u8><(T,)>`, which `parse_quote!` refused late.
 /// Fix: one helper appends the arguments to the last segment and panics, naming the path, if it has
 /// any ("the path of the Repeater module has no arguments: `..`"; an empty `<>` counts as none).
-/// `Projection::new()`, `repeater_impls()` and `Projection::of()` check it first.
+/// `RepeaterModule::new()` checks it, and its `type_of()` and `impl_of()` check a path put into the
+/// public field afterwards.
 #[test]
 fn f77_the_path_of_the_repeater_is_checked_before_it_is_used() {
     let item: Item = parse_quote!(
@@ -12350,8 +12336,8 @@ fn f77_the_path_of_the_repeater_is_checked_before_it_is_used() {
     let (ix, _, context) = referrer.iter().next().unwrap();
     let mut compared = 0;
     for (bare, empties) in &pairs {
-        let impls = |repeater: &Path| -> Vec<RepeaterImpl> {
-            result.repeater_impls(&Projection::new(repeater.clone(), 5))
+        let impls = |repeater: &Path| -> Vec<common::Impl> {
+            common::impls(&result, &RepeaterModule::new(repeater.clone(), 5))
         };
         for empty in empties {
             {
@@ -12375,8 +12361,9 @@ fn f77_the_path_of_the_repeater_is_checked_before_it_is_used() {
                 compared += 1;
             }
             let self_ty: Type = parse_quote!(Self);
-            let projection =
-                |repeater: &Path| common::projection(repeater.clone(), 5).of(&self_ty, context, ix);
+            let projection = |repeater: &Path| {
+                common::projection(repeater.clone(), 5).type_of(&self_ty, context, ix)
+            };
             assert_eq!(
                 projection(empty).unwrap(),
                 projection(bare).unwrap(),
@@ -12384,7 +12371,7 @@ fn f77_the_path_of_the_repeater_is_checked_before_it_is_used() {
                 s(empty)
             );
             assert!(
-                Projection::try_new(empty.clone(), 5).is_ok(),
+                RepeaterModule::try_new(empty.clone(), 5).is_ok(),
                 "{}",
                 s(empty)
             );
@@ -12411,13 +12398,14 @@ fn f77_the_path_of_the_repeater_is_checked_before_it_is_used() {
             "the path of the Repeater module has no arguments: `{}`",
             written
         );
-        // `Projection::try_new()` returns it as an error, and `Projection::new()` panics with it.
+        // `RepeaterModule::try_new()` returns it as an error, and `RepeaterModule::new()` panics
+        // with it.
         assert_eq!(
-            Projection::try_new(repeater.clone(), 5)
+            RepeaterModule::try_new(repeater.clone(), 5)
                 .unwrap_err()
                 .to_string(),
             message,
-            "Projection::try_new with {}",
+            "RepeaterModule::try_new with {}",
             written
         );
         assert_eq!(
@@ -12425,33 +12413,31 @@ fn f77_the_path_of_the_repeater_is_checked_before_it_is_used() {
                 let _ = common::projection(repeater.clone(), 5);
             }),
             message,
-            "Projection::new with {}",
+            "RepeaterModule::new with {}",
             written
         );
-        // The path is a public field: one put there afterwards is refused by each method, before
-        // any item, though the item has const parameters, and also with no entry.
+        // The path is a public field: one put there afterwards is refused by each method that
+        // writes an entry, though the item has const parameters. With no entry, nothing is written.
         let with_path = || {
-            let mut projection = Projection::new(parse_quote!(Repeater), 5);
+            let mut projection = RepeaterModule::new(parse_quote!(Repeater), 5);
             projection.path = repeater.clone();
             projection
         };
-        for (what, result) in [("entries", &result), ("no entry", &empty_result)] {
-            assert_eq!(
-                common::panic_message(|| {
-                    let _ = result.repeater_impls(&with_path());
-                }),
-                message,
-                "repeater_impls of {} with {}",
-                what,
-                written
-            );
-        }
         assert_eq!(
             common::panic_message(|| {
-                let _ = with_path().of(&parse_quote!(Self), context, ix);
+                let _ = result.repeater_impls(&with_path());
             }),
             message,
-            "Projection::of with {}",
+            "repeater_impls with {}",
+            written
+        );
+        assert!(empty_result.repeater_impls(&with_path()).is_empty());
+        assert_eq!(
+            common::panic_message(|| {
+                let _ = with_path().type_of(&parse_quote!(Self), context, ix);
+            }),
+            message,
+            "RepeaterModule::type_of with {}",
             written
         );
     }
@@ -14656,7 +14642,7 @@ fn f99_the_self_that_ties_the_entry_is_the_one_in_the_outlives_predicate() {
 /// `Self`, `()` otherwise).
 #[test]
 fn f100_an_entry_whose_context_has_self_outlives_needs_self_as_one_that_names_it() {
-    let projection = Projection::new(parse_quote!(Repeater), 7);
+    let projection = RepeaterModule::new(parse_quote!(Repeater), 7);
     let host: Type = parse_quote!(Host);
     for (what, item, ty) in [
         (
@@ -14686,7 +14672,7 @@ fn f100_an_entry_whose_context_has_self_outlives_needs_self_as_one_that_names_it
         let referrer = leaker.into_referrer().clean();
         let (entry, found, context) = referrer.iter().next().unwrap();
         assert_eq!(s(found), ty, "{}", what);
-        let written = projection.of(&host, context, entry).unwrap();
+        let written = projection.type_of(&host, context, entry).unwrap();
         assert_eq!(common::projection_self(&written), host, "{}", what);
         assert!(referrer.has_self(), "{}", what);
     }
@@ -16043,7 +16029,7 @@ fn f112_the_impls_and_the_assertions_keep_the_spelling() {
         "{}",
         assertions
     );
-    let impls = referrer.repeater_impls(&Projection::new(repeater(), 7));
+    let impls = common::impls(&referrer, &RepeaterModule::new(repeater(), 7));
     let written: Vec<String> = impls.iter().map(|r| s(&r.ty)).collect();
     assert_eq!(written, ["r#try < r#async >"]);
     // The entry needs no `Self`: its impl is for `()` and declares only the generic.
@@ -16062,7 +16048,7 @@ fn f112_the_arguments_of_a_site_replace_a_raw_name_and_its_plain_one() {
     let context = leaker.intern_trait(&item);
     let referrer = leaker.into_referrer().recovered();
     let given = arguments(&["'static", "u8"]);
-    let projection = Projection::new(repeater(), 1);
+    let projection = RepeaterModule::new(repeater(), 1);
     let mut substitute = referrer
         .complete_args(context, &given, &projection)
         .unwrap();
@@ -17291,10 +17277,9 @@ fn f117_the_parameter_for_self_does_not_hide_the_module_of_the_repeater_path() {
         common::intern_item(&mut leaker, &item);
         let result = leaker.into_referrer();
         assert!(result.errors().is_empty(), "{}", s(&item));
-        let impls = result.repeater_impls(&Projection::new(repeater.clone(), 5));
+        let impls = result.repeater_impls(&RepeaterModule::new(repeater.clone(), 5));
         impls
             .into_iter()
-            .map(ItemImpl::from)
             .map(|imp| common::with_plain_repeater(imp, &repeater, &repeater))
             .collect()
     };
@@ -17699,7 +17684,7 @@ fn f121_report(result: Referrer) -> F121Found {
         })
         .collect();
     let entries = entries_text(&result.clone().recovered());
-    let impls = result.repeater_impls(&Projection::new(parse_quote!(crate::R), 1));
+    let impls = common::impls(&result, &RepeaterModule::new(parse_quote!(crate::R), 1));
     let impls = format!("ok {}", impls.len());
     (errors, entries, impls)
 }

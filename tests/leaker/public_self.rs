@@ -10,7 +10,7 @@ use common::{compact, s};
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::quote;
-use type_leak::{ContextId, Leaker, Projection, Referrer, RepeaterImpl, Rules, SelfRequirement};
+use type_leak::{ContextId, Leaker, Projection, Referrer, RepeaterModule, Rules, SelfRequirement};
 
 /// Analyzes the struct, enum or union `item` with `intern_*`, with the primitive and prelude names
 /// allowed.
@@ -42,16 +42,16 @@ fn implied_of(item: &Item) -> Option<String> {
 }
 
 /// The impls of `item`, with the Repeater module at `crate::__repeater` and the id 7.
-fn impls_of(item: &Item) -> Vec<RepeaterImpl> {
-    let projection = Projection::new(parse_quote!(crate::__repeater), 7);
-    leak(item).0.into_referrer().repeater_impls(&projection)
+fn impls_of(item: &Item) -> Vec<common::Impl> {
+    let projection = RepeaterModule::new(parse_quote!(crate::__repeater), 7);
+    common::impls(&leak(item).0.into_referrer(), &projection)
 }
 
 /// The impl `r` with `TRAIT` for its trait and `KEY` for its key, as text.
-fn impl_text(r: &RepeaterImpl) -> String {
-    let projection = Projection::new(parse_quote!(crate::__repeater), 7);
+fn impl_text(r: &common::Impl) -> String {
+    let projection = RepeaterModule::new(parse_quote!(crate::__repeater), 7);
     let key = projection.key(r.entry);
-    let mut item = ItemImpl::from(r.clone());
+    let mut item = r.item.clone();
     item.attrs.clear();
     compact(&item)
         .replace(&compact(&common::repeater_trait(r)), "TRAIT")
@@ -89,7 +89,7 @@ fn calls_in(item: &Item) -> Vec<String> {
 fn calls_in_copy(item: &Item, copy: &mut Item, host: Option<Type>) -> Vec<String> {
     let (leaker, top_level) = leak(item);
     let referrer = leaker.into_referrer();
-    let projection = Projection::new(parse_quote!(::a::__repeater), 7);
+    let projection = RepeaterModule::new(parse_quote!(::a::__repeater), 7);
     let visitor = referrer.visitor(top_level, &projection);
     let mut visitor = match host {
         Some(host) => visitor.with_self(host).unwrap(),
@@ -372,8 +372,8 @@ fn the_copy_of_a_pub_item_needs_no_host() {
     );
 }
 
-/// `Projection::of()` writes the host `()` for an entry of a `pub` item's own `Self` whatever
-/// `self_ty` is, and the elements that its impl has. An entry of it still names `Self`
+/// `RepeaterModule::type_of()` writes the host `()` for an entry of a `pub` item's own `Self`
+/// whatever `self_ty` is, and the elements that its impl has. An entry of it still names `Self`
 /// (`has_self()`).
 #[test]
 fn the_call_of_a_pub_item_matches_its_impl() {
@@ -382,12 +382,15 @@ fn the_call_of_a_pub_item_matches_its_impl() {
     };
     let (leaker, _) = leak(&item);
     let referrer = leaker.into_referrer();
-    let impls = referrer.repeater_impls(&Projection::new(parse_quote!(crate::__repeater), 7));
+    let impls = common::impls(
+        &referrer,
+        &RepeaterModule::new(parse_quote!(crate::__repeater), 7),
+    );
     assert!(referrer.has_self());
-    let projection = Projection::new(parse_quote!(crate::__repeater), 7);
+    let projection = RepeaterModule::new(parse_quote!(crate::__repeater), 7);
     for (entry, _, context) in referrer.iter() {
         let call = projection
-            .of(&parse_quote!(::a::Other), context, entry)
+            .type_of(&parse_quote!(::a::Other), context, entry)
             .unwrap();
         assert_eq!(compact(&common::projection_self(&call)), "()");
         // The arguments of the call are those of the impl, the slot of `B` written alike.
@@ -405,7 +408,9 @@ fn the_call_of_a_pub_item_matches_its_impl() {
     // `'b`), `T: 'a`, `T: 'b`.
     let (_, _, context) = referrer.iter().last().unwrap();
     let entry = referrer.iter().last().unwrap().0;
-    let call = projection.of(&parse_quote!(Self), context, entry).unwrap();
+    let call = projection
+        .type_of(&parse_quote!(Self), context, entry)
+        .unwrap();
     assert_eq!(
         compact(&common::projection_args(&call)),
         compact(&quote!((
@@ -457,8 +462,10 @@ fn the_format_keeps_a_public_self_and_its_inferred_bounds() {
         context.self_ty,
         Some(SelfRequirement::Public(parse_quote!(S<'a, T>)))
     );
-    let projection = Projection::new(parse_quote!(::a::__repeater), 7);
-    let call = projection.of(&parse_quote!(Self), context, entry).unwrap();
+    let projection = RepeaterModule::new(parse_quote!(::a::__repeater), 7);
+    let call = projection
+        .type_of(&parse_quote!(Self), context, entry)
+        .unwrap();
     assert_eq!(compact(&common::projection_args(&call)), "(&'a(),T,&'aT)");
     // Without its `where` clause it is another Referrer: the copy would write other arguments.
     let without: Referrer = syn::parse_str(&text.replace(" where T : 'a", "")).unwrap();
@@ -478,7 +485,7 @@ fn a_copy_of_a_pub_item_in_a_module_writes_its_entries() {
         let item: Item = parse_str(item).unwrap();
         let (leaker, top_level) = leak(&item);
         let referrer = leaker.into_referrer();
-        let projection = Projection::new(parse_quote!(::a::__repeater), 7);
+        let projection = RepeaterModule::new(parse_quote!(::a::__repeater), 7);
         for wrapped in [quote!(mod w { #item }), quote!(fn w() { #item })] {
             let mut copy: Item = parse2(wrapped).unwrap();
             referrer

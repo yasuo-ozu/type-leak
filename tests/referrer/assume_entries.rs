@@ -294,14 +294,14 @@ fn in_crate_a_a_removed_entry_has_no_impl_and_the_others_keep_their_keys() {
         }
     );
     let (referrer, _) = analyze(&item);
-    let projection = Projection::new(parse_quote!(crate::__repeater), 7);
-    let before = referrer.repeater_impls(&projection);
+    let projection = RepeaterModule::new(parse_quote!(crate::__repeater), 7);
+    let before = common::impls(&referrer, &projection);
     assert_eq!(before.len(), 5);
     let after = assume(referrer.clone(), R::PrimitivePreludeExternal);
-    let impls = after.repeater_impls(&projection);
+    let impls = common::impls(&after, &projection);
     // `::p::X` and `::p::Y<T>` are removed; `Wrap<T>`, `Rel` and `Wrap<Self>` are not vouched.
     assert_eq!(impls.len(), 3);
-    let kept: Vec<&RepeaterImpl> = before
+    let kept: Vec<&common::Impl> = before
         .iter()
         .filter(|imp| after.iter().any(|(ix, _, _)| ix == imp.entry))
         .collect();
@@ -320,7 +320,7 @@ fn in_crate_a_a_removed_entry_has_no_impl_and_the_others_keep_their_keys() {
     assert!(tokens_len(&after) < tokens_len(&referrer));
     let read = trip(&after);
     common::assert_eq_to_clone(&read, &after);
-    assert_eq!(read.repeater_impls(&projection), impls);
+    assert_eq!(common::impls(&read, &projection), impls);
     assert_eq!(read.has_self(), after.has_self());
     assert!(!after.to_token_stream().to_string().contains(":: p ::"));
 }
@@ -382,10 +382,10 @@ fn in_crate_b_a_removed_entry_leaves_the_keys_of_the_others() {
     );
     let (referrer, top) = analyze(&Item::Trait(item.clone()));
     let tokens = referrer.to_token_stream();
-    let projection = Projection::new(parse_quote!(crate::__repeater), 7);
+    let projection = RepeaterModule::new(parse_quote!(crate::__repeater), 7);
     // Crate A wrote the impls of the Referrer before any rule.
-    let impls = referrer.repeater_impls(&projection);
-    let key_of = |imp: &RepeaterImpl| s(imp);
+    let impls = common::impls(&referrer, &projection);
+    let key_of = |imp: &common::Impl| s(imp);
     // Crate B reads the tokens, assumes, visits.
     let read: Referrer = parse2(tokens).unwrap();
     let read = assume(read, R::External);
@@ -411,7 +411,7 @@ fn in_crate_b_a_removed_entry_leaves_the_keys_of_the_others() {
     };
     assert_eq!(copy, expected);
     // The impls that crate A wrote for the live entries are those of the Referrer in crate B.
-    let after = read.repeater_impls(&projection);
+    let after = common::impls(&read, &projection);
     for imp in &after {
         let was = impls
             .iter()

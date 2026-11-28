@@ -69,8 +69,9 @@ crate A that expands to `<Self as ::a::__repeater::Repeater9<..>>::Type`.
   `#![allow(macro_expanded_macro_exports_accessed_by_absolute_paths)]` at its root (an item's
   `#[allow]` does not work). The lint is a future-incompatibility warning (rust-lang/rust#52234):
   the allow stops working when rustc makes it a hard error.
-- A [`Projection`] is the path of that module and the Leaker's id. Both crates need the same id, and
-  each gives the path as it names the module: `crate::__repeater` in A, `::a::__repeater` in B.
+- A [`RepeaterModule`] is the path of that module and the Leaker's id. Both crates need the same id,
+  and each gives the path as it names the module: `crate::__repeater` in A, `::a::__repeater` in B.
+  It is the [`Projection`] of this crate: what a copy writes for an entry, and the impl of crate A.
 
 # Quick start
 
@@ -78,7 +79,7 @@ crate A that expands to `<Self as ::a::__repeater::Repeater9<..>>::Type`.
 use quote::ToTokens;
 use syn::visit_mut::VisitMut;
 use syn::{parse2, parse_quote, ItemImpl, ItemTrait};
-use type_leak::{Leaker, Projection, Referrer, Rules};
+use type_leak::{Leaker, Referrer, RepeaterModule, Rules};
 
 let item: ItemTrait = parse_quote! {
     pub trait MyTrait<T> {
@@ -101,12 +102,8 @@ assert_eq!(referrer.errors().len(), 1);
 let referrer = referrer.assume(Rules::new().primitive());
 
 // One impl for each entry that is left. `42` is the id of this Leaker: each one needs its own.
-let projection = Projection::new(parse_quote!(crate::__repeater), 42);
-let impls: Vec<ItemImpl> = referrer
-    .repeater_impls(&projection)
-    .into_iter()
-    .map(|r| parse_quote!(#r))
-    .collect();
+let projection = RepeaterModule::new(parse_quote!(crate::__repeater), 42);
+let impls: Vec<ItemImpl> = referrer.repeater_impls(&projection);
 // The entries are `MyWrap<T>` (0) and `MyType` (1). Their impls are for `()`: no `Self`.
 let (wrap, my_type) = (projection.key(parse_quote!(0)), projection.key(parse_quote!(1)));
 assert_eq!(impls.len(), 2);
@@ -126,7 +123,7 @@ let tokens = referrer.to_token_stream();
 // Crate B: read the Referrer, and copy the methods into `impl<U> MyTrait<U> for Foo`. The copy
 // has its own bodies: the default one is cut.
 let referrer: Referrer = parse2(tokens).unwrap();
-let projection = Projection::new(parse_quote!(::a::__repeater), 42);
+let projection = RepeaterModule::new(parse_quote!(::a::__repeater), 42);
 let mut imp: ItemImpl = parse_quote! {
     impl<U> MyTrait<U> for Foo {
         fn f(&self, t: T) -> MyWrap<T> { todo!() }
@@ -199,8 +196,8 @@ See [errors and recovery] and the [limitations] in the docs of the `Leaker`.
 Crate A's macro cannot see the input of crate B's macro. So it usually exports a `macro_rules!` for
 crate B to call. That macro adds the Referrer, the `ContextId` and the Repeater module's path with
 the Leaker's id, and calls crate B's proc macro. `ToTokens` and `Parse` carry the Referrer and the
-`ContextId`. The path and the id are `PATH ID`, as a [`Projection`] writes them. A proc macro cannot
-write `$crate`, and `crate::..` would name crate B there, so crate A's proc macro writes
+`ContextId`. The path and the id are `PATH ID`, as a [`RepeaterModule`] writes them. A proc macro
+cannot write `$crate`, and `crate::..` would name crate B there, so crate A's proc macro writes
 `$crate::__repeater ID` by hand, and crate B reads it with `Parse`. Both macros must use the same
 version of `type-leak`. [`examples/two-macros`] is a complete, tested setup.
 
@@ -228,7 +225,7 @@ give.
   a rule vouches for.
 - [`Referrer`]: [`repeater_impls()`] in crate A; its [`Visitor`] rewrites the copy;
   [`complete_args()`], [`Substitute`] and [`substitute_args()`] write the impl's arguments.
-- [`Projection`] and [`repeater_definition()`]: the Repeater module.
+- [`RepeaterModule`] ([`Projection`]) and [`repeater_definition()`]: the Repeater module.
 - [`ErrorItem`] and [`ReferrerError`]: the errors.
 
 [`Leaker`]: https://docs.rs/type-leak/latest/type_leak/struct.Leaker.html
@@ -257,6 +254,7 @@ give.
 [`Substitute`]: https://docs.rs/type-leak/latest/type_leak/struct.Substitute.html
 [`substitute_args()`]: https://docs.rs/type-leak/latest/type_leak/fn.substitute_args.html
 [`EntryId`]: https://docs.rs/type-leak/latest/type_leak/struct.EntryId.html
-[`Projection`]: https://docs.rs/type-leak/latest/type_leak/struct.Projection.html
+[`Projection`]: https://docs.rs/type-leak/latest/type_leak/trait.Projection.html
+[`RepeaterModule`]: https://docs.rs/type-leak/latest/type_leak/struct.RepeaterModule.html
 [`repeater_definition()`]: https://docs.rs/type-leak/latest/type_leak/fn.repeater_definition.html
 [`examples/two-macros`]: https://github.com/yasuo-ozu/type-leak/tree/main/examples/two-macros

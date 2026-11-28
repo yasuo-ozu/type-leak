@@ -14,7 +14,7 @@ use crate::fastpath::vouched_entry;
 use crate::graph::TypeKey;
 #[cfg(doc)]
 use crate::repeater::repeater_definition;
-use crate::repeater::{is_call, located_at, Projection, RepeaterImpl};
+use crate::repeater::{is_call, located_at, Projection, RepeaterModule};
 use crate::util::{
     bound_cause, declared_names, generic_param_name, has_lifetime, ident_name,
     parenthesize_bounded, parenthesize_leading_qualified_path, path_type, same_name, tidy,
@@ -41,7 +41,7 @@ use template_quote::{quote, quote_spanned, ToTokens};
 ///   ([`repeater_impls()`](Referrer::repeater_impls)).
 /// - Crate B rewrites its copy of the item with [`visitor()`](Referrer::visitor): each entry
 ///   becomes a call of the projection macro of crate A
-///   ([`Projection::of()`](crate::Projection::of)).
+///   ([`Projection::type_of()`](crate::Projection::type_of)).
 /// - [`assume()`](Referrer::assume) drops the errors that a rule vouches for, and removes the
 ///   entries that it vouches for. [`finish()`](Referrer::finish) reports the other errors that the
 ///   copy writes ([`errors()`](Referrer::errors) lists all that remain).
@@ -574,10 +574,9 @@ impl std::fmt::Debug for BoundRecording {
 
 /// The index of an entry in a [`Referrer`], counted from 0.
 ///
-/// [`Referrer::iter()`] and [`RepeaterImpl::entry`](crate::RepeaterImpl::entry) give it.
-/// [`Projection::key()`](crate::Projection::key) and [`Projection::of()`](crate::Projection::of)
-/// take it. Only `Parse` makes one from a number. `ToTokens` writes `3usize` (so `P<#ix>` is
-/// `P<3usize>`); `Parse` reads `3` or `3usize`.
+/// [`Referrer::iter()`] gives it. [`Projection`] and [`RepeaterModule::key()`] take it. Only `Parse`
+/// makes one from a number. `ToTokens` writes `3usize` (so `P<#ix>` is `P<3usize>`); `Parse` reads
+/// `3` or `3usize`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct EntryId(usize);
 
@@ -968,7 +967,7 @@ impl Referrer {
     /// assert!(referrer.clone().finish().is_err());
     ///
     /// // A copy that cuts the default body does not write `rel::f`.
-    /// let projection = Projection::unused();
+    /// let projection = RepeaterModule::new(parse_quote!(::a::__repeater), 7);
     /// let mut copy: ItemTrait = parse_quote!(trait Tr { fn f(&self); });
     /// referrer.visitor(context, &projection).visit_item_trait_mut(&mut copy);
     /// assert!(referrer.finish().is_ok());
@@ -1025,10 +1024,10 @@ impl Referrer {
     /// `context` is the [`ContextId`] that an `intern_*` or `enter_*` method returned for the item,
     /// and `projection` the one that crate A gave to
     /// [`repeater_impls()`](Referrer::repeater_impls). Each entry is written as
-    /// `projection.of(Self, context, entry)` ([`Projection::of()`]). See [`Visitor`] for where it
-    /// finds the entries. An entry that needs the `Self` of a struct, enum or union that is not
-    /// `pub`, or of an impl, needs [`Visitor::with_self()`] where the copy's `Self` is another
-    /// type; one of a `pub` item's own `Self` does not ([`SelfRequirement::Public`]).
+    /// `projection.type_of(Self, context, entry)` ([`Projection::type_of()`]). See [`Visitor`] for
+    /// where it finds the entries. An entry that needs the `Self` of a struct, enum or union that
+    /// is not `pub`, or of an impl, needs [`Visitor::with_self()`] where the copy's `Self` is
+    /// another type; one of a `pub` item's own `Self` does not ([`SelfRequirement::Public`]).
     ///
     /// The call that replaces a type has the location of that type: on rustc 1.94 and newer, an
     /// error that rustc finds in the copy at the call points at that type; on older rustc, at the
@@ -1039,15 +1038,18 @@ impl Referrer {
     /// [`complete_args()`](Referrer::complete_args) returns. To change the generics of a copy in
     /// any other way, use a `Substitute` too: a `syn` visitor does not see them in an entry's call.
     ///
-    /// If `Projection::of()` fails for an entry, the visitor leaves it as written, and rustc
-    /// reports it. With the projection of crate A, this happens only for a type that the closure of
+    /// If `type_of()` fails for an entry, the visitor leaves it as written, and rustc reports it.
+    /// With a [`RepeaterModule`], this happens only for a type that the closure of
     /// [`Visitor::with_nested_self()`] returns (`dyn Inner<'a>` without `+ 'a`).
     ///
     /// # Panics
     ///
-    /// If `context` is not a context of this Referrer, if the path of `projection` has arguments,
-    /// or if `projection` is [`Projection::unused()`] and this Referrer has an entry.
-    pub fn visitor<'r>(&'r self, context: ContextId, projection: &'r Projection) -> Visitor<'r> {
+    /// If `context` is not a context of this Referrer.
+    pub fn visitor<'r, P: Projection + ?Sized>(
+        &'r self,
+        context: ContextId,
+        projection: &'r P,
+    ) -> Visitor<'r, P> {
         let visitor = self.visitor_with(context, projection, Pending::of(&self.errors));
         self.record.borrow_mut().visited = true;
         visitor
@@ -1055,13 +1057,12 @@ impl Referrer {
 
     /// [`Referrer::visitor()`] without the mark that a visitor was made. It records the keys of
     /// `pending`.
-    fn visitor_with<'r>(
+    fn visitor_with<'r, P: Projection + ?Sized>(
         &'r self,
         context: ContextId,
-        projection: &'r Projection,
+        projection: &'r P,
         pending: Option<Rc<Pending>>,
-    ) -> Visitor<'r> {
-        projection.check(!self.is_empty());
+    ) -> Visitor<'r, P> {
         let found = self.context(context);
         Visitor {
             referrer: self,
@@ -1110,13 +1111,12 @@ impl Referrer {
     /// [`EncodeError::MissingArgument`] (no argument of its kind and no default),
     /// [`EncodeError::UnexpectedArgument`] (an argument is left over or does not fit),
     /// [`EncodeError::AmbiguousAssociatedType`] (`T` does not have exactly one trait bound for
-    /// `<V as Trait>::A`), or an error of [`Projection::of()`] for a leaked type in a default.
+    /// `<V as Trait>::A`), or an error of [`Projection::type_of()`] for a leaked type in a default.
     ///
     /// # Panics
     ///
     /// If `context` is not a context of this Referrer, or no `intern_*` or `enter_*` method
-    /// returned it; if the path of `projection` has arguments; or if `projection` is
-    /// [`Projection::unused()`] and this Referrer has an entry.
+    /// returned it.
     ///
     /// ```
     /// # use type_leak::*;
@@ -1128,7 +1128,7 @@ impl Referrer {
     /// let mut leaker = Leaker::new();
     /// let top_level = leaker.intern_trait(&item);
     /// let referrer = leaker.into_referrer();
-    /// let projection = Projection::new(parse_quote!(::a::__repeater), 7);
+    /// let projection = RepeaterModule::new(parse_quote!(::a::__repeater), 7);
     ///
     /// // `impl Tr<u8> for Host`: `D` is `Wrap<u8>`, which the copy writes through the Repeater.
     /// let given: Vec<GenericArgument> = vec![parse_quote!(u8)];
@@ -1141,13 +1141,12 @@ impl Referrer {
     ///     parse_quote!(fn get(&self, key: u8) -> ::a::__repeater_proj!(3 0 5 4 () #key (u8,)))
     /// );
     /// ```
-    pub fn complete_args<'a>(
+    pub fn complete_args<'a, P: Projection + ?Sized>(
         &self,
         context: ContextId,
         given: impl IntoIterator<Item = &'a GenericArgument>,
-        projection: &Projection,
+        projection: &P,
     ) -> std::result::Result<Substitute, EncodeError> {
-        projection.check(!self.is_empty());
         let found = self.context(context);
         let declared = found.declared.clone().unwrap_or_else(|| {
             panic!(
@@ -1430,26 +1429,15 @@ impl Referrer {
 
 // The Repeater impls of the entries.
 impl Referrer {
-    /// Returns the Repeater impl of each entry, for crate A, in the order of [`Referrer::iter()`].
-    /// An entry that [`assume()`](Referrer::assume) removed has none.
+    /// Returns the Repeater impl of each entry, for crate A ([`Projection::impl_of()`]): one for
+    /// each entry of [`iter()`](Referrer::iter), in that order. An entry that
+    /// [`assume()`](Referrer::assume) removed has none.
     ///
-    /// Write them next to the analyzed items. Each has its [`EntryId`] in [`RepeaterImpl::entry`]
-    /// and the `KEY` of that id, whatever entries were removed.
-    ///
-    /// Give the `projection` of the same id that crate B gives to [`Projection::of()`], with the
-    /// path of the Repeater module in crate A (`crate::__repeater`, the path that
-    /// [`repeater_definition()`] got). Each impl is for `()` if the call of its entry has the host
-    /// `()`: the entry needs no `Self`, or it is of a `pub` item's own `Self`
-    /// ([`SelfRequirement::Public`]), whose impl writes the item's type for `Self`. Else it is for
-    /// the item's type ([`SelfRequirement::Type`]), or for a parameter `__S` bounded by the trait,
-    /// for the `Self` of a trait.
+    /// Write them next to the analyzed items. With a [`RepeaterModule`], give the one of the id
+    /// that crate B gives to [`visitor()`](Referrer::visitor), with the path of the module in crate
+    /// A (`crate::__repeater`, the path that [`repeater_definition()`] got).
     ///
     /// It cannot fail: what an impl cannot have is an error ([`errors()`](Referrer::errors)).
-    ///
-    /// # Panics
-    ///
-    /// If the path of `projection` has arguments (`crate::__repeater<u8>`; an empty `<>` is fine),
-    /// or if `projection` is [`Projection::unused()`] and there is an entry.
     ///
     /// ```
     /// # use type_leak::*;
@@ -1458,17 +1446,20 @@ impl Referrer {
     /// leaker.intern_struct(&parse_quote!(struct S<T>(Wrap<T>);));
     /// let referrer = leaker.into_referrer();
     ///
-    /// let projection = Projection::new(parse_quote!(crate::__repeater), 7);
+    /// let projection = RepeaterModule::new(parse_quote!(crate::__repeater), 7);
     /// let impls = referrer.repeater_impls(&projection);
-    /// assert_eq!(impls[0].ty, parse_quote!(Wrap<T>));
+    /// let key = projection.key(referrer.iter().next().unwrap().0);
     /// // `Wrap<T>` needs no `Self`: its impl is for `()`.
-    /// assert_eq!(impls[0].self_ty, parse_quote!(()));
-    /// // `path` is the trait of the entry without the `KEY`, which `ToTokens` adds (for the id 7).
-    /// assert_eq!(impls[0].path, parse_quote!(crate::__repeater::Repeater9<(T,)>));
+    /// assert_eq!(impls[0], parse_quote! {
+    ///     #[doc(hidden)]
+    ///     #[allow(deprecated, unknown_lints, non_local_definitions)]
+    ///     impl<T> crate::__repeater::Repeater9<(T,), #key> for () {
+    ///         type Type = Wrap<T>;
+    ///     }
+    /// });
     /// ```
     #[must_use]
-    pub fn repeater_impls(&self, projection: &Projection) -> Vec<RepeaterImpl> {
-        projection.check(!self.is_empty());
+    pub fn repeater_impls<P: Projection + ?Sized>(&self, projection: &P) -> Vec<ItemImpl> {
         (self.iter())
             .map(|(id, ty, context)| projection.impl_of(id, ty, context))
             .collect()
@@ -1530,11 +1521,11 @@ impl Nested {
 }
 
 /// Folds a type, replacing the leaked types in it (see `Visitor::visit_type_mut()`).
-struct EntryFolder<'a, 'b, N> {
+struct EntryFolder<'a, 'b, P: ?Sized, N> {
     referrer: &'a Referrer,
     at: Lookup<'b>,
     scopes: &'a mut Vec<Scope>,
-    projection: &'a Projection,
+    projection: &'a P,
     /// The host that replaces `Self`, if any.
     self_ty: Option<&'a Type>,
     /// The first failure of `projection`.
@@ -1549,7 +1540,11 @@ struct EntryFolder<'a, 'b, N> {
     recorder: Recorder<'a>,
 }
 
-impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> EntryFolder<'a, 'b, N> {
+impl<'a, 'b, P, N> EntryFolder<'a, 'b, P, N>
+where
+    P: Projection + ?Sized,
+    N: FnMut(&SelfRequirement) -> Option<Type>,
+{
     /// Replaces `Self` by the host, if there is one ([`Visitor::with_self()`]).
     fn replace_self(&self) -> Option<ReplaceSelf<'a>> {
         self.self_ty.map(|self_ty| ReplaceSelf { self_ty })
@@ -1626,7 +1621,7 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> EntryFolder<'a, 'b, N> 
         if self.at.signature.map_or(false, SignatureFacts::probing) {
             return Some(unit_type());
         }
-        match self.projection.of(self_ty, context, EntryId::new(ix)) {
+        match self.projection.type_of(self_ty, context, EntryId::new(ix)) {
             Ok(written) => Some(located_at(written, original)),
             Err(error) => {
                 self.failed.borrow_mut().get_or_insert(error);
@@ -1636,7 +1631,11 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> EntryFolder<'a, 'b, N> 
     }
 }
 
-impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> Fold for EntryFolder<'a, 'b, N> {
+impl<'a, 'b, P, N> Fold for EntryFolder<'a, 'b, P, N>
+where
+    P: Projection + ?Sized,
+    N: FnMut(&SelfRequirement) -> Option<Type>,
+{
     fn fold_type(&mut self, ty: Type) -> Type {
         let enclosing = self.enclosing.clone();
         let outer = self.at.place;
@@ -1660,7 +1659,7 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> Fold for EntryFolder<'a
             (None, _) if leaked => unit_type(),
             // A failure leaves the entry as written (with the host for `Self`). Nothing in it is
             // recorded, though the copy relies on its paths, and no error lists them: the entry is
-            // one that `with_nested_self()` gives no type, or that `Projection::of()` refuses.
+            // one that `with_nested_self()` gives no type, or that `Projection::type_of()` refuses.
             (Some(ix), replace) => self.write(ix, &ty).unwrap_or_else(|| match replace {
                 Some(mut replace) => replace.fold_type(ty),
                 None => ty,
@@ -1719,8 +1718,8 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> Fold for EntryFolder<'a
     }
 }
 
-/// Rewrites a copy of an analyzed item: each entry becomes a call of the projection macro of the
-/// Repeater module ([`Projection::of()`]).
+/// Rewrites a copy of an analyzed item: each entry becomes what [`Projection::type_of()`] writes
+/// for it.
 ///
 /// Get it with [`Referrer::visitor()`], and visit the copy with its `VisitMut` methods. A type is
 /// an entry only where its tokens and the generics in scope match the entry and its [`Context`]. So
@@ -1748,12 +1747,12 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> Fold for EntryFolder<'a
 /// - Where the written types add lifetimes to the inputs of a `fn(..)` or `Fn(..)`, its elided
 ///   output lifetime gets a fresh binder: `for<'__tl_e0> fn(&'__tl_e0 ..) -> &'__tl_e0 u8`. The
 ///   lifetimes in the host and the arguments of a call count.
-/// - An entry becomes a macro call ([`Projection::of()`]) that holds the item's generics in its
+/// - With a [`RepeaterModule`], an entry becomes a macro call that holds the item's generics in its
 ///   tokens. A `syn` visitor of your own does not see them there: write other generics with
 ///   [`Substitute`] ([`substitute_args()`](crate::substitute_args)).
 ///
-/// It records what the copy leaves as written, for [`Referrer::finish()`]. `N` is the type of the
-/// closure of [`with_nested_self()`](Visitor::with_nested_self).
+/// It records what the copy leaves as written, for [`Referrer::finish()`]. `P` is the type of the
+/// projection, and `N` that of the closure of [`with_nested_self()`](Visitor::with_nested_self).
 ///
 /// ```
 /// # use type_leak::*;
@@ -1763,7 +1762,7 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> Fold for EntryFolder<'a
 /// let mut leaker = Leaker::new();
 /// let top_level = leaker.intern_trait(&item);
 /// let referrer = leaker.into_referrer();
-/// let projection = Projection::new(parse_quote!(::a::__repeater), 7);
+/// let projection = RepeaterModule::new(parse_quote!(::a::__repeater), 7);
 ///
 /// // Rewrite the whole trait, with the `ContextId` that the Leaker returned for it.
 /// referrer.visitor(top_level, &projection).visit_item_trait_mut(&mut item);
@@ -1773,11 +1772,11 @@ impl<'a, 'b, N: FnMut(&SelfRequirement) -> Option<Type>> Fold for EntryFolder<'a
 /// });
 /// ```
 #[must_use]
-pub struct Visitor<'r, N = fn(&SelfRequirement) -> Option<Type>> {
+pub struct Visitor<'r, P: ?Sized = RepeaterModule, N = fn(&SelfRequirement) -> Option<Type>> {
     referrer: &'r Referrer,
-    projection: &'r Projection,
-    /// The first error of `Projection::of()`, with the visitors made from this one. The entry is
-    /// left as written; `complete_args()` reads it.
+    projection: &'r P,
+    /// The first error of `Projection::type_of()`, with the visitors made from this one. The entry
+    /// is left as written; `complete_args()` reads it.
     failed: Rc<RefCell<Option<EncodeError>>>,
     /// The closure of [`Visitor::with_nested_self()`], if it was called.
     nested_self: Option<Rc<RefCell<N>>>,
@@ -1867,7 +1866,7 @@ impl Shadows {
     }
 }
 
-impl<'r, N> Clone for Visitor<'r, N> {
+impl<'r, P: ?Sized, N> Clone for Visitor<'r, P, N> {
     fn clone(&self) -> Self {
         Self {
             referrer: self.referrer,
@@ -1880,7 +1879,7 @@ impl<'r, N> Clone for Visitor<'r, N> {
     }
 }
 
-impl<'r, N> std::fmt::Debug for Visitor<'r, N> {
+impl<'r, P: std::fmt::Debug + ?Sized, N> std::fmt::Debug for Visitor<'r, P, N> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Visitor")
             .field("referrer", &self.referrer)
@@ -1890,7 +1889,11 @@ impl<'r, N> std::fmt::Debug for Visitor<'r, N> {
     }
 }
 
-impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
+impl<'r, P, N> Visitor<'r, P, N>
+where
+    P: Projection + ?Sized,
+    N: FnMut(&SelfRequirement) -> Option<Type>,
+{
     /// Takes the generics of the outermost visited item as those of the context, whatever their
     /// bounds.
     ///
@@ -1903,7 +1906,7 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
     }
 
     /// Writes `self_ty` for `Self`: in the types of the copy, and as the `self_ty` of
-    /// [`Projection::of()`] for each entry.
+    /// [`Projection::type_of()`] for each entry.
     ///
     /// Use it where `Self` in the copy is not the type that the entries are for
     /// ([`SelfRequirement::Type`]). Parts copied as written get `self_ty` too. Receivers (`&self`),
@@ -1940,9 +1943,9 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
     /// impl of an entry that names it ([`SelfRequirement::Type`], [`SelfRequirement::Bound`]) is
     /// for the item in crate A, not for the copy's `Self`. For each nested item with such entries,
     /// the visitor calls `self_ty` once with the item's requirement. On `Some(ty)` it writes each
-    /// of these entries as `projection.of(&ty, ..)`, with `ty` as the host. On `None`, or without
-    /// this method, they stay as written. An entry for any type ([`SelfRequirement::Any`]) needs no
-    /// closure: it is always written with `Self`.
+    /// of these entries as `projection.type_of(&ty, ..)`, with `ty` as the host. On `None`, or
+    /// without this method, they stay as written. An entry for any type ([`SelfRequirement::Any`])
+    /// needs no closure: it is always written with `Self`.
     ///
     /// ```
     /// # use type_leak::*;
@@ -1955,7 +1958,7 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
     /// let (scope, ()) =
     ///     leaker.enter_generics(&Generics::default(), |view| view.visit_item(&nested));
     /// let referrer = leaker.into_referrer();
-    /// let projection = Projection::new(parse_quote!(::a::__repeater), 7);
+    /// let projection = RepeaterModule::new(parse_quote!(::a::__repeater), 7);
     ///
     /// // The copy nests it in a module. The impl of `Wrap<Self>` is for crate A's `N`, `::a::N`.
     /// let mut item: ItemMod = parse_quote!(mod m { struct N(Wrap<Self>); });
@@ -1974,7 +1977,7 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
     pub fn with_nested_self<M: FnMut(&SelfRequirement) -> Option<Type>>(
         self,
         self_ty: M,
-    ) -> Visitor<'r, M> {
+    ) -> Visitor<'r, P, M> {
         Visitor {
             referrer: self.referrer,
             projection: self.projection,
@@ -2165,7 +2168,11 @@ impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> Visitor<'r, N> {
     }
 }
 
-impl<'r, N: FnMut(&SelfRequirement) -> Option<Type>> VisitMut for Visitor<'r, N> {
+impl<'r, P, N> VisitMut for Visitor<'r, P, N>
+where
+    P: Projection + ?Sized,
+    N: FnMut(&SelfRequirement) -> Option<Type>,
+{
     fn visit_type_mut(&mut self, i: &mut Type) {
         // The lookup reads the rest of the visitor, so the scopes are lent from outside it.
         let mut scopes = std::mem::take(&mut self.state.scopes);
@@ -2533,9 +2540,9 @@ impl Referrer {
     // holds, how an entry is found, how enclosing lifetimes pass on, which paths are associated
     // type paths. Docs and error texts need no bump. A change that is not serialized needs a bump
     // too if both macros must agree on it: the hash and its digits, the grammar of the call, the
-    // layout of `Projection::key()`, the slots of `repeater_definition()` and `slot_const()`, and
-    // the number of traits and the partition of the digits (crate A's alone, but a Referrer does
-    // not say which module wrote it).
+    // layout of `RepeaterModule::key()`, the slots of `repeater_definition()` and `slot_const()`,
+    // and the number of traits and the partition of the digits (crate A's alone, but a Referrer
+    // does not say which module wrote it).
     pub const FORMAT_VERSION: u32 = 17;
 }
 

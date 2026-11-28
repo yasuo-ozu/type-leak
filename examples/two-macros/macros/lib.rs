@@ -52,7 +52,7 @@ use syn::{
     parse_macro_input, parse_quote, GenericArgument, GenericParam, Ident, ImplItem, ItemStruct,
     ItemTrait, Path, PathArguments, Token, TraitItem,
 };
-use type_leak::{repeater_definition, ContextId, Leaker, Projection, Referrer, Rules};
+use type_leak::{repeater_definition, ContextId, Leaker, Referrer, RepeaterModule, Rules};
 
 // ---------------------------------------------------------------------------------------------
 // Crate A: `define_repeater!` and `#[export_trait]`
@@ -86,7 +86,7 @@ pub fn export_trait(_attr: TokenStream, item: TokenStream) -> TokenStream {
     // 2. One Repeater impl for each entry, next to the trait: its relative paths mean what they
     //    mean there.
     let id = id_of(&item_trait);
-    let projection = Projection::new(parse_quote!(crate::__repeater), id);
+    let projection = RepeaterModule::new(parse_quote!(crate::__repeater), id);
     let impls = referrer.repeater_impls(&projection);
     let assertions = referrer.assertions();
 
@@ -144,7 +144,7 @@ pub fn forward(attr: TokenStream, item: TokenStream) -> TokenStream {
 /// arguments and the item.
 struct Finish {
     /// The Repeater module as crate B names it, with the Leaker's id.
-    projection: Projection,
+    projection: RepeaterModule,
     referrer: Referrer,
     top_level: ContextId,
     item_trait: ItemTrait,
@@ -154,7 +154,8 @@ struct Finish {
 
 impl Parse for Finish {
     fn parse(input: ParseStream) -> syn::Result<Self> {
-        // `PATH ID`, as `ToTokens` of a `Projection` writes it (crate A writes `$crate` for `crate`).
+        // `PATH ID`, as `ToTokens` of a `RepeaterModule` writes it (crate A writes `$crate` for
+        // `crate`).
         let projection = input.parse()?;
         input.parse::<Token![,]>()?;
         // They read what `ToTokens` wrote.

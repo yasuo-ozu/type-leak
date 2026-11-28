@@ -12,7 +12,7 @@ use syn::*;
 use template_quote::{quote, ToTokens};
 use type_leak::{
     substitute_args, Allow, Assumption, CheckResult, Context, ContextId, EncodeError, EntryId,
-    ErrorItem, Leaker, Projection, Reason, Referrer, RepeaterImpl, Rules, SelfRequirement,
+    ErrorItem, Leaker, Projection, Reason, Referrer, RepeaterModule, Rules, SelfRequirement,
     Substitute, View, Visitor,
 };
 
@@ -130,7 +130,7 @@ pub fn repeater() -> Path {
 /// The path of the trait that the impl `r` is in (`MODULE::Repeater{N}`): `r.path` without its
 /// arguments. The class `N` comes from the digits of the hash of the id and the entry, so a test
 /// reads it from the impl and never computes it.
-pub fn repeater_trait(r: &RepeaterImpl) -> Path {
+pub fn repeater_trait(r: &Impl) -> Path {
     let mut path = r.path.clone();
     let last = path.segments.last_mut().expect("the path has a segment");
     assert!(
@@ -161,7 +161,8 @@ pub fn expand_const_args(args: &Type, module: &Path) -> Type {
 /// The impl `imp` with its trait `MODULE::Repeater{N}` written as `plain` (with the arguments of
 /// the trait): `MODULE::Repeater{N}` is the trait that the digits of the entry choose, so a table of
 /// impls names it by the one name. Panics if the trait is not one of the module `module`. The
-/// attributes that `From<RepeaterImpl>` writes (`#[doc(hidden)]`, `#[allow(..)]`) are dropped.
+/// attributes that `RepeaterModule::impl_of()` writes (`#[doc(hidden)]`, `#[allow(..)]`) are
+/// dropped.
 pub fn with_plain_repeater(mut imp: ItemImpl, module: &Path, plain: &Path) -> ItemImpl {
     imp.attrs.clear();
     let (_, path, _) = imp.trait_.as_mut().expect("an impl of a trait");
@@ -188,7 +189,7 @@ pub fn with_plain_repeater(mut imp: ItemImpl, module: &Path, plain: &Path) -> It
     imp
 }
 
-/// The impl `imp` with the attributes that `From<RepeaterImpl>` writes on each impl.
+/// The impl `imp` with the attributes that `RepeaterModule::impl_of()` writes on each impl.
 pub fn attributed(mut imp: ItemImpl) -> ItemImpl {
     imp.attrs = vec![
         parse_quote!(#[doc(hidden)]),
@@ -368,8 +369,28 @@ pub fn entry(referrer: &Referrer, ix: usize) -> &Context {
 
 /// The projection through the Repeater module at `path` for the Leaker `id`: for the tests where
 /// only the path, the id and the key matter.
-pub fn projection(path: Path, id: u64) -> Projection {
-    Projection::new(path, id)
+pub fn projection(path: Path, id: u64) -> RepeaterModule {
+    RepeaterModule::new(path, id)
+}
+
+/// A projection of a macro without a Repeater module, for a Referrer with no entries: it writes no
+/// entry, so each method panics.
+#[derive(Debug)]
+pub struct NoEntries;
+
+impl Projection for NoEntries {
+    fn type_of(
+        &self,
+        _: &Type,
+        _: &Context,
+        entry: EntryId,
+    ) -> std::result::Result<Type, EncodeError> {
+        panic!("NoEntries writes no entry: {}", entry)
+    }
+
+    fn impl_of(&self, entry: EntryId, _: &Type, _: &Context) -> ItemImpl {
+        panic!("NoEntries has no impl: {}", entry)
+    }
 }
 
 /// The `KEY` of the Repeater for `entry` of the Leaker `id`.
@@ -378,18 +399,19 @@ pub fn key(id: u64, entry: EntryId) -> u128 {
 }
 
 thread_local! {
-    static PROJECTION: &'static Projection =
+    static PROJECTION: &'static RepeaterModule =
         Box::leak(Box::new(projection(parse_quote!(crate::__repeater), 0)));
 }
 
 /// The projection that the tests give to `Referrer::visitor()`: the Repeater module at
 /// `crate::__repeater`, the id 0. It is leaked (one for each thread), so a visitor may borrow it as
 /// long as a test needs.
-pub fn test_projection() -> &'static Projection {
+pub fn test_projection() -> &'static RepeaterModule {
     PROJECTION.with(|projection| *projection)
 }
 
-/// A call of the projection macro that a copy writes for an entry (`Projection::of()`), in parts.
+/// A call of the projection macro that a copy writes for an entry (`RepeaterModule::type_of()`), in
+/// parts.
 #[allow(clippy::large_enum_variant)]
 pub enum Call {
     /// `D0 D1 D2 D3 HOST KEY (ARGS)`: `host` is the type in the token tree HOST (the parentheses
@@ -541,7 +563,7 @@ impl syn::visit_mut::VisitMut for HostForSelf<'_> {
 /// It forwards the methods of `VisitMut` that the tests call, and `with_outer_generics()`,
 /// `with_self()` and `with_nested_self()`.
 pub struct Replacing<'r, F, N = fn(&SelfRequirement) -> Option<Type>> {
-    visitor: Option<Visitor<'r, N>>,
+    visitor: Option<Visitor<'r, RepeaterModule, N>>,
     replace: Replace<'r, F>,
 }
 
@@ -688,7 +710,7 @@ pub fn expand_const_call(call: &Type, module: &Path) -> Type {
 
 /// The base-6 digits of the hash of the Leaker `id` and the entry, the least significant first: the
 /// splitmix64 of `id + entry * 0x9E3779B97F4A7C15`, written here from the format (the call of
-/// `Projection::of()` has them in its brackets).
+/// `RepeaterModule::type_of()` has them in its brackets).
 pub fn digits(id: u64, entry: EntryId) -> [u8; 4] {
     const GOLDEN: u64 = 0x9E37_79B9_7F4A_7C15;
     let mut z = id
@@ -720,11 +742,11 @@ pub fn macro_path(module: &Path) -> Path {
     mac
 }
 
-/// The call that `Projection::of()` writes for `entry` of the Leaker `id` in the Repeater module
-/// `module`, written by hand from the format: `MACRO!(D0 D1 D2 D3 HOST KEY (ARGS))`, with `MACRO`
-/// from [`macro_path()`]. `args` are the elements of `ARGS`, each with a comma after it, as the call
-/// has them. `host` is put in parentheses unless it is one token tree already (`()`, a one-name
-/// path).
+/// The call that `RepeaterModule::type_of()` writes for `entry` of the Leaker `id` in the Repeater
+/// module `module`, written by hand from the format: `MACRO!(D0 D1 D2 D3 HOST KEY (ARGS))`, with
+/// `MACRO` from [`macro_path()`]. `args` are the elements of `ARGS`, each with a comma after it, as
+/// the call has them. `host` is put in parentheses unless it is one token tree already (`()`, a
+/// one-name path).
 pub fn call(module: &Path, id: u64, entry: EntryId, host: &Type, args: TokenStream) -> Type {
     let mac = macro_path(module);
     let digits = digits(id, entry).map(proc_macro2::Literal::u8_unsuffixed);
@@ -755,15 +777,15 @@ pub fn compact(x: &impl ToTokens) -> String {
     s(x).replace(' ', "")
 }
 
-/// Whether the entry `ix` needs `Self`: the call that `Projection::of()` writes for it has `Self`
-/// as its host, where the others have `()`.
+/// Whether the entry `ix` needs `Self`: the call that `RepeaterModule::type_of()` writes for it has
+/// `Self` as its host, where the others have `()`.
 pub fn needs_self(referrer: &Referrer, ix: EntryId) -> bool {
     let (_, _, context) = referrer
         .iter()
         .find(|(entry, _, _)| *entry == ix)
         .expect("no such entry");
     let call = projection(parse_quote!(crate::__repeater), 0)
-        .of(&parse_quote!(Self), context, ix)
+        .type_of(&parse_quote!(Self), context, ix)
         .expect("the entry can be written");
     s(&projection_self(&call)) == "Self"
 }
@@ -781,7 +803,7 @@ pub fn slot(repeater: &Path, value: &Expr, ty: &Type) -> std::result::Result<Typ
     // The analysis gives no entry a const without a slot: the context is changed for one.
     let mut context = context.clone();
     context.generics = parse_quote!(<const N: #ty>);
-    let own = projection(repeater.clone(), 0).of(&parse_quote!(Self), &context, entry)?;
+    let own = projection(repeater.clone(), 0).type_of(&parse_quote!(Self), &context, entry)?;
     let site = |name: &Ident| (name == "N").then(|| GenericArgument::Const(value.clone()));
     match projection_args(&own) {
         Type::Tuple(tuple) => {
@@ -855,7 +877,7 @@ pub fn projection_self(projection: &Type) -> Type {
 }
 
 /// The first argument of the Repeater in the path of an impl, `ARGS` of `Repeater<ARGS>`.
-pub fn impl_args(r: &RepeaterImpl) -> Type {
+pub fn impl_args(r: &Impl) -> Type {
     match &r
         .path
         .segments
@@ -872,9 +894,9 @@ pub fn impl_args(r: &RepeaterImpl) -> Type {
 }
 
 /// The first argument of the Repeater for an entry with `context`, as written at a site that
-/// answers names with `f`: the one of `Projection::of()` (the generics of the context by their own
-/// names, encoded), with the site substituted (`substitute_args()`). `self_ty` is what `Self: 'a`
-/// names (`None`: `Self`).
+/// answers names with `f`: the one of `RepeaterModule::type_of()` (the generics of the context by
+/// their own names, encoded), with the site substituted (`substitute_args()`). `self_ty` is what
+/// `Self: 'a` names (`None`: `Self`).
 pub fn repeater_args(
     context: &Context,
     f: impl FnMut(&Ident) -> Option<GenericArgument>,
@@ -891,7 +913,7 @@ pub fn repeater_args_at(
     self_ty: Option<&Type>,
 ) -> std::result::Result<Type, EncodeError> {
     let default: Type = parse_quote!(Self);
-    let written = projection(repeater.clone(), 0).of(
+    let written = projection(repeater.clone(), 0).type_of(
         self_ty.unwrap_or(&default),
         context,
         parse_str::<EntryId>("0").unwrap(),
@@ -962,7 +984,7 @@ pub fn completed_args_for<'a>(
     context: ContextId,
     generics: &Generics,
     given: impl IntoIterator<Item = &'a GenericArgument>,
-    projection: &Projection,
+    projection: &impl Projection,
 ) -> std::result::Result<Vec<GenericArgument>, EncodeError> {
     use syn::visit_mut::VisitMut;
     let mut substitute = referrer.complete_args(context, given, projection)?;

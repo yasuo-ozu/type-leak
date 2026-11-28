@@ -185,7 +185,7 @@ mod tests {
         let context = leaker.intern_trait(&item);
         let referrer = leaker.into_referrer();
         assert!(referrer.errors().is_empty());
-        let projection = Projection::new(parse_quote!(::p::Repeater), 7);
+        let projection = RepeaterModule::new(parse_quote!(::p::Repeater), 7);
         let mut copy = item.clone();
         referrer
             .visitor(context, &projection)

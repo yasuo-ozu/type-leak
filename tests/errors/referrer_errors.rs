@@ -681,7 +681,7 @@ fn live(referrer: &Referrer) -> Vec<(usize, Type)> {
 fn impl_texts(referrer: &Referrer) -> Vec<String> {
     let repeater: Path = parse_quote!(Repeater);
     referrer
-        .repeater_impls(&Projection::new(repeater, 1))
+        .repeater_impls(&RepeaterModule::new(repeater, 1))
         .iter()
         .map(|r| r.to_token_stream().to_string())
         .collect()
