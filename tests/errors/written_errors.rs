@@ -939,10 +939,10 @@ fn complete_args_records_only_what_the_impl_takes() {
             Err(errors) => syntax_texts(&errors),
         }
     };
-    // Both given, `K` one name: neither the default nor the bound is written.
-    assert_eq!(finish(&["X", "u16"]), Vec::<String>::new());
-    // The default of `D` is written.
-    assert_eq!(finish(&["X"]), ["Cut < '_ , K >"]);
+    // Both given: the default is not written, but the bound is, in `<X as Bound>::A` for `K::A`.
+    assert_eq!(finish(&["X", "u16"]), ["Bound"]);
+    // The default of `D` is written, and the bound.
+    assert_eq!(finish(&["X"]), ["Bound", "Cut < '_ , K >"]);
     // `K::A` is `<Vec<u8> as Bound>::A`.
     assert_eq!(finish(&["Vec<u8>", "u16"]), ["Bound"]);
     // Without a visitor, `complete_args()` alone: every error.

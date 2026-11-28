@@ -1110,7 +1110,7 @@ fn substitute_writes_an_associated_type_through_the_bound_of_the_parameter() {
             "an argument that is a name",
             "<T: Iterator>",
             "I",
-            "<I>::Item",
+            "<I as Iterator>::Item",
         ),
     ] {
         let mut sig: Signature = parse_quote!(fn f(a: T::Item, b: <T as Tr>::A));

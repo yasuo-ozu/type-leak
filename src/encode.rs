@@ -481,13 +481,11 @@ pub(crate) fn complete_params<'a>(
     })
 }
 
-/// Records `bound`, the bound of the parameter `T` of `T::A`, if `value`, the argument of `T`, is
-/// not one identifier: [`projected()`] writes `<value as bound>::A` then.
-fn record_bound(recording: Option<&BoundRecording>, value: &Type, bound: Option<&Path>) {
+/// Records `bound`, the bound of the parameter `T` of `T::A`: [`projected()`] writes
+/// `<value as bound>::A` with it.
+fn record_bound(recording: Option<&BoundRecording>, bound: Option<&Path>) {
     if let (Some(recording), Some(bound)) = (recording, bound) {
-        if type_name(value).is_none() {
-            recording.used(bound);
-        }
+        recording.used(bound);
     }
 }
 
@@ -533,8 +531,8 @@ fn through_bound(value: Type, bound: Path, mut rest: Path, span: Span) -> TypePa
 }
 
 /// `T::A..` for the parameter `name` with the argument `value`, `rest` the path after `T`:
-/// `<value>::A` for one identifier, else `<value as Trait>::A` with `bound`, the one trait bound
-/// of `T`, or `Err(<value>::A)` without one. `fold` writes `rest`, then `bound`.
+/// `<value as Trait>::A` with `bound`, the one trait bound of `T`; without one, `<value>::A` for one
+/// identifier, else `Err(<value>::A)`. `fold` writes `rest`, then `bound`.
 fn projected<F: Fold>(
     fold: &mut F,
     name: &Ident,
@@ -544,13 +542,13 @@ fn projected<F: Fold>(
 ) -> std::result::Result<Type, Box<Type>> {
     let rest = fold.fold_path(rest);
     let span = name.span();
-    // rustc resolves `<value>::A` only for a type parameter.
+    if let Some(bound) = bound {
+        // The arguments of the bound may name the parameters.
+        let bound = fold.fold_path(bound);
+        return Ok(Type::Path(through_bound(value, bound, rest, span)));
+    }
+    // Without a bound: rustc resolves `<value>::A` only for a type parameter.
     if type_name(&value).is_none() {
-        if let Some(bound) = bound {
-            // The arguments of the bound may name the parameters.
-            let bound = fold.fold_path(bound);
-            return Ok(Type::Path(through_bound(value, bound, rest, span)));
-        }
         return Err(Box::new(Type::Path(TypePath {
             qself: Some(qself_of(value, span)),
             path: rest,
@@ -786,7 +784,7 @@ impl syn::fold::Fold for ParamFold {
                 let name = name.clone();
                 if let Some(value) = self.types.get(&name.unraw()).cloned() {
                     let bound = self.bounds.get(&name.unraw()).cloned();
-                    record_bound(self.recording.as_ref(), &value, bound.as_ref());
+                    record_bound(self.recording.as_ref(), bound.as_ref());
                     return match projected(self, &name, value, rest, bound) {
                         Ok(projected) => projected,
                         // `ty` stays, and the error is kept.
@@ -979,9 +977,9 @@ fn substitute_in<F: FnMut(&Ident, Kind) -> Option<GenericArgument>>(
 /// It writes the types and the lifetimes outside types (`&'a self`, `T: 'a`, `where Self: 'a`). It
 /// finds a parameter by name and kind (`'T` and `T` are two). `Self` and other names stay.
 ///
-/// `T::A`, for an argument `V` that is not one identifier, becomes `<V as Trait>::A` with the one
-/// trait bound of `T` (inline or in the where clause); without exactly one bound it is `<V>::A`,
-/// which rustc refuses (E0223). It never fails: what does not fit stays, for rustc to report.
+/// `T::A` becomes `<V as Trait>::A` with the one trait bound of `T` (inline or in the where clause);
+/// without exactly one bound it is `<V>::A`, which rustc refuses (E0223) unless `V` is a type
+/// parameter. It never fails: what does not fit stays, for rustc to report.
 ///
 /// ```
 /// # use type_leak::*;
@@ -1361,7 +1359,7 @@ impl<F: FnMut(&Ident, Kind) -> Option<GenericArgument>> syn::fold::Fold for Site
                     let bound = match self.mode {
                         Mode::Impl(bounds, recording) => {
                             let bound = bounds.get(&name.unraw()).cloned();
-                            record_bound(recording, &value, bound.as_ref());
+                            record_bound(recording, bound.as_ref());
                             bound
                         }
                         Mode::Args => None,

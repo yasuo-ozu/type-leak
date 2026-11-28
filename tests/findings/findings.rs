@@ -13319,11 +13319,11 @@ fn f89_the_arguments_of_a_generic_associated_type_replace_its_parameters_in_its_
 /// Trigger: `trait Tr<T: Iterator> { fn f(&self) -> Option<T::Item>; }` with `impl
 /// Tr<::std::vec::IntoIter<u8>> for ..`: `<::std::vec::IntoIter<u8>>::Item` is E0223 (fixture
 /// 9252).
-/// Fix: one identifier keeps `<V>::A`. Otherwise `complete_args()` writes `<value as Trait>::A`
-/// with the parameter's one trait bound; with none, several or a `for<'a>` binder, and always in
-/// `substitute_args()`, the call fails with `EncodeError::AmbiguousAssociatedType` and changes
-/// nothing. Limits: the trait must declare the type itself; one identifier may name a concrete
-/// type.
+/// Fix: `complete_args()` writes `<value as Trait>::A` with the parameter's one trait bound (one
+/// identifier too, since #22 i-3: it may name a concrete type). Without that bound, one identifier
+/// keeps `<V>::A`; another value, and every value in `substitute_args()`, fails with
+/// `EncodeError::AmbiguousAssociatedType` and changes nothing. Limit: the trait must declare the
+/// type itself.
 #[test]
 fn f90_the_associated_type_of_an_argument_is_written_through_a_bound_or_refused() {
     let complete = |params: Punctuated<GenericParam, Token![,]>, given: &[&str]| {
@@ -13381,9 +13381,18 @@ fn f90_the_associated_type_of_an_argument_is_written_through_a_bound_or_refused(
             <::std::vec::IntoIter<u8> as Iterator>::Item
         )))
     );
-    // An argument that is one identifier keeps `<V>::A`, with a bound or without.
+    // An argument that is one identifier goes through the one bound too (it may be a concrete type,
+    // `<u8>::A` is E0223); without exactly one bound it keeps `<V>::A`.
+    assert_eq!(
+        complete(parse_quote!(T: Iterator, U = T::Item), &["I"]),
+        Ok(t(parse_quote!(<I as Iterator>::Item)))
+    );
+    // #22 i-3: a concrete type of one identifier (`<u8>::A` is E0223).
+    assert_eq!(
+        complete(parse_quote!(T: ::a::HasA, U = T::A), &["u8"]),
+        Ok(t(parse_quote!(<u8 as ::a::HasA>::A)))
+    );
     for params in [
-        parse_quote!(T: Iterator, U = T::Item),
         parse_quote!(T, U = T::Item),
         parse_quote!(T: Clone + Iterator, U = T::Item),
     ] {
@@ -13583,9 +13592,10 @@ fn f91_a_qualified_path_at_the_start_of_a_where_predicate_is_parenthesized() {
         assert_eq!(where_of(&imp), [expected], "{}", written);
     }
 
-    // `Referrer::complete_args()`: `T::Item` of the trait becomes `<I>::Item`.
+    // `Referrer::complete_args()`: `T::Item` of the trait becomes `<I>::Item` (`T` has no bound, so
+    // the value is written without a trait).
     let item: ItemTrait = parse_quote!(
-        pub trait Tr<T: ::core::iter::Iterator> {
+        pub trait Tr<T> {
             fn m(&self) -> Rel;
         }
     );

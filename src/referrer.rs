@@ -1076,9 +1076,8 @@ impl Referrer {
     /// - A parameter with no argument takes its default, with the earlier arguments written in. A
     ///   leaked type in a default is what the projection writes, with the host `Self` if it needs
     ///   `Self`. A default that names `Self` stays as written.
-    /// - `T::A` in a default is `<V>::A` if the argument `V` of `T` is one identifier, else
-    ///   `<V as Trait>::A`, where `Trait` is the one trait bound of `T` (inline or in the where
-    ///   clause).
+    /// - `T::A` in a default is `<V as Trait>::A`, where `Trait` is the one trait bound of `T`
+    ///   (inline or in the where clause); without one, `<V>::A` if `V` is one identifier.
     ///
     /// Call [`finish()`](Referrer::finish) after the `Substitute` wrote the impl: it covers the
     /// defaults that the impl takes.
