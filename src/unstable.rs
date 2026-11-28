@@ -33,15 +33,12 @@ pub(crate) enum Instability {
     /// It names a leaked type. The errors for it are written where the cycle is found (see
     /// [`AnalyzeVisitor::env_cycle()`](crate::analyze::AnalyzeVisitor::env_cycle)).
     Leaked,
-    /// It names `Self`, `Self::A` or an associated type that rustc normalizes.
+    /// It names `Self::A` or an associated type that rustc normalizes.
     Named(Why),
 }
 
 /// What an unstable bound that names no leaked type names.
 pub(crate) enum Why {
-    /// It names `Self`, the self type of an impl, and the copy writes that as a path through the
-    /// Repeater.
-    SelfType,
     /// It names `Self::A`, shown as written.
     SelfAssoc(String),
     /// It names a projection that rustc normalizes, shown as written.
@@ -56,10 +53,6 @@ impl Why {
     /// Tells why the environment cannot prove the bound, as the end of a sentence about it.
     pub(crate) fn explain(&self) -> String {
         match self {
-            Why::SelfType => "names `Self`, which the copy writes as the self type of the \
-                              impl, a path through the Repeater that rustc has not normalized yet in \
-                              the environment, where it must prove the bound (E0277, E0271)"
-                .to_string(),
             Why::SelfAssoc(path) => format!(
                 "names `{}`, which rustc normalizes to the associated type of the host in the \
                  impl of the Repeater, but not yet in the environment (E0277, E0271)",
@@ -86,7 +79,6 @@ impl Why {
     /// How to write the bound, for the help of the error.
     pub(crate) fn advice(&self) -> String {
         match self {
-            Why::SelfType => "write the bound without `Self`".to_string(),
             Why::SelfAssoc(path) | Why::Projection(path) => {
                 format!("write the bound without `{}`", tidy_str(path))
             }
@@ -101,7 +93,6 @@ impl Why {
     /// What the bound names, for the headline of the error.
     pub(crate) fn names(&self) -> String {
         match self {
-            Why::SelfType => "`Self`, which is a leaked type".to_string(),
             Why::SelfAssoc(path) | Why::Projection(path) => format!("`{}`", tidy_str(path)),
             Why::Hidden { generic, bound } => format!(
                 "`{}` in the arguments of `{}`, which may hide a projection",

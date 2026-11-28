@@ -1989,20 +1989,16 @@ fn test_reduce_roots_interning_after_it_is_deterministic() {
 /// compile, which is the price of pruning (the doc of `reduce_roots()`).
 ///
 /// The type `W2<W1<T, Rel<U>>, Rel3<U>>` is one required entry in a scope of its own (one cut for
-/// two required types). The self type of the impl is the same type in the same context, but the
-/// impl has `Self` in a predicate and a bound of `T` that names a leaked type, so rustc could not
-/// normalize the impl of the Repeater for the whole self type. In that scope the Leaker chooses its
-/// parts, `Rel<U>` and `Rel3<U>`, and does so when it reduces once, at the end.
+/// two required types). The struct has the same type in the same context in the bound of `V`, and
+/// a bound of `T` that names a leaked type, so rustc could not normalize the impl of the Repeater
+/// for the whole type there. In that scope the Leaker chooses its parts, `Rel<U>` and `Rel3<U>`,
+/// and does so when it reduces once, at the end.
 #[test]
 fn test_reduce_roots_a_kept_entry_stays_when_a_later_scope_forbids_it() {
     let generics: Generics = parse_quote! { <T: Fn(Rel2<u8>), U> };
     let ty: Type = parse_quote! { ::p::W2<::p::W1<T, Rel<U>>, Rel3<U>> };
-    let item: ItemImpl = parse_quote! {
-        impl<T: Fn(Rel2<u8>), U> ::p::Tr<U> for ::p::W2<::p::W1<T, Rel<U>>, Rel3<U>>
-        where
-            Self: Clone,
-        {
-        }
+    let item: ItemStruct = parse_quote! {
+        struct S<T: Fn(Rel2<u8>), U, V: Into<::p::W2<::p::W1<T, Rel<U>>, Rel3<U>>>>(T, U, V);
     };
     let copy_with = |reduce: bool| {
         let mut leaker = Leaker::with_rule(Rules::new().prelude().primitive());
@@ -2010,27 +2006,22 @@ fn test_reduce_roots_a_kept_entry_stays_when_a_later_scope_forbids_it() {
         if reduce {
             leaker.reduce_roots();
         }
-        let context = leaker.intern_impl(&item);
+        let context = leaker.intern_struct(&item);
         let referrer = leaker.into_referrer().clean();
         let mut copy = item.clone();
         let mut visitor = common::visitor(&referrer, context, common::placeholder);
-        syn::visit_mut::VisitMut::visit_item_impl_mut(&mut visitor, &mut copy);
+        syn::visit_mut::VisitMut::visit_item_struct_mut(&mut visitor, &mut copy);
         (kept(&referrer), copy)
     };
     let (entries, copy) = copy_with(false);
     // The ids 0 to 2 are those of the first call: its type, `<U>`, and its generics as declared.
     assert_eq!(entries, ["Rel < U > 1", "Rel3 < U > 1", "Rel2 < u8 > 3"]);
-    let expected: ItemImpl = parse_quote! {
-        impl<T: Fn(P<2usize>), U> ::p::Tr<U> for ::p::W2<::p::W1<T, P<0usize>>, P<1usize>>
-        where
-            Self: Clone,
-        {
-        }
+    let expected: ItemStruct = parse_quote! {
+        struct S<T: Fn(P<2usize>), U, V: Into<::p::W2<::p::W1<T, P<0usize>>, P<1usize>>>>(T, U, V);
     };
     assert_eq!(copy, expected);
 
-    // After `reduce_roots()` the type is kept as the entry that it was. The impl is copied with the
-    // self type replaced as a whole.
+    // After `reduce_roots()` the type is kept as the entry that it was, and replaced as a whole.
     let (entries, copy) = copy_with(true);
     assert_eq!(
         entries,
@@ -2039,12 +2030,8 @@ fn test_reduce_roots_a_kept_entry_stays_when_a_later_scope_forbids_it() {
             "Rel2 < u8 > 3"
         ]
     );
-    let expected: ItemImpl = parse_quote! {
-        impl<T: Fn(P<1usize>), U> ::p::Tr<U> for P<0usize>
-        where
-            Self: Clone,
-        {
-        }
+    let expected: ItemStruct = parse_quote! {
+        struct S<T: Fn(P<1usize>), U, V: Into<P<0usize>>>(T, U, V);
     };
     assert_eq!(copy, expected);
 }

@@ -1428,29 +1428,18 @@ fn issue_six_the_texts_name_neither_the_leaker_nor_the_referrer() {
     cases.push((
         "a bound that may name an alias of a projection",
         errors_with(outside(), false, |leaker| {
-            leaker.intern_impl(&parse_quote!(
-                impl<T, U: Iterator<Item = u8>> S<T, U>
+            leaker.intern_trait(&parse_quote!(
+                pub trait Tr<T, U: Iterator<Item = u8>>
                 where
                     U: Fn(::p::WIt<U>) -> u8,
                 {
-                    fn m(&self, a: u8)
+                    fn m(&self)
                     where
-                        T: Fn(&Self) -> u8,
-                    {
-                    }
+                        Wrap<Self>: Default;
                 }
             ));
         }),
         "(an alias is not told from a struct)",
-    ));
-    cases.push((
-        "an entry in the self type of an impl, whose bound names Self",
-        errors_with(common::std_config(), false, |leaker| {
-            leaker.intern_impl(&parse_quote!(
-                impl<T> S<T> where T: AsRef<Option<Self>> {}
-            ));
-        }),
-        "so no type can be written for `Self`",
     ));
     for (what, errors, phrase) in cases {
         let texts: Vec<&str> = errors

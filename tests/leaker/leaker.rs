@@ -262,24 +262,23 @@ fn intern_impl() {
     let mut leaker = Leaker::new();
     let top_level = leaker.intern_impl(&item);
     let referrer = leaker.into_referrer().clean();
-    // The self type, the trait with its arguments and the signatures are analyzed, and the bodies
-    // are not.
+    // The trait with its arguments and the signatures are analyzed, and the self type and the
+    // bodies are not.
     assert_eq!(
         entries(&referrer),
         [
-            "MyType < T > | < T > | -",
             "Rel < T > | < T > | -",
             "Rel2 < T > | < T > | -",
             "Rel3 |  | -",
         ]
     );
-    assert_eq!(ids(&referrer), [0, 0, 0, 1]);
+    assert_eq!(ids(&referrer), [0, 0, 1]);
     // The generics of the impl as declared are the top-level context, which the entries that use
     // them exactly do not have: it is a context of its own, after theirs.
     assert_eq!(top_level.index(), 2);
     assert_ne!(top_level, common::entry_id(&referrer, 0));
 
-    // `Self` is the self type, which is leaked as a whole with it.
+    // `Self` is the self type, which is leaked as a whole with it. The self type is no entry.
     let item: ItemImpl = parse_quote!(
         impl<T> ::path::MyTrait for ::path::W<T> {
             fn f(&self) -> Rel<Self> {
@@ -292,11 +291,7 @@ fn intern_impl() {
     let referrer = leaker.into_referrer().clean();
     assert_eq!(
         entries(&referrer),
-        [
-            "Rel < Self > | < T > | Self = :: path :: W < T >",
-            // An optional entry: the type of an external crate.
-            ":: path :: W < T > | < T > | -",
-        ]
+        ["Rel < Self > | < T > | Self = :: path :: W < T >"]
     );
 }
 
@@ -1301,11 +1296,7 @@ fn test_bodies_are_not_analyzed() {
     let mut leaker = Leaker::new();
     leaker.intern_impl(&item);
     let referrer = leaker.into_referrer().clean();
-    // `::k::W`, the type of an external crate, is an entry, after the others.
-    assert_eq!(
-        common::type_texts(&referrer),
-        ["RelArg", "RelC", "RelRet", ":: k :: W"]
-    );
+    assert_eq!(common::type_texts(&referrer), ["RelArg", "RelC", "RelRet"]);
 
     // Also those of the nested items.
     let items: [Item; 3] = [

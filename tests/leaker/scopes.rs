@@ -466,14 +466,13 @@ fn a_failed_scope_keeps_the_top_levels_of_its_inner_scopes() {
 #[test]
 fn the_cycle_of_a_failed_inner_scope_is_an_error_of_the_outer_one() {
     fn inner<A: Allow>(view: &mut View<'_, '_, A>) {
-        // `Self` is the self type `W<V>`, which the copy writes through the Repeater because of
-        // `Rel`, and the bound `V: Fn(Rel)` names it: a cycle of the inner scope.
-        view.enter_impl(
-            &parse_quote!(<V: Fn(Rel)>),
-            &parse_quote!(W<V>),
-            None,
+        // `Self::A0` in a predicate, whose context has the bound `V: ::p::BT1<Rel>` that names a
+        // leaked type: a cycle of the inner scope.
+        view.enter_trait(
+            &parse_quote!(Tr),
+            &parse_quote!(<V: ::p::BT1<Rel>>),
             |view| {
-                view.visit_where_clause(&parse_quote!(where Self: Sized));
+                view.visit_where_clause(&parse_quote!(where V: Into<Self::A0>));
             },
         );
     }

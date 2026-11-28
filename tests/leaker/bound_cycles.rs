@@ -13,7 +13,7 @@ use crate::common::Finished;
 
 use common::{entries_with_generics as entries, intern_item, leaker_allowing, messages, s, Kept};
 use syn::*;
-use type_leak::{Allow, Assumption, Leaker, Referrer, ReferrerError};
+use type_leak::{Allow, Leaker, Referrer, ReferrerError};
 
 fn leaker() -> Leaker<impl Allow> {
     leaker_allowing(&[])
@@ -300,7 +300,7 @@ fn an_optional_entry_that_a_cycle_needs_is_copied_as_written() {
                     }
                 }
             ),
-            &["S < T >"],
+            &[],
         ),
         (
             parse_quote!(
@@ -314,9 +314,8 @@ fn an_optional_entry_that_a_cycle_needs_is_copied_as_written() {
             ),
             &[],
         ),
-        // The optional types of a self type that a bound of an entry names (`Self`); without a
-        // predicate that names the entry, the self type is an optional entry as ever. (`Sized`:
-        // with another trait the predicate is F139's.)
+        // An optional self type is no entry, whatever names `Self`. (`Sized`: with another trait
+        // the predicate is F139's.)
         (
             parse_quote!(
                 impl ::ext::S {
@@ -340,7 +339,7 @@ fn an_optional_entry_that_a_cycle_needs_is_copied_as_written() {
                     }
                 }
             ),
-            &["Rel < X >", ":: ext :: S"],
+            &["Rel < X >"],
         ),
     ];
     for (item, expected) in rows {
@@ -461,9 +460,9 @@ fn an_associated_type_of_self_in_a_predicate_is_rejected_if_the_trait_has_a_leak
 }
 
 #[test]
-fn self_in_a_predicate_of_an_impl_is_rejected_if_its_self_type_is_leaked_with_a_leaked_bound() {
-    // `Self` is the self type, which the copy writes through the Repeater for `W<V>`, and the
-    // impl for it needs `V: Fn(Rel)`. The error is about `W<V>`, which is written as it is (F127).
+fn self_in_a_predicate_of_an_impl_is_accepted_whatever_its_bounds_name() {
+    // The self type is no entry: `Self` in a predicate is the copy's own self type, whatever the
+    // bounds of the generics of the impl name.
     for item in [
         parse_quote!(
             impl<V: Fn(Rel)> W<V> {
@@ -477,42 +476,15 @@ fn self_in_a_predicate_of_an_impl_is_rejected_if_its_self_type_is_leaked_with_a_
         parse_quote!(
             impl<V: Fn(Rel)> ::p::Tr for W<V> where Option<Self>: Clone {}
         ),
-    ] {
-        let (headline, note) = rejected(item);
-        assert_eq!(
-            headline,
-            "`W<V>` is in the self type of the impl, a bound of its generics names a leaked \
-             type, and `Self` is in a bound or where predicate"
-        );
-        assert!(
-            note.as_ref()
-                .unwrap()
-                .starts_with("`Self` is `W<V>`, the self type of the impl"),
-            "{:?}",
-            note
-        );
-    }
-    // The self type is not leaked, or the generic has no leaked bound.
-    for item in [
         parse_quote!(
-            impl<V: Fn(Rel)> Vec<V> {
+            impl<V: Fn(Rel)> W<V> {
                 fn f(&self)
                 where
-                    Self: Sized,
+                    V: Fn((V, Self)),
                 {
                 }
             }
         ),
-        parse_quote!(
-            impl<V: Clone> W<V> {
-                fn f(&self)
-                where
-                    Self: Sized,
-                {
-                }
-            }
-        ),
-        // A leaked type in the self type that does not use the generic.
         parse_quote!(
             impl<V: Fn(Rel)> ::p::W for Rel2 {
                 fn f(&self, v: V)
@@ -523,38 +495,13 @@ fn self_in_a_predicate_of_an_impl_is_rejected_if_its_self_type_is_leaked_with_a_
             }
         ),
     ] {
+        let item: Item = item;
         let text = s(&item);
-        if let Err(err) = leak(item) {
-            panic!("{} is rejected: {}", text, messages(&err));
+        match leak(item) {
+            Ok(referrer) => assert_eq!(common::type_texts(&referrer), ["Rel"], "{}", text),
+            Err(err) => panic!("{} is rejected: {}", text, messages(&err)),
         }
     }
-}
-
-#[test]
-fn the_cycle_of_self_in_a_tuple_of_a_predicate_is_an_error() {
-    // `Self` in the tuple `(V, Self)` of a predicate is the self type of the impl, whose generics
-    // have the bound `V: Fn(Rel)` that names a leaked type: `W<V>` is written as it is (F127).
-    let item: ItemImpl = parse_quote!(
-        impl<V: Fn(Rel)> W<V> {
-            fn f(&self)
-            where
-                V: Fn((V, Self)),
-            {
-            }
-        }
-    );
-    let mut leaker = leaker();
-    leaker.intern_impl(&item);
-    let result = leaker.into_referrer();
-    let err = result.errors();
-    assert_eq!(err.len(), 1, "{}", messages(err));
-    assert!(
-        messages(err).contains("a bound of its generics names a leaked type, and `Self` is in a"),
-        "{}",
-        messages(err)
-    );
-    assert_eq!(s(&err[0].syntax), "W < V >");
-    assert_eq!(err[0].assumptions, [Assumption::Resolves(parse_quote!(W))]);
 }
 
 #[test]
@@ -682,17 +629,10 @@ fn a_bound_that_names_an_associated_type_that_rustc_normalizes_is_unstable() {
     .unwrap();
     assert_eq!(
         entries(&referrer),
-        [
-            // The self type is declared with the bounds of the item: it keeps them.
-            (
-                "S < T >".to_string(),
-                "< T : Fn (T :: Item) + Iterator < Item = u8 > >".to_string()
-            ),
-            (
-                "Wrap < T >".to_string(),
-                "< T : Iterator < Item = u8 > >".to_string()
-            ),
-        ]
+        [(
+            "Wrap < T >".to_string(),
+            "< T : Iterator < Item = u8 > >".to_string()
+        )]
     );
 }
 
@@ -727,9 +667,8 @@ fn a_qualified_associated_type_of_self_in_a_bound_is_unstable() {
 
 /// The `Leaker` docs, Bounds that name leaked types: a predicate on a type that is not a
 /// generic and names `Self` alone (`Vec<Self>: Clone`, `Self: Clone`) is proved by an impl, so it
-/// is no unstable bound: an entry that names `Self` stays accepted, and `Self` stays an entry
-/// (here the self type of the impl). Audit mutants `b_selftype_pred_on_env` and
-/// `b_needsenv_self_bound_only`.
+/// is no unstable bound: an entry that names `Self` stays accepted. Audit mutants
+/// `b_selftype_pred_on_env` and `b_needsenv_self_bound_only`.
 #[test]
 fn bare_self_predicates_stay_accepted() {
     for item in [
@@ -753,12 +692,7 @@ fn bare_self_predicates_stay_accepted() {
         let item: Item = item;
         let text = s(&item);
         let referrer = leak(item).unwrap_or_else(|e| panic!("{}: {}", text, messages(&e)));
-        assert_eq!(
-            common::type_texts(&referrer),
-            ["Rel < Self >", "S"],
-            "{}",
-            text
-        );
+        assert_eq!(common::type_texts(&referrer), ["Rel < Self >"], "{}", text);
     }
 }
 
@@ -781,11 +715,8 @@ fn a_predicate_on_a_non_generic_type_with_self_assoc_is_no_unstable_bound() {
     assert_eq!(common::type_texts(&referrer), ["Rel < Self >"]);
 }
 
-/// The `Leaker` docs, Bounds that name leaked types: the self type of an impl is an optional entry
-/// (it is a type of an external crate), but not where a predicate names `Self` and a bound of its
-/// generic names a leaked type: the Referrer's replacement of it would make a cycle. Here the self
-/// type `::ext::W<T>` has `T: Fn(Rel)` and `Self: Clone` is written: the only entry is `Rel`. Audit
-/// mutant `b_not_optional_in_self_type_off` (which adds the optional `::ext::W<T>`).
+/// The self type of an impl is no entry, also an optional one (a type of an external crate), with
+/// `T: Fn(Rel)` and `Self: Clone`: the only entry is `Rel`.
 #[test]
 fn an_optional_self_type_is_no_entry_where_self_is_in_a_predicate() {
     let referrer = leak(parse_quote!(

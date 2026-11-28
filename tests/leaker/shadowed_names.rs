@@ -591,11 +591,17 @@ fn a_bound_that_names_self_is_decided_with_every_spelling() {
             Expect::Accepted,
         );
     }
-    // A method of an impl: the self type is leaked, and the bound of `X` names `Self`.
+    // A method of an impl: the bound of `X` names `Self`, which is no leaked type (the self type
+    // is no entry). With `Default`, the predicate is F139's.
+    same_outcome_with_every_prefix(
+        "impl S { fn m<X>(&self) where X: Fn(Self) -> u8, {Rl}<X>: Sized {} }",
+        Scope::Intern,
+        Expect::Accepted,
+    );
     same_outcome_with_every_prefix(
         "impl S { fn m<X>(&self) where X: Fn(Self) -> u8, {Rl}<X>: Default {} }",
         Scope::Intern,
-        Expect::Rejected("is in a bound or where predicate"),
+        Expect::Rejected("is in a where predicate that holds a leaked type"),
     );
     // A struct, an enum: `Self` in the bound of a generic that an entry of a field uses. As the
     // item itself, the Referrer writes `Self` as the Leaker's type, so it is fine. Nested in a

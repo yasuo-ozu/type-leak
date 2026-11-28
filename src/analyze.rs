@@ -1,9 +1,9 @@
 //! The analysis of items and types by the [`Leaker`].
 
 use crate::analysis::{
-    ambiguous_types, anchor_parts, as_written, block_optional, correct_effects, each_pending_mut,
-    has_error, has_optional_candidate, input_type, kept_lifetimes, names_self, optional_keys,
-    part_names_self, primitive_effects, primitive_names, scan_anchors, scan_inputs, scope_errors,
+    ambiguous_types, anchor_parts, as_written, block_optional, correct_effects, has_error,
+    has_optional_candidate, input_type, kept_lifetimes, names_self, optional_keys, part_names_self,
+    primitive_effects, primitive_names, scan_anchors, scan_inputs, scope_errors,
     unconstrained_in_output, written_paths, Anchoring, Checked, Effect, Obstacle, OutputUse, Part,
     PendingType, SignatureFacts, SignatureMark,
 };
@@ -30,9 +30,9 @@ use crate::util::{
     is_bare_self, is_lifetime_param, is_named, is_self_projection, is_std_crate_path,
     is_type_param_named, is_whole_reference, lifetime_name, names_in, or_list, path_type,
     plain_self_head, predicate_contains, predicate_head, predicates_of, primitive_index, push_once,
-    same_lifetime, self_head, self_in_param, self_in_predicate, tidy, tokens_text, trait_head,
-    trait_object_of, type_mentions_self, unwrap_type_group, where_predicate_mentions_self,
-    without_arguments, without_default, without_defaults,
+    same_lifetime, self_head, tidy, tokens_text, trait_head, trait_object_of, type_mentions_self,
+    unwrap_type_group, where_predicate_mentions_self, without_arguments, without_default,
+    without_defaults,
 };
 use crate::view::View;
 use proc_macro2::TokenStream;
@@ -520,7 +520,6 @@ struct ScopeMark {
     item_depth: usize,
     alone_defaults: usize,
     self_scope: SelfScope,
-    self_type_walk: Option<Option<Syntax>>,
 }
 
 /// The defaults of the type parameters that a scope analyzes alone, without `Self` and with the
@@ -587,9 +586,6 @@ pub(crate) struct AnalyzeVisitor<'a, A> {
     /// For each scope entered, innermost last, the defaults that it analyzes alone.
     alone_defaults: Vec<AloneDefaults>,
     self_scope: SelfScope,
-    /// Set during [`AnalyzeVisitor::walk_item_impl()`] and in an `enter_impl()` scope: the first
-    /// bare `Self` found in a predicate of the impl, if any, so its self type is walked and cut.
-    self_type_walk: Option<Option<Syntax>>,
     musts: Vec<Must>,
     impossibles: Impossibles,
     /// What the type being visited has found so far.
@@ -698,7 +694,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             bound_elided: Vec::new(),
             alone_defaults: Vec::new(),
             self_scope: SelfScope::default(),
-            self_type_walk: None,
             musts: Vec::new(),
             impossibles: Impossibles::default(),
             frame: Frame::new(0, 0),
@@ -1079,7 +1074,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// Finishes the outermost scope and returns what it found, with the errors. Defaults of type
     /// parameters are analyzed alone, with the parameters before them, and may not leak `Self`.
     pub(crate) fn finish(&mut self, spec: &ScopeSpec) -> (Finished, Vec<ErrorItem>) {
-        self.walk_self_type(spec);
         let generics = &spec.generics;
         let declared = DefaultSelf::of(spec.declared_self());
         let mut effects = std::mem::take(&mut self.frame.effects);
@@ -1135,7 +1129,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             item_depth: self.item_depth,
             alone_defaults: self.alone_defaults.len(),
             self_scope: self.self_scope.clone(),
-            self_type_walk: self.self_type_walk.clone(),
         }
     }
 
@@ -1151,11 +1144,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             self.self_scope.written = declared.written;
             self.self_scope.nested = false;
             self.self_scope.trait_ = trait_path.as_deref().map(|path| self.impl_trait(path));
-            // The self type of an impl is walked at the end of the scope if a predicate names
-            // `Self` ([`AnalyzeVisitor::walk_self_type()`]); `walk_item_impl()` walks its own.
-            if declared.written {
-                self.self_type_walk = Some(None);
-            }
         }
         let gats = spec.declared_gats();
         if root {
@@ -1194,7 +1182,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.item_depth = mark.item_depth;
         self.alone_defaults.truncate(mark.alone_defaults);
         self.self_scope = mark.self_scope.clone();
-        self.self_type_walk = mark.self_type_walk.clone();
     }
 
     /// Removes what a scope or a check recorded since `mark` (also a scope whose closure panicked).
@@ -1246,7 +1233,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// Leaves a nested scope and returns its top-level context. The outermost scope reports the
     /// errors.
     fn end_scope(&mut self, mark: ScopeMark, spec: &ScopeSpec) -> ContextId {
-        self.walk_self_type(spec);
         let generics = &spec.generics;
         for (index, _, default) in defaulted(generics) {
             self.analyze_default_inline(default, &without_defaults(generics, index));
@@ -1804,8 +1790,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         })
     }
 
-    /// Checks `ty`, a `Self` or `Self::A` in a predicate, which the copy resolves through what it
-    /// writes for `Self`. Returns whether it recorded the error that leaves `ty` without an entry.
+    /// Checks `ty`, a `Self::A` in a predicate, which the copy resolves through what it writes for
+    /// `Self`. Returns whether it recorded the error that leaves `ty` without an entry.
     fn self_in_predicate(
         &mut self,
         ty: &Type,
@@ -1814,47 +1800,26 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         effects: &[Effect],
     ) -> bool {
         // The type inside parentheses or a group has been decided: it has the error, once.
-        if matches!(ty, Type::Paren(_) | Type::Group(_)) {
-            return false;
-        }
-        let projection = is_self_projection(ty);
-        if !(projection || (self.self_scope.written && is_bare_self(ty))) {
+        if matches!(ty, Type::Paren(_) | Type::Group(_)) || !is_self_projection(ty) {
             return false;
         }
         let context = match self.context_of(ty, inner, false) {
             Some(context) => context,
             None => return false,
         };
-        // The first `Self` that a predicate names is the one that the error of the cut tells; the
-        // scope of `enter_impl()` then walks its self type.
-        if let Some(mention) = self.self_type_walk.as_mut().filter(|_| !projection) {
-            mention.get_or_insert_with(|| Syntax::Type(ty.clone()));
+        if let Some(conflict) = self.self_env_cycle(ty, &context) {
+            // The type is copied as written, with the arguments of `Self::G<Rel>`: the errors in
+            // them are dropped.
+            let mut conflict = self.with_part(conflict, ty, context, true, effects);
+            conflict.paths = self.own_paths(inner.must_start, depth);
+            written_paths(effects, true, &mut conflict.paths);
+            self.records.env_errors.push(conflict);
+            return true;
         }
-        if projection {
-            if let Some(conflict) = self.self_env_cycle(ty, &context) {
-                // The type is copied as written, with the arguments of `Self::G<Rel>`: the errors
-                // in them are dropped.
-                let mut conflict = self.with_part(conflict, ty, context, true, effects);
-                conflict.paths = self.own_paths(inner.must_start, depth);
-                written_paths(effects, true, &mut conflict.paths);
-                self.records.env_errors.push(conflict);
-                return true;
-            }
-            self.not_optional_in_bounds(&context);
-            if let Some(impl_context) = self.impl_context() {
-                self.not_optional_in_bounds(&impl_context);
-            }
-            return false;
+        self.not_optional_in_bounds(&context);
+        if let Some(impl_context) = self.impl_context() {
+            self.not_optional_in_bounds(&impl_context);
         }
-        // `Self` of an impl needs the bounds of the entries in the self type, if it names a leaked
-        // type: the walk leaves one with unstable bounds to its parts, or makes it an error at the
-        // self type.
-        if self.self_type_names_leaked(&context, false) {
-            for context in self.self_type_entries(&context, true) {
-                self.not_optional_in_bounds(&context);
-            }
-        }
-        self.not_optional_in_self_type(&context);
         false
     }
 
@@ -1886,7 +1851,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             required_candidate: true,
             ambiguous,
             is_type: ambiguous && self.is_type(ty),
-            bare_owner: inner.bare_owner,
             primitives: primitive_names(&effects),
             inside: effects,
             adopted: inner.adopted.contains(&depth),
@@ -2273,18 +2237,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         )
     }
 
-    /// Returns `true` if the self type of `context` (that of an impl) names a type that is leaked,
-    /// so the copy writes it as a path through the Repeater; with `optional`, a type that the
-    /// Referrer may replace counts too.
-    fn self_type_names_leaked(&mut self, context: &Context, optional: bool) -> bool {
-        match self.env_self_type(context) {
-            Some(ty) => {
-                self.probe_names_leaked(context, optional, true, |probe| probe.visit_type(ty))
-            }
-            None => false,
-        }
-    }
-
     /// Returns `true` if `visit` finds a leaked type in a probe in `context`: one that must be an
     /// entry if the `environment` must prove the predicate, and an optional one with `optional`.
     fn probe_names_leaked(
@@ -2299,46 +2251,6 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             (environment && !probe.musts.is_empty())
                 || (optional && has_optional_candidate(&probe.frame.effects))
         })
-    }
-
-    /// The self type of `context`, if it is that of an impl and the predicates of the item are
-    /// checked.
-    fn env_self_type<'c>(&self, context: &'c Context) -> Option<&'c Type> {
-        match &context.self_ty {
-            Some(SelfRequirement::Type(ty) | SelfRequirement::Public(ty)) if self.checks_env() => {
-                Some(ty)
-            }
-            _ => None,
-        }
-    }
-
-    /// Returns the contexts of the entries in the self type of an impl (`context`), which rustc
-    /// normalizes `Self` with; with `optional`, also of the optional ones. A type with unstable
-    /// bounds is left to its parts.
-    fn self_type_entries(&mut self, context: &Context, optional: bool) -> Vec<Context> {
-        let ty = match self.env_self_type(context) {
-            Some(ty) => ty,
-            None => return Vec::new(),
-        };
-        let declared = self
-            .scopes
-            .get(self.self_scope.depth.wrapping_sub(1))
-            .map(Scope::generics);
-        // `blocked` probes too, so it runs after this probe.
-        let effects = self.in_context(context, |probe| {
-            probe.visit_type(ty);
-            std::mem::take(&mut probe.frame.effects)
-        });
-        let mut blocked = |context: &Context| self.env_unstable_bound(context, false).is_some();
-        let mut found = Vec::new();
-        entry_contexts(
-            &effects,
-            declared.as_ref(),
-            &mut blocked,
-            optional,
-            &mut found,
-        );
-        found
     }
 
     /// Returns the first bound of the generics of `context` that names a leaked type, if the type
@@ -2383,7 +2295,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Like `env_unstable_bound()`, and with `all` every unstable bound, not the first: the one
-    /// that names a leaked type, then each that names `Self` or a projection. What one blames does
+    /// that names a leaked type, then each that names `Self::A` or a projection. What one blames does
     /// not hide another.
     fn env_unstable_bounds(
         &mut self,
@@ -2410,35 +2322,18 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             self.params(),
             self.scopes.iter().flat_map(Scope::predicates),
         );
-        // Owned, because `check` borrows the visitor to probe.
         let params: HashSet<String> = self.params().map(generic_param_name).collect();
-        // Whether `Self` is the self type of an impl that the copy writes as a leaked type.
-        let mut self_leaked: Option<bool> = None;
-        let mut check = |bound: TokenStream, projection: Option<Why>, mentions_self: bool| {
-            let self_type = (all || projection.is_none())
-                && mentions_self
-                && self.self_scope.written
-                && *self_leaked
-                    .get_or_insert_with(|| self.self_type_names_leaked(context, optional));
-            (projection
-                .into_iter()
-                .chain(self_type.then(|| Why::SelfType)))
-            .map(|why| Unstable {
-                bound: bound.clone(),
+        let check = |bound: TokenStream, projection: Option<Why>| {
+            projection.map(|why| Unstable {
+                bound,
                 why: Instability::Named(why),
             })
-            .collect::<Vec<_>>()
         };
         for param in &generics.params {
             if let GenericParam::Type(type_param) = param {
                 let mut finder = Projections::new(&params, &bindings);
                 finder.visit_type_param(type_param);
-                let unstable = check(
-                    quote!(#type_param),
-                    finder.found,
-                    generic_param_mentions_self(param),
-                );
-                found.extend(unstable);
+                found.extend(check(quote!(#type_param), finder.found));
                 if !all && !found.is_empty() {
                     return found;
                 }
@@ -2447,12 +2342,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         for predicate in predicates_of(generics) {
             let on_environment = needs_environment(predicate, context);
             let projection = predicate_projection(predicate, on_environment, &params, &bindings);
-            let unstable = check(
-                quote!(#predicate),
-                projection,
-                on_environment && where_predicate_mentions_self(predicate),
-            );
-            found.extend(unstable);
+            found.extend(check(quote!(#predicate), projection));
             if !all && !found.is_empty() {
                 return found;
             }
@@ -2468,44 +2358,16 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Makes the optional types that the unstable bounds of `context` name no optional entries for
-    /// a type leaked in a predicate: replacing them would make a cycle. With a bound that names
-    /// `Self`, so are those of the self type of an impl.
+    /// a type leaked in a predicate: replacing them would make a cycle.
     fn not_optional_in_bounds(&mut self, context: &Context) {
-        let unstable = self.env_unstable_bounds(context, true, true);
-        if unstable.is_empty() {
+        if self.env_unstable_bounds(context, true, true).is_empty() {
             return;
         }
-        let names_self = unstable
-            .iter()
-            .any(|unstable| matches!(unstable.why, Instability::Named(Why::SelfType)));
         let keys = self.in_context(context, |probe| {
             probe.visit_generics(&context.generics);
-            // The bound that names `Self` is unstable for the self type that the copy writes.
-            if let (true, Some(SelfRequirement::Type(ty) | SelfRequirement::Public(ty))) =
-                (names_self, &context.self_ty)
-            {
-                probe.visit_type(ty);
-            }
             optional_keys(&probe.frame.effects)
         });
         self.records.not_optional.extend(keys);
-    }
-
-    /// Like `not_optional_in_bounds()` for the optional entries of the self type of an impl.
-    fn not_optional_in_self_type(&mut self, context: &Context) {
-        let ty = match self.env_self_type(context) {
-            Some(ty) => ty,
-            None => return,
-        };
-        let keys = self.in_context(context, |probe| {
-            probe.visit_type(ty);
-            optional_keys(&probe.frame.effects)
-        });
-        for (context, ty) in keys {
-            if self.env_leaked_bound(&context, true).is_some() {
-                self.records.not_optional.push((context, ty));
-            }
-        }
     }
 
     /// Records the conflict of a relative path `cause`, which cannot be leaked as a whole because
@@ -2597,9 +2459,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.frame.effects.extend(inside);
     }
 
-    /// Walks the parts of an impl as `syn::visit::visit_item_impl()` does, with the self type
-    /// apart: the copy writes it as a type and `Self` stands for it in the rest, so no entry in it
-    /// can depend on `Self` ([`AnalyzeVisitor::cut_self_cycles()`]).
+    /// Walks the parts of an impl as `syn::visit::visit_item_impl()` does, but not the self type
+    /// outside a type: the copy writes its own header.
     pub(crate) fn walk_item_impl(&mut self, i: &ItemImpl) {
         // The error of a relative trait path is the last effect: the scope pushed it.
         let head = (i.trait_.as_ref()).and_then(|(_, path, _)| {
@@ -2609,19 +2470,13 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 if error.part.is_none() && error.must == [cause])
             .then(|| at)
         });
-        // A header that the scan accepted gives only primitive names: its self type has no entry
-        // to cut or to block.
         let clean = self.clean_header();
         if !clean {
             visit_attributes(self, &i.attrs);
         }
-        let outer = self.self_type_walk.replace(None);
         let trait_ = i.trait_.as_ref().map(|(_, path, _)| self.impl_trait(path));
         let outer_trait = std::mem::replace(&mut self.self_scope.trait_, trait_);
-        let (start, end) = if clean {
-            let at = self.frame.effects.len();
-            (at, at)
-        } else {
+        if !clean {
             self.visit_generics(&i.generics);
             if let Some((_, path, _)) = &i.trait_ {
                 let cause = Syntax::Trait(path.clone());
@@ -2633,82 +2488,16 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                     None => self.bare_arguments(start, Some((cause, path))),
                 }
             }
-            let start = self.frame.effects.len();
-            self.visit_type(&i.self_ty);
-            (start, self.cut_self_cycles(start, &i.generics))
-        };
+            // In a type (a block in an array length), the copy writes the impl with the type
+            // around it: its self type is read like any type there.
+            if self.position.type_depth > 0 {
+                self.visit_type(&i.self_ty);
+            }
+        }
         self.walk_members(i.items.iter(), Node::of_impl_item, |visitor, item| {
             visitor.visit_impl_item(item)
         });
-        if let Some(Some(mention)) = self.self_type_walk.take() {
-            self.block_unstable_self_types(start, end, mention);
-        }
         self.self_scope.trait_ = outer_trait;
-        self.self_type_walk = outer;
-    }
-
-    /// At the end of an `enter_impl()` scope whose predicates name a bare `Self`: walks and cuts
-    /// the self type as [`AnalyzeVisitor::walk_item_impl()`] does. An entry in it with unstable
-    /// bounds is an error at the self type only; one whose context names `Self` gives none.
-    fn walk_self_type(&mut self, spec: &ScopeSpec) {
-        if let (Some(Some(mention)), Some(SelfRequirement::Type(self_ty))) =
-            (self.self_type_walk.take(), spec.declared_self())
-        {
-            let start = self.frame.effects.len();
-            self.visit_type(self_ty);
-            let end = self.cut_self_cycles(start, &spec.generics);
-            self.block_unstable_self_types(start, end, mention);
-        }
-    }
-
-    /// Called after the walk of an impl whose predicates name a bare `Self` (`mention` is the
-    /// first); `start..end` are the effects of its self type. rustc normalizes `Self` there, so a
-    /// type with unstable bounds is a cycle: a required one is an error ([`cut_conflicts()`]),
-    /// another is no entry.
-    fn block_unstable_self_types(&mut self, start: usize, end: usize, mention: Syntax) {
-        let self_ty = (self.self_scope.ty.as_ref()).and_then(|ty| ty.item_type().cloned());
-        let mut not_optional = Vec::new();
-        let mut tail = self.frame.effects.split_off(end);
-        let found = self.frame.effects.split_off(start);
-        // The bounds of a type are those of a type in a predicate.
-        self.position.env_depth += 1;
-        let mut found = cut_conflicts(found, &mut not_optional, &mut |pending| {
-            if !pending.is_must() {
-                return None;
-            }
-            let unstable = self.env_unstable_bound(&pending.context, false)?;
-            Some(self_bound_error(
-                pending,
-                self_ty.as_ref(),
-                &unstable,
-                mention.clone(),
-            ))
-        });
-        each_pending_mut(&mut found, &mut |pending| {
-            let candidate =
-                pending.required_candidate && !pending.no_required_entry && !pending.is_must();
-            if candidate && self.env_unstable_bound(&pending.context, false).is_some() {
-                pending.no_required_entry = true;
-            }
-        });
-        self.position.env_depth -= 1;
-        self.frame.effects.extend(found);
-        self.frame.effects.append(&mut tail);
-        self.records.not_optional.extend(not_optional);
-    }
-
-    /// Cuts the entries of the self type of an impl whose context depends on the `Self` that a
-    /// bound of `generics` names ([`cut_conflicts()`]): the copy would write such an entry through
-    /// itself (E0391). `start` is the first effect of the self type; returns the end of them.
-    fn cut_self_cycles(&mut self, start: usize, generics: &Generics) -> usize {
-        let mut not_optional = Vec::new();
-        let found = self.frame.effects.split_off(start);
-        let found = cut_conflicts(found, &mut not_optional, &mut |pending| {
-            self_type_conflict(pending, generics)
-        });
-        self.frame.effects.extend(found);
-        self.records.not_optional.extend(not_optional);
-        self.frame.effects.len()
     }
 
     /// Records an error at `cause` ([`bound_cause()`]) if a trait path is relative: the path is
@@ -4794,240 +4583,16 @@ fn unconstraining_types(
     }
 }
 
-/// Cuts the entries in the self type of an impl for which `conflict` gives an error. A required
-/// entry, or a reference with a required part, is that error, copied as written at the self type
-/// only (`Part::self_type`; whole with a bare identifier); any other is no entry.
-fn cut_conflicts(
-    effects: Vec<Effect>,
-    not_optional: &mut Vec<(Context, String)>,
-    conflict: &mut impl FnMut(&PendingType) -> Option<Checked>,
-) -> Vec<Effect> {
-    let mut found = Vec::new();
-    for effect in effects {
-        let mut pending = match effect {
-            Effect::Type(pending) => pending,
-            other => {
-                found.push(other);
-                continue;
-            }
-        };
-        if let Some(mut error) = conflict(&pending) {
-            let whole_reference = is_whole_reference(&pending.ty);
-            if pending.is_must() {
-                // Copied as written instead, whole if it holds a bare identifier that may be a
-                // const.
-                let mut part = pending.part(pending.holds_unproved());
-                part.self_type = true;
-                let whole = part.whole;
-                // Leaked whole only for bare identifiers that are types: no relative path, no
-                // error.
-                if !whole && pending.bare_owner {
-                    error = Checked::corrected();
-                }
-                error.part = Some(part);
-                let inner = pending.into_inner();
-                let inner = if whole {
-                    as_written(inner, &mut error.paths)
-                } else {
-                    cut_conflicts(inner, not_optional, conflict)
-                };
-                found.push(Effect::Error(Box::new(error)));
-                found.extend(inner);
-                continue;
-            }
-            pending.no_required_entry |= pending.required_candidate;
-            pending.no_optional_entry |= pending.optional_candidate;
-            if pending.optional_candidate && whole_reference {
-                not_optional.extend(optional_keys(&pending.components));
-            }
-            if pending.optional {
-                let ty = &pending.ty;
-                not_optional.push((pending.context.clone(), tokens_text(ty)));
-                pending.optional = false;
-            }
-        }
-        let components = std::mem::take(&mut pending.components);
-        pending.components = cut_conflicts(components, not_optional, conflict);
-        found.push(Effect::Type(pending));
-    }
-    found
-}
-
-/// Adds to `found` the contexts of the types in `effects` that may be entries of the copy
-/// ([`AnalyzeVisitor::self_type_entries()`]): not one that `declared` cuts or `blocked` refuses,
-/// and not the parts of a required entry. A required one that is cut or refused is an error
-/// ([`cut_conflicts()`]); the types in it are entries unless it is whole.
-fn entry_contexts(
-    effects: &[Effect],
-    declared: Option<&Generics>,
-    blocked: &mut impl FnMut(&Context) -> bool,
-    optional: bool,
-    found: &mut Vec<Context>,
-) {
-    for effect in effects {
-        let pending = match effect {
-            Effect::Type(pending) => pending,
-            _ => continue,
-        };
-        let cut = declared.map_or(false, |declared| {
-            self_type_conflict(pending, declared).is_some()
-        });
-        if pending.is_must() {
-            if cut || blocked(&pending.context) {
-                if !pending.written_whole() {
-                    let inner = [&pending.inside, &pending.components];
-                    for effects in inner {
-                        entry_contexts(effects, declared, blocked, optional, found);
-                    }
-                }
-            } else if !found.contains(&pending.context) {
-                found.push(pending.context.clone());
-            }
-            continue;
-        }
-        let chosen = {
-            let entry = pending.required_candidate
-                && !pending.no_required_entry
-                && !blocked(&pending.context);
-            let optional_entry = optional && pending.optional && !pending.no_optional_entry;
-            (entry || optional_entry) && !cut
-        };
-        if chosen && !found.contains(&pending.context) {
-            found.push(pending.context.clone());
-        }
-        entry_contexts(&pending.components, declared, blocked, optional, found);
-    }
-}
-
-/// Returns the first mention of `Self` in the bounds that the generics `declared` of an impl give
-/// to `context`: the bounds of its parameters and its where predicates.
-fn declared_self_mention(declared: &Generics, context: &Context) -> Option<Syntax> {
-    let names: HashSet<String> = declared.params.iter().map(generic_param_name).collect();
-    let written: HashSet<String> = predicates_of(declared).map(tokens_text).collect();
-    let params = context.generics.params.iter();
-    (params.filter(|param| names.contains(&generic_param_name(param))))
-        .find_map(self_in_param)
-        .or_else(|| {
-            predicates_of(&context.generics)
-                .filter(|predicate| written.contains(&tokens_text(predicate)))
-                .find_map(self_in_predicate)
-        })
-        .or_else(|| {
-            // A written `Self: 'a` moved to `self_outlives`, which is encoded as `&'a Self`.
-            predicates_of(declared)
-                .filter(|predicate| {
-                    matches!(predicate, WherePredicate::Type(predicate)
-                        if is_bare_self(&predicate.bounded_ty)
-                            && predicate.bounds.iter().any(|bound| matches!(bound,
-                                TypeParamBound::Lifetime(lifetime)
-                                    if has_lifetime(&context.self_outlives, lifetime))))
-                })
-                .find_map(self_in_predicate)
-        })
-}
-
-/// The conflict of `pending`, an entry in the self type of an impl with the generics `declared`, if
-/// its context depends on the `Self` that they bound (see [`AnalyzeVisitor::cut_self_cycles()`]).
-fn self_type_conflict(pending: &PendingType, declared: &Generics) -> Option<Checked> {
-    let ty = &pending.ty;
-    let context = &pending.context;
-    let self_ty = context.self_ty.as_ref()?.item_type()?;
-    let cause = declared_self_mention(declared, context)?;
-    let shown = tidy(&quote!(#ty));
-    let help = format!(
-        "write `{}` with an absolute path, or the bound of its generics without `{}`",
-        shown,
-        tidy(&cause.shown())
-    );
-    let headline = format!(
-        "`{}` is in the self type of the impl, and a bound of its generics names `Self`",
-        shown
-    );
-    let note = format!(
-        "{}. The copy writes `{}` as a path through the Repeater, whose impl is for `Self`, so no \
-         type can be written for `Self`: it is the one being replaced",
-        self_type_is(Some(self_ty), ty),
-        shown
-    );
-    Some(Checked {
-        paths: pending.paths.clone(),
-        ..bound_cycle(ty, Some(cause), headline, note, help)
-    })
-}
-
-fn bound_cycle(
-    ty: &Type,
-    cause: Option<Syntax>,
-    headline: String,
-    note: String,
-    help: String,
-) -> Checked {
+fn bound_cycle(ty: &Type, headline: String, note: String, help: String) -> Checked {
     Checked {
         note: Some(note),
         help: Some(help),
         headline: Some(headline),
         ..Checked::conflict(
             vec![Syntax::Type(ty.clone())],
-            cause.into_iter().collect(),
+            Vec::new(),
             Reason::BoundCycle,
         )
-    }
-}
-
-fn self_type_is(self_ty: Option<&Type>, ty: &Type) -> String {
-    let shown = tidy(&quote!(#ty));
-    match self_ty {
-        Some(self_ty) if tokens_text(self_ty) != tokens_text(ty) => format!(
-            "`Self` is the self type `{}` of the impl, which contains `{}`",
-            tidy(&quote!(#self_ty)),
-            shown
-        ),
-        _ => format!("`Self` is `{}`, the self type of the impl", shown),
-    }
-}
-
-/// The conflict of `pending`, a required entry in the self type `self_ty` of an impl, whose context
-/// has the unstable bound `unstable` while a bound or where predicate names `Self`, the first of
-/// them `mention` (see [`AnalyzeVisitor::block_unstable_self_types()`]).
-fn self_bound_error(
-    pending: &PendingType,
-    self_ty: Option<&Type>,
-    unstable: &Unstable,
-    mention: Syntax,
-) -> Checked {
-    let ty = &pending.ty;
-    let shown = tidy(&quote!(#ty));
-    let (names, why) = match &unstable.why {
-        Instability::Leaked => (
-            "a leaked type".to_string(),
-            "names a leaked type, which the copy writes as a path through the Repeater too, and \
-             rustc cannot normalize it in a bound or where predicate while it checks the bounds \
-             (E0277, E0275)"
-                .to_string(),
-        ),
-        Instability::Named(named) => (named.names(), named.explain()),
-    };
-    let note = format!(
-        "{}. The copy writes `{}` as a path through the Repeater, whose impl needs the bound `{}` \
-         of its generics, and that bound {}",
-        self_type_is(self_ty, ty),
-        shown,
-        tidy(&unstable.bound),
-        why
-    );
-    let help = format!(
-        "write `{}` with an absolute path, or the bound or where predicate that names `Self` \
-         without it",
-        shown
-    );
-    let headline = format!(
-        "`{}` is in the self type of the impl, a bound of its generics names {}, and `Self` is in \
-         a bound or where predicate",
-        shown, names
-    );
-    Checked {
-        paths: pending.paths.clone(),
-        ..bound_cycle(ty, Some(mention), headline, note, help)
     }
 }
 
@@ -5351,7 +4916,7 @@ fn cycle_error(ty: &Type, why: String) -> Checked {
          and where predicates",
         shown
     );
-    bound_cycle(ty, None, headline, why, help)
+    bound_cycle(ty, headline, why, help)
 }
 
 /// The error for `ty`, which is in the where predicate `predicate` that names the `Self` of an item
@@ -5372,7 +4937,7 @@ fn self_predicate_error(ty: &Type, predicate: &WherePredicate) -> Checked {
         "`{}` is in a where predicate that names `Self`, in an item with generics",
         ty_text
     );
-    bound_cycle(ty, None, headline, note, help)
+    bound_cycle(ty, headline, note, help)
 }
 
 /// The error for `ty`, which is in a where predicate of an item whose context has `predicate`, a
@@ -5392,7 +4957,7 @@ fn type_predicate_error(ty: &Type, predicate: &WherePredicate) -> Checked {
         "`{}` is in a where predicate that holds a leaked type, which the copy cannot prove",
         ty_text
     );
-    bound_cycle(ty, None, headline, note, help)
+    bound_cycle(ty, headline, note, help)
 }
 
 /// The error for `ty`, which is in a predicate and needs `unstable`: like `cycle_error()`, with
@@ -5413,7 +4978,7 @@ fn unstable_error(ty: &Type, unstable: &Unstable, why: String) -> Checked {
         named.advice(),
         shown
     );
-    bound_cycle(ty, None, headline, why, help)
+    bound_cycle(ty, headline, why, help)
 }
 
 /// The error of `ty`, in the default of a parameter of a trait, which names `Self`: `paths` are its

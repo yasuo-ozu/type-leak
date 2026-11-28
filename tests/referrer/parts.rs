@@ -542,7 +542,7 @@ fn a_part_is_written_only_if_a_type_in_it_has_the_tokens_of_an_entry() {
     common::visitor(&read, context, |_, ix, _| parse_quote!(Entry<#ix>))
         .visit_item_impl_mut(&mut copy);
     let expected: ItemImpl = parse_quote!(
-        impl<T: Fn(R0) -> u8> Tr<R0, Rel3> for Entry<1usize> {
+        impl<T: Fn(R0) -> u8> Tr<R0, Rel3> for Holder<T, Rel3> {
             fn f(&self, x: Entry<0usize>) {}
         }
     );
@@ -585,7 +585,7 @@ fn the_parts_are_checked_when_they_are_read() {
         parse_str::<Referrer>(&format!("{} {}", tag, text)).map_err(|error| error.to_string())
     };
     // What is written is read, and what is read is written the same: a trait and a type in the
-    // context 0 (the only one), in a predicate or not, whole, with an anchor or at the self type.
+    // context 0 (the only one), in a predicate or not, whole, or with an anchor.
     for (text, parts) in [
         (
             "[trait (RelTr) 0 whole predicate, type (Elided<'_, dyn RelTr>) 0 whole] (Rel)",
@@ -596,7 +596,6 @@ fn the_parts_are_checked_when_they_are_read() {
             "[type (R) 0 predicate in (Elided<'_, R>) 0, type (R) 0 in (&R) 0] (Rel)",
             2,
         ),
-        ("[type (R) 0 self_type] (Rel)", 1),
     ] {
         let good = read(text).unwrap_or_else(|error| panic!("{}: {}", text, error));
         assert_eq!(common::parts_of(&good).len(), parts, "{}", text);
@@ -635,8 +634,8 @@ fn the_parts_are_checked_when_they_are_read() {
         ("[type (R)] (Rel)", "expected integer literal"),
         (
             "[type (R) 0 nope] (Rel)",
-            "unexpected `nope`: the words of a part are `whole`, `sig (..)`, `predicate`, \
-             `self_type` and `in (..)`, each at most once and in this order",
+            "unexpected `nope`: the words of a part are `whole`, `sig (..)`, `predicate` and \
+             `in (..)`, each at most once and in this order",
         ),
         ("[type (R) 0 in (&R)] (Rel)", "expected integer literal"),
         (
@@ -646,7 +645,7 @@ fn the_parts_are_checked_when_they_are_read() {
         // A type whose head alone conflicts is no part.
         (
             "[type (R) 0] (Rel)",
-            "a part needs `whole`, `sig (..)`, `self_type` or `in (..)`",
+            "a part needs `whole`, `sig (..)` or `in (..)`",
         ),
         ("[trait (RelTr) 0 predicate] (Rel)", "a part needs `whole`"),
         // The anchor is a type in parentheses, with its context.

@@ -13,8 +13,7 @@
 //!   trait, in a struct, an enum or a union, and in an inherent impl, with the trait written
 //!   relative or absolute, in the type or in a bound;
 //! - an entry in a predicate, where a bound of the impl names a leaked type, and the copy resolves
-//!   `Self::A` by the impl of the trait, or writes `Self` as the self type of the impl;
-//! - an entry in the self type of an impl, whose bound names `Self`;
+//!   `Self::A` by the impl of the trait;
 //!
 //! and the note of the lifetime that a path hides, where the holder of the signature cannot be
 //! leaked. The last test (`tidy_writes_tokens_as_one_does`) pins how the texts write the tokens
@@ -22,7 +21,7 @@
 
 use crate::common;
 
-use common::{messages, shown, Shown};
+use common::{shown, Shown};
 use syn::*;
 use template_quote::quote;
 use type_leak::*;
@@ -298,89 +297,6 @@ fn self_assoc_in_a_predicate_has_a_note_on_the_impl_of_the_trait() {
             "write the leaked type of the bound with an absolute path, or use `Self::A` outside \
              the bounds and where predicates",
         )]
-    );
-}
-
-/// `Self` in a predicate, in an impl whose self type has a required entry, and a bound of a generic
-/// of that entry names a leaked type: the copy would write `Self` as the self type, with the entry
-/// as a path through the Repeater, whose impl needs the bound where the environment has the leaked
-/// type as a path. The entry is written as it is instead, and the note says so (F127).
-#[test]
-fn self_in_a_predicate_has_a_note_on_the_self_type_of_the_impl() {
-    let item: ItemImpl = parse_quote!(
-        impl<T: Fn(Rel2), V: AsRef<Self>> ::p::W<Rel<T>, T, V> {}
-    );
-    assert_eq!(
-        shown(&error(&item)),
-        [Shown::new(
-            "`Rel<T>` is in the self type of the impl, a bound of its generics names a leaked \
-             type, and `Self` is in a bound or where predicate",
-            "Rel < T >",
-            &[
-                "`Self` is the self type `::p::W<Rel<T>, T, V>` of the impl, which contains \
-                 `Rel<T>`. The copy writes `Rel<T>` as a path through the Repeater, whose impl \
-                 needs the bound `T : Fn (Rel2)` of its generics, and that bound names a leaked \
-                 type, which the copy writes as a path through the Repeater too, and rustc \
-                 cannot normalize it in a bound or where predicate while it checks the bounds \
-                 (E0277, E0275)",
-                "it cannot be leaked as a whole because of `Self`",
-            ],
-            "write `Rel<T>` with an absolute path, or the bound or where predicate that names \
-             `Self` without it",
-        )]
-    );
-}
-
-/// An entry in the self type of an impl, whose bound names `Self`: no type can be written for
-/// `Self`, which is the one being replaced. The note starts with what `Self` is: the
-/// entry itself, or the self type that contains it. The `Self` in the bound has no error of its own
-/// (F127): the entry is already written as it is.
-#[test]
-fn the_self_type_of_an_impl_is_named_in_the_note() {
-    let rest = "The copy writes `S<T>` as a path through the Repeater, whose impl is for \
-                `Self`, so no type can be written for `Self`: it is the one being replaced";
-    let item: ItemImpl = parse_quote!(
-        impl<T> S<T> where T: AsRef<Option<Self>> {}
-    );
-    let err = error(&item);
-    assert_eq!(
-        messages(&err),
-        "`S<T>` is in the self type of the impl, and a bound of its generics names `Self`"
-    );
-    assert_eq!(
-        shown(&err),
-        [Shown::new(
-            "`S<T>` is in the self type of the impl, and a bound of its generics names `Self`",
-            "S < T >",
-            &[
-                &format!("`Self` is `S<T>`, the self type of the impl. {}", rest),
-                "it cannot be leaked as a whole because of `Self`",
-            ],
-            "write `S<T>` with an absolute path, or the bound of its generics without `Self`",
-        )]
-    );
-    // The entry is a part of the self type: `Self` is the whole self type, which contains it.
-    let item: ItemImpl = parse_quote!(
-        impl<T: AsRef<Self>, U> ::p::W<Rel<T>, U> {}
-    );
-    let err = error(&item);
-    let shown = shown(&err);
-    assert_eq!(shown.len(), 1, "{}", messages(&err));
-    assert_eq!(
-        shown[0],
-        Shown::new(
-            "`Rel<T>` is in the self type of the impl, and a bound of its generics names \
-             `Self`",
-            "Rel < T >",
-            &[
-                "`Self` is the self type `::p::W<Rel<T>, U>` of the impl, which \
-                 contains `Rel<T>`. The copy writes `Rel<T>` as a path through the \
-                 Repeater, whose impl is for `Self`, so no type can be written for `Self`: it \
-                 is the one being replaced",
-                "it cannot be leaked as a whole because of `Self`",
-            ],
-            "write `Rel<T>` with an absolute path, or the bound of its generics without `Self`",
-        )
     );
 }
 

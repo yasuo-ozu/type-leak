@@ -620,9 +620,6 @@ struct PartPlace {
     in_fn_arg: bool,
     /// In a part: it is left as written, so no entry is looked up.
     protected: bool,
-    /// In the self type of an impl, or in what is in it: set by `visit_item_impl_mut()` around the
-    /// self type, kept for its whole subtree, and cleared in a nested item.
-    in_self_type: bool,
 }
 
 /// The generics in scope of a copied signature, for
@@ -1228,9 +1225,8 @@ impl Referrer {
     }
 
     /// Whether `ty` is copied whole ([`PartItem::whole`]), if it is a part: one with its tokens, in
-    /// a predicate and in the self type of an impl as `at` says, with its context in `scopes`, and
-    /// an `active` anchor ([`Referrer::anchors()`]) if any. A part cut from an impl's self type
-    /// (`self_type`) matches there only, in any impl with that header.
+    /// a predicate as `at` says, with its context in `scopes`, and an `active` anchor
+    /// ([`Referrer::anchors()`]) if any.
     fn part_of(
         &self,
         cause: &Syntax,
@@ -1246,14 +1242,12 @@ impl Referrer {
             let PartItem {
                 context,
                 in_predicate,
-                self_type,
                 within,
                 mark,
                 whole,
                 ..
             } = &self.parts[ix];
             let matches = *in_predicate == at.place.in_predicate
-                && (!*self_type || at.place.in_self_type)
                 && (within.is_none() || active.contains(&ix))
                 && match (mark, at.signature) {
                     (None, _) => true,
@@ -2048,7 +2042,6 @@ where
         self.visit_attrs(attrs);
         let mut visitor = self.clone();
         visitor.state.item_depth += 1;
-        visitor.state.place.in_self_type = false;
         // Only a nested item that declares `Self` has one of its own: the Leaker keeps the `Self`
         // around for a function or an alias. The layer of the item is the Leaker's: entries that
         // name its `Self` exist (`AnalyzeVisitor::with_item()`).
@@ -2355,10 +2348,7 @@ where
                 visitor.visit_path_mut(path);
             }
         }
-        // A part cut from the self type applies in it only.
-        visitor.state.place.in_self_type = true;
         visitor.visit_type_mut(&mut i.self_ty);
-        visitor.state.place.in_self_type = false;
         for item in i.items.iter_mut() {
             visitor.visit_impl_item_mut(item);
         }
@@ -2463,8 +2453,8 @@ where
 //     referrer    = tag [parts] [removed] [lifetimeless] [count] group .. [errors]
 //     tag         = "type-leak-format-N"        (N is `FORMAT_VERSION`)
 //     parts       = [ part , .. ]               (only if there is a part)
-//     part        = KIND ( CAUSE ) id [whole] [sig ( mark )] [predicate] [self_type] [in ( Type ) id]
-//                                               (with `whole`, `sig`, `self_type` or `in`)
+//     part        = KIND ( CAUSE ) id [whole] [sig ( mark )] [predicate] [in ( Type ) id]
+//                                               (with `whole`, `sig` or `in`)
 //     mark        = elided | 'x , ..
 //     removed     = removed [ N , .. ]          (only if an entry is removed)
 //     lifetimeless = no_lifetimes [ PATH , .. ] (only if a rule vouched for one)
@@ -2502,10 +2492,7 @@ where
 //   follow the Referrer.
 // - A part is written only if a lookup may need it (`PartItem::needed()`): a signature made it, or
 //   an entry has the tokens of its type, or of a type in it if it is whole.
-// - `self_type` is a part cut from the self type of an impl: the visitor leaves it as written only
-//   while it visits the self type (`visit_item_impl_mut()`), whole or not; the same tokens and
-//   context elsewhere are an entry. A part needs `whole`, `sig`, `self_type` or `in`: the parser
-//   refuses a type whose head alone conflicts.
+// - A part needs `whole`, `sig` or `in`: the parser refuses a type whose head alone conflicts.
 // - The errors that remain follow the groups, in the order found. In an error, `notes` is
 //   `[ ( tokens ) "note" , .. ]`, even if empty, and `Reason` is the name of a `crate::Reason`
 //   variant. An assumption is `resolves ( PATH )`, `is_type ( PATH )`, `projection ( Type )`,
@@ -2901,7 +2888,6 @@ impl Parse for PartItem {
             mark = Some(content.parse()?);
         }
         let in_predicate = read_word(input, "predicate")?;
-        let self_type = read_word(input, "self_type")?;
         // The anchor: the type that owns the cause of the conflict, in its context.
         let mut within = None;
         if input.parse::<Option<Token![in]>>()?.is_some() {
@@ -2913,17 +2899,17 @@ impl Parse for PartItem {
             return Err(Error::new(
                 word.span(),
                 format!(
-                    "unexpected `{}`: the words of a part are `whole`, `sig (..)`, `predicate`, \
-                     `self_type` and `in (..)`, each at most once and in this order",
+                    "unexpected `{}`: the words of a part are `whole`, `sig (..)`, `predicate` \
+                     and `in (..)`, each at most once and in this order",
                     word
                 ),
             ));
         }
         // A type whose head alone conflicts is no part: no entry has its tokens and context.
-        if !whole && mark.is_none() && !self_type && within.is_none() {
+        if !whole && mark.is_none() && within.is_none() {
             return Err(Error::new(
                 span,
-                "a part needs `whole`, `sig (..)`, `self_type` or `in (..)`",
+                "a part needs `whole`, `sig (..)` or `in (..)`",
             ));
         }
         Ok(PartItem {
@@ -2931,7 +2917,6 @@ impl Parse for PartItem {
             whole,
             context,
             in_predicate,
-            self_type,
             within,
             mark,
         })
@@ -2946,7 +2931,6 @@ impl ToTokens for PartItem {
             whole,
             context,
             in_predicate,
-            self_type,
             within,
             mark,
         } = self;
@@ -2956,7 +2940,6 @@ impl ToTokens for PartItem {
             #(if *whole) { whole }
             #(if let Some(mark) = mark) { sig (#mark) }
             #(if *in_predicate) { predicate }
-            #(if *self_type) { self_type }
             #(if let Some((anchor, anchor_context)) = within) {
                 in (#anchor) #anchor_context
             }

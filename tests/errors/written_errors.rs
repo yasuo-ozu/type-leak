@@ -240,13 +240,6 @@ const ROWS: &[Row] = &[
         cut: &["Rel < Self >"],
     },
     Row {
-        name: "the self type of an impl, cut from a bound that names Self",
-        item: "impl<T: Into<R0>> S1<T> { fn m<Y: AsRef<Self>>(y: Y, x: S1<T>) {} }",
-        values: false,
-        errors: &[(Reason::BoundCycle, "S1 < T >")],
-        cut: &["S1 < T >"],
-    },
-    Row {
         name: "a lifetime of a method that the copy would leave unconstrained",
         item: "trait Tr { fn f<'b>(&self, x: Wrap<'b>) -> &'b u8; }",
         values: false,
@@ -481,11 +474,10 @@ fn a_projection_of_self_is_recorded_before_the_host_replaces_it() {
     assert!(visit(&copy).is_ok());
 }
 
-/// `Self` in a predicate of a scope entered with `Leaker::enter_impl()`: the self type is cut at
-/// the end of the scope (F58), so a copy of the methods alone writes no error, and a copy that
-/// writes the self type does.
+/// `Self` in a predicate of a scope entered with `Leaker::enter_impl()`: the self type is no entry,
+/// so neither a copy of the methods nor one of the whole impl writes an error (F58).
 #[test]
-fn the_self_type_of_an_entered_impl_is_an_error_where_the_copy_writes_it() {
+fn the_self_type_of_an_entered_impl_is_no_error_where_the_copy_writes_it() {
     let item: ItemImpl = parse_quote!(
         impl<T: Into<R0>> S1<T> {
             fn m<Y: AsRef<Self>>(y: Y) {}
@@ -499,19 +491,16 @@ fn the_self_type_of_an_entered_impl_is_an_error_where_the_copy_writes_it() {
         view.visit_item(&method)
     });
     let tokens = leaker.into_referrer().to_token_stream();
-    let referrer: Referrer = parse2(tokens.clone()).unwrap();
-    assert_eq!(common::s(&referrer.errors()[0].syntax), "S1 < T >");
-    // Without a visitor, every error counts.
-    assert_eq!(referrer.clone().finish().unwrap_err().len(), 1);
     let finish = |copy: &mut Item| -> usize {
         let referrer: Referrer = parse2(tokens.clone()).unwrap();
+        assert!(common::types(&referrer).all(|ty| *ty != *item.self_ty));
         referrer
             .visitor(context, common::test_projection())
             .visit_item_mut(copy);
         referrer.finish().map_or_else(|errors| errors.len(), |()| 0)
     };
     assert_eq!(finish(&mut method.clone()), 0);
-    assert_eq!(finish(&mut Item::Impl(item)), 1);
+    assert_eq!(finish(&mut Item::Impl(item.clone())), 0);
 }
 
 /// The struct of F128 whose bound has the inputs `inputs`: `Self` there is an error without

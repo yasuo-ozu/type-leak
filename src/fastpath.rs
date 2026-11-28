@@ -8,7 +8,7 @@
 //! accepted by its primitive names, without analyzing it ([`Members`]):
 //!
 //! - The *header*: the attributes, the visibility and the generics (with the where clause) of the
-//!   item, the supertraits of a trait, and the trait and the self type of an impl. The analysis reads
+//!   item, the supertraits of a trait, and the trait of an impl (not its self type). The analysis reads
 //!   the defaults of the type parameters last, but they are part of the header: it reads both or
 //!   neither.
 //! - A *node*: a field (of a struct, a union or a variant of an enum), or an item of a trait or of an
@@ -200,10 +200,10 @@ impl<'a> Fast<'a> {
             Fast::Impl(item) => {
                 scan.attrs(&item.attrs)?;
                 scan.generics(&item.generics, true)?;
-                if let Some((_, path, _)) = &item.trait_ {
-                    scan.trait_path(path)?;
+                match &item.trait_ {
+                    Some((_, path, _)) => scan.trait_path(path),
+                    None => Some(()),
                 }
-                scan.ty(&item.self_ty)
             }
         }
     }

@@ -910,9 +910,8 @@ fn rows() -> Vec<Row> {
                 }
             ),
         },
-        // The self type of an impl, which a bound that names `Self` cuts: one error (the `Self` of
-        // the bound has none, F127). `Other` is a type (`Rules::bare_types()`), so it is leaked
-        // alone; without the rule the self type would be whole, with it (F123).
+        // The self type of an impl is no entry and no error, whatever its bound names. The visitor
+        // still replaces a type in the header that has the tokens and context of an entry.
         Row {
             name: "the self type of an impl",
             item: parse_quote!(
@@ -923,7 +922,7 @@ fn rows() -> Vec<Row> {
                     fn g(&self, y: Other) {}
                 }
             ),
-            errors: vec![rt(BoundCycle, parse_quote!(S<T, Other>))],
+            errors: vec![],
             live: vec![(0, parse_quote!(Other))],
             copy: parse_quote!(
                 impl<T> S<T, E0>

@@ -377,14 +377,14 @@ fn input_that_rustc_refuses_is_no_error_and_no_entry() {
         (
             "E0401 trait",
             "trait Tr<T: AsRef<Self>> { fn m() { impl ::p::W for X { fn f(&self, x: Rel<T>) {} } } }",
-            &["X"],
+            &[],
             "x : Rel < T >",
         ),
         (
             "E0401 whole",
             "trait Tr<T: AsRef<Self>> { fn m() { \
              impl<'a> ::p::W for X { fn f(&self, x: ::p::W<'a, T, dyn RelTr>) {} } } }",
-            &["X"],
+            &[],
             "x : :: p :: W < 'a , T , dyn RelTr >",
         ),
         (
@@ -549,44 +549,30 @@ fn reason_self_in_trait_predicate() {
     assert_item(&items[0], Reason::BoundCycle, "Rel < Self >");
 }
 
-/// The self type of an impl whose bound names `Self`.
-fn self_in_impl_self_type() -> Referrer {
-    let item: ItemImpl = parse_quote!(
-        impl<T> S<T> where T: AsRef<Option<Self>> {}
-    );
-    run(leaker_from(common::p_config()), |leaker| {
-        leaker.intern_impl(&item)
-    })
-}
-
 #[test]
-fn reason_self_in_impl_self_type() {
-    // The `Self` of the bound has no error of its own (F127): the self type is written as it is.
-    let items = errors(self_in_impl_self_type);
-    assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::BoundCycle, "S < T >");
-    assert_eq!(items[0].assumptions, [resolves(parse_quote!(S))]);
-}
-
-/// A required type in the self type of an impl, whose bound names a leaked type, and `Self` in the
-/// bound of a method: the copy writes the type as it is, with an error of its own (F127).
-fn self_in_impl_with_leaked_bound() -> Referrer {
-    let item: ItemImpl = parse_quote!(
-        impl<T: Into<R0>> S1<T> {
-            fn m<Y: AsRef<Self>>(y: Y) {}
-        }
-    );
-    run(leaker_from(common::p_config()), |leaker| {
-        leaker.intern_impl(&item)
-    })
-}
-
-#[test]
-fn reason_self_in_impl_with_leaked_bound() {
-    let items = errors(self_in_impl_with_leaked_bound);
-    assert_eq!(items.len(), 1);
-    assert_item(&items[0], Reason::BoundCycle, "S1 < T >");
-    assert_eq!(items[0].assumptions, [resolves(parse_quote!(S1))]);
+fn the_self_type_of_an_impl_is_no_error_whatever_its_bounds_name() {
+    // A bound that names `Self`, and one that names a leaked type with `Self` in a method: the self
+    // type is no entry, so neither is an error.
+    let items: [ItemImpl; 3] = [
+        parse_quote!(
+            impl<T> S<T> where T: AsRef<Option<Self>> {}
+        ),
+        parse_quote!(
+            impl<T: Into<R0>> S1<T> {
+                fn m<Y: AsRef<Self>>(y: Y) {}
+            }
+        ),
+        parse_quote!(
+            impl<T: Fn(Rel2), V: AsRef<Self>> ::p::W<Rel<T>, T, V> {}
+        ),
+    ];
+    for item in &items {
+        let referrer = run(leaker_from(common::p_config()), |leaker| {
+            leaker.intern_impl(item)
+        });
+        assert!(referrer.errors().is_empty(), "{}", s(item));
+        assert!(common::types(&referrer).all(|ty| s(ty) != s(&item.self_ty)));
+    }
 }
 
 /// A projection of `Self` in a predicate, where a bound of the generics names a leaked type.
@@ -1044,11 +1030,6 @@ fn every_trigger() -> Vec<(&'static str, Trigger)> {
         ("self_in_default", self_in_default),
         ("unprovable_bound", unprovable_bound),
         ("self_in_trait_predicate", self_in_trait_predicate),
-        ("self_in_impl_self_type", self_in_impl_self_type),
-        (
-            "self_in_impl_with_leaked_bound",
-            self_in_impl_with_leaked_bound,
-        ),
         (
             "self_projection_in_a_predicate",
             self_projection_in_a_predicate,

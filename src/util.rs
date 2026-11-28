@@ -1125,20 +1125,6 @@ pub(crate) fn bound_mentions_self(bound: &TypeParamBound) -> bool {
         .is_empty()
 }
 
-pub(crate) fn self_in_param(param: &GenericParam) -> Option<Syntax> {
-    find_self(|f| f.visit_generic_param(param))
-        .found
-        .into_iter()
-        .next()
-}
-
-pub(crate) fn self_in_predicate(predicate: &WherePredicate) -> Option<Syntax> {
-    find_self(|f| f.visit_where_predicate(predicate))
-        .found
-        .into_iter()
-        .next()
-}
-
 pub(crate) fn first_self_in_generics(generics: &Generics) -> Option<Syntax> {
     find_self(|f| f.visit_generics(generics))
         .found

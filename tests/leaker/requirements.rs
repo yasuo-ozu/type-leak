@@ -247,8 +247,6 @@ fn self_of_a_struct_enum_union_and_impl() {
         entries(&referrer),
         [
             common::entry_with_generics(parse_quote!(Rel<Self>), parse_quote!(<T>)),
-            // The self type of the impl is leaked, and shared with the `Wrap<T>` using `T` only.
-            common::entry_with_generics(parse_quote!(W<T>), parse_quote!(<T>)),
             common::entry_with_generics(parse_quote!(Wrap<T>), parse_quote!(<T>)),
             common::entry_with_generics(parse_quote!(Rel<Self>), parse_quote!(<'a, T>)),
             common::entry_with_generics(parse_quote!(Rel<Self>), Generics::default()),
@@ -259,7 +257,6 @@ fn self_of_a_struct_enum_union_and_impl() {
         common::selfs(&referrer),
         [
             "Self = S < T >",
-            "-",
             "-",
             "Self = E < 'a , T >",
             "Self = U",

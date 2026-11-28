@@ -750,10 +750,11 @@ fn every_item_kind_is_leaked_across_crates() {
         (9021, __tl_report_9021!(), ok("union", 3, 3, 3)),
         (9022, __tl_report_9022!(), ok("union", 2, 2, 2)),
         // impls: inherent, of a trait (also with a relative argument), and one that names no `Self`
-        (9031, __tl_report_9031!(), ok("impl-inherent", 6, 6, 6)),
-        (9032, __tl_report_9032!(), ok("impl-trait", 2, 5, 5)),
-        (9033, __tl_report_9033!(), ok("impl-inherent", 2, 2, 2)),
-        (9034, __tl_report_9034!(), ok("impl-trait", 2, 5, 5)),
+        // (the self type is no entry)
+        (9031, __tl_report_9031!(), ok("impl-inherent", 5, 6, 6)),
+        (9032, __tl_report_9032!(), ok("impl-trait", 1, 5, 5)),
+        (9033, __tl_report_9033!(), ok("impl-inherent", 1, 2, 2)),
+        (9034, __tl_report_9034!(), ok("impl-trait", 1, 5, 5)),
         // traits: `Self` not named, and an unsized implementor
         (9051, __tl_report_9051!(), ok("trait", 3, 3, 3)),
         (9053, __tl_report_9053!(), ok("trait", 4, 6, 6)),
@@ -832,7 +833,7 @@ fn every_item_kind_is_leaked_across_crates() {
         (9178, __tl_report_9178!(), ok("struct", 1, 1, 1)),
         (9179, __tl_report_9179!(), ok("impl-inherent", 1, 2, 2)),
         (9180, __tl_report_9180!(), ok("trait", 1, 0, 0)),
-        (9182, __tl_report_9182!(), ok("impl-inherent", 3, 2, 2)),
+        (9182, __tl_report_9182!(), ok("impl-inherent", 3, 3, 3)),
         (9183, __tl_report_9183!(), ok("struct", 3, 3, 3)),
         (
             9181,
@@ -845,7 +846,7 @@ fn every_item_kind_is_leaked_across_crates() {
         // `Self: 'x` brings `Self` into the context of an entry that does not name it: the bound
         // that is left out stays out, for a trait and for an impl (F47)
         (9200, __tl_report_9200!(), ok("trait", 2, 0, 0)),
-        (9201, __tl_report_9201!(), ok("impl-trait", 3, 2, 2)),
+        (9201, __tl_report_9201!(), ok("impl-trait", 2, 2, 2)),
         // the types in the values of an item (`check_values`): the consts and the default
         // methods of a trait
         (9141, __tl_report_9141!(), ok("trait", 5, 6, 6)),
@@ -1000,7 +1001,7 @@ fn every_item_kind_is_leaked_across_crates() {
         (9240, __tl_report_9240!(), ok("struct", 0, 1, 1)),
         (9241, __tl_report_9241!(), ok("trait", 1, 2, 2)),
         (9242, __tl_report_9242!(), ok("trait", 1, 2, 2)),
-        (9243, __tl_report_9243!(), ok("impl-inherent", 2, 3, 3)),
+        (9243, __tl_report_9243!(), ok("impl-inherent", 1, 3, 3)),
         (9244, __tl_report_9244!(), ok("struct", 2, 1, 1)),
     ];
     for (id, text, expected) in table {
@@ -2160,10 +2161,10 @@ fn an_optional_entry_that_holds_a_method_lifetime_is_copied_as_written() {
 /// F44 and F45: parts that the Visitor must leave as written, with a trait object inside whose
 /// lifetime comes from the path around it (`dyn SharedTr + 'a`), and the entry `dyn SharedTr`
 /// (`+ 'static`) elsewhere in the same item. The copy compiles in the Referrer's crate only if the
-/// part is not rewritten. The conflicts are about `Self`: named by a predicate of the trait, and
-/// named by the bound of an impl whose self type holds the generic. The struct nested in a module
-/// whose bound names its `Self` (9198) is no part any more: it is an entry for any type, with no
-/// error, which the copy writes with its own type.
+/// part is not rewritten. The conflict is about `Self` named by a predicate of the trait. The self
+/// type of an impl whose bound names `Self` (9197) is no entry and no part since the self-type step.
+/// The struct nested in a module whose bound names its `Self` (9198) is no part any more: it is an
+/// entry for any type, with no error, which the copy writes with its own type.
 #[test]
 fn parts_that_name_self_are_left_as_written() {
     use type_leak_test_leaker::kinds as l;
@@ -2172,7 +2173,8 @@ fn parts_that_name_self_are_left_as_written() {
 
     let table = [
         (9196, __tl_report_9196!(), allowed("trait", 1, 1, 1)),
-        (9197, __tl_report_9197!(), allowed("impl-inherent", 1, 2, 2)),
+        // (9197: the self type is no entry since the self-type step: no error.)
+        (9197, __tl_report_9197!(), ok("impl-inherent", 1, 2, 2)),
         (9198, __tl_report_9198!(), ok("struct", 2, 2, 2)),
     ];
     for (id, text, expected) in table {
@@ -2180,7 +2182,6 @@ fn parts_that_name_self_are_left_as_written() {
     }
 
     // The errors that were allowed: the reason, the kind of the cause and its tokens.
-    let obj = "::type_leak_test_leaker::kinds::ObjOf<'a,T,dynSharedTr>";
     assert_eq!(
         errors(__tl_errors_9196!()),
         [error(
@@ -2189,11 +2190,7 @@ fn parts_that_name_self_are_left_as_written() {
             "::type_leak_test_leaker::kinds::ObjOf<'a,Self,dynSharedTr>"
         )]
     );
-    // The `Self` of the bound has no error of its own (F127).
-    assert_eq!(
-        errors(__tl_errors_9197!()),
-        [error("BoundCycle", "Type", obj)]
-    );
+    assert_eq!(__tl_errors_9197!(), "");
     assert_eq!(__tl_errors_9198!(), "");
 
     // The hosts implement the traits, with `ObjOf<'a, .., dyn SharedTr + 'a>` in the signature as
@@ -2511,22 +2508,15 @@ fn the_bindings_in_a_discriminant_and_in_the_default_of_a_const_parameter_are_lo
     assert_eq!(copy.0, original.0);
 }
 
-/// Flat recovery: a type whose own path conflicts is written as it is, and the types in it are
-/// leaked as usual. `Two<T, Leaf>` is a conflict (`BoundCycle` in an impl whose bound names
-/// `Self`), copied with `Two` as written, and `Leaf` in it is the entry that `g` has too: the
-/// Referrer's crate replaces it (`Two<T, <..>::Type>`).
+/// The self type `Two<T, (Leaf,)>` of an impl whose bound names `Self` was a conflict (`BoundCycle`),
+/// copied with `Two` as written and `Leaf` in it leaked. Since the self-type step it is no entry and
+/// no error: `Leaf` of `g` is the entry.
 #[test]
 fn a_type_whose_own_path_conflicts_is_written_as_it_is_and_the_types_in_it_are_leaked() {
     use type_leak_test_leaker::*;
 
-    assert_reported!(9220, __tl_report_9220!(), allowed("impl-inherent", 1, 2, 2));
-    let reasons = |text: &'static str| -> Vec<String> {
-        errors(text)
-            .into_iter()
-            .map(|(reason, _, _)| reason)
-            .collect()
-    };
-    assert_eq!(reasons(__tl_errors_9220!()), ["BoundCycle"]);
+    assert_reported!(9220, __tl_report_9220!(), ok("impl-inherent", 1, 2, 2));
+    assert_eq!(__tl_errors_9220!(), "");
 }
 
 /// Flat recovery: the types in a type written as it is that hold the lifetime of a method are
@@ -2612,25 +2602,15 @@ fn a_type_that_holds_a_bare_identifier_and_keeps_a_method_lifetime_is_written_wh
     hosts::<r::Host9285>();
 }
 
-/// F123: the self type of an impl that a bound cuts from the entries is written whole when it holds
-/// a bare identifier, which may be a const: leaked alone, the const `LEN9286` was a type in the
-/// Repeater's impl (E0573 in the Leaker's crate). The error of the self type lists it, and `Leaf` of
-/// the method is the only entry. Fixture 9220 keeps the flat recovery for a type that holds none:
-/// `Two<T, (Leaf,)>` is written as it is, and `Leaf` in it is an entry.
+/// F123: the self type of an impl that a bound cut from the entries holds the const `LEN9286`: leaked
+/// alone, it was a type in the Repeater's impl (E0573 in the Leaker's crate). Since the self-type
+/// step the self type is no entry and no error; `Leaf` of the method is the only entry.
 #[test]
 fn the_self_type_of_an_impl_that_a_bound_cuts_is_written_whole_for_a_const_in_it() {
     use type_leak_test_leaker::*;
 
-    assert_reported!(9286, __tl_report_9286!(), allowed("impl-inherent", 1, 2, 2));
-    assert_eq!(
-        errors(__tl_errors_9286!()),
-        [error(
-            "BoundCycle",
-            "Type",
-            "::type_leak_test_leaker::kinds::ConstTwo9286<T,LEN9286>"
-        )]
-    );
-    assert_eq!(error_paths(__tl_errors_9286!()), ["LEN9286"]);
+    assert_reported!(9286, __tl_report_9286!(), ok("impl-inherent", 1, 2, 2));
+    assert_eq!(__tl_errors_9286!(), "");
 }
 
 /// F124: the error of a type that is written whole for a bare identifier lists every relative path
@@ -2682,63 +2662,37 @@ fn a_bare_name_in_the_turbofish_of_a_value_is_written_as_written() {
 /// F127: a required type in the self type of an impl, whose bound names a leaked type, with `Self`
 /// in a bound or where predicate. The copy wrote the type through the Repeater, so `Self` was a path
 /// whose impl needs `T: Into<Target9288>`, where the copy has `T: Into<path>` (E0277 in the
-/// Referrer's crate), and the error that said so had no assumption, so no rule dropped it. Now the
-/// type is written as it is, with one error whose assumption is its path (the Referrer's crate
-/// resolves it), and the bound's `Target9288` is the entry. 9289: the predicate is in the where
-/// clause of the impl, on a generic that the entry does not use, and the self type around it is cut
-/// by that bound too.
+/// Referrer's crate), and the error that said so had no assumption, so no rule dropped it. Since the
+/// self-type step the self type is no entry: no error, and the bound's `Target9288` is the entry.
+/// 9289: the predicate is in the where clause of the impl, on a generic that `Rel9289<U>` does not
+/// use.
 #[test]
 fn the_self_type_is_written_as_it_is_when_its_bound_names_a_leaked_type_and_a_predicate_names_self()
 {
     use type_leak_test_leaker::*;
 
-    assert_reported!(9288, __tl_report_9288!(), allowed("impl-inherent", 1, 2, 2));
-    assert_eq!(
-        errors(__tl_errors_9288!()),
-        [error("BoundCycle", "Type", "Sub9288<T>")]
-    );
-    assert_eq!(error_paths(__tl_errors_9288!()), ["Sub9288"]);
-    assert_reported!(9289, __tl_report_9289!(), allowed("impl-inherent", 1, 1, 1));
-    assert_eq!(
-        errors(__tl_errors_9289!()),
-        [error("BoundCycle", "Type", "Rel9289<U>")]
-    );
-    assert_eq!(error_paths(__tl_errors_9289!()), ["Rel9289"]);
+    assert_reported!(9288, __tl_report_9288!(), ok("impl-inherent", 1, 2, 2));
+    assert_eq!(__tl_errors_9288!(), "");
+    assert_reported!(9289, __tl_report_9289!(), ok("impl-inherent", 1, 1, 1));
+    assert_eq!(__tl_errors_9289!(), "");
 }
 
-/// F127's hole: the self type that a cut writes as it is (9291: its bound names a leaked type and a
-/// predicate names `Self`; 9292: a bound of the impl names `Self`) and the same type in an argument
-/// of a method, an entry with the same context. The Visitor replaced the self type with the entry
-/// too, so `Self` was a path through the Repeater, whose impl needs what the copy's header cannot
-/// prove (E0277, E0391). Now the part is written as it is at the self type only. In 9291 assuming
-/// the error vouches for `Sub9291`, so the entry goes too (`tests/findings` keeps it, F127).
+/// F127's hole: the self type that a cut wrote as it is (9291: its bound names a leaked type and a
+/// predicate names `Self`; 9292: a bound of the impl names `Self`; 9293: 9286's self type) and the
+/// same type in an argument of a method, an entry with the same context. The Visitor replaced the
+/// self type with the entry too, so `Self` was a path through the Repeater, whose impl needs what
+/// the copy's header cannot prove (E0277, E0391). Since the self-type step the self type is no
+/// entry and no error, and the argument is an entry; the copy here writes its header itself.
 #[test]
 fn the_cut_self_type_is_written_as_it_is_and_the_same_type_elsewhere_is_an_entry() {
     use type_leak_test_leaker::*;
 
-    assert_reported!(9291, __tl_report_9291!(), allowed("impl-inherent", 1, 3, 3));
-    assert_eq!(
-        errors(__tl_errors_9291!()),
-        [error("BoundCycle", "Type", "Sub9291<T>")]
-    );
-    assert_eq!(error_paths(__tl_errors_9291!()), ["Sub9291"]);
-    assert_reported!(9292, __tl_report_9292!(), allowed("impl-inherent", 1, 2, 2));
-    assert_eq!(
-        errors(__tl_errors_9292!()),
-        [error("BoundCycle", "Type", "Sub9292<T>")]
-    );
-    assert_eq!(error_paths(__tl_errors_9292!()), ["Sub9292"]);
-    // 9293: the whole self type of 9286, and the same type in a method, an entry.
-    assert_reported!(9293, __tl_report_9293!(), allowed("impl-inherent", 1, 2, 2));
-    assert_eq!(
-        errors(__tl_errors_9293!()),
-        [error(
-            "BoundCycle",
-            "Type",
-            "::type_leak_test_leaker::kinds::ConstTwo9286<T,LEN9286>"
-        )]
-    );
-    assert_eq!(error_paths(__tl_errors_9293!()), ["LEN9286"]);
+    assert_reported!(9291, __tl_report_9291!(), ok("impl-inherent", 2, 3, 3));
+    assert_eq!(__tl_errors_9291!(), "");
+    assert_reported!(9292, __tl_report_9292!(), ok("impl-inherent", 1, 2, 2));
+    assert_eq!(__tl_errors_9292!(), "");
+    assert_reported!(9293, __tl_report_9293!(), ok("impl-inherent", 1, 2, 2));
+    assert_eq!(__tl_errors_9293!(), "");
 }
 
 /// F128: the host of the copy for `Self` adds `'a` to the inputs of a bound whose output takes the

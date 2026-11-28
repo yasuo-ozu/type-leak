@@ -1456,10 +1456,11 @@ fn the_tokens_of_the_syntax_count() {
 fn the_entries_are_those_of_the_item_without_the_conflict() {
     let accepted = entries(&f_and_g());
     assert_eq!(accepted, entries(&g_only()));
-    // `g` still leaks `::p::X<dyn RelTr>` as a whole, as `dyn RelTr` is in it, and the self type.
+    // `g` still leaks `::p::X<dyn RelTr>` as a whole, as `dyn RelTr` is in it. The self type is no
+    // entry.
     let has = |ty: &str| accepted.iter().any(|entry| entry.0 == ty);
     assert!(has(":: p :: X < dyn RelTr >"));
-    assert!(has(":: p :: S"));
+    assert!(!has(":: p :: S"));
 }
 
 #[test]
@@ -1470,12 +1471,9 @@ fn allowed_paths_would_change_more() {
     leaker.intern_impl(&f_and_g());
     let referrer = leaker.into_referrer().clean();
     assert!(common::types(&referrer).all(|ty| *ty != parse_quote!(dyn RelTr)));
-    // `g` loses its entry too: only the types of the crate `p` are left.
+    // `g` loses its entry too: only the type of the crate `p` is left.
     let left: Vec<&Type> = common::types(&referrer).collect();
-    assert_eq!(
-        left,
-        [&parse_quote!(::p::S), &parse_quote!(::p::X<dyn RelTr>)]
-    );
+    assert_eq!(left, [&parse_quote!(::p::X<dyn RelTr>)]);
 }
 
 #[test]
@@ -1551,10 +1549,9 @@ fn the_syntax_of_an_array_with_a_closure_is_the_type_in_it() {
     let accepted = allowing(result.clone(), &causes);
     assert!(accepted.errors().is_empty());
     let referrer = accepted.clean();
-    // `::p::V<u8>` is an entry, as it is without the array, and nothing is for `h`; so is the self
-    // type.
+    // `::p::V<u8>` is an entry, as it is without the array, and nothing is for `h`.
     let found: Vec<&Type> = common::types(&referrer).collect();
-    assert_eq!(found, [&parse_quote!(::p::V<u8>), &parse_quote!(::p::S)]);
+    assert_eq!(found, [&parse_quote!(::p::V<u8>)]);
     let only_g: ItemImpl = parse_quote!(impl ::p::S { fn g(_: ::p::V<u8>) {} });
     assert_eq!(entries(&item), entries(&only_g));
     // `h` alone accepts nothing: it is not the syntax of the error.

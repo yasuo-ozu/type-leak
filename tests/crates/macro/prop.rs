@@ -378,9 +378,8 @@ fn ident(name: &str) -> Ident {
 ///   visitor writes with `Self` (`Finish` writes them for the Leaker's type).
 /// - `generics`: a struct, an enum or a union with no `Self`, in `enter_generics(..)`.
 /// - `trait`: a trait without a generic associated type, in `enter_trait(..)`.
-/// - `impl`: an impl in `enter_impl(.., None, ..)`, where only the self type and the arguments of
-///   the trait are visited (the shape of a macro that resolves the trait by its name, so it gives
-///   none). The generics and the items of the impl are not analyzed, and not compared.
+/// - `impl`: an impl in `enter_impl(.., None, ..)`, where only the arguments of the trait are
+///   visited (the shape of a macro that resolves the trait by its name, so it gives none). The generics and the items of the impl are not analyzed, and not compared.
 ///
 /// `via` (`Args::via`) analyzes the item within its scope by other calls of the same API; the
 /// analysis must be that of the plain scope ([`leak()`] compares them). `"view"` and `"nested"`
@@ -546,7 +545,6 @@ fn analyze_config<A: Allow>(
             let path = i.trait_.as_ref().map(|(_, path, _)| path);
             leaker
                 .enter_impl(&i.generics, &i.self_ty, path, |view| {
-                    view.visit_type(&i.self_ty);
                     if let Some((_, path, _)) = &i.trait_ {
                         for seg in &path.segments {
                             view.visit_path_arguments(&seg.arguments);
@@ -555,13 +553,11 @@ fn analyze_config<A: Allow>(
                 })
                 .0
         }
-        // `enter_impl` and the walk of syn: what `intern_impl()` does if no bound names `Self`.
+        // `enter_impl` and the walk of syn without the self type: what `intern_impl()` does.
         ("visit", "", Item::Impl(i)) => {
             let path = i.trait_.as_ref().map(|(_, path, _)| path);
             leaker
-                .enter_impl(&i.generics, &i.self_ty, path, |view| {
-                    syn::visit::visit_item_impl(view, i)
-                })
+                .enter_impl(&i.generics, &i.self_ty, path, |view| walk_impl(view, i))
                 .0
         }
         // The same by `View::enter_impl`, in the same outer scope.
@@ -569,10 +565,8 @@ fn analyze_config<A: Allow>(
             let path = i.trait_.as_ref().map(|(_, path, _)| path);
             leaker
                 .enter_generics(&Generics::default(), |view| {
-                    view.enter_impl(&i.generics, &i.self_ty, path, |view| {
-                        syn::visit::visit_item_impl(view, i)
-                    })
-                    .0
+                    view.enter_impl(&i.generics, &i.self_ty, path, |view| walk_impl(view, i))
+                        .0
                 })
                 .1
         }
@@ -621,7 +615,6 @@ fn analyze_scope<A: Allow>(leaker: &mut Leaker<A>, item: &Item, args: &Args) -> 
         ("impl", Item::Impl(i)) => {
             leaker
                 .enter_impl(&i.generics, &i.self_ty, None, |view| {
-                    view.visit_type(&i.self_ty);
                     if let Some((_, path, _)) = &i.trait_ {
                         for seg in &path.segments {
                             view.visit_path_arguments(&seg.arguments);
@@ -646,6 +639,21 @@ fn adt_head(item: &Item) -> (&Ident, &Generics) {
         Item::Enum(i) => (&i.ident, &i.generics),
         Item::Union(i) => (&i.ident, &i.generics),
         _ => unreachable!("not a struct, an enum or a union"),
+    }
+}
+
+/// The walk of syn over an impl (`syn::visit::visit_item_impl()`) without the self type, which the
+/// Leaker does not analyze.
+fn walk_impl<A: Allow>(view: &mut View<'_, '_, A>, i: &ItemImpl) {
+    for attr in &i.attrs {
+        view.visit_attribute(attr);
+    }
+    view.visit_generics(&i.generics);
+    if let Some((_, path, _)) = &i.trait_ {
+        view.visit_path(path);
+    }
+    for item in &i.items {
+        view.visit_impl_item(item);
     }
 }
 
@@ -797,6 +805,79 @@ pub(crate) fn identity_args(generics: &Generics) -> Vec<GenericArgument> {
 fn type_with_params(name: &Ident, generics: &Generics) -> Type {
     let args = identity_args(generics);
     parse_quote!(#name<#(#args),*>)
+}
+
+/// The alias `__tl_s_<id>` of the self type of an impl, which the Leaker's crate declares next to
+/// the impl: the Referrer's crate names the self type by it, as the Leaker leaks no self type.
+fn self_alias_name(id: u64) -> Ident {
+    ident(&format!("__tl_s_{}", id))
+}
+
+/// The generics of [`self_alias_name()`]: the lifetimes of the impl and the type and const
+/// parameters that its self type names (rustc refuses an unused one), with the bounds that name no
+/// other parameter and no `Self` (`T::Item` is resolved by them).
+fn self_alias_generics(i: &ItemImpl) -> Generics {
+    let self_ty = &i.self_ty;
+    let tokens = quote!(#self_ty);
+    let names = |tokens: &TokenStream, param: &GenericParam| match param {
+        GenericParam::Lifetime(_) => true,
+        _ => count_name(tokens.clone(), &param_name(param)) > 0,
+    };
+    let used = |param: &&GenericParam| names(&tokens, param);
+    let fits = |bound: TokenStream| {
+        count_name(bound.clone(), "Self") == 0
+            && (i.generics.params.iter())
+                .all(|param| names(&tokens, param) || !names(&bound, param))
+    };
+    let mut params: Punctuated<GenericParam, Token![,]> = Punctuated::new();
+    for param in i.generics.params.iter().filter(used) {
+        let mut param = param.clone();
+        if let GenericParam::Type(t) = &mut param {
+            t.bounds = t
+                .bounds
+                .iter()
+                .filter(|b| fits(quote!(#b)))
+                .cloned()
+                .collect();
+            for predicate in i.generics.where_clause.iter().flat_map(|w| &w.predicates) {
+                if let WherePredicate::Type(p) = predicate {
+                    let bounded = &p.bounded_ty;
+                    if p.lifetimes.is_none() && quote!(#bounded).to_string() == t.ident.to_string()
+                    {
+                        t.bounds
+                            .extend(p.bounds.iter().filter(|b| fits(quote!(#b))).cloned());
+                    }
+                }
+            }
+            t.colon_token = (!t.bounds.is_empty()).then(Default::default);
+        }
+        params.push(param);
+    }
+    Generics {
+        lt_token: Some(Default::default()),
+        params,
+        gt_token: Some(Default::default()),
+        where_clause: None,
+    }
+}
+
+/// The declaration of [`self_alias_name()`] for the impl `i`.
+fn self_alias(id: u64, i: &ItemImpl) -> TokenStream {
+    let name = self_alias_name(id);
+    let generics = self_alias_generics(i);
+    let self_ty = &i.self_ty;
+    quote! {
+        #[doc(hidden)]
+        #[allow(type_alias_bounds)]
+        pub type #name #generics = #self_ty;
+    }
+}
+
+/// The self type of the impl `i` in the module `leaker_path` of the Leaker's crate, by its alias.
+fn self_alias_type(id: u64, i: &ItemImpl, leaker_path: &Path) -> Type {
+    let name = self_alias_name(id);
+    let args = identity_args(&self_alias_generics(i));
+    parse_quote!(#leaker_path::#name<#(#args),*>)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2021,9 +2102,9 @@ fn nested_self<'a>(
 /// The Visitor does not know that type. The Leaker's impl of an entry that names `Self` is for the
 /// Leaker's own type or for the implementor of its trait (`Bound`), and the `Self` of the copy is
 /// neither where a trait is declared again (`<Name>Copy`: its `Self` has not the Leaker's trait),
-/// and in the self type of an impl (it has no `Self`). So the host of a trait and the type of an
-/// impl are written here, as the closure of the Visitor wrote them before it held the
-/// `Projection`, and the entries that need no `Self` are for `()` (the host `()`). The
+/// nor in an impl (a check has no `Self`). So the host of a trait and the type of an impl (its
+/// alias, [`self_alias_type()`]) are written here, as the closure of the Visitor wrote them before
+/// it held the `Projection`, and the entries that need no `Self` are for `()` (the host `()`). The
 /// entries that depend on the own `Self` of a nested item are not touched when they are for its
 /// own type (`Type`, `Bound`): `Visitor::with_nested_self()` wrote those ([`nested_self()`]). The
 /// site is the instantiation of the item or the placeholder of a default (`rewrite_defaults()`):
@@ -2301,39 +2382,16 @@ fn rewrite_with(
             projector.bound_self = Some(host_type(host.as_ref().unwrap(), dyn_host));
         }
         Item::Impl(i) => {
-            // The self type is written in the Leaker's crate: rewrite it like any type, as the
-            // self type of its impl (a part cut from it is written as written only there). It
-            // cannot name `Self`.
-            let mut shell = ItemImpl {
-                attrs: Vec::new(),
-                defaultness: None,
-                unsafety: None,
-                impl_token: i.impl_token,
-                generics: i.generics.clone(),
-                trait_: None,
-                self_ty: i.self_ty.clone(),
-                brace_token: i.brace_token,
-                items: Vec::new(),
-            };
-            referrer
-                .visitor(context, &projector.projection)
-                .visit_item_impl_mut(&mut shell);
-            let mut rewritten = *shell.self_ty;
-            let mut finish = Finish::new(&projector, None, false);
-            finish.visit_type_mut(&mut rewritten);
-            if let Some(e) = finish.error {
-                return Err(e);
-            }
-            projector.type_self = Some(rewritten);
-            // Inside a module or a block, only the entries that the visitor replaces count.
-            if wrap.is_some() {
-                projector.used.borrow_mut().clear();
-            }
+            // The Leaker leaks no self type: the copy names the Leaker's by its alias.
+            projector.type_self = Some(self_alias_type(args.id, i, leaker_path));
         }
         _ => (),
     }
     let error;
     let mut rewritten = item.clone();
+    if let (Item::Impl(copy), Some(self_ty)) = (&mut rewritten, &projector.type_self) {
+        *copy.self_ty = self_ty.clone();
+    }
     {
         // The module of the Leaker's crate that the item is in.
         let base = leaker_path.clone();
@@ -5815,6 +5873,9 @@ fn witnesses_of(original: &Item, args: &Args) -> Vec<TokenStream> {
         .iter()
         .map(|(j, pos)| witness_fn(args.id, *j, pos))
         .collect();
+    if let Item::Impl(i) = original {
+        out.push(self_alias(args.id, i));
+    }
     if !witnessed.is_empty() {
         let name = reverse_trait(args.id);
         let implementor = matches!(original, Item::Trait(_)).then(|| quote!(<__Self: ?Sized>));
@@ -5955,8 +6016,7 @@ struct StageCopy {
 }
 
 /// What the copy of a Referrer needs of it: the entries with their contexts, and the parts that
-/// are whole, have an anchor, a mark or the position `self_type` (a part cut from the self type
-/// of an impl: the visitor writes it as written there, so the copy needs it).
+/// are whole, have an anchor or a mark.
 fn copy_needs(referrer: &Referrer) -> (Vec<String>, Vec<String>) {
     use proc_macro2::{Delimiter, TokenTree};
     let entries = referrer
@@ -5973,7 +6033,7 @@ fn copy_needs(referrer: &Referrer) -> (Vec<String>, Vec<String>) {
             let mut done = |part: &mut Vec<TokenTree>| {
                 let needed = part.iter().any(|token| {
                     matches!(token, TokenTree::Ident(word)
-                        if word == "whole" || word == "sig" || word == "self_type" || word == "in")
+                        if word == "whole" || word == "sig" || word == "in")
                 });
                 if needed {
                     let text: TokenStream = part.drain(..).collect();
@@ -7168,29 +7228,6 @@ mod tests {
                 }
             )),
             [("U".to_string(), vec!["inner".to_string()])]
-        );
-    }
-
-    /// `copy_needs()` reads a part cut from the self type of an impl (`self_type`) as one the copy
-    /// needs, as it reads a whole part, one with an anchor and one with a mark.
-    #[test]
-    fn the_copy_of_a_stage_needs_the_part_cut_from_the_self_type_of_an_impl() {
-        let item: ItemImpl = parse_quote!(
-            impl<T: Into<R0>> S1<T> {
-                fn m<Y: AsRef<Self>>(y: Y, x: S1<T>) {}
-            }
-        );
-        let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude());
-        leaker.intern_impl(&item);
-        let referrer = leaker.into_referrer();
-        let tokens = referrer.to_token_stream().to_string();
-        assert!(tokens.contains("self_type"), "{}", tokens);
-        // Not after `recovered()`: vouching for `S1` removes the entry `S1<T>`, and so the part.
-        let (_, parts) = copy_needs(&referrer);
-        assert!(
-            parts.iter().any(|part| part.contains("self_type")),
-            "{:?}",
-            parts
         );
     }
 

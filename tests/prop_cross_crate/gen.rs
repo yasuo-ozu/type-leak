@@ -5923,7 +5923,7 @@ impl Gen {
     }
 
     /// Whether an impl with these generics is analyzed through `enter_impl` (a third of those that
-    /// can be), which visits the self type and the arguments of the trait only: the generics are
+    /// can be), which visits the arguments of the trait only: the generics are
     /// not analyzed, so they must not name a type that the Leaker leaks, nor `Self`.
     fn impl_scope(&mut self, generics: &str) -> &'static str {
         let relative = self

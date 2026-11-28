@@ -196,7 +196,7 @@ pub fn path_texts(error: &ErrorItem) -> Vec<String> {
 }
 
 /// The parts that the Referrer carries, as it serializes them after the format tag: `KIND (CAUSE)
-/// CONTEXT [whole] [sig (MARK)] [predicate] [self_type] [in (TYPE) CONTEXT]`, one string for each.
+/// CONTEXT [whole] [sig (MARK)] [predicate] [in (TYPE) CONTEXT]`, one string for each.
 pub fn parts_of(referrer: &Referrer) -> Vec<String> {
     let mut tokens = template_quote::ToTokens::to_token_stream(referrer)
         .into_iter()
@@ -1522,6 +1522,20 @@ impl<'ast> syn::visit::Visit<'ast> for WrittenPaths<'_> {
     }
 
     fn visit_item_macro(&mut self, _: &'ast ItemMacro) {}
+
+    // The Leaker does not read the self type of an impl: the copy writes its own header.
+    fn visit_item_impl(&mut self, item: &'ast ItemImpl) {
+        for attr in &item.attrs {
+            self.visit_attribute(attr);
+        }
+        self.visit_generics(&item.generics);
+        if let Some((_, path, _)) = &item.trait_ {
+            self.visit_path(path);
+        }
+        for member in &item.items {
+            self.visit_impl_item(member);
+        }
+    }
 
     fn visit_impl_item_macro(&mut self, _: &'ast ImplItemMacro) {}
 

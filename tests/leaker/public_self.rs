@@ -144,8 +144,7 @@ fn only_a_pub_item_of_intern_has_a_public_self() {
     let referrer = leaker.into_referrer();
     assert_eq!(
         common::selfs(&referrer),
-        // `W<U>`, the relative self type of the impl, is an entry too.
-        ["Self = S < T >", "-", "Self = W < U >", "Self = N"]
+        ["Self = S < T >", "Self = W < U >", "Self = N"]
     );
 }
 

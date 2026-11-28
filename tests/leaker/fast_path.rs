@@ -748,7 +748,7 @@ fn the_analysis_skips_the_parts_that_the_scan_accepts() {
             &["tl_probe_1", "tl_probe_3"],
         ),
         (
-            "impl ::core::clone::Clone for Local { fn clone(&self) -> Self { todo!() } type A = u8; }",
+            "impl ::core::convert::From<Local> for Local { fn from(x: u8) -> Self { todo!() } type A = u8; }",
             &["tl_probe"],
         ),
         (

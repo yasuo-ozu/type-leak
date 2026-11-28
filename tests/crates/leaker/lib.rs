@@ -1774,9 +1774,9 @@ pub mod kinds {
     }
 
     /// A type that the Leaker knows is declared with the bounds that it keeps whole: the self type
-    /// of an impl (the entry `Bounded<T>` is well-formed only with `T: Fn(WIt<T>)`), and `Self` of
-    /// a struct (the entry `Wrap<Self>`), though the entries that do not name them (`Wrap<T>`)
-    /// leave the bound out.
+    /// of an impl written out (the entry `Bounded<T>` is well-formed only with `T: Fn(WIt<T>)`), and
+    /// `Self` of a struct (the entry `Wrap<Self>`), though the entries that do not name them
+    /// (`Wrap<T>`) leave the bound out.
     pub struct Bounded<T: Iterator<Item = u8>>(pub T)
     where
         T: Fn(::type_leak_test_leaker::kinds::WIt<T>);
@@ -1786,7 +1786,7 @@ pub mod kinds {
     where
         T: Fn(::type_leak_test_leaker::kinds::WIt<T>),
     {
-        pub fn m(&self, _x: Wrap<T>) {}
+        pub fn m(&self, _x: Wrap<T>, _y: Bounded<T>) {}
     }
 
     #[prop_leak(id = 9183, prelude = true)]
@@ -2284,10 +2284,8 @@ pub mod kinds {
     pub struct Two<A: ?Sized, B: ?Sized>(pub PhantomData<(*const A, *const B)>);
     pub struct Leaf;
 
-    /// The self type of the impl has a bound that names `Self` (`BoundCycle`; the `Self` of the
-    /// bound has no error of its own, F127): `Two<T, (Leaf,)>` is written as it is, and `Leaf` in
-    /// it is an entry, as in the method. (A bare `Leaf` may be a const, and the type that holds it
-    /// is written whole, F123.)
+    /// The self type of the impl has a bound that names `Self`: it was a `BoundCycle`. Since the
+    /// self-type step it is no entry and no error, and `Leaf` of the method is the entry.
     #[prop_leak_accept(id = 9220, prelude = true)]
     impl<T: ::core::convert::AsRef<Option<Self>>> Two<T, (Leaf,)> {
         pub fn g(&self, _y: Leaf) {}
@@ -2330,8 +2328,8 @@ pub mod kinds {
         fn g(&self, y: ::type_leak_test_leaker::kinds::Bare<dyn SharedTr>);
     }
 
-    /// The same for the self type of an impl, whose bound names `Self` (`BoundCycle`): it is
-    /// copied as written (F44).
+    /// The same for the self type of an impl, whose bound names `Self`: it was a `BoundCycle`
+    /// copied as written (F44). Since the self-type step it is no entry and no error.
     #[prop_leak_accept(
         id = 9197,
         prelude = true,
@@ -2867,17 +2865,16 @@ pub mod kinds {
     }
 
     // F123 (`tests/findings/findings.rs`): the self type of an impl that a bound cuts from the
-    // entries is written whole when it holds a bare identifier. It fails to build on the code before
-    // the fix.
+    // entries holds a bare identifier. It fails to build on the code before the fix.
 
     /// A const and a type with a const parameter (fixture 9286).
     pub const LEN9286: usize = 2;
     pub struct ConstTwo9286<T, const N: usize>(pub PhantomData<T>);
 
-    /// 9286: the bound of `T` names `Self`, so the self type is no entry (`BoundCycle`), and it
-    /// holds `LEN9286`, which is a const. It was written as it is with `LEN9286` leaked alone: the
-    /// Repeater's impl was `type Type = LEN9286;`, E0573 in this crate. Now the self type is
-    /// written whole, and `Leaf` of the method is the entry.
+    /// 9286: the bound of `T` names `Self`, and the self type holds `LEN9286`, which is a const. It
+    /// was written as it is with `LEN9286` leaked alone: the Repeater's impl was `type Type =
+    /// LEN9286;`, E0573 in this crate. Since the self-type step the self type is no entry and no
+    /// error, and `Leaf` of the method is the entry.
     #[prop_leak_accept(
         id = 9286,
         prelude = true,
@@ -2945,8 +2942,8 @@ pub mod kinds {
     }
 
     // F127 (`tests/findings/findings.rs`): a required type in the self type of an impl whose bound
-    // names a leaked type is written as it is when a bound or where predicate names `Self`. It fails
-    // to build on the code before the fix.
+    // names a leaked type, and a bound or where predicate that names `Self`. It fails to build on
+    // the code before the fix. Since the self-type step the self type is no entry and no error.
 
     /// Types of this crate (fixtures 9288 and 9289).
     pub struct Sub9288<T>(pub T);
@@ -2958,17 +2955,15 @@ pub mod kinds {
     /// 9288: the bound of `T` names `Target9288`, which is leaked, and the bound of the method names
     /// `Self`. The copy wrote `Sub9288<T>` through the Repeater, so `Self` was a path whose impl
     /// needs `T: Into<Target9288>`, where the copy has `T: Into<path>`: E0277 in the Referrer's crate,
-    /// and an error that no rule could allow. Now `Sub9288<T>` is written as it is (`BoundCycle`,
-    /// one path), and `Target9288` is the entry.
+    /// and an error that no rule could allow. `Target9288` is the entry.
     #[prop_leak_accept(id = 9288, prelude = true)]
     impl<T: Into<Target9288>> Sub9288<T> {
         pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y) {}
     }
 
     /// 9289: the same with the predicate in the where clause of the impl, which names `Self` for
-    /// `T`, a generic that `Rel9289<U>` does not use: the entry of `Rel9289<U>` has the bound of
-    /// `U`, which names `Target9289`, and the self type around it is cut by the bound of `T`. The
-    /// error is the one of `Rel9289<U>`, written as it is.
+    /// `T`, a generic that `Rel9289<U>` does not use: `Rel9289<U>` in the self type has the bound of
+    /// `U`, which names `Target9289`.
     #[prop_leak_accept(
         id = 9289,
         prelude = true,
@@ -2979,10 +2974,10 @@ pub mod kinds {
     {
     }
 
-    // F127's hole (`tests/findings/findings.rs`): the self type that the cut writes as it is is
-    // written so only there, and the same type and context elsewhere in the impl is an entry. They
-    // fail to build on the code before the fix (9293 also builds before, with the type written as
-    // it is in the method too).
+    // F127's hole (`tests/findings/findings.rs`): the self type that the cut wrote as it is, and the
+    // same type and context elsewhere in the impl, an entry. They fail to build on the code before
+    // the fix (9293 also builds before, with the type written as it is in the method too). Since the
+    // self-type step the self type is no entry and no error.
 
     /// Types of this crate (fixtures 9291 and 9292).
     pub struct Sub9291<T>(pub T);
@@ -2991,24 +2986,23 @@ pub mod kinds {
 
     /// 9291: as 9288, with `Sub9291<T>` also in an argument of the method. That one is an entry, with
     /// the context of the self type, and the Referrer replaced the self type with it too, so `Self`
-    /// was a path through the Repeater again: E0277, as before 9288's fix. Accepted, `Sub9291` is
-    /// vouched, so the entry goes (`tests/findings` keeps it with the error, F127).
+    /// was a path through the Repeater again: E0277, as before 9288's fix.
     #[prop_leak_accept(id = 9291, prelude = true)]
     impl<T: Into<Target9291>> Sub9291<T> {
         pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y, _x: Sub9291<T>) {}
     }
 
-    /// 9292: the bound of the impl names `Self`, so the self type is cut by it, and the method has
-    /// the same type in an argument. The Referrer replaced the self type with the entry (E0391 and
-    /// E0277: the header of the impl names a path whose impl is for `Self`).
+    /// 9292: the bound of the impl names `Self`, which cut the self type, and the method has the same
+    /// type in an argument. The Referrer replaced the self type with the entry (E0391 and E0277: the
+    /// header of the impl names a path whose impl is for `Self`).
     #[prop_leak_accept(id = 9292, prelude = true)]
     impl<T: ::core::convert::AsRef<Self>> Sub9292<T> {
         pub fn f(&self, _x: Sub9292<T>) {}
     }
 
-    /// 9293: 9286's self type, which holds the const `LEN9286` and is written whole, and the same type
-    /// in an argument of the method: an entry (the holder of the const, whole), which was written as
-    /// it is with the self type.
+    /// 9293: 9286's self type, which holds the const `LEN9286`, and the same type in an argument of
+    /// the method: an entry (the holder of the const, whole), which was written as it is with the
+    /// self type.
     #[prop_leak_accept(id = 9293, prelude = true, bare_types = false)]
     impl<T: ::core::convert::AsRef<Option<Self>>>
         ::type_leak_test_leaker::kinds::ConstTwo9286<T, LEN9286>

@@ -132,8 +132,6 @@ fn plain(text: &str) -> String {
 enum Blames<'a> {
     /// A type that is leaked too.
     Leaked,
-    /// `Self`, the self type of an impl.
-    SelfType,
     /// `Self::A` (or `<Self as Tr>::A`), as written.
     SelfAssoc(&'a str),
     /// An associated type that rustc normalizes (`T::Item`), as written.
@@ -155,13 +153,6 @@ fn blame_texts(blames: Blames) -> (String, String) {
             "names a leaked type, which the copy writes as a path through the Repeater too, and \
              rustc cannot normalize it in a bound or where predicate while it checks the bounds \
              (E0277, E0275)"
-                .to_string(),
-        ),
-        Blames::SelfType => (
-            "`Self`, which is a leaked type".to_string(),
-            "names `Self`, which the copy writes as the self type of the impl, a path through \
-             the Repeater that rustc has not normalized yet in the environment, where it must \
-             prove the bound (E0277, E0271)"
                 .to_string(),
         ),
         Blames::SelfAssoc(path) => (
@@ -248,7 +239,6 @@ fn assert_unstable<T, E: std::ops::Deref<Target = [ErrorItem]>>(
         Blames::Leaked | Blames::LeakedInImpl => {
             "write the leaked type of the bound with an absolute path".to_string()
         }
-        Blames::SelfType => "write the bound without `Self`".to_string(),
         Blames::SelfAssoc(path) | Blames::Projection(path) => {
             format!("write the bound without `{}`", plain(path))
         }
@@ -269,57 +259,6 @@ fn assert_unstable<T, E: std::ops::Deref<Target = [ErrorItem]>>(
         "{}, or use `{}` outside the bounds and where predicates",
         advice,
         plain(ty)
-    );
-    assert_eq!(all_helps(&err), [help], "`{}`", s(item));
-    err
-}
-
-/// Like `assert_unstable()` for a type `ty` of the self type `self_ty` of an impl, when a bound or
-/// where predicate names `Self` (F127): the copy writes `ty` as it is. The error has the two notes,
-/// the headline and the help that say what the bound `blames`.
-fn assert_self_cut<T, E: std::ops::Deref<Target = [ErrorItem]>>(
-    item: &impl template_quote::ToTokens,
-    result: std::result::Result<T, E>,
-    ty: &str,
-    self_ty: &str,
-    bound: &str,
-    blames: Blames,
-) -> Vec<ErrorItem> {
-    let (ty, bound) = (plain(ty), plain(bound));
-    let (ty, bound) = (ty.as_str(), bound.as_str());
-    let (what, tail) = blame_texts(blames);
-    let headline = format!(
-        "`{}` is in the self type of the impl, a bound of its generics names {}, and `Self` is in \
-         a bound or where predicate",
-        ty, what
-    );
-    let err = assert_rejected(item, result, &[&headline]);
-    let is = if self_ty == ty {
-        format!("`Self` is `{}`, the self type of the impl", ty)
-    } else {
-        format!(
-            "`Self` is the self type `{}` of the impl, which contains `{}`",
-            self_ty, ty
-        )
-    };
-    let note = format!(
-        "{}. The copy writes `{}` as a path through the Repeater, whose impl needs the bound `{}` \
-         of its generics, and that bound {}",
-        is, ty, bound, tail
-    );
-    assert_eq!(
-        all_notes(&err),
-        [
-            note,
-            "it cannot be leaked as a whole because of `Self`".to_string()
-        ],
-        "`{}`",
-        s(item)
-    );
-    let help = format!(
-        "write `{}` with an absolute path, or the bound or where predicate that names `Self` \
-         without it",
-        ty
     );
     assert_eq!(all_helps(&err), [help], "`{}`", s(item));
     err
@@ -577,20 +516,32 @@ fn f03_where_predicate_pulls_param_into_context() {
 
 // ── F5 ───────────────────────────────────────────────────────────────────────
 
-/// F5 (limitation): no `T: 'a` is recorded for a path with a lifetime; a written bound is.
+/// F5 (fixed for the self type of an impl; limitation elsewhere): no `T: 'a` is recorded for a path
+/// with a lifetime; a written bound is.
 ///
 /// Trigger: `impl<'a, T> E<'a, T>` with `struct E<'a, T> { f: &'a mut T }`: rustc infers `T: 'a`,
-/// the Repeater's impl for `E<'a, T>` has none (E0309).
-/// Cause: the Leaker cannot read a path's definition (`Leaker` docs, "Outlives bounds").
-/// Limitation: a guessed bound would make the copy stricter than the original. Write the bound: it
+/// and the Repeater's impl of the self type `E<'a, T>` had none (E0309, ISSUES #22 L1).
+/// Fix: since the self-type step, the self type of an impl is no entry.
+/// Limitation: the same path as an entry elsewhere (`x: E<'a, T>`) still gets no `T: 'a`, as the
+/// Leaker cannot read a path's definition (`Leaker` docs, "Outlives bounds"). Write the bound: it
 /// is recorded.
 #[test]
 fn f05_inferred_outlives_of_self_type() {
     let encode = |result: &Referrer, ix: usize| common::impl_args(&impl_of(result, ix));
 
-    // As written: nothing is recorded, so the impl cannot prove `T: 'a`.
+    // The self type is no entry.
     let item: ItemImpl = parse_quote! {
         impl<'a, T> E<'a, T> { pub fn f(&self) -> Rel { loop {} } }
+    };
+    let mut leaker = common::std_leaker();
+    leaker.intern_impl(&item);
+    let referrer = leaker.into_referrer().clean();
+    let found: Vec<String> = common::types(&referrer).map(s).collect();
+    assert_eq!(found, ["Rel"]);
+
+    // As an argument: nothing is recorded, so the impl cannot prove `T: 'a`.
+    let item: ItemImpl = parse_quote! {
+        impl<'a, T> ::p::S<'a, T> { pub fn f(&self, x: E<'a, T>) {} }
     };
     let mut leaker = common::std_leaker();
     leaker.intern_impl(&item);
@@ -601,7 +552,7 @@ fn f05_inferred_outlives_of_self_type() {
 
     // With the bound written: recorded, and encoded.
     let item: ItemImpl = parse_quote! {
-        impl<'a, T: 'a> E<'a, T> { pub fn f(&self) -> Rel { loop {} } }
+        impl<'a, T: 'a> ::p::S<'a, T> { pub fn f(&self, x: E<'a, T>) {} }
     };
     let mut leaker = common::std_leaker();
     leaker.intern_impl(&item);
@@ -643,7 +594,7 @@ fn f06_impl_assoc_type_of_self_in_repeater() {
         Some("replace `Self::A` with `<Self as ::leaker::m::Tr>::A`")
     );
 
-    // A bound of the generics of the entry that names it.
+    // A bound of the generics of the entry that names it (the self type `W<T>` is no entry).
     let item: ItemImpl = parse_quote! {
         impl<T: ::p::Tr<Self::A>> ::leaker::m::Tr for W<T> {
             type A = u8;
@@ -655,13 +606,9 @@ fn f06_impl_assoc_type_of_self_in_repeater() {
     let err = errors_of(leaker);
     let headlines: Vec<&str> = err.iter().map(|item| item.message.as_str()).collect();
     assert_eq!(
-        headlines[..2],
-        [
-            "write `<Self as ::leaker::m::Tr>::A` instead of `Self::A` in a bound of the \
-             generics of `W<T>`: the copy cannot tell which trait `A` comes from",
-            "write `<Self as ::leaker::m::Tr>::A` instead of `Self::A` in a bound of the \
-             generics of `Rel<T>`: the copy cannot tell which trait `A` comes from"
-        ]
+        headlines[..1],
+        ["write `<Self as ::leaker::m::Tr>::A` instead of `Self::A` in a bound of the generics of \
+          `Rel<T>`: the copy cannot tell which trait `A` comes from"]
     );
 
     // Accepted: not in an entry, or the trait is named, or in a trait.
@@ -964,12 +911,13 @@ fn f09_fn_pointer_self_predicate_print() {
 
 // ── F11 ──────────────────────────────────────────────────────────────────────
 
-/// F11 (limitation): a copy of an impl whose self type is an entry.
+/// F11 (fixed): a copy of an impl whose self type is an entry.
 ///
-/// Trigger: `impl<T> ::p::Tr for Imp<T> {}` with `Imp` relative: the copy's self type is a
+/// Trigger: `impl<T> ::p::Tr for Imp<T> {}` with `Imp` relative: the copy's self type was a
 /// projection, which does not constrain `T` (E0207; E0118 or E0116 inherent).
-/// Limitation: a macro should check such an impl, not copy it. The test pins the entry: the whole
-/// self type.
+/// Fix: since the self-type step, the self type of an impl is no entry, and the copy writes the
+/// header as written. Left as is (ISSUES #22 i-1): a visited header still has a type replaced where
+/// an entry elsewhere has its tokens and context.
 #[test]
 fn f11_copied_impl_param_constrained_only_by_leaked_type() {
     let item: ItemImpl = parse_quote! {
@@ -978,18 +926,22 @@ fn f11_copied_impl_param_constrained_only_by_leaked_type() {
     let mut leaker = common::std_leaker();
     let context = leaker.intern_impl(&item);
     let referrer = leaker.into_referrer().clean();
-    let ix = entry_index(&referrer, "Imp < T >");
-    assert_eq!(context_text(&referrer, ix), "< T >");
-    let args = common::generic_args(&common::entry(&referrer, ix).generics, common::identity)
-        .unwrap()
-        .iter()
-        .map(s)
-        .collect::<Vec<_>>();
-    assert_eq!(args, ["T"]);
+    assert!(referrer.is_empty());
+    assert_eq!(
+        rewrite(&referrer, context, Item::Impl(item.clone())),
+        s(&item)
+    );
+    // The same type in a method is an entry, and the visitor replaces it in the header too.
+    let item: ItemImpl = parse_quote! {
+        impl<T> ::p::Tr for Imp<T> { fn f(&self, x: Imp<T>) {} }
+    };
+    let mut leaker = common::std_leaker();
+    let context = leaker.intern_impl(&item);
+    let referrer = leaker.into_referrer().clean();
     assert_eq!(
         rewrite(&referrer, context, Item::Impl(item)),
         s(&quote! {
-            impl<T> ::p::Tr for P<0usize> {}
+            impl<T> ::p::Tr for P<0usize> { fn f(&self, x: P<0usize>) {} }
         })
     );
 }
@@ -1214,12 +1166,13 @@ fn f12_elided_lifetime_in_fn_sugar_with_generics() {
 /// Trigger: `impl<T> S<T> where T: AsRef<Option<Self>> { fn f(&self, a: Rel) {} }` (also inline, in
 /// a trait impl, or `impl<T: AsRef<Self>> ::p::W<Rel<T>>`): the entry `S<T>` is its own `Self`
 /// (E0277, E0391).
-/// Fix: rejected, also nested. Not rejected: an optional self type, a self type that is no entry, a
-/// bound on a generic that no entry of the self type uses (F19), a `Self: 'a` (F143).
+/// Fix: first an error; since the self-type step, the self type of an impl is no entry, so the
+/// bound makes no cycle. Such an impl is accepted with the entries of the rest of the item, also
+/// nested, and the copy writes the header as written.
 #[test]
 fn f13_impl_bound_names_self_of_leaked_self_type() {
-    // Each with the type that the error names, and the entries of the rest of the item.
-    let rejected: Vec<(ItemImpl, &str, &[&str])> = vec![
+    // Each with the entries of the rest of the item: no type of the self type.
+    let items: Vec<(ItemImpl, &[&str])> = vec![
         (
             parse_quote!(
                 impl<T> S<T>
@@ -1229,7 +1182,6 @@ fn f13_impl_bound_names_self_of_leaked_self_type() {
                     fn f(&self, a: Rel) {}
                 }
             ),
-            "S<T>",
             &["Rel"],
         ),
         (
@@ -1238,7 +1190,6 @@ fn f13_impl_bound_names_self_of_leaked_self_type() {
                     fn f(&self, a: Rel) {}
                 }
             ),
-            "S<T, N>",
             &["Rel"],
         ),
         (
@@ -1250,232 +1201,99 @@ fn f13_impl_bound_names_self_of_leaked_self_type() {
                     fn f(&self, a: Rel) {}
                 }
             ),
-            "S<T>",
             &["Rel"],
         ),
-        // A type in the self type.
         (
             parse_quote!(
                 impl<T: AsRef<Self>> ::p::W<Rel<T>> {
                     fn f(&self, a: Rel) {}
                 }
             ),
-            "Rel<T>",
-            &[],
+            &["Rel"],
         ),
         (
             parse_quote!(
                 impl<'a, T: 'a> ::p::Tr<Rel2> for ::p::W<&'a Rel<T>> where T: AsRef<Self> {}
             ),
-            "&'a Rel<T>",
             &["Rel2"],
         ),
-    ];
-    let optional: Vec<ItemImpl> = vec![
-        // An absolute path of a crate that the Leaker does not allow: an optional entry.
-        parse_quote!(
-            impl<T> ::ext::S<T> where T: AsRef<Option<Self>> {}
+        (
+            parse_quote!(
+                impl<'a, T: AsRef<Self>> ::p::Tr for ::p::W<&'a (Rel2, T)> {}
+            ),
+            &[],
         ),
-        parse_quote!(
-            impl<T: AsRef<Self>> ::p::Tr for ::ext::W<T> {}
+        // An optional type of another crate in the self type.
+        (
+            parse_quote!(
+                impl<T: AsRef<Self>, U> ::p::Tr<Rel<U>> for ::p::W<::ext::S<T>, ::ext::V<U>> {}
+            ),
+            &["Rel<U>"],
         ),
-        // The type of the self type that depends on `Self` is optional, and the other is not.
-        parse_quote!(
-            impl<T: AsRef<Self>, U> ::p::Tr<Rel<U>> for ::p::W<::ext::S<T>, ::ext::V<U>> {}
-        ),
-        // The parts are the optional entries, not the tuple that holds them.
-        parse_quote!(
-            impl<T: AsRef<Self>> ::p::Tr for ::p::W<(::ext::A<T>, ::ext::B<T>, T)> {}
-        ),
-        // The same under a reference, which the optional entry under it cannot stand for.
-        parse_quote!(
-            impl<'a, T: AsRef<Self>, U> ::p::Tr for ::p::W<&'a (::ext::S<T>, ::ext::V<U>)> {}
-        ),
-    ];
-    let controls: Vec<ItemImpl> = vec![
-        // The self type is not leaked: it is copied as written.
-        parse_quote!(
-            impl<T> ::p::S<T>
-            where
-                T: AsRef<Option<Self>>,
-            {
-                fn f(&self, a: Rel) {}
-            }
-        ),
-        // The bounds do not name `Self`.
-        parse_quote!(
-            impl<T> S<T>
-            where
-                T: AsRef<Option<Rel2>>,
-            {
-                fn f(&self, a: Rel) {}
-            }
-        ),
-        // `Self` is in a signature, not in a bound.
-        parse_quote!(
-            impl<T: Clone> S<T> {
-                fn f(&self, a: Option<Self>) {}
-            }
-        ),
-        // The bound is on a generic that the entries of the self type do not use.
-        parse_quote!(
-            impl<T: AsRef<Self>, U> ::p::W<T, Rel<U>> {
-                fn f(&self, a: Rel) {}
-            }
-        ),
-        // The same as a where predicate, in an impl of a trait, with the bound inline or not.
-        parse_quote!(
-            impl<T, U> ::p::W<T, Rel<U>>
-            where
-                T: AsRef<Self>,
-            {
-                fn f(&self, a: Rel) {}
-            }
-        ),
-        parse_quote!(
-            impl<T: AsRef<Self>, U> ::p::Tr for ::p::W<T, Rel<U>> {}
-        ),
-        parse_quote!(
-            impl<T, U> ::p::Tr for ::p::W<T, Rel<U>> where T: AsRef<Self> {}
-        ),
-        // Two generics that no entry uses have the bound, and the one that an entry uses has a
-        // bound that is stable.
-        parse_quote!(
-            impl<T: AsRef<Self>, U: Clone, V: AsRef<Self>> ::p::W<T, Rel<U>, V> {}
-        ),
-        // A generic with a bound that names a leaked type, which no entry in the self type uses.
-        parse_quote!(
-            impl<T: Fn(Rel2<u8>), U, V: AsRef<Self>> ::p::W<T, Rel<U>, V> {
-                fn f(&self, a: Rel) {}
-            }
-        ),
-        // `Self` in a bound of a method, and in a where predicate on the type itself.
-        parse_quote!(
-            impl<T, U> ::p::W<T, Rel<U>> where Self: Sized {}
-        ),
-        parse_quote!(
-            impl<T, U> ::p::W<T, Rel<U>> {
-                fn f<X: AsRef<Self>>(&self, x: X, a: Rel) {}
-            }
-        ),
-        // An entry in the trait's arguments or in a method that depends on `Self` (a position, not
-        // a predicate): the Repeater's impl is for the self type, which the copy writes.
-        parse_quote!(
-            impl<T: AsRef<Self>, U> ::p::Tr<Rel2<T>> for ::p::W<T, Rel<U>> {}
-        ),
-        parse_quote!(
-            impl<T: AsRef<Self>, U> ::p::W<T, Rel<U>> {
-                fn f(&self, a: Rel2<T>) {}
-            }
-        ),
-        // An entry in a predicate that does not depend on `Self` (`Sized`: with another trait the
-        // predicate is F139's).
-        parse_quote!(
-            impl<T: AsRef<Self>, U> ::p::Tr for ::p::W<T, Rel<U>> where Rel2<U>: Sized {}
-        ),
-        // The parts of the self type are the entries, not the tuple that holds them: it would be
-        // cheaper, but depends on `Self`.
-        parse_quote!(
-            impl<T: AsRef<Self>> ::p::Tr for ::p::W<(Rel2, Rel3, T)> {}
-        ),
-        // `Self` is only in a method, and in the trait's arguments, which the copy writes with the
-        // self type.
-        parse_quote!(
-            impl<T> ::p::Tr<Rel<T>> for ::p::W<T> {
-                fn f(&self)
-                where
-                    T: AsRef<Self>,
-                {
+        // `Self` in a signature, a method's bound, and a predicate on the type itself.
+        (
+            parse_quote!(
+                impl<T: Clone> S<T> {
+                    fn f(&self, a: Option<Self>) {}
                 }
-            }
+            ),
+            &[],
         ),
-        // A written `Self: 'a` is no part of the context of a type that does not name `Self` (F143).
-        parse_quote!(
-            impl<'a> S<'a> where Self: 'a {}
+        (
+            parse_quote!(
+                impl<T, U> ::p::W<T, Rel<U>> {
+                    fn f<X: AsRef<Self>>(&self, x: X, a: Rel) {}
+                }
+            ),
+            &["Rel"],
+        ),
+        (
+            parse_quote!(
+                impl<T, U> ::p::W<T, Rel<U>> where Self: Sized {}
+            ),
+            &[],
+        ),
+        // An entry in the trait's arguments and in a method that depends on `Self`.
+        (
+            parse_quote!(
+                impl<T: AsRef<Self>, U> ::p::Tr<Rel2<T>> for ::p::W<T, Rel<U>> {}
+            ),
+            &["Rel2<T>"],
+        ),
+        (
+            parse_quote!(
+                impl<T: AsRef<Self>, U> ::p::W<T, Rel<U>> {
+                    fn f(&self, a: Rel2<T>) {}
+                }
+            ),
+            &["Rel2<T>"],
+        ),
+        // A written `Self: 'a` (F143).
+        (
+            parse_quote!(
+                impl<'a> S<'a> where Self: 'a {}
+            ),
+            &[],
         ),
     ];
-    for (item, ty, entries) in &rejected {
-        let mut leaker = common::p_leaker();
-        leaker.intern_impl(item);
-        let result = leaker.into_referrer();
-        let tail = "is in the self type of the impl, and a bound of its generics names `Self`";
-        let headline = format!("`{}` {}", ty, tail);
-        let err = assert_rejected(item, result.clone().finished(), &[&headline]);
-        let note = first_note(&err[0]);
-        assert!(
-            note.contains("no type can be written for `Self`"),
-            "{}: {}",
-            s(item),
-            note
-        );
-        // The recovered Referrer has the rest of the item, without the self type.
-        assert_entries(item, &result.recovered(), entries);
-        // Also as a nested item.
-        let mut leaker = common::p_leaker();
-        leaker.enter_generics(&Generics::default(), |view| {
-            view.visit_item(&Item::Impl(item.clone()))
-        });
-        assert!(messages(&errors_of(leaker)).contains(tail), "{}", s(item));
-    }
-    // A reference that holds a type that must be an entry is one itself (its parts cannot stand
-    // for it), if it can name the generics: those of the Leaker, not the local ones of a nested
-    // item, where only the parts are entries.
-    let item: ItemImpl = parse_quote!(
-        impl<'a, T: AsRef<Self>> ::p::Tr for ::p::W<&'a (Rel2, T)> {}
-    );
-    let mut leaker = common::p_leaker();
-    leaker.intern_impl(&item);
-    assert!(
-        messages(&errors_of(leaker)).contains("`&'a (Rel2, T)` is in the self type of the impl")
-    );
-    // The entries of each, in order: never a type of the self type whose bound names `Self`.
-    let mut found = vec![];
-    for imp in optional.iter().chain(&controls) {
-        let item = Item::Impl(imp.clone());
+    let mut found = Vec::new();
+    for (item, _) in &items {
+        let item = Item::Impl(item.clone());
         let (context, referrer) = assert_accepted(&item, analyze_in(common::p_leaker(), &item));
         found.push(entries_text(&referrer));
-        // The copy writes the optional type that depends on `Self` as it is.
-        if let Item::Impl(copy) = copied(&referrer, context, item) {
-            if optional.contains(imp) {
-                assert!(s(&copy.self_ty).contains(":: ext :: "), "{}", s(&copy));
-            }
+        let copy = copied(&referrer, context, item.clone());
+        if let (Item::Impl(copy), Item::Impl(item)) = (&copy, &item) {
+            assert_eq!(s(&copy.self_ty), s(&item.self_ty));
         }
+        // Also as a nested item.
+        let mut leaker = common::p_leaker();
+        leaker.enter_generics(&Generics::default(), |view| view.visit_item(&item));
+        assert!(errors_of(leaker).is_empty(), "{}", s(&item));
     }
-    let expected: [&[&str]; 22] = [
-        &[],
-        &[],
-        &["Rel<U>", "::ext::V<U>"],
-        &[],
-        &[],
-        &["Rel"],
-        &["Option<Rel2>", "Rel", "S<T>"],
-        &["S<T>"],
-        &["Rel<U>", "Rel"],
-        &["Rel<U>", "Rel"],
-        &["Rel<U>"],
-        &["Rel<U>"],
-        &["Rel<U>"],
-        &["Rel", "Rel2<u8>", "Rel<U>"],
-        &["Rel<U>"],
-        &["Rel<U>", "Rel"],
-        &["Rel2<T>", "Rel<U>"],
-        &["Rel2<T>", "Rel<U>"],
-        &["Rel<U>", "Rel2<U>"],
-        &["Rel2", "Rel3"],
-        &["Rel<T>"],
-        &["S<'a>"],
-    ];
+    let expected: Vec<Vec<String>> = (items.iter())
+        .map(|(_, entries)| entries.iter().map(|e| e.to_string()).collect())
+        .collect();
     assert_eq!(found, expected);
-    // The optional entry is one where the bound does not name `Self`: the test is not empty.
-    let item: Item = parse_quote!(
-        impl<T: Clone> ::ext::S<T> {}
-    );
-    let (context, referrer) = analyze_in(common::p_leaker(), &item).unwrap();
-    assert_eq!(common::type_texts(&referrer), [":: ext :: S < T >"]);
-    assert_eq!(
-        rewrite(&referrer, context, item),
-        "impl < T : Clone > P < 0usize > { }"
-    );
 }
 
 // ── F14 ──────────────────────────────────────────────────────────────────────
@@ -2120,8 +1938,8 @@ fn f18_the_optional_entries_that_hold_a_method_lifetime_are_copied_as_written() 
                     }
                 }
             ),
-            &["::p::X"],
-            "impl :: p :: Tr for P < 0usize > { fn m < 'x > (& self , a : :: ext :: W < 'x >) -> & 'x u8 { loop { } } }",
+            &[],
+            "impl :: p :: Tr for :: p :: X { fn m < 'x > (& self , a : :: ext :: W < 'x >) -> & 'x u8 { loop { } } }",
         ),
         // Controls: another input keeps `'x` as written, the receiver or a reference, so the type
         // is an optional entry as ever.
@@ -2171,8 +1989,8 @@ fn f18_the_optional_entries_that_hold_a_method_lifetime_are_copied_as_written() 
                     }
                 }
             ),
-            &["::p::X", "::ext::W<'x>"],
-            "impl P < 0usize > { fn m < 'x > (& self , a : P < 1usize >) -> & 'x u8 { loop { } } }",
+            &["::ext::W<'x>"],
+            "impl :: p :: X { fn m < 'x > (& self , a : P < 0usize >) -> & 'x u8 { loop { } } }",
         ),
     ];
     for (item, expected_entries, expected) in &cases {
@@ -2217,197 +2035,101 @@ fn f19_copy_with<A: Allow>(
 /// method's.
 /// Fix: a bound is unstable if it names a leaked type, `Self` (replaced in the copy), `Self::A`
 /// (F20) or a normalized associated type (F21); an entry in a predicate whose context has one is an
-/// error. For `Self`, only bounds of generics that the self type's entries use count (F13, F24).
+/// error. Since the self-type step the self type of an impl is no entry, so `Self` is no leaked type
+/// and a bound that names it is stable: with `Sized` these items are accepted, and with another
+/// trait the predicate is F139's.
 #[test]
 fn f19_impl_self_in_bound_of_entry_in_predicate() {
-    let items: Vec<Item> = vec![
-        parse_quote!(
-            impl S {
-                fn m<X>(&self)
-                where
-                    X: Fn(Self) -> u8,
-                    Rel<X>: Default,
-                {
-                }
-            }
-        ),
-        parse_quote!(
-            impl S {
-                fn m<X>(&self, a0: X)
-                where
-                    X: for<'h> Fn(&'h Self) -> &'h Result<Self, f64>,
-                    Rel<Rel2<X>>: Default,
-                {
-                }
-            }
-        ),
-        // The bound inline.
-        parse_quote!(
-            impl S {
-                fn m<X: Fn(&Self) -> u8>(&self)
-                where
-                    Rel<X>: Default,
-                {
-                }
-            }
-        ),
-    ];
-    let controls: Vec<(Item, &[&str])> = vec![
-        // The entry is in a position, which rustc normalizes once the environment is built.
-        (
-            parse_quote!(
-                impl S {
-                    fn m<X>(&self, a0: Rel<X>)
-                    where
-                        X: Fn(Self) -> u8,
-                    {
-                    }
-                }
-            ),
-            &["S", "Rel<X>"],
-        ),
-        // The bound does not name `Self` (`Sized`: with another trait the predicate is F139's).
+    // Each with the types of the predicate that F139 names.
+    let items: Vec<(Item, &[&str])> = vec![
         (
             parse_quote!(
                 impl S {
                     fn m<X>(&self)
                     where
-                        X: Fn(u8) -> u8,
-                        Rel<X>: Sized,
+                        X: Fn(Self) -> u8,
+                        Rel<X>: Default,
                     {
                     }
                 }
             ),
-            &["S", "Rel<X>"],
-        ),
-    ];
-    // Each is rejected: no copy of it exists whose predicate names such an entry. The type is copied
-    // as written whole, and a type in it that conflicts for the same reason has an error of its own
-    // after it (`Rel2<X>` in `Rel<Rel2<X>>`).
-    let blamed = [
-        ("Rel < X >", "X : Fn (Self) -> u8", Blames::SelfType, vec![]),
-        (
-            "Rel < Rel2 < X > >",
-            "X : for < 'h > Fn (& 'h Self) -> & 'h Result < Self , f64 >",
-            Blames::SelfType,
-            vec!["Rel2<X>"],
+            &["Rel<X>"],
         ),
         (
-            "Rel < X >",
-            "X : Fn (& Self) -> u8",
-            Blames::SelfType,
-            vec![],
-        ),
-    ];
-    assert_eq!(items.len(), blamed.len());
-    for (item, (ty, bound, blames, inside)) in items.iter().zip(blamed) {
-        let result = f19_copy(item).map_err(|errors| {
-            let mut errors = errors.into_vec();
-            let rest = errors.split_off(1);
-            let expected: Vec<String> = inside
-                .iter()
-                .map(|ty| {
-                    format!(
-                        "`{}` is in a bound or where predicate, and a bound of its generics names \
-                         `Self`, which is a leaked type",
-                        ty
-                    )
-                })
-                .collect();
-            assert_eq!(messages(&rest), expected.join("\n"));
-            errors
-        });
-        assert_unstable(item, result, ty, bound, blames);
-    }
-    for (item, entries) in &controls {
-        let (referrer, _) = assert_accepted(item, f19_copy(item));
-        assert_entries(item, &referrer, entries);
-    }
-    // The self type is leaked by its parts only (`::p::W` is allowed, `Rel3<u8>` and `Rel<U>` are
-    // not): `Self` is replaced in the copy as well, and an entry in a predicate whose context has
-    // the bound `T: AsRef<Self>` is the same cycle (E0277 "the trait bound `T:
-    // AsRef<W<T, U, Rel3<u8>>>` is not satisfied", checked with rustc stable and nightly: the
-    // Repeater's impl for the entry has the bound with the Leaker's self type). The bound on `T`
-    // is not a bound of the context of an entry in the self type, so the impl is accepted without
-    // the predicate (F13).
-    let by_parts: Vec<Item> = vec![
-        parse_quote!(
-            impl<T: AsRef<Self>, U> ::p::W<T, U, Rel3<u8>> {
-                fn f(&self, a: Rel3<u8>)
-                where
-                    Rel2<T>: Default,
-                {
+            parse_quote!(
+                impl S {
+                    fn m<X>(&self, a0: X)
+                    where
+                        X: for<'h> Fn(&'h Self) -> &'h Result<Self, f64>,
+                        Rel<Rel2<X>>: Default,
+                    {
+                    }
                 }
-            }
+            ),
+            &["Rel<Rel2<X>>", "Rel2<X>"],
         ),
-        parse_quote!(
-            impl<T: AsRef<Self>, U> ::p::Tr for ::p::W<T, U, Rel3<u8>> where Rel2<T>: Default {}
-        ),
-        // The bound of a method that names the type, in the self type with an entry that uses
-        // `U` only.
-        parse_quote!(
-            impl<T: AsRef<Self>, U> ::p::W<T, U, Rel<U>> {
-                fn f<X: Into<Rel2<T>>>(&self, x: X, a: Rel3<u8>) {}
-            }
+        // The bound inline.
+        (
+            parse_quote!(
+                impl S {
+                    fn m<X: Fn(&Self) -> u8>(&self)
+                    where
+                        Rel<X>: Default,
+                    {
+                    }
+                }
+            ),
+            &["Rel<X>"],
         ),
     ];
-    for item in &by_parts {
-        assert_unstable(
-            item,
-            f19_copy_with(common::p_leaker(), item),
-            "Rel2 < T >",
-            "T : AsRef < Self >",
-            Blames::SelfType,
-        );
+    for (item, types) in &items {
+        let headlines: Vec<String> = types
+            .iter()
+            .map(|ty| {
+                format!(
+                    "`{}` is in a where predicate that holds a leaked type, which the copy cannot \
+                     prove",
+                    ty
+                )
+            })
+            .collect();
+        let headlines: Vec<&str> = headlines.iter().map(String::as_str).collect();
+        assert_rejected(item, f19_copy(item), &headlines);
+        // With `Sized`: accepted.
+        let sized: Item = parse_str(&s(item).replace("Default", "Sized")).unwrap();
+        let (referrer, _) = assert_accepted(&sized, f19_copy(&sized));
+        assert_eq!(entries_text(&referrer), types[..1], "{}", s(&sized));
     }
-    let by_parts_controls: Vec<(Item, &[&str])> = vec![
-        // The predicate names an entry that does not use `T`, whose bound names `Self` (`Sized` in
-        // the impl's: with another trait it is F139's).
+    // A bound that names `Self` beside an entry of a predicate, with the self type `::p::W<..>`
+    // (the Leaker allows `::p`): accepted, unless the predicate is F139's.
+    let accepted: Vec<(Item, &[&str])> = vec![
+        (
+            parse_quote!(
+                impl<T: AsRef<Self>, U> ::p::W<T, U, Rel3<u8>> {
+                    fn f(&self, a: Rel3<u8>)
+                    where
+                        Rel2<T>: Default,
+                    {
+                    }
+                }
+            ),
+            &["Rel2<T>", "Rel3<u8>"],
+        ),
         (
             parse_quote!(
                 impl<T: AsRef<Self>, U> ::p::W<T, U, Rel<U>> {
-                    fn f(&self, a: Rel3<u8>)
-                    where
-                        Rel2<U>: Default,
-                    {
-                    }
+                    fn f<X: Into<Rel2<T>>>(&self, x: X, a: Rel3<u8>) {}
                 }
             ),
-            &["Rel<U>", "Rel2<U>", "Rel3<u8>"],
+            &["Rel2<T>", "Rel3<u8>"],
         ),
-        (
-            parse_quote!(
-                impl<T: AsRef<Self>, U> ::p::Tr<Rel2<U>> for ::p::W<T, U, Rel<U>> where Rel3<U>: Sized {}
-            ),
-            &["Rel<U>", "Rel2<U>", "Rel3<U>"],
-        ),
-        // The `Item` that a bound equates is normalized when the copy proves the Repeater's impl
-        // of `Rel<I>` for `Self` (E0277, "expected an `Fn(u8)` closure, found `I`"), unless the
-        // context of the entry leaves out `I: Fn(I::Item)` (F26): it compiles.
-        (
-            parse_quote!(
-                impl<I: Iterator<Item = u8> + Fn(I::Item), V: AsRef<Self>> ::p::W<Rel<I>, I, V> {}
-            ),
-            &["Rel<I>"],
-        ),
-    ];
-    for (item, entries) in &by_parts_controls {
-        let (referrer, _) = assert_accepted(item, f19_copy_with(common::p_leaker(), item));
-        assert_entries(item, &referrer, entries);
-    }
-    // `Self` in a predicate: rustc normalizes the types in the self type that the copy replaces,
-    // with the Repeater's impls of their entries, which need the bounds of the generics that they
-    // use (E0277 "expected an `Fn(Rel3<u8>)` closure, found `T`", checked with rustc stable and
-    // nightly). The bound of a generic that no such type uses does not matter (F13).
-    let normalized: Vec<(ItemImpl, &str, Blames)> = vec![
         (
             parse_quote!(
                 impl<T: Fn(Rel2<u8>), V: AsRef<Self>> ::p::W<Rel<T>, T, V> {
                     fn f(&self, a: Rel3<u8>) {}
                 }
             ),
-            "T : Fn (Rel2 < u8 >)",
-            Blames::Leaked,
+            &["Rel2<u8>", "Rel3<u8>"],
         ),
         (
             parse_quote!(
@@ -2418,23 +2140,21 @@ fn f19_impl_self_in_bound_of_entry_in_predicate() {
                 {
                 }
             ),
-            "T : Fn (Rel2 < u8 >)",
-            Blames::Leaked,
+            &["Rel2<u8>"],
         ),
     ];
-    for (item, bound, blames) in &normalized {
-        let mut leaker = common::p_leaker();
-        leaker.intern_impl(item);
-        // The entry in the self type is written as it is (F127), not `Self`.
-        assert_self_cut(
-            item,
-            leaker.into_referrer().finished(),
-            "Rel < T >",
-            "::p::W<Rel<T>, T, V>",
-            bound,
-            *blames,
-        );
+    for (item, entries) in &accepted {
+        let (referrer, _) = assert_accepted(item, f19_copy_with(common::p_leaker(), item));
+        assert_entries(item, &referrer, entries);
     }
+    let item: Item = parse_quote!(
+        impl<T: AsRef<Self>, U> ::p::Tr for ::p::W<T, U, Rel3<u8>> where Rel2<T>: Default {}
+    );
+    assert_rejected(
+        &item,
+        f19_copy_with(common::p_leaker(), &item),
+        &["`Rel2<T>` is in a where predicate that holds a leaked type, which the copy cannot prove"],
+    );
 }
 
 /// F20 (fixed): the same as F19 in a trait, with `Self::A` in the method's bound.
@@ -2877,9 +2597,10 @@ fn f23_self_in_elided_signature_where_referrer_can_rewrite() {
 /// rustc normalizes `Self` with the impl for `Rel<U>`, whose context has no bound: the copy
 /// compiles.
 /// Cause: the check also looked at `W2<T, Rel<U>>`, whose context has `T: Fn(Rel2<u8>)`.
-/// Fix: with a bare `Self` in a predicate, such a type is kept from being an entry when nothing
-/// forces it, so its parts are. Where an entry that must be one uses `T` (`::p::W2<Rel<T>, U>`), it
-/// is the error, not `Self` (F127).
+/// Fix: with a bare `Self` in a predicate, such a type was kept from being an entry when nothing
+/// forced it, so its parts were; one that used `T` (`::p::W2<Rel<T>, U>`) was an error (F127).
+/// Since the self-type step the self type is no entry: every such impl is accepted, with the
+/// entries of the rest of the item.
 #[test]
 fn f24_self_in_predicate_with_leaked_bound_of_unused_generic() {
     let items: Vec<ItemImpl> = vec![
@@ -2917,45 +2638,28 @@ fn f24_self_in_predicate_with_leaked_bound_of_unused_generic() {
             impl<T: Fn(Rel2<u8>), U> ::p::Tr<U> for ::p::W2<::p::W1<T>, Rel<U>> where Self: Clone {}
         ),
     ];
-    for item in &items {
+    // The entries that used `T` (`Rel<T>`), which were errors.
+    let with_t: Vec<ItemImpl> = vec![
+        parse_quote!(
+            impl<T: Fn(Rel2<u8>), U> ::p::Tr<U> for ::p::W2<Rel<T>, U> where Self: Clone {}
+        ),
+        parse_quote!(
+            impl<T: Fn(Rel2<u8>), V: AsRef<Self>> ::p::W3<Rel<T>, T, V> {}
+        ),
+        parse_quote!(
+            impl<T: Fn(Rel2<u8>), U> ::p::Tr<U> for ::p::W3<::p::W1<Rel<T>>, T, u8> where Self: Clone {}
+        ),
+    ];
+    for item in items.iter().chain(&with_t) {
         let (referrer, _) = assert_accepted(
             item,
             f19_copy_with(common::p_leaker(), &Item::Impl(item.clone())),
         );
-        let mut entries: Vec<String> = common::type_texts(&referrer);
-        entries.sort();
-        assert_eq!(entries, ["Rel < U >", "Rel2 < u8 >"], "{}", s(item));
-    }
-    // An entry that must be one uses `T`, whose bound is unstable: an error. The entry is written
-    // as it is (F127), not `Self`.
-    let rejected: Vec<(ItemImpl, &str)> = vec![
-        (
-            parse_quote!(
-                impl<T: Fn(Rel2<u8>), U> ::p::Tr<U> for ::p::W2<Rel<T>, U> where Self: Clone {}
-            ),
-            "::p::W2<Rel<T>, U>",
-        ),
-        (
-            parse_quote!(
-                impl<T: Fn(Rel2<u8>), V: AsRef<Self>> ::p::W3<Rel<T>, T, V> {}
-            ),
-            "::p::W3<Rel<T>, T, V>",
-        ),
-        (
-            parse_quote!(
-                impl<T: Fn(Rel2<u8>), U> ::p::Tr<U> for ::p::W3<::p::W1<Rel<T>>, T, u8> where Self: Clone {}
-            ),
-            "::p::W3<::p::W1<Rel<T>>, T, u8>",
-        ),
-    ];
-    for (item, self_ty) in &rejected {
-        assert_self_cut(
-            item,
-            f19_copy_with(common::p_leaker(), &Item::Impl(item.clone())),
-            "Rel < T >",
-            self_ty,
-            "T : Fn (Rel2 < u8 >)",
-            Blames::Leaked,
+        assert_eq!(
+            common::type_texts(&referrer),
+            ["Rel2 < u8 >"],
+            "{}",
+            s(item)
         );
     }
 }
@@ -3354,15 +3058,15 @@ fn f26_alias_hides_projection_in_bound_of_entry_in_predicate() {
         context_text_with_where(&referrer, entry_index(&referrer, "Wrap2 < Self >")),
         "< T : Fn (:: p :: WIt < T >) + Iterator < Item = u8 > >"
     );
-    // The self type of an impl, written out, is declared with the bounds of the item. The top-level
-    // context records the self type then, which the Referrer needs to find the entry (the copy
-    // below has both entries replaced).
+    // The self type of an impl, written out in a method, is declared with the bounds of the item.
+    // The top-level context records the self type then, which the Referrer needs to find the entry
+    // (the copy below has both entries replaced, and the header too: ISSUES #22 i-1).
     let impl_self: ItemImpl = parse_quote!(
         impl<T: Iterator<Item = u8>> S<T>
         where
             T: Fn(::p::WIt<T>),
         {
-            fn m(&self, x: Rel<T>) {}
+            fn m(&self, x: Rel<T>, y: S<T>) {}
         }
     );
     let mut leaker = common::p_leaker();
@@ -3381,7 +3085,7 @@ fn f26_alias_hides_projection_in_bound_of_entry_in_predicate() {
     common::visitor(&referrer, context, common::placeholder).visit_item_impl_mut(&mut copy);
     assert_eq!(
         s(&copy),
-        "impl < T : Iterator < Item = u8 > > P < 0usize > where T : Fn (:: p :: WIt < T >) , { fn m (& self , x : P < 1usize >) { } }"
+        "impl < T : Iterator < Item = u8 > > P < 1usize > where T : Fn (:: p :: WIt < T >) , { fn m (& self , x : P < 0usize > , y : P < 1usize >) { } }"
     );
     let assoc: Item = parse_quote!(
         pub trait Tr<T: Iterator<Item = u8>>
@@ -6980,26 +6684,23 @@ fn f40_a_type_in_a_default_body_is_carried_in_the_generics_of_the_method() {
     let mut leaker = values_leaker();
     let context = leaker.intern_impl(&item);
     let referrer = leaker.into_referrer().clean();
-    // The contexts are numbered in the order they are met, and the first is that of the self type
-    // `::p::S<T>`, which is the context of `inner::Wrap<T>` too. The types of another crate come
-    // after the others.
+    // The contexts are numbered in the order they are met. The self type `::p::S<T>` is no entry.
     let entries: Vec<String> = common::type_texts(&referrer);
     assert_eq!(
         entries,
         [
-            "inner :: Wrap < T >",
             "inner :: Local",
-            "inner :: Wrap < Self >",
-            ":: p :: S < T >"
+            "inner :: Wrap < T >",
+            "inner :: Wrap < Self >"
         ]
     );
     let mut copy = item.clone();
     common::visitor(&referrer, context, common::placeholder).visit_item_impl_mut(&mut copy);
     let expected: ItemImpl = parse_quote! {
-        impl<T: ::core::default::Default> ::p::Tr<T> for P<3usize> {
-            const N: usize = ::core::mem::size_of::<P<1usize>>();
+        impl<T: ::core::default::Default> ::p::Tr<T> for ::p::S<T> {
+            const N: usize = ::core::mem::size_of::<P<0usize>>();
             fn f(&self) -> usize {
-                let w: P<0usize> = ::core::unimplemented!();
+                let w: P<1usize> = ::core::unimplemented!();
                 ::core::mem::size_of::<P<2usize>>()
             }
         }
@@ -8021,9 +7722,9 @@ fn f44_a_part_that_names_self_is_found_when_no_entry_does() {
     let _ = referrer.finish();
 }
 
-/// F44: `BoundCycle` (`impl<T> S<T, (Other,)> where T: AsRef<Option<Self>>`): the self type keeps
-/// its head as written, and `Other` is replaced in the self type and in the method (a bare `Other`
-/// in the self type makes it whole, F123; the bound's `Self` has no error and no part, F127).
+/// F44: `impl<T> S<T, (Other,)> where T: AsRef<Option<Self>>`: the self type is no entry (since the
+/// self-type step; it was a `BoundCycle`), and the visitor replaces `Other` in the self type as in
+/// the method, as an entry has its tokens and context (ISSUES #22 i-1).
 #[test]
 fn f44_the_self_type_of_an_impl_is_found_when_no_entry_names_self() {
     let item: ItemImpl = parse_quote!(
@@ -8036,18 +7737,11 @@ fn f44_the_self_type_of_an_impl_is_found_when_no_entry_names_self() {
     );
     let mut leaker = Leaker::with_rule(common::p_config());
     let context = leaker.intern_impl(&item);
-    let result = leaker.into_referrer();
-    assert_eq!(
-        result.errors().iter().map(|e| e.reason).collect::<Vec<_>>(),
-        [Reason::BoundCycle]
-    );
-    let referrer = result.recovered();
-    // The self type is cut, but no entry has its tokens, so it is no part: the visitor finds no
-    // entry for it.
+    let referrer = leaker.into_referrer().clean();
     assert!(parts_of(&referrer).is_empty());
     let mut copy = item.clone();
     common::visitor(&referrer, context, common::placeholder).visit_item_impl_mut(&mut copy);
-    // The self type is as written but for `Other`, which is an entry in it as in the method.
+    // The self type is as written but for `Other`.
     let expected: ItemImpl = parse_quote!(
         impl<T> S<T, (P<0usize>,)>
         where
@@ -9264,11 +8958,10 @@ fn f57_the_primitive_names_in_a_part_copied_as_written_are_asserted() {
         assert_eq!(&f57_assertions(source, *check_values), names, "{}", source);
     }
 
-    // An entry that is cut and copied as written instead keeps its names: the type is a part
-    // through `cut_conflicts()` (the self type of an impl whose bound names `Self`), and as the
-    // conflict of a type that names a `Self` where it has no meaning.
+    // The self type of an impl is not analyzed (the copy writes its own header): it asserts
+    // nothing, whatever its bounds name.
     let item: ItemImpl = parse_quote!(
-        impl<T: Clone> Tr for Rel<u8, T>
+        impl<T: Clone> ::p::Tr for Rel<u8, T>
         where
             Self: ::core::marker::Sized,
             T: AsRef<Self>,
@@ -9278,12 +8971,9 @@ fn f57_the_primitive_names_in_a_part_copied_as_written_are_asserted() {
     let mut leaker = Leaker::with_rule(Rules::new().primitive());
     leaker.intern_impl(&item);
     let referrer = leaker.into_referrer();
-    let assertions = f57_names(referrer.assertions());
-    let errors = referrer.errors().to_vec();
-    assert!(errors
-        .iter()
-        .any(|error| error.message.contains("is in the self type of the impl")));
-    assert_eq!(assertions, ["u8"]);
+    assert!(f57_names(referrer.assertions()).is_empty());
+    // A type that names a `Self` where it has no meaning is copied as written, and keeps its
+    // names.
     let mut leaker = Leaker::with_rule(Rules::new().primitive());
     leaker.enter_generics(&Generics::default(), |view| {
         view.visit_type(&parse_quote!(Rel<u8, Self>))
@@ -9314,13 +9004,24 @@ fn f58_interned(item: &ItemImpl) -> (String, Vec<String>, Vec<String>) {
     f58_snapshot(leaker.into_referrer())
 }
 
-/// `item` analyzed by `enter_impl()` with the trait of the impl, and the walk of the whole impl
-/// that `View` documents (`syn::visit::visit_item_impl()`).
+/// The walk of syn over `item` (`syn::visit::visit_item_impl()`) without the self type, which the
+/// Leaker does not analyze.
+fn f58_walk<A: Allow>(view: &mut View<'_, '_, A>, item: &ItemImpl) {
+    view.visit_generics(&item.generics);
+    if let Some((_, path, _)) = &item.trait_ {
+        view.visit_path(path);
+    }
+    for member in &item.items {
+        view.visit_impl_item(member);
+    }
+}
+
+/// `item` analyzed by `enter_impl()` with the trait of the impl, and the walk of the impl.
 fn f58_entered(item: &ItemImpl) -> (String, Vec<String>, Vec<String>) {
     let trait_ = item.trait_.as_ref().map(|(_, path, _)| path);
     let mut leaker = common::std_leaker();
     leaker.enter_impl(&item.generics, &item.self_ty, trait_, |view| {
-        syn::visit::visit_item_impl(view, item)
+        f58_walk(view, item)
     });
     f58_snapshot(leaker.into_referrer())
 }
@@ -9340,14 +9041,14 @@ fn f58_impl_scope(nested: bool, item: &ItemImpl, trait_: Option<&Path>, walk: bo
         leaker.enter_generics(&Generics::default(), |view| {
             view.enter_impl(&item.generics, &item.self_ty, trait_, |view| {
                 if walk {
-                    syn::visit::visit_item_impl(view, item)
+                    f58_walk(view, item)
                 }
             });
         });
     } else {
         leaker.enter_impl(&item.generics, &item.self_ty, trait_, |view| {
             if walk {
-                syn::visit::visit_item_impl(view, item)
+                f58_walk(view, item)
             }
         });
     }
@@ -9358,7 +9059,7 @@ fn f58_impl_scope(nested: bool, item: &ItemImpl, trait_: Option<&Path>, walk: bo
 fn f58_enter_impl_is_told_the_trait_of_the_impl() {
     // Each check holds for `Leaker::enter_impl()` and for `View::enter_impl()`.
     for nested in [false, true] {
-        // The inherent impl: no error, two entries (`u8` is allowed).
+        // The inherent impl: no error, one entry (`u8` is allowed, the self type is no entry).
         let item: ItemImpl = parse_quote!(
             impl S {
                 fn f<'a>(&self, x: Wrap<'a>) -> &'a u8 {
@@ -9374,7 +9075,7 @@ fn f58_enter_impl_is_told_the_trait_of_the_impl() {
             .iter()
             .map(|(_, ty, _)| s(ty))
             .collect();
-        assert_eq!(entries, ["S", "Wrap < 'a >"], "{}", nested);
+        assert_eq!(entries, ["Wrap < 'a >"], "{}", nested);
         // The same method in an impl of a trait is compared with the trait's signature: E0195.
         let item: ItemImpl = parse_quote!(
             impl ::p::Tr for S {
@@ -9503,43 +9204,40 @@ fn f58_the_scope_of_an_impl_gives_what_intern_impl_gives() {
 /// F58 (fixed): the walk of a whole impl in `enter_impl()` did not cut the entries of the self type
 /// of an impl whose bound names `Self`.
 ///
-/// Trigger: `impl<T> ::p::S<Rel<T>> where T: AsRef<Self> {}`: `intern_impl()` reports `Rel<T>`
-/// (`BoundCycle`, E0391) and copies an optional self type as written;
+/// Trigger: `impl<T> ::p::S<Rel<T>> where T: AsRef<Self> {}`: `intern_impl()` reported `Rel<T>`
+/// (`BoundCycle`, E0391) and copied an optional self type as written;
 /// `syn::visit::visit_item_impl(view, &item)` reported only the bound's `Self`, and `::p::S<T>` was
 /// an optional entry.
-/// Fix: at the end of the scope, a predicate that names `Self` makes the Leaker cut the self type
-/// as `intern_impl()` does.
+/// Fix: first the scope cut the self type at its end; since the self-type step neither
+/// `intern_impl()` nor `enter_impl()` analyzes the self type: no error and no entry.
 #[test]
 fn f58_the_walk_in_the_scope_does_not_cut_the_self_type_of_the_impl() {
-    let reasons =
-        |errors: &[ErrorItem]| -> Vec<Reason> { errors.iter().map(|e| e.reason).collect() };
     let analyze = |item: &ItemImpl, interned: bool| -> Referrer {
         let mut leaker = common::std_leaker();
         if interned {
             leaker.intern_impl(item);
         } else {
             leaker.enter_impl(&item.generics, &item.self_ty, None, |view| {
-                syn::visit::visit_item_impl(view, item)
+                f58_walk(view, item)
             });
         }
         leaker.into_referrer()
     };
-    let item: ItemImpl = parse_quote!(
-        impl<T> ::p::S<Rel<T>> where T: AsRef<Self> {}
-    );
-    let interned = analyze(&item, true);
-    assert_eq!(reasons(interned.errors()), [Reason::BoundCycle]);
-    assert_eq!(s(&interned.errors()[0].syntax), "Rel < T >");
-    assert!(!interned.errors()[0].assumptions.is_empty());
-    let entered = analyze(&item, false);
-    assert_eq!(entered.errors(), interned.errors());
-    let item: ItemImpl = parse_quote!(
-        impl<T> ::p::S<T> where T: AsRef<Self> {}
-    );
-    let entries =
-        |interned: bool| -> Vec<String> { common::type_texts(&analyze(&item, interned).clean()) };
-    assert!(entries(true).is_empty());
-    assert!(entries(false).is_empty());
+    for item in [
+        parse_quote!(
+            impl<T> ::p::S<Rel<T>> where T: AsRef<Self> {}
+        ),
+        parse_quote!(
+            impl<T> ::p::S<T> where T: AsRef<Self> {}
+        ),
+    ] {
+        let item: ItemImpl = item;
+        for interned in [true, false] {
+            let referrer = analyze(&item, interned);
+            assert!(referrer.errors().is_empty(), "{}", s(&item));
+            assert!(referrer.is_empty(), "{}", s(&item));
+        }
+    }
 }
 
 // ── F59 and F60 ──────────────────────────────────────────────────────────────
@@ -10172,88 +9870,69 @@ fn f63_the_types_that_hold_a_method_lifetime_inside_a_type_written_as_it_is_are_
 /// a projection there was rejected, an alias was not.
 /// Fix: a bound that names its parameter in its path's arguments is unstable (`BoundCycle`) if
 /// another bound of it fixes an associated type, or an equation on it is in scope. Limitation: a
-/// struct there (`U: Fn(WFoo<U>)`) is rejected too.
+/// struct there (`U: Fn(WFoo<U>)`) is rejected too. Since the self-type step the self type of an
+/// impl is no entry, so the trigger is accepted; the rule still holds for an entry that names
+/// `Self` in a trait.
 #[test]
 fn f64_an_alias_in_a_bound_that_the_context_keeps_is_rejected_in_a_predicate() {
     let wit = "Fn (:: p :: WIt < U >) -> u8";
     // The item, the type that the error names, the bound it blames, and what the bound names.
+    // `Self` of an impl, the bug: since the self-type step the self type is no entry, so `Self`
+    // is no leaked type and these are accepted.
+    let of_self: Vec<Item> = vec![
+        parse_quote!(
+            impl<T, U: Iterator<Item = u8>> S<T, U>
+            where
+                U: Fn(::p::WIt<U>) -> u8,
+            {
+                fn m(&self, a: u8)
+                where
+                    T: Fn(&Self) -> u8,
+                {
+                }
+            }
+        ),
+        parse_quote!(
+            impl<T, U: Iterator<Item = u8>> S<T, U>
+            where
+                U: Fn(<U as Iterator>::Item) -> u8,
+            {
+                fn m(&self, a: u8)
+                where
+                    T: Fn(&Self) -> u8,
+                {
+                }
+            }
+        ),
+        parse_quote!(
+            impl<T, U: Iterator<Item = u8>> S<T, U>
+            where
+                U: Into<::core::option::Option<::p::WIt<U>>>,
+            {
+                fn m(&self, a: u8)
+                where
+                    T: Fn(&Self) -> u8,
+                {
+                }
+            }
+        ),
+        parse_quote!(
+            impl<T, U: Iterator<Item = u8>> S<T, U>
+            where
+                U: Fn(::p::WFoo<U>) -> u8,
+            {
+                fn m(&self, a: u8)
+                where
+                    T: Fn(&Self) -> u8,
+                {
+                }
+            }
+        ),
+    ];
+    for item in &of_self {
+        assert_accepted(item, f19_copy_with(common::p_leaker(), item));
+    }
     let rejected: Vec<(Item, &str, String, Blames)> = vec![
-        // `Self` of an impl: the bug. The error is about the self type, `"Self"` stands for it.
-        (
-            parse_quote!(
-                impl<T, U: Iterator<Item = u8>> S<T, U>
-                where
-                    U: Fn(::p::WIt<U>) -> u8,
-                {
-                    fn m(&self, a: u8)
-                    where
-                        T: Fn(&Self) -> u8,
-                    {
-                    }
-                }
-            ),
-            "Self",
-            format!("U : {} + Iterator < Item = u8 >", wit),
-            Blames::Hidden("U", wit),
-        ),
-        // The projection written was rejected before the fix.
-        (
-            parse_quote!(
-                impl<T, U: Iterator<Item = u8>> S<T, U>
-                where
-                    U: Fn(<U as Iterator>::Item) -> u8,
-                {
-                    fn m(&self, a: u8)
-                    where
-                        T: Fn(&Self) -> u8,
-                    {
-                    }
-                }
-            ),
-            "Self",
-            "U : Fn (< U as Iterator > :: Item) -> u8 + Iterator < Item = u8 >".to_string(),
-            Blames::Projection("< U as Iterator > :: Item"),
-        ),
-        // The alias inside a path of the standard library still hides it.
-        (
-            parse_quote!(
-                impl<T, U: Iterator<Item = u8>> S<T, U>
-                where
-                    U: Into<::core::option::Option<::p::WIt<U>>>,
-                {
-                    fn m(&self, a: u8)
-                    where
-                        T: Fn(&Self) -> u8,
-                    {
-                    }
-                }
-            ),
-            "Self",
-            "U : Into < :: core :: option :: Option < :: p :: WIt < U > > > + Iterator < Item = u8 >"
-                .to_string(),
-            Blames::Hidden(
-                "U",
-                "Into < :: core :: option :: Option < :: p :: WIt < U > > >",
-            ),
-        ),
-        // A struct instead of the alias is rejected too (the price: the Leaker cannot tell them).
-        (
-            parse_quote!(
-                impl<T, U: Iterator<Item = u8>> S<T, U>
-                where
-                    U: Fn(::p::WFoo<U>) -> u8,
-                {
-                    fn m(&self, a: u8)
-                    where
-                        T: Fn(&Self) -> u8,
-                    {
-                    }
-                }
-            ),
-            "Self",
-            "U : Fn (:: p :: WFoo < U >) -> u8 + Iterator < Item = u8 >".to_string(),
-            Blames::Hidden("U", "Fn (:: p :: WFoo < U >) -> u8"),
-        ),
         // An entry that names `Self` in a trait, and one that depends on it through a bound (F47;
         // `Self: 'x` does not tie it since F143), in the predicate of a method.
         (
@@ -10291,12 +9970,7 @@ fn f64_an_alias_in_a_bound_that_the_context_keeps_is_rejected_in_a_predicate() {
     ];
     for (item, ty, bound, blames) in &rejected {
         let result = f19_copy_with(common::p_leaker(), item);
-        if *ty == "Self" {
-            // The self type `S<T, U>` is written as it is (F127), not `Self`.
-            assert_self_cut(item, result, "S < T , U >", "S<T, U>", bound, *blames);
-        } else {
-            assert_unstable(item, result, ty, bound, *blames);
-        }
+        assert_unstable(item, result, ty, bound, *blames);
     }
     // The equation as a bound of the method's generic: it is in the scope that declares the
     // generic, so F26 leaves the bound out and the entry is accepted. (`Sized`: with another trait
@@ -10764,7 +10438,7 @@ fn f68_copy<A: Allow>(config: A, item: &ItemImpl) -> (Vec<Reason>, Vec<String>, 
 /// X: Fn(&Self) -> u8, crate::base::B1<X>: Default { .. } }`, `::ext` not allowed: `Self` was a
 /// projection rustc does not normalize in the predicate (E0277).
 /// Fix: every unstable bound counts, not the first only: one that names `Self` keeps the optional
-/// self type from being an entry. No error.
+/// self type from being an entry. No error. Since the self-type step the self type is no entry.
 #[test]
 fn f68_every_unstable_bound_keeps_an_optional_self_type_from_being_an_entry() {
     let b1 = "crate :: base :: B1 < X >".to_string();
@@ -10878,9 +10552,8 @@ fn f68_every_unstable_bound_keeps_an_optional_self_type_from_being_an_entry() {
         );
     }
 
-    // Controls: the entry is in a position (`a0: B1<X>`), which rustc normalizes once the
-    // environment is built, so nothing is blocked: the self type is an optional entry, which the
-    // copy replaces, unless the rule of the Leaker allows `::ext`: then it is no entry.
+    // The entry in a position (`a0: B1<X>`), which rustc normalizes once the environment is built:
+    // the self type was an optional entry. Since the self-type step it is none, whatever the rule.
     let in_position: ItemImpl = parse_quote!(
         impl ::ext::BI<0> {
             fn m<X>(&self, a0: crate::base::B1<X>)
@@ -10892,17 +10565,17 @@ fn f68_every_unstable_bound_keeps_an_optional_self_type_from_being_an_entry() {
             }
         }
     );
-    let (errors, entries, self_replaced) = f68_copy(Rules::new().primitive(), &in_position);
-    assert_eq!(errors, []);
-    assert!(entries.contains(&kept.to_string()), "{:?}", entries);
-    assert_eq!(self_replaced, "P < 2usize >");
-    let (errors, entries, written) =
-        f68_copy(Rules::new().primitive().external_crates(), &in_position);
-    assert_eq!(errors, []);
-    assert!(!entries.contains(&kept.to_string()), "{:?}", entries);
-    assert_eq!(written, kept);
+    for rule in [
+        Rules::new().primitive(),
+        Rules::new().primitive().external_crates(),
+    ] {
+        let (errors, entries, written) = f68_copy(rule, &in_position);
+        assert_eq!(errors, []);
+        assert!(!entries.contains(&kept.to_string()), "{:?}", entries);
+        assert_eq!(written, kept);
+    }
 
-    // A self type that must be an entry is still the error of F19, whatever the bounds name.
+    // A relative self type: the predicate is F139's.
     let relative: ItemImpl = parse_quote!(
         impl crate::base::BI<0> {
             fn m<X>(&self, a0: X)
@@ -11538,7 +11211,7 @@ fn f71_an_optional_type_in_a_where_predicate_that_a_context_carries_is_written_a
                     }
                 }
             ),
-            vec!["Cl < T >", "Holder < T >"],
+            vec!["Cl < T >"],
         ),
         // What an impl would prove (`T: Clone` is a bound of the generic), a lifetime, a const: the
         // Leaker cannot tell, the type is written as it is.
@@ -12650,8 +12323,8 @@ fn f83_a_block_hides_the_entries_that_name_what_it_declares() {
         visitor.visit_item_impl_mut(&mut copy);
         s(&copy)
     };
-    // Each item has the entry of its first parameter, `P<1usize>` (`P<0usize>` is `S`), and a type
-    // in the block that either is the same tokens or is not.
+    // Each item has the entry of its first parameter, `P<0usize>` (the self type is none), and a
+    // type in the block that either is the same tokens or is not.
     let cases: Vec<(&str, ItemImpl, ItemImpl)> = vec![
         (
             "use a::b::{self}",
@@ -12664,8 +12337,8 @@ fn f83_a_block_hides_the_entries_that_name_what_it_declares() {
                 }
             ),
             parse_quote!(
-                impl P<0usize> {
-                    pub fn f(_x: P<1usize>) {
+                impl S {
+                    pub fn f(_x: P<0usize>) {
                         use ::p::m::b::{self};
                         let _y: b = b::X;
                     }
@@ -12683,8 +12356,8 @@ fn f83_a_block_hides_the_entries_that_name_what_it_declares() {
                 }
             ),
             parse_quote!(
-                impl P<0usize> {
-                    pub fn f(_x: P<1usize>) {
+                impl S {
+                    pub fn f(_x: P<0usize>) {
                         use ::p::m::{b::{self}, c};
                         let _y: b = b::X;
                     }
@@ -12702,8 +12375,8 @@ fn f83_a_block_hides_the_entries_that_name_what_it_declares() {
                 }
             ),
             parse_quote!(
-                impl P<0usize> {
-                    pub fn f(_x: P<1usize>) {
+                impl S {
+                    pub fn f(_x: P<0usize>) {
                         use ::p::m::b;
                         let _y: b = b::X;
                     }
@@ -12723,8 +12396,8 @@ fn f83_a_block_hides_the_entries_that_name_what_it_declares() {
                 }
             ),
             parse_quote!(
-                impl P<0usize> {
-                    pub fn f(_x: P<1usize>) {
+                impl S {
+                    pub fn f(_x: P<0usize>) {
                         const fn n() -> usize {
                             3
                         }
@@ -12746,8 +12419,8 @@ fn f83_a_block_hides_the_entries_that_name_what_it_declares() {
                 }
             ),
             parse_quote!(
-                impl P<0usize> {
-                    pub fn f(_x: P<1usize>) {
+                impl S {
+                    pub fn f(_x: P<0usize>) {
                         macro_rules! m {
                             () => {};
                         }
@@ -12768,10 +12441,10 @@ fn f83_a_block_hides_the_entries_that_name_what_it_declares() {
                 }
             ),
             parse_quote!(
-                impl P<0usize> {
-                    pub fn f(_x: P<1usize>) {
+                impl S {
+                    pub fn f(_x: P<0usize>) {
                         use ::p::m::b::{self as c};
-                        let _y: P<1usize> = c::X;
+                        let _y: P<0usize> = c::X;
                     }
                 }
             ),
@@ -12787,10 +12460,10 @@ fn f83_a_block_hides_the_entries_that_name_what_it_declares() {
                 }
             ),
             parse_quote!(
-                impl P<0usize> {
-                    pub fn f(_x: P<1usize>) {
+                impl S {
+                    pub fn f(_x: P<0usize>) {
                         use ::p::m::b as _;
-                        let _y: P<1usize> = loop {};
+                        let _y: P<0usize> = loop {};
                     }
                 }
             ),
@@ -13196,13 +12869,13 @@ fn f88_a_self_projection_in_parentheses_or_a_group_has_one_error() {
             ),
             vec![Reason::BoundCycle],
         ),
-        // The error of the cut self type only: the `Self` of the bound has none (F127).
+        // A bare `Self` of an impl, and a leaked type: no error (the self type is no entry).
         (
             "Self of an impl, and a leaked type",
             parse_quote!(
                 impl<T: Into<Self> + AsRef<Rel>> S<T> {}
             ),
-            vec![Reason::BoundCycle],
+            vec![],
         ),
     ];
     // The reasons and messages of the errors, and the entries, and the copy of the item.
@@ -14653,9 +14326,9 @@ fn f98_the_example_of_an_absolute_path_is_the_same_for_every_help() {
     }
     // A path of the trait of an impl, which `Self::Output` is replaced through.
     let item: ItemImpl = parse_quote!(
-        impl<T: core::ops::Add<Output = Self::Output>> core::ops::Add for W<Rel<T>> {
+        impl<T: core::ops::Add<Output = Self::Output>> core::ops::Add for W<T> {
             type Output = u8;
-            fn add(self, other: Self) -> Self::Output {
+            fn add(self, other: Rel<T>) -> Self::Output {
                 0
             }
         }
@@ -14687,40 +14360,20 @@ fn f98_the_example_of_an_absolute_path_is_the_same_for_every_help() {
 /// Trigger: `impl<'a, T, U> Tr<U> for W<'a, Rel<'a, T>> where U: Into<Self::Y>, Self: 'a {}`:
 /// `Rel<'a, T>`'s context has no `U`; `Self: 'a` made it depend on `Self`, but the help named `U:
 /// Into<Self::Y>`.
-/// Fix: the search looks at the bounds that the entry's context has (and the predicates `Self: 'a`
-/// whose lifetime is in `self_outlives`). Since F143 `Self: 'a` alone ties nothing, so the trigger
-/// has no error; a bound `T: AsRef<Self>` ties it. The span is checked in `tests/crates/spans`.
+/// Fix: the search looked at the bounds that the entry's context has. Since F143 `Self: 'a` alone
+/// ties nothing, and since the self-type step the self type of an impl is no entry: no such item
+/// has the error.
 #[test]
 fn f99_the_self_that_ties_the_entry_is_the_one_in_the_outlives_predicate() {
-    let self_type_errors = |item: &ItemImpl| -> Vec<ErrorItem> {
-        let mut leaker = Leaker::new();
-        leaker.intern_impl(item);
-        (leaker.into_referrer().errors().iter())
-            // The error of the self type (once `SelfInImplSelfType`, a `BoundCycle` now).
-            .filter(|e| e.message.contains("is in the self type of the impl"))
-            .cloned()
-            .collect()
-    };
-    let item: ItemImpl = parse_quote!(
-        impl<'a, T, U> Tr<U> for W<'a, Rel<'a, T>>
-        where
-            U: Into<Self::Y>,
-            T: AsRef<Self>,
-        {
-        }
-    );
-    let errors = self_type_errors(&item);
-    assert!(!errors.is_empty());
-    for error in errors {
-        let help = error.help_text().unwrap();
-        assert!(
-            help.ends_with("or the bound of its generics without `Self`"),
-            "{}",
-            help
-        );
-    }
-    // With `Self: 'a` (F143) or nothing, the bound of `U` is not tied to the entry: no error.
     for item in [
+        parse_quote!(
+            impl<'a, T, U> Tr<U> for W<'a, Rel<'a, T>>
+            where
+                U: Into<Self::Y>,
+                T: AsRef<Self>,
+            {
+            }
+        ),
         parse_quote!(
             impl<'a, T, U> Tr<U> for W<'a, Rel<'a, T>>
             where
@@ -14733,7 +14386,16 @@ fn f99_the_self_that_ties_the_entry_is_the_one_in_the_outlives_predicate() {
             impl<'a, T, U> Tr<U> for W<'a, Rel<'a, T>> where U: Into<Self::Y> {}
         ),
     ] {
-        assert!(self_type_errors(&item).is_empty(), "{}", s(&item));
+        let item: ItemImpl = item;
+        let mut leaker = Leaker::new();
+        leaker.intern_impl(&item);
+        let referrer = leaker.into_referrer();
+        assert!(
+            !messages(referrer.errors()).contains("self type"),
+            "{}",
+            s(&item)
+        );
+        assert!(common::types(&referrer).all(|ty| *ty != *item.self_ty));
     }
 }
 
@@ -16120,7 +15782,7 @@ fn f112_the_copy_takes_a_raw_identifier_for_its_name() {
         (
             "impl S { pub fn f(_x: Rel) { struct r#Rel; let _y: Rel = r#Rel; } }",
             "impl S { pub fn f(_x: Rel) { struct r#Rel; let _y: Rel = r#Rel; } }",
-            "impl P < 1usize > { pub fn f (_x : P < 0usize >) { struct r#Rel ; let _y : Rel = r#Rel ; } }",
+            "impl S { pub fn f (_x : P < 0usize >) { struct r#Rel ; let _y : Rel = r#Rel ; } }",
         ),
     ];
     let mut serialized = vec![];
@@ -17567,7 +17229,7 @@ fn f119_the_context_of_an_entry_has_the_predicates_of_the_scopes_inside() {
                     }
                 }
             ),
-            vec![e("S < T >", "< T >"), e("Cl < T >", "< T : Clone >")],
+            vec![e("Cl < T >", "< T : Clone >")],
         ),
         // In a trait: `<T>` before the fix.
         (
@@ -17590,10 +17252,7 @@ fn f119_the_context_of_an_entry_has_the_predicates_of_the_scopes_inside() {
                     pub fn m(&self, a: Cl<T>) {}
                 }
             ),
-            vec![
-                e("Cl < T >", "< T : Clone >"),
-                e("S < T >", "< T : Clone >"),
-            ],
+            vec![e("Cl < T >", "< T : Clone >")],
         ),
         // The generic of the method had its predicate already; `Cl<T>` had `<T>`.
         (
@@ -17608,7 +17267,6 @@ fn f119_the_context_of_an_entry_has_the_predicates_of_the_scopes_inside() {
                 }
             ),
             vec![
-                e("S < T >", "< T >"),
                 e("Cl < T >", "< T : Clone >"),
                 e("Cl < U >", "< U : Clone >"),
             ],
@@ -17626,7 +17284,6 @@ fn f119_the_context_of_an_entry_has_the_predicates_of_the_scopes_inside() {
                 }
             ),
             vec![
-                e("S < T >", "< T >"),
                 e("Cl < T >", "< T : Into < U > , U >"),
                 e("Cl < U >", "< U >"),
             ],
@@ -17642,7 +17299,6 @@ fn f119_the_context_of_an_entry_has_the_predicates_of_the_scopes_inside() {
                 }
             ),
             vec![
-                e("S < T , V >", "< T , V >"),
                 e("Cl < T >", "< T : Into < V > , V >"),
                 e("Cl < V >", "< V >"),
             ],
@@ -17658,7 +17314,6 @@ fn f119_the_context_of_an_entry_has_the_predicates_of_the_scopes_inside() {
             ),
             vec![
                 e("Cl < T >", "< T : Into < V > , V >"),
-                e("S < T , V >", "< T : Into < V > , V >"),
                 e("Cl < V >", "< V >"),
             ],
         ),
@@ -17673,10 +17328,7 @@ fn f119_the_context_of_an_entry_has_the_predicates_of_the_scopes_inside() {
                     }
                 }
             ),
-            vec![
-                e("S < 'a , T >", "< 'a , T >"),
-                e("Cl < T >", "< 'a , T : 'a >"),
-            ],
+            vec![e("Cl < T >", "< 'a , T : 'a >")],
         ),
         // The where clause of a generic associated type, in a trait and in an impl.
         (
@@ -17698,7 +17350,7 @@ fn f119_the_context_of_an_entry_has_the_predicates_of_the_scopes_inside() {
                         T: Clone;
                 }
             ),
-            vec![e("S < T >", "< T >"), e("Cl < T >", "< T : Clone >")],
+            vec![e("Cl < T >", "< T : Clone >")],
         ),
         // An associated type of the generic.
         (
@@ -17711,13 +17363,10 @@ fn f119_the_context_of_an_entry_has_the_predicates_of_the_scopes_inside() {
                     }
                 }
             ),
-            vec![
-                e("S < T >", "< T : Iterator >"),
-                e(
-                    "Cl < T :: Item >",
-                    "< T : Iterator > where T :: Item : Clone",
-                ),
-            ],
+            vec![e(
+                "Cl < T :: Item >",
+                "< T : Iterator > where T :: Item : Clone",
+            )],
         ),
         // A predicate on another type is the method's own, as before.
         (
@@ -17730,7 +17379,7 @@ fn f119_the_context_of_an_entry_has_the_predicates_of_the_scopes_inside() {
                     }
                 }
             ),
-            vec![e("Rel < T >", "< T >"), e("S < T >", "< T >")],
+            vec![e("Rel < T >", "< T >")],
         ),
     ];
     for (item, expected) in &cases {
@@ -17760,7 +17409,6 @@ fn f119_the_context_of_an_entry_has_the_predicates_of_the_scopes_inside() {
     assert_eq!(
         common::entries_with_generics(&referrer),
         [
-            e("S < T >", "< T >"),
             e("Cl < T >", "< T : Clone >"),
             e("Cl < T >", "< T : Default >"),
         ]
@@ -17772,8 +17420,8 @@ fn f119_the_context_of_an_entry_has_the_predicates_of_the_scopes_inside() {
         common::visitor(referrer, context, common::placeholder).visit_item_impl_mut(&mut copy);
         assert_eq!(
             s(&copy),
-            "impl < T > P < 0usize > { fn m (& self , a : P < 1usize >) where T : Clone , { } fn n \
-             (& self , a : P < 2usize >) where T : Default , { } }"
+            "impl < T > S < T > { fn m (& self , a : P < 0usize >) where T : Clone , { } fn n (& \
+             self , a : P < 1usize >) where T : Default , { } }"
         );
     }
 
@@ -17985,36 +17633,36 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
             vec![],
             none,
         ),
-        // An impl: the self type is an entry that names no `Self`.
+        // An impl (its self type is no entry).
         (
             format!("impl<T: {from_u8}> S<T> where inner::G<Self>: {copy} {{}}"),
             true,
             vec![(Reason::BoundCycle, "inner::G<Self>", new("inner::G<Self>"))],
-            vec!["S<T>"],
-            fine,
+            vec![],
+            none,
         ),
-        // The predicate is on `Self`: neither type names `Self`, so both are entries (F143).
+        // The predicate is on `Self`: `inner::G<T>` names no `Self`, so it is an entry (F143).
         (
             format!("impl<T: {from_u8}> S<T> where Self: {into}<inner::G<T>> {{}}"),
             true,
             vec![],
-            vec!["S<T>", "inner::G<T>"],
-            "ok 2",
+            vec!["inner::G<T>"],
+            fine,
         ),
         (
             format!("impl<T: {from_u8}> {into}<T> for S<T> where inner::G<Self>: {copy} {{}}"),
             true,
             vec![(Reason::BoundCycle, "inner::G<Self>", new("inner::G<Self>"))],
-            vec!["S<T>"],
-            fine,
+            vec![],
+            none,
         ),
         // The where clause of a method, with a generic of the impl and with one of the method.
         (
             format!("impl<T: {from_u8}> S<T> {{ fn m(&self) where inner::G<Self>: {copy} {{}} }}"),
             true,
             vec![(Reason::BoundCycle, "inner::G<Self>", new("inner::G<Self>"))],
-            vec!["S<T>"],
-            fine,
+            vec![],
+            none,
         ),
         (
             format!("impl S {{ fn m<U>(&self) where inner::G<(Self, U)>: {copy} {{}} }}"),
@@ -18024,8 +17672,8 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
                 "inner::G<(Self,U)>",
                 new("inner::G<(Self, U)>"),
             )],
-            vec!["S"],
-            fine,
+            vec![],
+            none,
         ),
         // The same type in an argument is an entry: its impl carries the predicate, which the copy
         // writes as it is (see below).
@@ -18036,8 +17684,8 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
             ),
             true,
             vec![(Reason::BoundCycle, "inner::G<Self>", new("inner::G<Self>"))],
-            vec!["S<T>", "inner::G<Self>"],
-            "ok 2",
+            vec!["inner::G<Self>"],
+            fine,
         ),
         // Controls, as they were. No generics: crate A proves the predicate, and the copy proves it
         // by the impl, as there is nothing to constrain.
@@ -18059,8 +17707,8 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
             format!("impl S {{ fn m(&self) where inner::G<Self>: {copy} {{}} }}"),
             true,
             vec![],
-            vec!["S", "inner::G<Self>"],
-            "ok 2",
+            vec!["inner::G<Self>"],
+            fine,
         ),
         // Only lifetimes: the Repeater's impl has no type to constrain (the copy compiles).
         (
@@ -18076,8 +17724,8 @@ fn f121_a_leaked_type_in_a_where_predicate_that_names_self_is_an_error_in_an_ite
             format!("impl<T> S<T> {{ fn m(&self, a: impl {into}<inner::G<Self>>) {{}} }}"),
             true,
             vec![],
-            vec!["S<T>", "inner::G<Self>"],
-            "ok 2",
+            vec!["inner::G<Self>"],
+            fine,
         ),
         // A predicate that names no `Self` is not one, though a bound of `T` brings `Self` into the
         // context: it is F139's.
@@ -18572,18 +18220,6 @@ fn paths_leak<A: Allow + Clone>(rule: A, names: Names, item: &Item) -> PathsLeak
     (errors, entries, s(&copy))
 }
 
-/// `copy`, which has `P<ix>` for the entry `ix` of `before` (the texts of the entries, in order), with
-/// each entry that is not in `after` written as it is.
-fn written_as_it_is(copy: &str, before: &[String], after: &[String]) -> String {
-    let mut copy = copy.to_string();
-    for (ix, ty) in before.iter().enumerate() {
-        if !after.contains(ty) {
-            copy = copy.replace(&format!("P < {}usize >", ix), ty);
-        }
-    }
-    copy
-}
-
 /// The names of the paths that the errors of `item` list under `rule`, each once, in order.
 fn listed_paths<A: Allow + Clone>(rule: A, item: &Item) -> Vec<String> {
     let mut leaker = Leaker::with_rule(rule);
@@ -18871,13 +18507,12 @@ fn f124_the_error_of_a_type_copied_whole_for_a_bare_identifier_lists_every_relat
 /// listed `[Leaf]`, but `Leaf` was an entry: E0573 if it is a const (fixture 9286). A type beside
 /// it was an entry the error listed; with a relative head the paths were `[Two]` only (fixture
 /// 9220).
-/// Fix: `cut_conflicts()` makes the part whole if the type holds a bare identifier
-/// (`PendingType::holds_bare_ident()`), and the error's paths are all the relative paths in it. A
-/// method that uses `Leaf` as a type (`_y: Leaf`) proves it is one: it is then leaked alone, with
-/// no error.
+/// Fix: first the part was whole with every relative path in the error. Since the self-type step
+/// the self type is not analyzed: no error, no entry, and the copy writes it as written. A type
+/// in it that an entry elsewhere has the tokens and context of is still replaced there (`_y:
+/// Leaf`, ISSUES #22 i-1).
 #[test]
 fn f123_the_self_type_of_an_impl_that_a_bound_cuts_is_written_whole_for_a_bare_identifier() {
-    use Reason::BoundCycle;
     let bound = "T: ::core::convert::AsRef<Option<Self>>";
     let in_impl = |self_ty: &str, method: &str| -> Item {
         parse_str(&format!(
@@ -18886,132 +18521,29 @@ fn f123_the_self_type_of_an_impl_that_a_bound_cuts_is_written_whole_for_a_bare_i
         ))
         .unwrap()
     };
-    // The self type, the paths of its error (none: no error), the entries, and the self type of the
-    // copy. The `Self` in the bound has no error of its own (F127).
-    let cases: Vec<(&str, Vec<&str>, Vec<&str>, &str)> = vec![
-        // The finding.
-        (
-            "::p::Two<T, Leaf>",
-            vec!["Leaf"],
-            vec![],
-            "::p::Two<T, Leaf>",
-        ),
-        // A relative head: its own path, and `Leaf` with it.
-        ("Two<T, Leaf>", vec!["Two", "Leaf"], vec![], "Two<T, Leaf>"),
-        // The holder deeper: in an absolute type, in a relative type, and in a tuple beside an
-        // entry; and an absolute type of the same name in it.
-        (
-            "::p::Outer<::p::Two<T, Leaf>>",
-            vec!["Leaf"],
-            vec![],
-            "::p::Outer<::p::Two<T, Leaf>>",
-        ),
-        (
-            "::p::Outer<Two<T, Leaf>>",
-            vec!["Two", "Leaf"],
-            vec![],
-            "::p::Outer<Two<T, Leaf>>",
-        ),
-        (
-            "::p::Outer<(::p::Two<T, Leaf>, Other)>",
-            vec!["Leaf"],
-            vec!["Other"],
-            "::p::Outer<(::p::Two<T, Leaf>, P<0usize>)>",
-        ),
-        (
-            "::p::Two<T, ::p::Two<T, Leaf>>",
-            vec!["Leaf"],
-            vec![],
-            "::p::Two<T, ::p::Two<T, Leaf>>",
-        ),
-        // The relative paths beside the identifier are written with it (`Other<u8>` was an entry
-        // that the error listed).
-        (
-            "::p::Two<T, Leaf, Other<u8>>",
-            vec!["Leaf", "Other"],
-            vec![],
-            "::p::Two<T, Leaf, Other<u8>>",
-        ),
-        (
-            "::p::Two<Other<T>, Leaf>",
-            vec!["Other", "Leaf"],
-            vec![],
-            "::p::Two<Other<T>, Leaf>",
-        ),
-        // A const: it was an entry too (`LEN`).
-        ("::p::Two<T, LEN>", vec!["LEN"], vec![], "::p::Two<T, LEN>"),
-        // Controls: no bare identifier, so what is in the type stays as it was: the self type is
-        // no entry, and the types in it are.
-        (
-            "::p::Two<T, Leaf<u8>>",
-            vec![],
-            vec!["Leaf < u8 >"],
-            "::p::Two<T, P<0usize>>",
-        ),
-        (
-            "::p::Two<T, (Leaf,)>",
-            vec![],
-            vec!["Leaf"],
-            "::p::Two<T, (P<0usize>,)>",
-        ),
-        (
-            "Two<T, (Leaf,)>",
-            vec!["Two"],
-            vec!["Leaf"],
-            "Two<T, (P<0usize>,)>",
-        ),
-        // A braced path is a value: it was in the paths before.
-        (
-            "::p::Two<T, { LEN }>",
-            vec!["LEN"],
-            vec![],
-            "::p::Two<T, { LEN }>",
-        ),
-    ];
-    for (self_ty, paths, entries, copy) in cases {
+    for self_ty in [
+        "::p::Two<T, Leaf>",
+        "Two<T, Leaf>",
+        "::p::Outer<(::p::Two<T, Leaf>, Other)>",
+        "::p::Two<T, Leaf, Other<u8>>",
+        "::p::Two<T, LEN>",
+        "::p::Two<T, Leaf<u8>>",
+        "Two<T, (Leaf,)>",
+        "::p::Two<T, { LEN }>",
+    ] {
         let item = in_impl(self_ty, "");
-        let errors: Vec<(Reason, Vec<String>)> = if paths.is_empty() {
-            vec![]
-        } else {
-            vec![(BoundCycle, paths.iter().map(|p| p.to_string()).collect())]
-        };
-        let entries = entries.iter().map(|entry| entry.to_string()).collect();
-        let expected = (errors, entries, s(&in_impl(copy, "")));
         for rule in strict_rules() {
             let found = paths_leak(rule.clone(), Names::Nowhere, &item);
-            assert_eq!(found, expected, "{}", self_ty);
+            assert_eq!(found, (vec![], vec![], s(&item)), "{}", self_ty);
             assert_paths_promise(rule, &item, self_ty);
         }
     }
-    // `_y: Leaf` proves that `Leaf` is a type.
+    // `_y: Leaf` proves that `Leaf` is a type: an entry, which the visitor replaces in the self
+    // type too.
     let item = in_impl("::p::Two<T, Leaf>", ", _y: Leaf");
     let copy = s(&in_impl("::p::Two<T, P<0usize>>", ", _y: P<0usize>"));
     let found = paths_leak(Rules::new().primitive().prelude(), Names::Nowhere, &item);
     assert_eq!(found, (vec![], vec!["Leaf".to_string()], copy));
-
-    // The bound in a where clause, an impl of a trait, and a self type that is a reference (whole
-    // as before): the copy is the item, written whole, and nothing is an entry.
-    for source in [
-        "impl<T> ::p::Two<T, Leaf> where T: ::core::convert::AsRef<Self> { pub fn g(&self) {} }",
-        "impl<T: ::core::convert::AsRef<Self>> ::p::Tr for ::p::Two<T, Leaf> { fn g(&self) {} }",
-        "impl<'a, T: ::core::convert::AsRef<Self>> ::p::Tr for &'a ::p::Two<T, Leaf> { fn g(&self) {} }",
-    ] {
-        let item: Item = parse_str(source).unwrap();
-        let expected = (
-            vec![(BoundCycle, vec!["Leaf".to_string()])],
-            vec![],
-            s(&item),
-        );
-        for rule in strict_rules() {
-            assert_eq!(
-                paths_leak(rule.clone(), Names::Nowhere, &item),
-                expected,
-                "{}",
-                source
-            );
-            assert_paths_promise(rule, &item, source);
-        }
-    }
 }
 
 // ── F126 ─────────────────────────────────────────────────────────────────────
@@ -19095,411 +18627,96 @@ fn f126_a_bare_identifier_among_the_arguments_of_a_path_in_a_value_is_written_as
 /// errors `S<T>` (`Resolves(S)`) and `Self` (none); `impl<T: Into<R0>> S1<T> { fn m<Y:
 /// AsRef<Self>>(y: Y) {} }` gave `Self` alone (also with `Self` in a where predicate, in a trait
 /// impl, or with the type at fault inside the self type: `::p::W<Rel<U>, T>`).
-/// Cause A: a bound that names `Self` cuts the self type and writes its error, but
-/// `entry_contexts()` still chose the cut type, so the bare `Self` repeated it.
-/// Cause B: the context of a required type in the self type has a bound that names a leaked type
-/// (`T: Into<R0>`); the copy writes the self type through the Repeater, so rustc normalizes `Self`
-/// there and needs that bound as `R0` is written (E0277).
-/// Fix: A: a required type that the cut takes is not chosen; the types in it are, unless it is
-/// whole. B: with `Self` in a predicate, such a type is an error copied as written, as the cut
-/// makes one (`block_unstable_self_types()`): its assumption is its path, `Self` has none, `R0`
-/// stays an entry.
-/// Hole (fixed): the Visitor found the cut part by tokens and context, so with `_x: S1<T>` in a
-/// method it replaced the self type too, and `assume()` accepted a failing copy (E0277, E0391). The
-/// part now has a position (`self_type`, also serialized) that the Visitor applies only while it
-/// visits an impl's self type (fixtures 9291, 9292).
-/// Limits: a self type visited alone with `visit_type_mut()` does not see the position; the
-/// position matches any impl with that header in the Referrer.
+/// Cause: the self type was an entry; a bound that names `Self` cut it, and a type in it whose
+/// context has a bound that names a leaked type made `Self` unstable.
+/// Fix: first the cut type was an error copied as written, with a position (`self_type`) that the
+/// Visitor applied only in an impl's self type (fixtures 9291, 9292). Since the self-type step the
+/// self type is no entry: no such error, no position, and the entries are those of the rest of
+/// the impl. A visited header still has a type replaced where an entry elsewhere in the impl has
+/// its tokens and context (ISSUES #22 i-1).
 #[test]
 fn f127_a_bare_self_in_a_predicate_has_no_error_of_its_own() {
-    // The source, the paths of each error, the entries, and the copy with `P<ix>` for an entry.
-    type Case = (
-        &'static str,
-        Vec<Vec<&'static str>>,
-        Vec<&'static str>,
-        &'static str,
-    );
-    let cases: Vec<Case> = vec![
-        // Cause A: the cut type, and `Self`.
+    // The source, the entries, and the copy with `P<ix>` for an entry.
+    let cases: Vec<(&str, Vec<&str>, &str)> = vec![
+        // A bound of the impl that names `Self`.
         (
             "impl<T> S<T> where T: ::core::convert::AsRef<Self> {}",
-            vec![vec!["S"]],
             vec![],
             "impl<T> S<T> where T: ::core::convert::AsRef<Self> {}",
         ),
-        // A: with a second entry in the self type that does not name `Self`.
         (
             "impl<T: ::core::convert::AsRef<Self>, U> ::p::W<Rel<T>, Rel2<U>> {}",
-            vec![vec!["Rel"]],
-            vec!["Rel2<U>"],
-            "impl<T: ::core::convert::AsRef<Self>, U> ::p::W<Rel<T>, P<0usize>> {}",
+            vec![],
+            "impl<T: ::core::convert::AsRef<Self>, U> ::p::W<Rel<T>, Rel2<U>> {}",
         ),
-        // B: a method bound, a method where predicate, a trait impl.
+        // A bound that names a leaked type, and `Self` in a method bound, a method where predicate,
+        // a trait impl, the where clause of the impl.
         (
             "impl<T: Into<R0>> S1<T> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y) {} }",
-            vec![vec!["S1"]],
             vec!["R0"],
             "impl<T: Into<P<0usize>>> S1<T> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y) {} }",
         ),
         (
-            "impl<T: Into<R0>> S1<T> { pub fn m<Y>(_a: u16) where Y: Fn(&Self) -> u8 {} }",
-            vec![vec!["S1"]],
-            vec!["R0"],
-            "impl<T: Into<P<0usize>>> S1<T> { pub fn m<Y>(_a: u16) where Y: Fn(&Self) -> u8 {} }",
-        ),
-        (
             "impl<T: Into<R0>> ::p::Tr for S1<T> { fn m<Y>(_a: u16) where Y: Fn(&Self) -> u8 {} }",
-            vec![vec!["S1"]],
             vec!["R0"],
             "impl<T: Into<P<0usize>>> ::p::Tr for S1<T> { fn m<Y>(_a: u16) where Y: Fn(&Self) -> u8 {} }",
         ),
-        // B: the where clause of the impl, on a generic that the entry does not use, and the
-        // entry is a part of the self type, around which the candidate is left to its parts.
         (
             "impl<T, U: Into<R0>> ::p::W<Rel<U>, T> where T: ::core::convert::AsRef<Self> {}",
-            vec![vec!["Rel"]],
             vec!["R0"],
             "impl<T, U: Into<P<0usize>>> ::p::W<Rel<U>, T> where T: ::core::convert::AsRef<Self> {}",
         ),
         (
-            "impl<T: Into<R0>> ::p::W<Rel<T>> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y) {} }",
-            vec![vec!["Rel"]],
-            vec!["R0"],
-            "impl<T: Into<P<0usize>>> ::p::W<Rel<T>> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y) {} }",
-        ),
-        // B: a bare identifier in the self type, which the rule says is a type (`bare_types()`): it
-        // is leaked alone, and the self type is cut by its own path (whole without the rule, F123).
-        (
-            "impl<T: Into<R0>> S1<T, Leaf> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y) {} }",
-            vec![vec!["S1"]],
-            vec!["Leaf", "R0"],
-            "impl<T: Into<P<1usize>>> S1<T, P<0usize>> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y) {} }",
-        ),
-        // B: a required type in a required type: each has its own error, outermost first.
-        (
-            "impl<T: Into<R0>> ::p::W<Rel<Inner<T>>> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y) {} }",
-            vec![vec!["Rel"], vec!["Inner"]],
-            vec!["R0"],
-            "impl<T: Into<P<0usize>>> ::p::W<Rel<Inner<T>>> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y) {} }",
-        ),
-        (
-            "impl<T: Into<R0>> Rel<Inner<T>> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y) {} }",
-            vec![vec!["Rel"], vec!["Inner"]],
-            vec!["R0"],
-            "impl<T: Into<P<0usize>>> Rel<Inner<T>> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y) {} }",
-        ),
-        // B: a reference is whole.
-        (
             "impl<'a, T: Into<R0>> ::p::Tr for &'a ::p::W<Rel<T>> { fn m<Y: ::core::convert::AsRef<Self>>(_y: Y) {} }",
-            vec![vec!["Rel"]],
             vec!["R0"],
             "impl<'a, T: Into<P<0usize>>> ::p::Tr for &'a ::p::W<Rel<T>> { fn m<Y: ::core::convert::AsRef<Self>>(_y: Y) {} }",
         ),
-        // B: two required types in a tuple.
+        // The same type in a method: an entry, which the visitor replaces in the header too.
         (
-            "impl<T: Into<R0>> ::p::Tr for (S1<T>, Rel<T>) { fn m<Y: ::core::convert::AsRef<Self>>(_y: Y) {} }",
-            vec![vec!["S1"], vec!["Rel"]],
-            vec!["R0"],
-            "impl<T: Into<P<0usize>>> ::p::Tr for (S1<T>, Rel<T>) { fn m<Y: ::core::convert::AsRef<Self>>(_y: Y) {} }",
-        ),
-        // Controls: the bound names no leaked type; the entry's context has no bound; no `Self`.
-        (
-            "impl<T: ::core::fmt::Debug> S1<T> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y) {} }",
-            vec![],
-            vec!["S1<T>"],
-            "impl<T: ::core::fmt::Debug> P<0usize> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y) {} }",
+            "impl<T> S<T> where T: ::core::convert::AsRef<Self> { pub fn f(&self, _x: S<T>) {} }",
+            vec!["S<T>"],
+            "impl<T> P<0usize> where T: ::core::convert::AsRef<Self> { pub fn f(&self, _x: P<0usize>) {} }",
         ),
         (
-            "impl<T: Into<R0>, U> S1<U> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y) {} }",
-            vec![],
-            vec!["R0", "S1<U>"],
-            "impl<T: Into<P<0usize>>, U> P<1usize> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y) {} }",
-        ),
-        (
-            "impl<T: Into<R0>> S1<T> { pub fn m<Y: ::core::convert::AsRef<R0>>(_y: Y) {} }",
-            vec![],
+            "impl<T: Into<R0>> S1<T> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y, _x: S1<T>) {} }",
             vec!["R0", "S1<T>"],
-            "impl<T: Into<P<0usize>>> P<1usize> { pub fn m<Y: ::core::convert::AsRef<P<0usize>>>(_y: Y) {} }",
+            "impl<T: Into<P<0usize>>> P<1usize> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y, _x: P<1usize>) {} }",
+        ),
+        // `Self::A` as before: its error assumes that the projection names the same type.
+        (
+            "impl<T: Into<R0>> ::p::Tr for S1<T> { fn m<Y: ::core::convert::AsRef<<Self as ::p::Tr>::A>>(_y: Y) {} }",
+            vec!["R0"],
+            "impl<T: Into<P<0usize>>> ::p::Tr for S1<T> { fn m<Y: ::core::convert::AsRef<<Self as ::p::Tr>::A>>(_y: Y) {} }",
         ),
     ];
-    for (source, paths, entries, copy) in cases {
+    for (source, entries, copy) in cases {
         let item: Item = parse_str(source).unwrap();
-        let errors: Vec<(Reason, Vec<String>)> = paths
-            .iter()
-            .map(|paths| {
-                (
-                    Reason::BoundCycle,
-                    paths.iter().map(|path| path.to_string()).collect(),
-                )
-            })
-            .collect();
-        let entries = entries
+        let entries: Vec<String> = entries
             .iter()
             .map(|entry| t(parse_str(entry).unwrap()))
             .collect();
         let copy: Item = parse_str(copy).unwrap();
-        let expected = (errors, entries, s(&copy));
         for rule in [common::std_config(), common::std_config().external_crates()] {
-            assert_eq!(
-                paths_leak(rule.clone(), Names::Nowhere, &item),
-                expected.clone(),
-                "{}",
-                source
-            );
-            // No error is without an assumption (`recovered()` would panic), the paths are the
-            // promise, and the Leaker given them writes the same copy.
-            assert_paths_promise(rule, &item, source);
+            let (errors, found, written) = paths_leak(rule.clone(), Names::Nowhere, &item);
+            let self_assoc = source.contains("<Self as");
+            assert_eq!(errors.is_empty(), !self_assoc, "{}", source);
+            assert_eq!((found, written), (entries.clone(), s(&copy)), "{}", source);
+            // (A projection is no path: the helper does not allow it.)
+            if !self_assoc {
+                assert_paths_promise(rule, &item, source);
+            }
         }
     }
-    // The same type and context as an entry elsewhere in the impl (the hole): the self type stays as
-    // it is, the other occurrence is the entry. The source, the paths of each error, the entries
-    // and the copy as above, then the entries and the copy of the Leaker with a rule that allows the
-    // listed paths: the type is no entry anywhere then, and is written as it is everywhere.
-    type Positional = (
-        &'static str,
-        Vec<&'static str>,
-        Vec<&'static str>,
-        &'static str,
-        Vec<&'static str>,
-        &'static str,
-    );
-    let positional: Vec<Positional> = vec![
-        // A, a where predicate and a bound of the impl.
-        (
-            "impl<T> S<T> where T: ::core::convert::AsRef<Self> { pub fn f(&self, _x: S<T>) {} }",
-            vec!["S"],
-            vec!["S<T>"],
-            "impl<T> S<T> where T: ::core::convert::AsRef<Self> { pub fn f(&self, _x: P<0usize>) {} }",
-            vec![],
-            "impl<T> S<T> where T: ::core::convert::AsRef<Self> { pub fn f(&self, _x: S<T>) {} }",
-        ),
-        (
-            "impl<T: ::core::convert::AsRef<Self>> S<T> { pub fn f(&self, _x: S<T>) {} }",
-            vec!["S"],
-            vec!["S<T>"],
-            "impl<T: ::core::convert::AsRef<Self>> S<T> { pub fn f(&self, _x: P<0usize>) {} }",
-            vec![],
-            "impl<T: ::core::convert::AsRef<Self>> S<T> { pub fn f(&self, _x: S<T>) {} }",
-        ),
-        // B, in an inherent impl and in a trait impl.
-        (
-            "impl<T: Into<R0>> S1<T> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y, _x: S1<T>) {} }",
-            vec!["S1"],
-            vec!["R0", "S1<T>"],
-            "impl<T: Into<P<0usize>>> S1<T> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y, _x: P<1usize>) {} }",
-            vec!["R0"],
-            "impl<T: Into<P<0usize>>> S1<T> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y, _x: S1<T>) {} }",
-        ),
-        (
-            "impl<T: Into<R0>> ::p::Tr for S1<T> { fn m<Y>(_x: S1<T>) where Y: Fn(&Self) -> u8 {} }",
-            vec!["S1"],
-            vec!["R0", "S1<T>"],
-            "impl<T: Into<P<0usize>>> ::p::Tr for S1<T> { fn m<Y>(_x: P<1usize>) where Y: Fn(&Self) -> u8 {} }",
-            vec!["R0"],
-            "impl<T: Into<P<0usize>>> ::p::Tr for S1<T> { fn m<Y>(_x: S1<T>) where Y: Fn(&Self) -> u8 {} }",
-        ),
-        // A cut inside the self type: `Rel<U>` is as it is there, and the entry in the method.
-        (
-            "impl<T, U: Into<R0>> ::p::W<Rel<U>, T> where T: ::core::convert::AsRef<Self> { pub fn f(&self, _x: Rel<U>) {} }",
-            vec!["Rel"],
-            vec!["R0", "Rel<U>"],
-            "impl<T, U: Into<P<0usize>>> ::p::W<Rel<U>, T> where T: ::core::convert::AsRef<Self> { pub fn f(&self, _x: P<1usize>) {} }",
-            vec!["R0"],
-            "impl<T, U: Into<P<0usize>>> ::p::W<Rel<U>, T> where T: ::core::convert::AsRef<Self> { pub fn f(&self, _x: Rel<U>) {} }",
-        ),
-        // F123's whole self type: the same type in the method is an entry (it was written as it is).
-        (
-            "impl<T: ::core::convert::AsRef<Option<Self>>> ::p::Two<T, Leaf> { pub fn g(&self, _y: ::p::Two<T, Leaf>) {} }",
-            vec!["Leaf"],
-            vec!["::p::Two<T, Leaf>"],
-            "impl<T: ::core::convert::AsRef<Option<Self>>> ::p::Two<T, Leaf> { pub fn g(&self, _y: P<0usize>) {} }",
-            vec![],
-            "impl<T: ::core::convert::AsRef<Option<Self>>> ::p::Two<T, Leaf> { pub fn g(&self, _y: ::p::Two<T, Leaf>) {} }",
-        ),
-    ];
-    for (source, paths, entries, copy, rule_entries, rule_copy) in positional {
-        let item: Item = parse_str(source).unwrap();
-        let texts = |entries: &[&str]| -> Vec<String> {
-            entries
-                .iter()
-                .map(|entry| t(parse_str(entry).unwrap()))
-                .collect()
-        };
-        let errors: Vec<(Reason, Vec<String>)> = vec![(
-            Reason::BoundCycle,
-            paths.iter().map(|path| path.to_string()).collect(),
-        )];
-        let expected = (
-            errors,
-            texts(&entries),
-            s(&parse_str::<Item>(copy).unwrap()),
-        );
-        let rule_expected = (
-            vec![],
-            texts(&rule_entries),
-            s(&parse_str::<Item>(rule_copy).unwrap()),
-        );
-        // F123's row is about a bare name: the default rule. The others leak bare names as types.
-        let base = match source.contains("Leaf") {
-            true => common::strict_config(),
-            false => common::std_config(),
-        };
-        for rule in [base.clone(), base.external_crates()] {
-            assert_eq!(
-                paths_leak(rule.clone(), Names::Nowhere, &item),
-                expected.clone(),
-                "{}",
-                source
-            );
-            let listed = listed_paths(rule.clone(), &item);
-            // `assume()` removes the entries that the listed paths vouch for, and the copy writes
-            // them as written: where it is the self type, it did.
-            let (on_errors, on_entries, on_copy) =
-                paths_leak(rule.clone(), Names::OnResult(&listed), &item);
-            assert_eq!(on_errors, vec![], "{}: assume() drops the error", source);
-            assert!(
-                on_entries.iter().all(|entry| expected.1.contains(entry)),
-                "{}: assume() makes no entry: {:?}",
-                source,
-                on_entries
-            );
-            assert_eq!(
-                on_copy,
-                written_as_it_is(&expected.2, &expected.1, &on_entries),
-                "{}: assume() changes the copy by the entries it removes",
-                source
-            );
-            assert_eq!(
-                paths_leak(rule.clone(), Names::InLeaker(&listed), &item),
-                rule_expected.clone(),
-                "{}: the rule in the Leaker",
-                source
-            );
-            assert_paths_promise_with(rule, &item, source, false);
-        }
-    }
-
-    // `Self::A` as before, beside the cut self type: its error assumes that the projection names
-    // the same type (no path: the helper above does not allow it).
-    let source = "impl<T: Into<R0>> ::p::Tr for S1<T> { fn m<Y: ::core::convert::AsRef<<Self as ::p::Tr>::A>>(_y: Y) {} }";
-    let item: Item = parse_str(source).unwrap();
-    let mut leaker = Leaker::with_rule(common::std_config());
-    common::intern_item(&mut leaker, &item);
-    let result = leaker.into_referrer();
-    let found: Vec<(Reason, String)> = (result.errors().iter())
-        .map(|error| (error.reason, s(&error.syntax)))
-        .collect();
-    assert_eq!(
-        found,
-        [
-            (Reason::BoundCycle, "S1 < T >".to_string()),
-            (
-                Reason::BoundCycle,
-                "< Self as :: p :: Tr > :: A".to_string()
-            )
-        ]
-    );
-    assert_eq!(
-        result.errors()[0].assumptions,
-        [Assumption::Resolves(parse_quote!(S1))]
-    );
-    assert!(matches!(
-        result.errors()[1].assumptions.as_slice(),
-        [Assumption::ProjectionResolves(_)]
-    ));
-    assert_eq!(common::type_texts(&result.recovered()), ["R0"]);
-    // Another impl with the same header, in the same Leaker: its self type is written as it is too,
-    // and its argument is the entry (the position matches the self type of any impl with the tokens
-    // and the context of the part).
-    let first: Item = parse_str(
-        "impl<T: Into<R0>> S1<T> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y) {} }",
-    )
-    .unwrap();
-    let second: Item = parse_str("impl<T: Into<R0>> S1<T> { pub fn n(_x: S1<T>) {} }").unwrap();
-    let mut leaker = Leaker::with_rule(common::std_config());
-    let contexts = [
-        common::intern_item(&mut leaker, &first),
-        common::intern_item(&mut leaker, &second),
-    ];
-    let referrer = leaker.into_referrer().kept();
-    assert_eq!(common::type_texts(&referrer), ["R0", "S1 < T >"]);
-    let copies: Vec<String> = [&first, &second]
-        .iter()
-        .zip(contexts)
-        .map(|(item, context)| {
-            let mut copy = (*item).clone();
-            common::visitor(&referrer, context, common::placeholder).visit_item_mut(&mut copy);
-            s(&copy)
-        })
-        .collect();
-    assert_eq!(
-        copies,
-        [
-            s(&parse_str::<Item>(
-                "impl<T: Into<P<0usize>>> S1<T> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y) {} }"
-            )
-            .unwrap()),
-            s(&parse_str::<Item>("impl<T: Into<P<0usize>>> S1<T> { pub fn n(_x: P<1usize>) {} }").unwrap()),
-        ]
-    );
-    let _ = referrer.finish();
-    // A self type visited alone does not see the position: it is the entry there (limit).
-    let item: ItemImpl = parse_quote!(
-        impl<T: Into<R0>> S1<T> {
-            pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y, _x: S1<T>) {}
-        }
-    );
-    let mut leaker = Leaker::with_rule(common::std_config());
-    let context = leaker.intern_impl(&item);
-    let referrer = leaker.into_referrer().kept();
-    let mut alone = (*item.self_ty).clone();
-    common::visitor(&referrer, context, common::placeholder).visit_type_mut(&mut alone);
-    assert_eq!(s(&alone), "P < 1usize >");
-    let mut whole = item.clone();
-    common::visitor(&referrer, context, common::placeholder).visit_item_impl_mut(&mut whole);
-    assert_eq!(s(&whole.self_ty), "S1 < T >");
-    assert!(s(&whole).contains("_x : P < 1usize >"), "{}", s(&whole));
-    // Where the position is written: `self_type` after `predicate`, and read back, once.
-    let text = quote!(#referrer).to_string();
-    assert!(text.contains("self_type"), "{}", text);
-    let again: Referrer = parse2(quote!(#referrer)).unwrap();
-    assert_eq!(again, referrer);
-    let _ = referrer.finish();
 }
 
-/// F127's position, in the serialized form: `self_type` comes after `predicate` and before the
-/// anchor, is read back and written as it was, and is refused twice or out of order.
+/// F127's position, a word of a part in the serialized form until the self-type step: refused now.
 #[test]
-fn f127_a_part_cut_from_the_self_type_is_serialized_and_read_back() {
+fn f127_the_word_of_the_position_is_refused() {
     let generics = "< 'x , T >";
-    assert_parts_read_back(
-        &[
-            "type (R<T>) 1 self_type",
-            "type (R<T>) 1 whole self_type",
-            "type (R<T>) 1 predicate self_type",
-            "type (R<'x>) 1 sig ('x) self_type",
-            "type (R<T>) 1 whole predicate self_type in (Wrap<R<T>>) 1",
-            "type (R<T>) 1 self_type in (Wrap<R<T>>) 1",
-            "type (R<T>) 1 self_type, type (R<T>) 1 whole, type (R<T>) 1 whole predicate",
-        ],
-        generics,
-    );
-    // The position tells the part from the same part without it.
-    assert_ne!(
-        read_parts("type (R<T>) 1 whole self_type", generics).unwrap(),
-        read_parts("type (R<T>) 1 whole", generics).unwrap()
-    );
     assert_parts_refused(
         &[
-            ("type (R) 1 self_type self_type", "unexpected `self_type`"),
-            ("type (R) 1 self_type whole", "unexpected `whole`"),
-            ("type (R) 1 self_type sig ('x)", "unexpected `sig`"),
-            ("type (R) 1 self_type predicate", "unexpected `predicate`"),
-            (
-                "type (R) 1 predicate self_type self_type",
-                "unexpected `self_type`",
-            ),
-            ("type (R) 1 self_type nope", "unexpected `nope`"),
+            ("type (R) 1 whole self_type", "unexpected `self_type`"),
+            ("type (R) 1 predicate self_type", "unexpected `self_type`"),
         ],
         generics,
     );
@@ -19545,19 +18762,19 @@ fn f127_a_default_that_names_self_is_not_replaced_by_the_entry_of_the_same_type(
     assert_eq!(s(&hosted), s(&expected));
 }
 
-/// F127's position in an impl nested in a scope (`enter_generics` and `visit_item`), copied in a
-/// method body and in a `mod`: the nested impl has its own `Self`; its self type is written as it
-/// is while the same type in a method is an entry.
+/// F127: an impl nested in a scope (`enter_generics` and `visit_item`), copied in a method body and
+/// in a `mod`: no error, and the visitor replaces the type of the header that an entry in a method
+/// has the tokens and context of (ISSUES #22 i-1).
 #[test]
-fn f127_the_position_holds_for_an_impl_nested_in_a_scope() {
+fn f127_an_impl_nested_in_a_scope_has_no_error() {
     let rows = [
         (
             "impl<T: Into<R0>> S1<T> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y, _x: S1<T>) {} }",
-            "impl<T: Into<P<0usize>>> S1<T> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y, _x: P<1usize>) {} }",
+            "impl<T: Into<P<0usize>>> P<1usize> { pub fn m<Y: ::core::convert::AsRef<Self>>(_y: Y, _x: P<1usize>) {} }",
         ),
         (
             "impl<T: ::core::convert::AsRef<Self>> S<T> { pub fn f(&self, _x: S<T>) {} }",
-            "impl<T: ::core::convert::AsRef<Self>> S<T> { pub fn f(&self, _x: P<0usize>) {} }",
+            "impl<T: ::core::convert::AsRef<Self>> P<0usize> { pub fn f(&self, _x: P<0usize>) {} }",
         ),
     ];
     for (source, expected) in rows {
@@ -21298,7 +20515,7 @@ fn f143_leak(item: &Item) -> (Vec<String>, Vec<String>) {
 fn f143_a_predicate_on_self_belongs_only_to_what_names_self() {
     // Each item, its errors and its entries.
     let rows: Vec<(Item, Vec<&str>, Vec<&str>)> = vec![
-        // The trigger: the self type has no `Self` in its context, so it is no bound cycle.
+        // The trigger (since the self-type step the self type is no entry).
         (
             parse_quote!(
                 impl<'a, T: 'a> ::p::TrL<'a> for MyType<T>
@@ -21309,10 +20526,7 @@ fn f143_a_predicate_on_self_belongs_only_to_what_names_self() {
                 }
             ),
             vec![],
-            vec![
-                "MyType < T > | < 'a , T : 'a > | -",
-                "Rel < & 'a Self > | < 'a , T : 'a > | Self: 'a",
-            ],
+            vec!["Rel < & 'a Self > | < 'a , T : 'a > | Self: 'a"],
         ),
         // An entry that names `'a` and not `Self` needs no host.
         (

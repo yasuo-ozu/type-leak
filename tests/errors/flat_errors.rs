@@ -844,7 +844,7 @@ fn a_const_without_a_slot_in_every_kind_of_item() {
                     }
                 }
             ),
-            "S < N > [ConstWithoutSlot], Rel < N > [ConstWithoutSlot], Size [ConstWithoutSlot]",
+            "Rel < N > [ConstWithoutSlot], Size [ConstWithoutSlot]",
             vec!["Local"],
         ),
         (

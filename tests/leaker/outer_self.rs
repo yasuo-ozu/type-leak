@@ -221,8 +221,6 @@ fn the_same_self_changes_nothing() {
                 "< T : :: p :: Tr < Self > >",
                 "Self = S < T >"
             ),
-            // The self type of the nested impl is a type of the scope, written for its `Self`.
-            e("S < T >", "< T : :: p :: Tr < Self > >", "Self = S < T >"),
         ]
     );
 }
@@ -264,14 +262,11 @@ fn the_items_nested_in_a_struct_scope_cannot_use_its_bound() {
     let referrer = result.clean();
     assert_eq!(
         entries(&referrer),
-        [
-            e(
-                "Rel4 < T >",
-                "< T : :: p :: Tr < Self > >",
-                "Self = S < T >"
-            ),
-            e(":: p :: W", "", "-"),
-        ]
+        [e(
+            "Rel4 < T >",
+            "< T : :: p :: Tr < Self > >",
+            "Self = S < T >"
+        ),]
     );
     // The scope's own context records `Self` too, and is not the entry's.
     assert_ne!(common::entry_id(&referrer, 0), outer);
@@ -348,7 +343,7 @@ fn the_referrer_writes_the_type_of_a_nested_scope_as_written() {
 fn the_referrer_takes_the_self_of_each_nested_item() {
     // A struct, an enum, a union, a trait and an impl each have a `Self` of their own, which the
     // Referrer takes from the item it visits: the types that use `T` are written as written. The
-    // type of another crate (`::p::W`) is an entry.
+    // self type of the impl is no entry.
     let items: Vec<Item> = vec![
         parse_quote!(
             struct V {
@@ -383,7 +378,7 @@ fn the_referrer_takes_the_self_of_each_nested_item() {
         }
     });
     let referrer = leaker.into_referrer().clean();
-    assert_eq!(entries(&referrer), [e(":: p :: W", "", "-")]);
+    assert!(entries(&referrer).is_empty());
     let mut copy: ItemImpl = parse_quote!(
         impl<T: ::p::Tr<Self>> Foo for S<T> {
             fn m() {
@@ -408,7 +403,7 @@ fn the_referrer_takes_the_self_of_each_nested_item() {
                 trait Q {
                     fn g(x: Rel4<T>);
                 }
-                impl P<0> {
+                impl ::p::W {
                     fn f(x: Rel5<T>) {}
                 }
             }

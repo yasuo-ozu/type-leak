@@ -177,8 +177,6 @@ pub(crate) struct Part {
     pub(crate) context: Context,
     /// In a bound or where predicate of the item (`Position::env_depth > 0`).
     pub(crate) in_predicate: bool,
-    /// Cut from the self type of an impl (`cut_conflicts()`): left as written only there.
-    pub(crate) self_type: bool,
     /// The innermost type around it that owns the cause ([`anchor_parts()`]): the part is left as
     /// written only inside it.
     pub(crate) within: Option<(Type, Context)>,
@@ -202,7 +200,6 @@ impl Part {
             whole,
             context,
             in_predicate,
-            self_type: false,
             within: None,
             mark: None,
             primitives,
@@ -215,7 +212,6 @@ impl Part {
             whole: self.whole,
             context: contexts.intern(self.context.clone()),
             in_predicate: self.in_predicate,
-            self_type: self.self_type,
             within: self
                 .within
                 .as_ref()
@@ -224,10 +220,10 @@ impl Part {
         }
     }
 
-    /// Returns `true` if the Referrer needs to know the part: it is whole, or only its anchor,
-    /// signature or place (the self type of an impl) tells it from an entry.
+    /// Returns `true` if the Referrer needs to know the part: it is whole, or only its anchor or
+    /// signature tells it from an entry.
     fn recorded(&self) -> bool {
-        self.whole || self.within.is_some() || self.mark.is_some() || self.self_type
+        self.whole || self.within.is_some() || self.mark.is_some()
     }
 }
 
@@ -239,7 +235,6 @@ pub(crate) struct PartItem {
     pub(crate) whole: bool,
     pub(crate) context: ContextId,
     pub(crate) in_predicate: bool,
-    pub(crate) self_type: bool,
     pub(crate) within: Option<(Type, ContextId)>,
     pub(crate) mark: Option<SignatureMark>,
 }
@@ -707,9 +702,6 @@ pub(crate) struct PendingType {
     pub(crate) ambiguous: bool,
     /// The rule vouches that the bare identifier is a type ([`Assumption::IsType`]).
     pub(crate) is_type: bool,
-    /// The type is leaked whole only for its bare identifiers: it has no cause of its own, so
-    /// copied by its own path it writes no relative path.
-    pub(crate) bare_owner: bool,
     /// It cannot be a required entry, but its components can: the copy would be cyclic, or the
     /// type names the `Self` of a nested item.
     pub(crate) no_required_entry: bool,
@@ -743,7 +735,6 @@ impl PendingType {
             context,
             ambiguous: false,
             is_type: false,
-            bare_owner: false,
             no_required_entry: false,
             no_optional_entry: false,
             in_predicate: false,
@@ -759,31 +750,10 @@ impl PendingType {
         self.required_candidate || self.optional_candidate
     }
 
-    /// Returns `true` if a bare identifier argument in it may be a const and is not vouched to be
-    /// a type, so the type is copied whole where it is copied as written: not a group or
-    /// parentheses.
-    pub(crate) fn holds_unproved(&self) -> bool {
-        !matches!(self.ty, Type::Group(_) | Type::Paren(_))
-            && !(ambiguous_types(&self.inside, true).is_empty()
-                && ambiguous_types(&self.components, true).is_empty())
-    }
-
     /// Returns `true` if the copy writes the type whole as written, whatever the caller says
     /// ([`PendingType::part()`]).
     fn is_whole(&self) -> bool {
         self.adopted || self.in_predicate || is_whole_reference(&self.ty)
-    }
-
-    /// Returns `true` if the copy writes the type whole where it writes it as written instead of
-    /// leaking it ([`PendingType::part()`] with a bare identifier in it as the caller's reason).
-    pub(crate) fn written_whole(&self) -> bool {
-        self.holds_unproved() || self.is_whole()
-    }
-
-    /// Returns `true` if the type is a required entry, or a reference with a required part, which
-    /// is copied whole as written instead of leaked if an obstacle takes it from the graph.
-    pub(crate) fn is_must(&self) -> bool {
-        self.required_candidate && (self.required || is_whole_reference(&self.ty))
     }
 
     /// The effects of the types in it: `inside`, then `components`.
