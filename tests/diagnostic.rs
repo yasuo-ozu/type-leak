@@ -232,9 +232,7 @@ help: write `RelA` with an absolute path (e.g. `::my_crate::RelA`)
         &[
             "\
 error: use absolute path: 'Clone'
-
          = help: use `::core::clone::Clone` instead of `Clone`
-
  --> lib.rs:2:20
   |
 2 | pub trait Prelude: Clone {}
@@ -243,7 +241,6 @@ error: use absolute path: 'Clone'
             // The whole bound is underlined: the error is at its first and its last token.
             "
          = help: use `::core::ops::Fn` instead of `Fn`
-
  --> lib.rs:5:18
   |
 5 | pub trait Bound: for<'a> Fn(&'a u8) {}
@@ -252,25 +249,20 @@ error: use absolute path: 'Clone'
             // The notes (why) come first, then the help (what to write).
             "\
 error: use absolute path: 'Box<dyn RelA + RelB<'_>>'
-
          = note: it cannot be leaked as a whole because of `'_`
          = help: use `::std::boxed::Box` instead of `Box`
-
  --> lib.rs:9:20
 ",
             "\
 error: use absolute path: 'RelA'
-
          = note: it cannot be leaked as a whole because of `'_`
          = note: `RelB<'_>` also depends on the type context
          = help: write `RelA` with an absolute path (e.g. `::my_crate::RelA`)
-
  --> lib.rs:9:28
 ",
         ]
     };
-    // The lines that rustc pads with spaces (the empty line between a message and its notes) are
-    // compared without them.
+    // The lines are compared without the spaces that rustc may add at their end.
     let stderr = trimmed(stderr);
     for expected in expected {
         let expected = trimmed(expected);

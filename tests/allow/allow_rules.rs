@@ -2620,7 +2620,7 @@ mod names {
                 let rendered = to_syn_error(err).to_string();
                 assert!(rendered.starts_with(message), "{}: {}", context, rendered);
                 assert!(
-                    rendered.ends_with(&format!("\n  = help: {}\n", help)),
+                    rendered.ends_with(&format!("\n  = help: {}", help)),
                     "{}: {}",
                     context,
                     rendered

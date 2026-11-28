@@ -2136,13 +2136,12 @@ fn a_help_is_rendered_after_the_notes() {
         for (error, item) in errors.iter().zip(items) {
             let rendered = error.to_string();
             let help = item.help_text().unwrap();
-            // The headline, a blank line, the notes (`= note: ..`), the help (`= help: ..`).
-            let mut expected = format!("{}\n", item.message);
-            expected += "\n";
+            // The headline, the notes (`= note: ..`), the help (`= help: ..`), no blank line.
+            let mut expected = item.message.clone();
             for (_, note) in &item.notes {
-                expected += &format!("  = note: {}\n", note);
+                expected += &format!("\n  = note: {}", note);
             }
-            expected += &format!("  = help: {}\n", help);
+            expected += &format!("\n  = help: {}", help);
             assert_eq!(rendered, expected, "{}", row.kind);
         }
         // And `to_compile_error()` renders the same errors, as `compile_error!`s.

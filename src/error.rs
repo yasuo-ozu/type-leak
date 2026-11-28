@@ -1089,19 +1089,22 @@ impl ErrorItem {
         self.to_compile_error()
     }
 
-    fn to_syn_error(&self) -> syn::Error {
-        let mut message = self.message.clone();
-        if !self.notes.is_empty() || self.help.is_some() {
-            message.push('\n');
-            for (_, note) in &self.notes {
-                message.push_str(&format!("\n  = note: {}", note));
-            }
-            if let Some((_, help)) = &self.help {
-                message.push_str(&format!("\n  = help: {}", help));
-            }
-            message.push('\n');
+    /// The message, then a `= note: ..` line for each note and a `= help: ..` line.
+    fn full_text(&self) -> String {
+        let mut text = self.message.clone();
+        for (_, note) in &self.notes {
+            text.push_str("\n  = note: ");
+            text.push_str(note);
         }
-        syn::Error::new_spanned(&self.syntax, message)
+        if let Some((_, help)) = &self.help {
+            text.push_str("\n  = help: ");
+            text.push_str(help);
+        }
+        text
+    }
+
+    fn to_syn_error(&self) -> syn::Error {
+        syn::Error::new_spanned(&self.syntax, self.full_text())
     }
 }
 
@@ -1171,8 +1174,8 @@ impl std::fmt::Display for ErrorItem {
 
 impl std::error::Error for ErrorItem {}
 
-/// Converts into a [`syn::Error`] at the span of the syntax. The message is followed by a blank line,
-/// a `= note: ..` line for each note and a `= help: ..` line.
+/// Converts into a [`syn::Error`] at the span of the syntax. The text is the message, then a
+/// `= note: ..` line for each note and a `= help: ..` line.
 impl From<ErrorItem> for syn::Error {
     fn from(item: ErrorItem) -> Self {
         item.to_syn_error()

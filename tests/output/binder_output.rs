@@ -181,8 +181,8 @@ fn a_bound_whose_output_mentions_the_lifetime_is_an_error() {
     assert_eq!(
         to_syn_error(&err).to_string(),
         format!(
-            "use absolute path: 'Rel<'x>'\n\n  = note: {}\n  = note: it cannot be leaked as a \
-             whole because of `'x`\n  = help: {}\n",
+            "use absolute path: 'Rel<'x>'\n  = note: {}\n  = note: it cannot be leaked as a \
+             whole because of `'x`\n  = help: {}",
             NOTE, HELP
         )
     );
@@ -348,9 +348,9 @@ fn the_type_holding_the_binder_which_cannot_be_leaked_is_an_error() {
     assert_eq!(
         to_syn_error(&err).to_string(),
         format!(
-            "use absolute path: 'Rel<'x>'\n\n  = note: {}\n  = note: it cannot be leaked as a \
+            "use absolute path: 'Rel<'x>'\n  = note: {}\n  = note: it cannot be leaked as a \
              whole because of `dyn ::core::fmt::Debug`\n  = note: the lifetime of the trait \
-             object defaults to that of the enclosing reference or path\n  = help: {}\n",
+             object defaults to that of the enclosing reference or path\n  = help: {}",
             NOTE_OWNED, HELP
         )
     );
@@ -1907,8 +1907,8 @@ mod elided {
         assert_eq!(
             to_syn_error(&err).to_string(),
             format!(
-                "use absolute path: 'Rel<T>'\n\n  = note: {}\n  = note: it cannot be leaked as a \
-                 whole because of `&u8`\n  = help: {}\n",
+                "use absolute path: 'Rel<T>'\n  = note: {}\n  = note: it cannot be leaked as a \
+                 whole because of `&u8`\n  = help: {}",
                 NOTE, HELP_METHOD
             )
         );
@@ -1987,9 +1987,9 @@ mod elided {
         assert_eq!(
             to_syn_error(&err).to_string(),
             format!(
-                "use absolute path: 'Rel<T>'\n\n  = note: {}\n  = note: it cannot be leaked as a \
+                "use absolute path: 'Rel<T>'\n  = note: {}\n  = note: it cannot be leaked as a \
                  whole because of `dyn Fn (&Rel<T>) -> &u8`\n  = note: the lifetime of the trait \
-                 object defaults to that of the enclosing reference or path\n  = help: {}\n",
+                 object defaults to that of the enclosing reference or path\n  = help: {}",
                 NOTE_OWNED, HELP
             )
         );
