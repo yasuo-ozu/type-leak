@@ -93,7 +93,7 @@ fn paths_in_copy(item: &Item, copy: &mut Item, host: Option<Type>) -> Vec<String
     let projection = common::projection(parse_quote!(::a::__repeater), 7);
     let visitor = referrer.visitor(top_level, &projection);
     let mut visitor = match host {
-        Some(host) => visitor.with_self(host).unwrap(),
+        Some(host) => visitor.with_self(host),
         None => visitor,
     };
     visitor.visit_item_mut(copy);

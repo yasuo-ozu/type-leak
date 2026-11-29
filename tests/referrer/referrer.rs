@@ -743,7 +743,6 @@ fn the_visitor_names_the_lifetime_that_one_path_alone_may_hide() {
         referrer
             .visitor(context, common::test_projection())
             .with_self(host.clone())
-            .unwrap()
             .visit_item_struct_mut(&mut copy);
         let _ = referrer.finish();
         s(&copy.generics.where_clause.unwrap().predicates)
@@ -846,7 +845,6 @@ fn the_visitor_names_the_lifetime_that_one_path_alone_may_hide() {
     referrer
         .visitor(context, common::test_projection())
         .with_self(parse_quote!(::p::S<'_, T>))
-        .unwrap()
         .visit_item_struct_mut(&mut copy);
     assert!(referrer.finish().is_ok());
     assert!(s(&copy).contains("'__tl_h0"), "{}", s(&copy));
@@ -931,7 +929,6 @@ fn test_visitor_names_the_elided_lifetime_of_a_bound_where_the_path_names_a_life
         referrer
             .visitor(context, &projection)
             .with_self(host)
-            .unwrap()
             .visit_item_trait_mut(&mut copy);
         copy
     };
@@ -1048,7 +1045,6 @@ fn with_self_writes_static_on_a_trait_object_host_only_where_self_outlives() {
         referrer
             .visitor(context, &projection)
             .with_self(given.clone())
-            .unwrap()
             .visit_item_trait_mut(&mut copy);
         let call = common::entry_path(
             &parse_quote!(Repeater),

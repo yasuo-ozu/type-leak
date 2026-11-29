@@ -1075,7 +1075,7 @@ fn copy_impl(input: CopyInput) -> Result<TokenStream> {
         // are passed by their own names.
         let mut visitor = referrer.visitor(context, &projection);
         if let Some(self_ty) = &self_ty {
-            visitor = visitor.with_self(self_ty.clone())?;
+            visitor = visitor.with_self(self_ty.clone());
         }
         // An impl of the trait declares its parameters again (`impl<'a> Trait<'a> for ..`), with
         // the bounds it needs there, which are not those of the trait: they are the trait's.
@@ -1340,7 +1340,7 @@ pub fn __copy_type(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
         for mut item in input.items {
             let mut visitor = input.referrer.visitor(input.context, &input.projection);
             if let Some(self_ty) = &input.self_ty {
-                visitor = visitor.with_self(self_ty.clone())?;
+                visitor = visitor.with_self(self_ty.clone());
             }
             visitor.visit_item_mut(&mut item);
             drop(visitor);

@@ -1132,7 +1132,6 @@ fn a_host_of_several_tokens_is_written_through_a_substitution() {
         referrer
             .visitor(top_level, &projection)
             .with_self(host.clone())
-            .unwrap()
             .visit_signature_mut(&mut sig);
         let before = common::entry_path_of(&output(&sig)).expect("a path");
         assert_eq!(s(&before.host), s(&host), "{}", case);

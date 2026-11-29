@@ -13198,7 +13198,6 @@ fn f91_a_qualified_path_at_the_start_of_a_where_predicate_is_parenthesized() {
         referrer
             .visitor(top, &projection)
             .with_self(parse_quote!(Host))
-            .unwrap()
             .visit_item_impl_mut(&mut imp);
         assert_eq!(where_of(&imp), [expected], "{}", written);
     }
@@ -13532,20 +13531,11 @@ fn f94_with_self_checks_only_the_entries_of_the_visited_self() {
     let bare: Type = parse_quote!(dyn Shape);
     let bounded: Type = parse_quote!(dyn Shape + 'static);
     let bare_written: Type = parse_quote!((dyn Shape + 'static));
-    let refused = |referrer: &Referrer, context: ContextId, host: &Type| match referrer
-        .visitor(context, &projection)
-        .with_self(host.clone())
-    {
-        Ok(_) => None,
-        Err(DigitProjectionError::UnboundedTraitObject(ty)) => Some(*ty),
-        Err(error) => panic!("another error: {:?}", error),
-    };
     // The copy of `item` that the visitor writes with the host.
     let written = |referrer: &Referrer, context: ContextId, host: &Type, mut item: Item| {
         referrer
             .visitor(context, &projection)
             .with_self(host.clone())
-            .unwrap()
             .visit_item_mut(&mut item);
         s(&item)
     };
@@ -13578,7 +13568,6 @@ fn f94_with_self_checks_only_the_entries_of_the_visited_self() {
     let name_entry = common::entry_id_at(&referrer, entry_index(&referrer, "Name < Self >"));
     // No `Self: 'a`: the host as given.
     for host in [&bare, &bounded] {
-        assert_eq!(refused(&referrer, plain_id, host), None, "{}", s(host));
         let call = common::entry_path(&parse_quote!(Repeater), 7, name_entry, host, quote!());
         let expected: ItemTrait = parse_quote!(
             pub trait Plain {
@@ -13595,7 +13584,6 @@ fn f94_with_self_checks_only_the_entries_of_the_visited_self() {
     // The entry of the visited item itself, with `Self: 'a`, fits the host without a bound too: its
     // path has `+ 'static`, the `Self` of the copy is the host as given.
     for (host, written_host) in [(&bare, &bare_written), (&bounded, &bounded)] {
-        assert_eq!(refused(&referrer, borrowing_id, host), None, "{}", s(host));
         let ref_entry = common::entry_id_at(&referrer, entry_index(&referrer, "Ref < 'a , Self >"));
         let call = common::entry_path(
             &parse_quote!(Repeater),
@@ -13636,12 +13624,9 @@ fn f94_with_self_checks_only_the_entries_of_the_visited_self() {
         }
     );
     let mut leaker = Leaker::new();
-    let (scope, ()) = leaker.enter_generics(&Generics::default(), |view| view.visit_item(&inner));
+    leaker.enter_generics(&Generics::default(), |view| view.visit_item(&inner));
     let referrer = leaker.into_referrer().clean();
     assert!(has_outlives(&referrer, "Rel < 'a , Self >"));
-    for host in [&bare, &bounded] {
-        assert_eq!(refused(&referrer, scope, host), None, "{}", s(host));
-    }
     // Inside an impl, whose context has a `Self` of its own: the nested trait is a nested item, the
     // host is not written in it and its entry stays as written.
     let mut leaker = Leaker::new();
@@ -13666,7 +13651,6 @@ fn f94_with_self_checks_only_the_entries_of_the_visited_self() {
         }
     );
     for host in [&bare, &bounded] {
-        assert_eq!(refused(&referrer, context, host), None, "{}", s(host));
         assert_eq!(
             written(&referrer, context, host, Item::Impl(imp.clone())),
             s(&imp),
@@ -13698,7 +13682,6 @@ fn f94_with_self_checks_only_the_entries_of_the_visited_self() {
         }
     );
     for host in [&bare, &bounded] {
-        assert_eq!(refused(&referrer, outer_id, host), None, "{}", s(host));
         let call = common::entry_path(&parse_quote!(Repeater), 7, name_entry, host, quote!());
         let expected = common::compact(&outer).replace("Name<Self>", &common::compact(&call));
         assert_eq!(
@@ -13708,15 +13691,6 @@ fn f94_with_self_checks_only_the_entries_of_the_visited_self() {
             s(host)
         );
     }
-
-    // A scope with no `Self` has no entry of the visited `Self`: always Ok.
-    let mut leaker = Leaker::new();
-    leaker.intern_trait(&borrowing);
-    let (scope, ()) = leaker.enter_generics(&Generics::default(), |view| {
-        view.visit_type(&parse_quote!(Rel<u8>))
-    });
-    let referrer = leaker.into_referrer().clean();
-    assert_eq!(refused(&referrer, scope, &bare), None);
 }
 
 // ── F101 ─────────────────────────────────────────────────────────────────────
@@ -18862,7 +18836,6 @@ fn copied_under<R: Allow>(
     referrer
         .visitor(context, common::test_projection())
         .with_self(parse_quote!(::p::S<'a, T>))
-        .unwrap()
         .visit_item_struct_mut(&mut copy);
     let reported = referrer.finish().map_or_else(|errors| errors.len(), |()| 0);
     let predicates = (copy.generics.where_clause).map_or_else(String::new, |w| s(&w.predicates));
@@ -20046,8 +20019,9 @@ fn f140_copy(item: &Item, mut copy: Item, host: Type) -> (Item, usize) {
     let context = common::intern_item(&mut leaker, item);
     let referrer = leaker.into_referrer();
     let projection = common::projection(parse_quote!(::p::__repeater), 7);
-    (referrer.visitor(context, &projection).with_self(host))
-        .unwrap()
+    referrer
+        .visitor(context, &projection)
+        .with_self(host)
         .visit_item_mut(&mut copy);
     let errors = referrer.finish().err().map_or(0, |errors| errors.len());
     (copy, errors)
@@ -20628,7 +20602,6 @@ fn f144_the_outlives_bounds_that_the_self_type_implies_are_in_the_context_of_sel
     referrer
         .visitor(context, common::test_projection())
         .with_self(host)
-        .unwrap()
         .visit_type_mut(&mut ty);
     let mut substitute = referrer
         .complete_args(context, &given, common::test_projection())
@@ -21377,7 +21350,6 @@ fn f157_a_trait_object_host_is_written_as_given_where_no_entry_needs_self_outliv
         referrer
             .visitor(context, &projection)
             .with_self(host.clone())
-            .unwrap()
             .visit_item_trait_mut(&mut copy);
         let text = common::compact(&copy);
         assert!(text.contains(written), "{}: {}", s(&host), text);
@@ -21500,7 +21472,7 @@ fn f158_the_copy_keeps_an_elided_output_only_where_its_inputs_show_the_original_
         let mut copy = item.clone();
         let mut visitor = referrer.visitor(context, &projection);
         match host {
-            Some(host) => visitor.with_self(host).unwrap().visit_item_mut(&mut copy),
+            Some(host) => visitor.with_self(host).visit_item_mut(&mut copy),
             None => visitor.visit_item_mut(&mut copy),
         }
         (copy, referrer, context)

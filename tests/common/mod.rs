@@ -561,10 +561,10 @@ impl<'r, F, N: FnMut(&SelfRequirement) -> Option<Type>> Replacing<'r, F, N> {
         self
     }
 
-    /// `Visitor::with_self()`, which must not fail here.
+    /// `Visitor::with_self()`.
     pub fn with_self(mut self, host: Type) -> Self {
         let visitor = self.visitor.take().expect("the visitor");
-        self.visitor = Some(visitor.with_self(host.clone()).expect("a host that fits"));
+        self.visitor = Some(visitor.with_self(host.clone()));
         self.replace.host = Some(host);
         self
     }

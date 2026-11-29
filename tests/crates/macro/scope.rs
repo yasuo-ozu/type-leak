@@ -421,7 +421,7 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
     // The self type first, as `Self` of an entry is written with it. It cannot name `Self`.
     referrer
         .visitor(context, &projection)
-        .with_self(marker_ty.clone())?
+        .with_self(marker_ty.clone())
         .visit_type_mut(&mut self_ty);
     if let Some((_, ix, _)) = crate::entries_in(&self_ty)
         .into_iter()
@@ -434,7 +434,7 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
     }
     let mut visitor = referrer
         .visitor(context, &projection)
-        .with_self(self_ty.clone())?;
+        .with_self(self_ty.clone());
     let mut types = types;
     for ty in &mut types {
         visitor.visit_type_mut(ty);

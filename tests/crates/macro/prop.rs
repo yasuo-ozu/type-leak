@@ -2501,7 +2501,7 @@ fn rewrite_with(
             _ => None,
         };
         let visitor = match host {
-            Some(host) => visitor.with_self(host.clone())?,
+            Some(host) => visitor.with_self(host.clone()),
             None => visitor,
         };
         // A struct, an enum, a union or a trait nested in the module (the item of a scope `nested`)

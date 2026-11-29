@@ -462,7 +462,6 @@ fn a_projection_of_self_is_recorded_before_the_host_replaces_it() {
         referrer
             .visitor(analyzed.context, common::test_projection())
             .with_self(parse_quote!(Host))
-            .unwrap()
             .visit_item_trait_mut(&mut copy);
         referrer.finish()
     };
@@ -535,10 +534,7 @@ fn the_error_of_a_self_that_breaks_a_hidden_elision_counts_where_the_host_is_wri
         let mut copy = Item::Struct(copy.clone());
         let visitor = referrer.visitor(analyzed.context, common::test_projection());
         match host {
-            Some(host) => visitor
-                .with_self(host.clone())
-                .unwrap()
-                .visit_item_mut(&mut copy),
+            Some(host) => visitor.with_self(host.clone()).visit_item_mut(&mut copy),
             None => {
                 let mut visitor = visitor;
                 visitor.visit_item_mut(&mut copy)
@@ -687,7 +683,6 @@ fn the_self_in_a_type_that_cannot_be_leaked_whole_is_reported_apart() {
         referrer
             .visitor(analyzed.context, common::test_projection())
             .with_self(host)
-            .unwrap()
             .visit_item_mut(&mut copy);
         let reported = referrer
             .finish()
@@ -1089,7 +1084,6 @@ fn an_error_without_assumptions_arms_the_drop_guard() {
         referrer
             .visitor(analyzed.context, common::test_projection())
             .with_self(parse_quote!(::p::S<'a, T>))
-            .unwrap()
             .visit_item_mut(&mut copy);
     };
     let message = common::panic_message(|| {

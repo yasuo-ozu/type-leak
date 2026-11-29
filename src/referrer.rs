@@ -1995,11 +1995,9 @@ where
     /// the reference). For an entry that needs `Self: 'a`, a trait object with no lifetime bound is
     /// written `(dyn Tr + 'static)`, what it means as the self type of an impl; a host whose trait
     /// has its own lifetime bound must be written with it (`dyn Inner<'a> + 'a`).
-    ///
-    /// The result is always `Ok`.
-    pub fn with_self(mut self, self_ty: Type) -> std::result::Result<Self, DigitProjectionError> {
+    pub fn with_self(mut self, self_ty: Type) -> Self {
         self.state.written_self = Some(self_ty);
-        Ok(self)
+        self
     }
 
     /// Gives the self type for the entries that name the own `Self` of a nested item.
