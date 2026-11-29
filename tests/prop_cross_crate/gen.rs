@@ -2449,9 +2449,10 @@ impl Gen {
         };
         let a = self.ty(sc, inner_con, depth + 1);
         // A where predicate has no help of the receiver: `&'x Self` there needs `Self: 'x` written
-        // (the witness of the Leaker and the check of the Referrer have no receiver).
+        // (the witness of the Leaker and the check of the Referrer have no receiver), nor of what
+        // rustc infers from the fields (`inferred_outlives`).
         let written = sc.pred;
-        if !outlives(sc, &a, &lt, sc.infer, written) {
+        if !outlives(sc, &a, &lt, sc.infer && !sc.pred, written) {
             return None;
         }
         let m = if self.chance(25) { "mut " } else { "" };
@@ -5719,6 +5720,8 @@ impl Gen {
             _ => "",
         };
         // Not a trait that names `Self::A`: `with_self()` writes `<Host<'host>>::A` for it (E0223).
+        // Nor one whose header names `Self`: the copy's defaults would have the host, and its
+        // positions would not be the original's.
         let header = format!(
             "{}{}{}",
             sk.params_decl(),
@@ -5732,6 +5735,7 @@ impl Gen {
             .any(|text| text.contains("Self::") || text.contains("<Self as "));
         self.host_lifetime = scope != "nested"
             && !names_assoc
+            && !has_word(&header, "Self")
             && self.hash_percent(b"host_lifetime", HOST_LIFETIME_PERCENT);
         if self.host_lifetime {
             self.tags.insert(TAG_HOST_LIFETIME.to_string());
