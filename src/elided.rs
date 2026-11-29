@@ -1488,8 +1488,8 @@ pub(crate) fn output_is_elided(output: &ReturnType) -> bool {
 }
 
 /// The lifetimes of the inputs of a signature as elision counts them: each elided one is its own, a
-/// name once. Not those of a signature inside, of an `impl Trait` argument, nor those that a
-/// `for<..>` inside declares.
+/// name once. Not those of a signature inside, of an `impl Trait` argument, of an expression (an
+/// array length, a body of its own), nor those that a `for<..>` inside declares.
 #[derive(Default)]
 struct InputLifetimes {
     /// Counts an `impl Trait` too, as in an output.
@@ -1546,6 +1546,7 @@ impl<'ast> Visit<'ast> for InputLifetimes {
     }
     fn visit_type_bare_fn(&mut self, _: &'ast TypeBareFn) {}
     fn visit_parenthesized_generic_arguments(&mut self, _: &'ast ParenthesizedGenericArguments) {}
+    fn visit_expr(&mut self, _: &'ast Expr) {}
 }
 
 /// Returns `true` if `inputs` name `lifetime`, and only in qualified paths (`<X as Tr<'a>>::A`).
@@ -1586,7 +1587,8 @@ impl<'ast> Visit<'ast> for RefersToSelf {
 }
 
 /// Replaces the elided lifetimes that elision counts for the signature around (`&` with none,
-/// `'_`) with a name. A function pointer or `Fn(..)` inside has its own.
+/// `'_`) with a name. A function pointer or `Fn(..)` inside has its own, and an expression is a body
+/// of its own.
 struct Name<'a>(&'a Lifetime);
 
 impl<'a> VisitMut for Name<'a> {
@@ -1604,4 +1606,5 @@ impl<'a> VisitMut for Name<'a> {
     fn visit_type_bare_fn_mut(&mut self, _: &mut TypeBareFn) {}
     fn visit_parenthesized_generic_arguments_mut(&mut self, _: &mut ParenthesizedGenericArguments) {
     }
+    fn visit_expr_mut(&mut self, _: &mut Expr) {}
 }
