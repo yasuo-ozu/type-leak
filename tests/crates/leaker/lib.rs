@@ -4159,3 +4159,21 @@ pub mod p9321 {
         }
     }
 }
+
+/// Fixture 9322 (F156): `<Rel9322>::N` in an array length, an inherent const that the Repeater's impl writes
+/// as written. It was an `UnknownTrait` error ("an associated type with no trait"), so this crate
+/// failed to build on the code before the fix.
+pub mod p9322 {
+    use type_leak_test_macro::leak_type;
+
+    pub struct Rel9322;
+
+    impl Rel9322 {
+        pub const N: usize = 2;
+    }
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9322)]
+    pub struct S9322 {
+        pub a: [u8; <Rel9322>::N],
+    }
+}

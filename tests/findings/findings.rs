@@ -20754,61 +20754,6 @@ fn f144_the_outlives_bounds_that_the_self_type_implies_are_in_the_context_of_sel
     );
 }
 
-// ── F155 ─────────────────────────────────────────────────────────────────────
-
-/// F155 (fixed): the copy of an impl nested in a module was not rewritten when the Leaker also held
-/// a `pub` struct of the same type.
-///
-/// Trigger: one Leaker with `pub struct S(Rel2<Self>);` and `impl S { fn f(&self) -> Rel<Self> }`
-/// (interned, or visited in a scope); the copy `mod m { impl S { .. } }` kept `Rel<Self>` with
-/// `finish()` Ok, so crate B did not find `Rel`, and `with_nested_self()` was not asked (fixture
-/// 9324).
-/// Cause: the Visitor gave every nested item of that type the struct's `Public` `Self`, but the
-/// Leaker gives the entries of an impl the impl's own `Type`.
-/// Fix: only a nested struct, enum or union takes the `Public` `Self`.
-#[test]
-fn f155_the_copy_of_an_impl_of_a_pub_struct_in_a_module_is_written() {
-    let adt: Item = parse_quote!(
-        pub struct S(Rel2<Self>);
-    );
-    let imp: Item = parse_quote!(
-        impl S {
-            fn f(&self) -> Rel<Self> {
-                todo!()
-            }
-        }
-    );
-    for with_struct in [false, true] {
-        for in_scope in [false, true] {
-            let case = format!("struct {}, scope {}", with_struct, in_scope);
-            let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude());
-            if with_struct {
-                common::intern_item(&mut leaker, &adt);
-            }
-            let context = if in_scope {
-                (leaker.enter_generics(&Generics::default(), |view| view.visit_item(&imp))).0
-            } else {
-                common::intern_item(&mut leaker, &imp)
-            };
-            let referrer = leaker.into_referrer().clean();
-            let mut copy: Item = if with_struct {
-                parse_quote!(mod m { #adt #imp })
-            } else {
-                parse_quote!(mod m { #imp })
-            };
-            let (mut visitor, calls) = nested_visitor(&referrer, context);
-            visitor.visit_item_mut(&mut copy);
-            drop(visitor);
-            referrer.finish().unwrap();
-            let text = s(&copy);
-            // The struct's entry needs no answer: its `Self` is `Public`.
-            assert!(!text.contains("Rel < Self >"), "{}: {}", case, text);
-            assert!(!text.contains("Rel2 < Self >"), "{}: {}", case, text);
-            assert_eq!(*calls.borrow(), ["Self = S"], "{}: {}", case, text);
-        }
-    }
-}
-
 // ── F145 ─────────────────────────────────────────────────────────────────────
 
 /// F145 (fixed): an impl for a trait object of two bounds with `Self: 'a` panicked.
@@ -21391,4 +21336,96 @@ fn f154_the_trait_of_the_impl_of_the_scope_is_checked_once() {
         view.visit_item_impl(&item)
     });
     assert_eq!(leaker.into_referrer().errors().len(), 1);
+}
+
+// ── F155 ─────────────────────────────────────────────────────────────────────
+
+/// F155 (fixed): the copy of an impl nested in a module was not rewritten when the Leaker also held
+/// a `pub` struct of the same type.
+///
+/// Trigger: one Leaker with `pub struct S(Rel2<Self>);` and `impl S { fn f(&self) -> Rel<Self> }`
+/// (interned, or visited in a scope); the copy `mod m { impl S { .. } }` kept `Rel<Self>` with
+/// `finish()` Ok, so crate B did not find `Rel`, and `with_nested_self()` was not asked (fixture
+/// 9324).
+/// Cause: the Visitor gave every nested item of that type the struct's `Public` `Self`, but the
+/// Leaker gives the entries of an impl the impl's own `Type`.
+/// Fix: only a nested struct, enum or union takes the `Public` `Self`.
+#[test]
+fn f155_the_copy_of_an_impl_of_a_pub_struct_in_a_module_is_written() {
+    let adt: Item = parse_quote!(
+        pub struct S(Rel2<Self>);
+    );
+    let imp: Item = parse_quote!(
+        impl S {
+            fn f(&self) -> Rel<Self> {
+                todo!()
+            }
+        }
+    );
+    for with_struct in [false, true] {
+        for in_scope in [false, true] {
+            let case = format!("struct {}, scope {}", with_struct, in_scope);
+            let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude());
+            if with_struct {
+                common::intern_item(&mut leaker, &adt);
+            }
+            let context = if in_scope {
+                (leaker.enter_generics(&Generics::default(), |view| view.visit_item(&imp))).0
+            } else {
+                common::intern_item(&mut leaker, &imp)
+            };
+            let referrer = leaker.into_referrer().clean();
+            let mut copy: Item = if with_struct {
+                parse_quote!(mod m { #adt #imp })
+            } else {
+                parse_quote!(mod m { #imp })
+            };
+            let (mut visitor, calls) = nested_visitor(&referrer, context);
+            visitor.visit_item_mut(&mut copy);
+            drop(visitor);
+            referrer.finish().unwrap();
+            let text = s(&copy);
+            // The struct's entry needs no answer: its `Self` is `Public`.
+            assert!(!text.contains("Rel < Self >"), "{}: {}", case, text);
+            assert!(!text.contains("Rel2 < Self >"), "{}: {}", case, text);
+            assert_eq!(*calls.borrow(), ["Self = S"], "{}: {}", case, text);
+        }
+    }
+}
+
+// ── F156 ─────────────────────────────────────────────────────────────────────
+
+/// F156 (fixed): `<Rel>::N` in an expression of a type was an `UnknownTrait` error.
+///
+/// Trigger: `struct S { a: [u8; <Rel>::N] }`: the qualified path without a trait was read as an
+/// associated type, which no Repeater impl can resolve, while `[u8; Rel::N]` was one entry.
+/// Fix: a value path names an inherent item (a value has no inherent associated type), which crate
+/// A's impl writes as written: the type that owns the expression is leaked whole (fixture 9322).
+#[test]
+fn f156_an_inherent_item_of_a_qualified_type_in_an_array_length_is_leaked_with_the_array() {
+    for (item, entry) in [
+        (
+            parse_quote!(
+                struct S {
+                    a: [u8; <Rel>::N],
+                }
+            ),
+            "[u8 ; < Rel > :: N]",
+        ),
+        (
+            parse_quote!(
+                struct S {
+                    a: [u8; Rel::N],
+                }
+            ),
+            "[u8 ; Rel :: N]",
+        ),
+    ] {
+        let item: ItemStruct = item;
+        let mut leaker = common::p_leaker();
+        leaker.intern_struct(&item);
+        let referrer = leaker.into_referrer();
+        assert!(referrer.errors().is_empty(), "{:?}", referrer.errors());
+        assert_eq!(common::type_texts(&referrer), [entry]);
+    }
 }

@@ -1149,3 +1149,12 @@ pub mod p9321 {
         }
     });
 }
+
+/// 9322 (F156): the copy of `S9322` (`Rel9322` is not in scope here).
+pub mod p9322 {
+    type_leak_test_leaker::__tl_type_S9322!(copy [] {
+        pub struct LocalS9322 {
+            pub a: [u8; <Rel9322>::N],
+        }
+    });
+}

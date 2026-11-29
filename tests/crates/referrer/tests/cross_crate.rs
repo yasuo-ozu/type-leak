@@ -3188,3 +3188,11 @@ fn the_type_of_a_where_predicate_is_an_entry_outside_it() {
     use type_leak_test_referrer::p9321::Local9321;
     assert_eq!(Local9321::<core::option::IntoIter<u8>>::f(0u8), 1);
 }
+
+/// Fixture 9322 (F156): the copy's field has the original's type.
+#[test]
+fn an_inherent_item_of_a_qualified_type_in_an_array_length_is_leaked_with_the_array() {
+    use type_leak_test_referrer::p9322::LocalS9322;
+    let copy = LocalS9322 { a: [1, 2] };
+    assert_eq!(copy.a.len(), 2);
+}

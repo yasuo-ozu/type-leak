@@ -4428,10 +4428,11 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
                 self.push_relative_path(cause.clone(), cause, Reason::NotAType, paths);
             }
         }
-        // As `syn::visit::visit_expr_path()`, as a value's path.
+        // As `syn::visit::visit_expr_path()`, as a value's path. `<Rel>::N` is an inherent item of a
+        // type (a value has no inherent associated type): crate A's impl writes it as written.
         visit_attributes(self, &i.attrs);
         if let Some(qself) = &i.qself {
-            self.visit_qself(qself);
+            syn::visit::visit_qself(self, qself);
         }
         self.visit_path_of(&i.path, &asked, &written);
     }
