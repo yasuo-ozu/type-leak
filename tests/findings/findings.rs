@@ -13190,7 +13190,7 @@ fn f90_the_associated_type_of_an_argument_is_written_through_a_bound_or_refused(
     let error = complete_args_of(&params, &arguments(&into_iter)).unwrap_err();
     assert_eq!(
         syn::Error::from(error).to_string(),
-        "the associated type '< :: std :: vec :: IntoIter < u8 > > :: Item' needs its trait: \
+        "the associated type `<::std::vec::IntoIter<u8>>::Item` needs its trait: \
          rustc resolves `<Type>::Item` only for a type parameter; write `<Type as Trait>::Item`"
     );
 

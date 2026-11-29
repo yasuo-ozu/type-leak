@@ -9,7 +9,8 @@ use crate::repeater::slot_const;
 use crate::util::{
     after_head, has_lifetime_bound, is_named, lifetime_name, names_in, parenthesize_bounded,
     parenthesize_leading_qualified_path, parenthesize_pointee, predicates_of, projection,
-    projection_head, qself_of, same_lifetime, same_name, unwrap_type_group, ReplaceSelf, Sorted,
+    projection_head, qself_of, same_lifetime, same_name, tidy, unwrap_type_group, ReplaceSelf,
+    Sorted,
 };
 use proc_macro2::{Span, TokenStream};
 use std::collections::HashMap;
@@ -55,25 +56,25 @@ impl std::fmt::Display for EncodeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             EncodeError::UnsupportedConstType(ty) => {
-                write!(f, "unsupported type of const parameter: '{}'", quote!(#ty))
+                write!(f, "unsupported type of const parameter: `{}`", tidy(&quote!(#ty)))
             }
             EncodeError::UnexpectedArgument(arg) => {
-                write!(f, "unexpected generic argument: '{}'", quote!(#arg))
+                write!(f, "unexpected generic argument: `{}`", tidy(&quote!(#arg)))
             }
             EncodeError::MissingArgument(param) => {
-                write!(f, "missing generic argument for '{}'", quote!(#param))
+                write!(f, "missing generic argument for `{}`", tidy(&quote!(#param)))
             }
             EncodeError::UnboundedTraitObject(ty) => write!(
                 f,
-                "the trait object '{}' has no lifetime bound, which defaults to different lifetimes \
+                "the trait object `{}` has no lifetime bound, which defaults to different lifetimes \
                  in the encoding of a type with a lifetime bound; write it (e.g. `+ 'static`)",
-                quote!(#ty)
+                tidy(&quote!(#ty))
             ),
             EncodeError::AmbiguousAssociatedType(ty) => write!(
                 f,
-                "the associated type '{}' needs its trait: rustc resolves `<Type>::Item` only for a \
+                "the associated type `{}` needs its trait: rustc resolves `<Type>::Item` only for a \
                  type parameter; write `<Type as Trait>::Item`",
-                quote!(#ty)
+                tidy(&quote!(#ty))
             ),
         }
     }

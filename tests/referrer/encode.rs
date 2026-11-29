@@ -539,13 +539,13 @@ fn the_text_of_every_variant() {
     assert_eq!(
         texts,
         [
-            "unsupported type of const parameter: 'MyIdx'",
-            "unexpected generic argument: 'u16'",
-            "missing generic argument for ''a'",
-            "the trait object 'dyn Tr' has no lifetime bound, which defaults to different \
+            "unsupported type of const parameter: `MyIdx`",
+            "unexpected generic argument: `u16`",
+            "missing generic argument for `'a`",
+            "the trait object `dyn Tr` has no lifetime bound, which defaults to different \
              lifetimes in the encoding of a type with a lifetime bound; write it (e.g. `+ \
              'static`)",
-            "the associated type '< :: std :: vec :: IntoIter < u8 > > :: Item' needs its trait: \
+            "the associated type `<::std::vec::IntoIter<u8>>::Item` needs its trait: \
              rustc resolves `<Type>::Item` only for a type parameter; write `<Type as Trait>::Item`",
         ]
     );
@@ -587,7 +587,7 @@ fn the_text_of_an_unbounded_trait_object_is_that_of_its_type() {
         assert_eq!(
             err.to_string(),
             format!(
-                "the trait object '{}' has no lifetime bound, which defaults to different \
+                "the trait object `{}` has no lifetime bound, which defaults to different \
                  lifetimes in the encoding of a type with a lifetime bound; write it (e.g. `+ \
                  'static`)",
                 shown
@@ -1607,12 +1607,12 @@ fn the_arguments_of_a_site_are_completed_for_the_generics_as_written_and_placed_
         (
             parse_quote!(<'a, T, const N: usize, U = Vec<T>>),
             "<'static, u8, 3, u16, u32>",
-            Err("unexpected generic argument: 'u32'"),
+            Err("unexpected generic argument: `u32`"),
         ),
         (
             parse_quote!(<'a, T, const N: usize, U = Vec<T>>),
             "<'static, u8>",
-            Err("missing generic argument for 'const N : usize'"),
+            Err("missing generic argument for `const N : usize`"),
         ),
         (
             parse_quote!(<T>),
@@ -1634,7 +1634,7 @@ fn the_arguments_of_a_site_are_completed_for_the_generics_as_written_and_placed_
         (
             parse_quote!(<T, U>),
             "<u8>",
-            Err("missing generic argument for 'U'"),
+            Err("missing generic argument for `U`"),
         ),
         // The documented examples.
         (
