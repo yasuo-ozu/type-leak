@@ -292,13 +292,14 @@ pub(crate) fn predicate_contains(predicate: &WherePredicate, part: &Type) -> boo
 
 /// Collects the names by which `ty` can refer to a generic: the first segment of each relative
 /// path, the lifetimes, and the names in unparsed tokens, not those in an item of a block in `ty`
-/// (E0401). The Leaker finds the generics of a type the same way (`starts_with_generic()`).
+/// (E0401), nor a label or a local of an expression. The Leaker finds the generics of a type the
+/// same way (`starts_with_generic()`).
 pub(crate) fn type_names(ty: &Type, names: &mut HashSet<String>) {
     Names::new(names, false, false).visit_type(ty)
 }
 
 /// Like [`type_names()`], with the names in the items of the blocks in `ty`, which may name the
-/// items around: not the generics that such an item declares, in it.
+/// items around: not the generics that such an item or a method of it declares, in it.
 pub(crate) fn type_names_with_items(ty: &Type, names: &mut HashSet<String>) {
     Names::new(names, false, true).visit_type(ty)
 }
@@ -408,6 +409,19 @@ impl<'a> Names<'a> {
         self.locals = around;
     }
 
+    /// Runs `walk` on syntax that declares `generics`, which its names leave out: an item of a
+    /// block, a method or an associated type of one. It sees the items around, not the bindings.
+    fn declaring(&mut self, generics: Option<&Generics>, walk: impl FnOnce(&mut Names<'_>)) {
+        let mut inside = HashSet::new();
+        let mut inner = Names::new(&mut inside, self.every, true);
+        inner.locals.items = self.locals.items.clone();
+        walk(&mut inner);
+        for param in generics.into_iter().flat_map(|generics| &generics.params) {
+            inside.remove(&generic_param_name(param));
+        }
+        self.names.extend(inside);
+    }
+
     /// `path` starts with a local: an item (a path of any length) or a binding (a name alone).
     fn is_local(&self, path: &Path) -> bool {
         let first = match path.segments.first() {
@@ -514,19 +528,29 @@ impl<'ast> Visit<'ast> for Names<'_> {
         match i {
             _ if !self.items => (),
             Item::Verbatim(tokens) => self.tokens(tokens),
-            _ => {
-                let mut inside = HashSet::new();
-                // An item sees the items around it, not the bindings.
-                let mut walk = Names::new(&mut inside, self.every, true);
-                walk.locals.items = self.locals.items.clone();
-                syn::visit::visit_item(&mut walk, i);
-                let own = item_generics(i).into_iter().flat_map(|g| &g.params);
-                for name in own.map(generic_param_name) {
-                    inside.remove(&name);
-                }
-                self.names.extend(inside);
-            }
+            // An item sees the items around it, not the bindings.
+            _ => self.declaring(item_generics(i), |v| syn::visit::visit_item(v, i)),
         }
+    }
+    fn visit_impl_item_fn(&mut self, i: &'ast ImplItemFn) {
+        self.declaring(Some(&i.sig.generics), |v| {
+            syn::visit::visit_impl_item_fn(v, i)
+        })
+    }
+    fn visit_trait_item_fn(&mut self, i: &'ast TraitItemFn) {
+        self.declaring(Some(&i.sig.generics), |v| {
+            syn::visit::visit_trait_item_fn(v, i)
+        })
+    }
+    fn visit_impl_item_type(&mut self, i: &'ast ImplItemType) {
+        self.declaring(Some(&i.generics), |v| {
+            syn::visit::visit_impl_item_type(v, i)
+        })
+    }
+    fn visit_trait_item_type(&mut self, i: &'ast TraitItemType) {
+        self.declaring(Some(&i.generics), |v| {
+            syn::visit::visit_trait_item_type(v, i)
+        })
     }
 }
 

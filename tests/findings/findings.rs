@@ -22327,3 +22327,104 @@ fn f164_a_local_of_an_expression_in_a_type_is_no_generic() {
         referrer.finish().unwrap();
     }
 }
+
+// ── F165 ─────────────────────────────────────────────────────────────────────
+
+/// F165 (fixed): an entry was hidden by an item declared beside the copy whose name only a generic
+/// of a method or an associated type, in an item in a block of the entry, had.
+///
+/// Trigger: `mod m { struct U9; struct S9 { a: [u8; { struct L; impl L { fn m<U9>(_: U9) {} }
+/// crate::Rel::<u8>::N }] } }`: the copy wrote the array as written, and `crate::Rel` failed to
+/// resolve in crate B (E0433).
+/// Fix: `Referrer::hidden_by()` leaves out the generics of methods and associated types too, as
+/// the Leaker reads them as generics. Fixture 9340.
+#[test]
+fn f165_a_generic_of_a_method_in_a_block_hides_no_entry() {
+    let rows: Vec<(Item, bool)> = vec![
+        (
+            parse_quote!(
+                pub mod m {
+                    pub struct U9;
+                    pub struct S9 {
+                        pub a: [u8; {
+                            struct L;
+                            impl L {
+                                fn m<U9>(_: U9) {}
+                            }
+                            crate::Rel::<u8>::N
+                        }],
+                    }
+                }
+            ),
+            false,
+        ),
+        (
+            parse_quote!(
+                pub mod m {
+                    pub struct U9;
+                    pub struct S9 {
+                        pub a: [u8; {
+                            trait L {
+                                fn m<U9>(_: U9) {}
+                            }
+                            crate::Rel::<u8>::N
+                        }],
+                    }
+                }
+            ),
+            false,
+        ),
+        (
+            parse_quote!(
+                pub mod m {
+                    pub struct U9;
+                    pub struct S9 {
+                        pub a: [u8; {
+                            trait Tr {
+                                type G<X>;
+                            }
+                            struct L;
+                            impl Tr for L {
+                                type G<U9> = Option<U9>;
+                            }
+                            crate::Rel::<u8>::N
+                        }],
+                    }
+                }
+            ),
+            false,
+        ),
+        // The control: the method names the item beside the copy, which hides the entry.
+        (
+            parse_quote!(
+                pub mod m {
+                    pub struct U9;
+                    pub struct S9 {
+                        pub a: [u8; {
+                            struct L;
+                            impl L {
+                                fn m(_: U9) {}
+                            }
+                            crate::Rel::<u8>::N
+                        }],
+                    }
+                }
+            ),
+            true,
+        ),
+    ];
+    let projection = common::projection(repeater(), 7);
+    for (item, hidden) in &rows {
+        let what = s(item);
+        let mut leaker = common::std_leaker();
+        let context = common::intern_item(&mut leaker, item);
+        let referrer = leaker.into_referrer();
+        assert_eq!(referrer.iter().count(), 1, "{}", what);
+        let mut copy = item.clone();
+        referrer
+            .visitor(context, &projection)
+            .visit_item_mut(&mut copy);
+        assert_eq!(s(&copy) == s(item), *hidden, "{}: {}", what, s(&copy));
+        referrer.finish().unwrap();
+    }
+}
