@@ -1013,8 +1013,6 @@ impl Referrer {
     /// [`complete_args()`](Referrer::complete_args) returns.
     ///
     /// If `type_of()` fails for an entry, the visitor leaves it as written, and rustc reports it.
-    /// With a [`DigitProjection`], this happens only for a type that the closure of
-    /// [`Visitor::with_nested_self()`] returns (`dyn Inner<'a>` without `+ 'a`).
     ///
     /// # Panics
     ///
@@ -1581,7 +1579,13 @@ where
         let self_ty = match (self.nested, &context.self_ty) {
             // The impl of the entry is for the Leaker's item, which the copy's `Self` is not.
             (Some(nested), Some(SelfRequirement::Type(_) | SelfRequirement::Bound(_))) => {
-                own = nested.self_ty(self.nested_self)?;
+                // `<dyn Tr as ..>` means what the impl's `dyn Tr` does, but `&'a dyn Tr` (for
+                // `Self: 'a`) does not: there a bare trait object gets `'static` (`with_self()`).
+                let answer = nested.self_ty(self.nested_self)?;
+                own = match context.self_outlives.is_empty() {
+                    true => answer,
+                    false => with_static_bound(answer),
+                };
                 &own
             }
             _ => match self.self_ty {
@@ -1901,7 +1905,8 @@ where
     /// impl of an entry that names it ([`SelfRequirement::Type`], [`SelfRequirement::Bound`]) is
     /// for the item in crate A, not for the copy's `Self`. For each nested item with such entries,
     /// the visitor calls `self_ty` once with the item's requirement. On `Some(ty)` it writes each
-    /// of these entries as `projection.type_of(&ty, ..)`, with `ty` as the host. On `None`, or
+    /// of these entries as `projection.type_of(&ty, ..)`, with `ty` as the host (a trait object
+    /// with no lifetime bound gets `+ 'static` for an entry that needs `Self: 'a`). On `None`, or
     /// without this method, they stay as written. An entry for any type ([`SelfRequirement::Any`])
     /// needs no closure: it is always written with `Self`.
     ///

@@ -1059,6 +1059,67 @@ fn with_self_writes_a_trait_object_host_without_a_lifetime_bound_with_static() {
     }
 }
 
+/// `Visitor::with_nested_self()` writes a trait object answer with no lifetime bound as `(dyn Tr +
+/// 'static)` for an entry that needs `Self: 'a`, as `with_self()` does: `&'a dyn Tr` would take
+/// `'a`. Without `Self: 'a` the answer is the host as given: `<dyn Tr as ..>` means what the impl's
+/// `dyn Tr` does, also for a trait whose own lifetime bound is that of its objects.
+#[test]
+fn with_nested_self_writes_a_trait_object_with_static_where_self_outlives() {
+    let projection = common::projection(parse_quote!(Repeater), 7);
+    let inner: Item = parse_quote! {
+        trait Inner<'a> where Self: 'a { fn f(&'a self) -> Rel<Self>; }
+    };
+    let plain: Item = parse_quote! {
+        trait Plain { fn f(&self) -> Rel<Self>; }
+    };
+    // The nested item, the answer, the host written and the arguments of the entry.
+    let cases: Vec<(&Item, Type, Type, proc_macro2::TokenStream)> = vec![
+        (
+            &inner,
+            parse_quote!(dyn Inner<'static>),
+            parse_quote!((dyn Inner<'static> + 'static)),
+            quote!(&'a (), &'a (dyn Inner<'static> + 'static)),
+        ),
+        (
+            &inner,
+            parse_quote!(dyn Inner<'static> + Send),
+            parse_quote!((dyn Inner<'static> + Send + 'static)),
+            quote!(&'a (), &'a (dyn Inner<'static> + Send + 'static)),
+        ),
+        (
+            &inner,
+            parse_quote!(dyn Inner<'static> + 'static),
+            parse_quote!(dyn Inner<'static> + 'static),
+            quote!(&'a (), &'a (dyn Inner<'static> + 'static)),
+        ),
+        (
+            &plain,
+            parse_quote!(dyn Plain),
+            parse_quote!(dyn Plain),
+            quote!(),
+        ),
+        (&plain, parse_quote!(Host), parse_quote!(Host), quote!()),
+    ];
+    for (item, answer, host, args) in cases {
+        let case = format!("{} for {}", s(&answer), s(item));
+        let mut leaker = Leaker::with_rule(Rules::new().std_crates());
+        let (context, ()) =
+            leaker.enter_generics(&Generics::default(), |view| view.visit_item(item));
+        let referrer = leaker.into_referrer().clean();
+        assert_eq!(referrer.iter().count(), 1, "{}", case);
+        let entry = common::entry_id_at(&referrer, 0);
+        let mut copy: ItemMod = parse_quote!(mod m { #item });
+        referrer
+            .visitor(context, &projection)
+            .with_nested_self(|_| Some(answer.clone()))
+            .visit_item_mod_mut(&mut copy);
+        let call = common::entry_path(&parse_quote!(Repeater), 7, entry, &host, args);
+        let text = common::compact(&copy);
+        assert!(text.contains(&common::compact(&call)), "{}: {}", case, text);
+        referrer.finish().unwrap();
+    }
+}
+
 /// The const parameter `N` has an alias for its type, which has no slot: `Wrap<N>` is no entry, so
 /// the copy writes it as written, and the others through the Repeater. `DigitProjection::type_of()`
 /// refuses a context with such a const (`EncodeError::UnsupportedConstType`), which only a changed
