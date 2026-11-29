@@ -635,6 +635,14 @@ impl Anchoring for SignatureScopes<'_> {
     }
 }
 
+/// The items that `block` declares.
+fn block_items(block: &Block) -> impl Iterator<Item = &Item> {
+    block.stmts.iter().filter_map(|stmt| match stmt {
+        Stmt::Item(item) => Some(item),
+        _ => None,
+    })
+}
+
 /// The type `()`: stands for a replaced type where only the types around it matter.
 fn unit_type() -> Type {
     Type::Tuple(TypeTuple {
@@ -1511,6 +1519,10 @@ struct EntryFolder<'a, 'b, P: Projection + ?Sized, N> {
     active: Vec<usize>,
     /// Records the syntax that the fold leaves as written, before `Self` in it is replaced.
     recorder: Recorder<'a>,
+    /// What the items declared around hide; `at.hidden` is its set.
+    shadows: &'b Shadows,
+    /// The visitor of the type, which visits the items of its blocks.
+    visitor: &'a Visitor<'a, P, N>,
 }
 
 impl<'a, 'b, P, N> EntryFolder<'a, 'b, P, N>
@@ -1680,6 +1692,45 @@ where
     fn fold_trait_bound(&mut self, i: TraitBound) -> TraitBound {
         self.fold_sig(i, syn::fold::fold_trait_bound)
     }
+    // The items of a block hide the entries that name them in it (`Visitor::visit_block_mut()`).
+    fn fold_block(&mut self, i: Block) -> Block {
+        let mut shadows = self.shadows.clone();
+        shadows.push(
+            self.referrer,
+            block_items(&i).flat_map(declared_names).collect(),
+        );
+        let mut folder = EntryFolder {
+            referrer: self.referrer,
+            at: Lookup {
+                hidden: &shadows.hidden,
+                ..self.at
+            },
+            scopes: &mut *self.scopes,
+            projection: self.projection,
+            self_ty: self.self_ty,
+            failed: self.failed,
+            nested: self.nested,
+            nested_self: self.nested_self,
+            enclosing: self.enclosing.clone(),
+            active: self.active.clone(),
+            recorder: self.recorder,
+            shadows: &shadows,
+            visitor: self.visitor,
+        };
+        syn::fold::fold_block(&mut folder, i)
+    }
+    // An item of a block has its own generics and `Self`, as in the Leaker: the visitor visits it
+    // as a nested item.
+    fn fold_item(&mut self, mut i: Item) -> Item {
+        let mut visitor = self.visitor.clone();
+        visitor.state.scopes = self.scopes.clone();
+        visitor.state.shadows = self.shadows.clone();
+        visitor.state.place = self.at.place;
+        visitor.state.defaults = Defaults::Plain;
+        visitor.state.item_depth = visitor.state.item_depth.max(1);
+        visitor.visit_item_mut(&mut i);
+        i
+    }
     // What the fold leaves as written is recorded ([`Recorder`]).
     recording! {fold
         fold_path: Path => path,
@@ -1691,13 +1742,6 @@ where
         fold_pat_struct: PatStruct => pat_struct,
         fold_pat_tuple_struct: PatTupleStruct => pat_tuple_struct,
         fold_type_param_bound: TypeParamBound => bound,
-        fold_item: Item => item,
-        fold_item_use: ItemUse => item_use,
-        fold_item_macro: ItemMacro => item_macro,
-        fold_item_mod: ItemMod => item_mod,
-        fold_impl_item: ImplItem => impl_item,
-        fold_trait_item: TraitItem => trait_item,
-        fold_foreign_item: ForeignItem => foreign_item,
         fold_attribute: Attribute => attribute,
     }
 }
@@ -2183,6 +2227,8 @@ where
             enclosing: Enclosing::default(),
             active: Vec::new(),
             recorder: self.recorder(),
+            shadows: &self.state.shadows,
+            visitor: self,
         }
         .fold_type(i.clone());
         self.state.scopes = scopes;
@@ -2451,10 +2497,7 @@ where
     }
     fn visit_block_mut(&mut self, i: &mut Block) {
         let mut visitor = self.clone();
-        visitor.shadow_items(i.stmts.iter().filter_map(|stmt| match stmt {
-            Stmt::Item(item) => Some(item),
-            _ => None,
-        }));
+        visitor.shadow_items(block_items(i));
         for stmt in i.stmts.iter_mut() {
             visitor.visit_stmt_mut(stmt);
         }
