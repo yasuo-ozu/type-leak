@@ -10,8 +10,8 @@
 //! own ([`AnalyzeVisitor::type_predicate()`](crate::analyze::AnalyzeVisitor::type_predicate)).
 
 use crate::util::{
-    bounded_ident, ident_name, is_bare_self, is_named, is_std_crate_path, names_in, predicates_of,
-    tidy_str, token_names, tokens_text, unwrap_type_group,
+    bounded_ident, ident_name, is_bare_self, is_named, is_std_crate_path, outer_names,
+    predicates_of, tidy_str, token_names, tokens_text, unwrap_type_group,
 };
 use proc_macro2::TokenStream;
 use std::collections::HashSet;
@@ -165,7 +165,7 @@ fn may_hide(bound: &TypeParamBound, name: &str) -> bool {
     }
     impl<'ast, 'a> Visit<'ast> for Hides<'a> {
         fn visit_type_path(&mut self, i: &'ast TypePath) {
-            let names = names_in(i);
+            let names = outer_names(|names| names.visit_type_path(i));
             let bare = i.qself.is_none()
                 && i.path
                     .get_ident()

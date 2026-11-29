@@ -22152,3 +22152,84 @@ fn f162_the_default_of_a_nested_trait_is_found_inside_a_binder() {
         assert_eq!(s(&copy), s(&expected), "{}", what);
     }
 }
+
+// ── F163 ─────────────────────────────────────────────────────────────────────
+
+/// F163 (fixed): the names of a bound or a where predicate were read in its tokens, also in an item
+/// of a block, whose generics are its own.
+///
+/// Trigger: `struct S<T, U = W<T>>(T, U) where T: ::p::Tr<{ struct L<U>(U); 3 }>`: the default's
+/// generics left out the predicate (it seemed to name `U`) and the Visitor's lookup took `U`, so the
+/// copy wrote `W<T>` as written. A method's `where [u8; { struct L<'b>(..); 3 }]: Sized` bound its
+/// `'b` (no error, E0195 in a copy); `where [u8; { struct L<T>(T); 3 }]: Sized` went to `T`.
+/// Fix: the names are read as syntax, not in the items of blocks (`util::outer_names()`).
+/// Fixture 9338.
+#[test]
+fn f163_an_item_in_a_block_of_a_predicate_names_no_generic_around() {
+    let item: Item = parse_quote!(
+        pub struct S<T: Clone>
+        where
+            [u8; {
+                struct L<T>(T);
+                3
+            }]: Sized,
+        {
+            pub a: Rel<T>,
+        }
+    );
+    let mut leaker = common::std_leaker();
+    common::intern_item(&mut leaker, &item);
+    let referrer = leaker.into_referrer();
+    assert_eq!(context_text_with_where(&referrer, 0), "< T : Clone >");
+
+    // The default's entry has the predicate, and the copy finds it.
+    let item: Item = parse_quote!(
+        pub struct S<T, U = W<T>>(pub T, pub U)
+        where
+            T: ::p::Tr<
+                {
+                    struct L<U>(U);
+                    3
+                },
+            >;
+    );
+    let mut leaker = common::std_leaker();
+    let context = common::intern_item(&mut leaker, &item);
+    let referrer = leaker.into_referrer();
+    assert_eq!(
+        context_text_with_where(&referrer, 0),
+        "< T : :: p :: Tr < { struct L < U > (U) ; 3 } , > >"
+    );
+    let mut copy = item.clone();
+    let projection = common::projection(repeater(), 7);
+    referrer
+        .visitor(context, &projection)
+        .visit_item_mut(&mut copy);
+    assert!(s(&copy).contains("U = < () as"), "{}", s(&copy));
+    referrer.finish().unwrap();
+
+    // A lifetime of an item in a block does not bound the method's: the error is that of the
+    // method without the predicate.
+    let errors = |item: &Item| {
+        let mut leaker = common::std_leaker();
+        common::intern_item(&mut leaker, item);
+        common::described(leaker.into_referrer().errors())
+    };
+    let with: Item = parse_quote!(
+        pub trait Tr {
+            fn m<'b>(&self, x: Held<'b>) -> &'b u8
+            where
+                [u8; {
+                    struct L<'b>(&'b u8);
+                    3
+                }]: Sized;
+        }
+    );
+    let without: Item = parse_quote!(
+        pub trait Tr {
+            fn m<'b>(&self, x: Held<'b>) -> &'b u8;
+        }
+    );
+    assert_eq!(errors(&with), errors(&without));
+    assert_eq!(errors(&without).len(), 1);
+}

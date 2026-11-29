@@ -294,13 +294,21 @@ pub(crate) fn predicate_contains(predicate: &WherePredicate, part: &Type) -> boo
 /// path, the lifetimes, and the names in unparsed tokens, not those in an item of a block in `ty`
 /// (E0401). The Leaker finds the generics of a type the same way (`starts_with_generic()`).
 pub(crate) fn type_names(ty: &Type, names: &mut HashSet<String>) {
-    collect_names(ty, false, names)
+    Names::new(names, false, false).visit_type(ty)
 }
 
 /// Like [`type_names()`], with the names in the items of the blocks in `ty`, which may name the
 /// items around: not the generics that such an item declares, in it.
 pub(crate) fn type_names_with_items(ty: &Type, names: &mut HashSet<String>) {
-    collect_names(ty, true, names)
+    Names::new(names, false, true).visit_type(ty)
+}
+
+/// The names that `walk` meets, as [`names_in()`] finds them in the tokens (every identifier and
+/// lifetime), but not in an item of a block, which names no generic around it (E0401).
+pub(crate) fn outer_names(walk: impl FnOnce(&mut Names<'_>)) -> HashSet<String> {
+    let mut names = HashSet::new();
+    walk(&mut Names::new(&mut names, true, false));
+    names
 }
 
 /// The generics that `item` declares, if it can have any.
@@ -322,71 +330,96 @@ fn item_generics(item: &Item) -> Option<&Generics> {
     }
 }
 
-fn collect_names(ty: &Type, items: bool, names: &mut HashSet<String>) {
-    struct Names<'a>(&'a mut HashSet<String>, bool);
-    impl Names<'_> {
-        fn tokens(&mut self, tokens: &TokenStream) {
-            token_names(tokens.clone(), self.0);
+/// The walk of [`type_names()`] (`every`: of [`outer_names()`]); `items`: of
+/// [`type_names_with_items()`].
+pub(crate) struct Names<'a> {
+    names: &'a mut HashSet<String>,
+    every: bool,
+    items: bool,
+}
+
+impl<'a> Names<'a> {
+    fn new(names: &'a mut HashSet<String>, every: bool, items: bool) -> Self {
+        Self {
+            names,
+            every,
+            items,
         }
     }
-    impl<'ast> Visit<'ast> for Names<'_> {
-        fn visit_path(&mut self, i: &'ast Path) {
-            // A later segment (`U` in `inner::U`) names an item, not a generic.
-            if i.leading_colon.is_none() {
-                if let Some(seg) = i.segments.first() {
-                    self.0.insert(ident_name(&seg.ident));
+
+    fn tokens(&mut self, tokens: &TokenStream) {
+        token_names(tokens.clone(), self.names);
+    }
+}
+
+impl<'ast> Visit<'ast> for Names<'_> {
+    fn visit_ident(&mut self, i: &'ast Ident) {
+        if self.every {
+            self.names.insert(ident_name(i));
+        }
+    }
+    fn visit_path(&mut self, i: &'ast Path) {
+        // A later segment (`U` in `inner::U`) names an item, not a generic.
+        if i.leading_colon.is_none() {
+            if let Some(seg) = i.segments.first() {
+                self.names.insert(ident_name(&seg.ident));
+            }
+        }
+        syn::visit::visit_path(self, i)
+    }
+    fn visit_lifetime(&mut self, i: &'ast Lifetime) {
+        self.names.insert(lifetime_name(i));
+    }
+    fn visit_attribute(&mut self, i: &'ast Attribute) {
+        if self.every {
+            self.tokens(&i.to_token_stream());
+        } else {
+            syn::visit::visit_attribute(self, i)
+        }
+    }
+    fn visit_macro(&mut self, i: &'ast Macro) {
+        self.tokens(&i.tokens);
+        syn::visit::visit_macro(self, i)
+    }
+    fn visit_type(&mut self, i: &'ast Type) {
+        match i {
+            Type::Verbatim(tokens) => self.tokens(tokens),
+            _ => syn::visit::visit_type(self, i),
+        }
+    }
+    fn visit_expr(&mut self, i: &'ast Expr) {
+        match i {
+            Expr::Verbatim(tokens) => self.tokens(tokens),
+            _ => syn::visit::visit_expr(self, i),
+        }
+    }
+    fn visit_pat(&mut self, i: &'ast Pat) {
+        match i {
+            Pat::Verbatim(tokens) => self.tokens(tokens),
+            _ => syn::visit::visit_pat(self, i),
+        }
+    }
+    fn visit_type_param_bound(&mut self, i: &'ast TypeParamBound) {
+        match i {
+            TypeParamBound::Verbatim(tokens) => self.tokens(tokens),
+            _ => syn::visit::visit_type_param_bound(self, i),
+        }
+    }
+    fn visit_item(&mut self, i: &'ast Item) {
+        match i {
+            _ if !self.items => (),
+            Item::Verbatim(tokens) => self.tokens(tokens),
+            _ => {
+                let mut inside = HashSet::new();
+                syn::visit::visit_item(&mut Names::new(&mut inside, self.every, true), i);
+                let own = item_generics(i).into_iter().flat_map(|g| &g.params);
+                for name in own.map(generic_param_name) {
+                    inside.remove(&name);
                 }
-            }
-            syn::visit::visit_path(self, i)
-        }
-        fn visit_lifetime(&mut self, i: &'ast Lifetime) {
-            self.0.insert(lifetime_name(i));
-        }
-        fn visit_macro(&mut self, i: &'ast Macro) {
-            self.tokens(&i.tokens);
-            syn::visit::visit_macro(self, i)
-        }
-        fn visit_type(&mut self, i: &'ast Type) {
-            match i {
-                Type::Verbatim(tokens) => self.tokens(tokens),
-                _ => syn::visit::visit_type(self, i),
-            }
-        }
-        fn visit_expr(&mut self, i: &'ast Expr) {
-            match i {
-                Expr::Verbatim(tokens) => self.tokens(tokens),
-                _ => syn::visit::visit_expr(self, i),
-            }
-        }
-        fn visit_pat(&mut self, i: &'ast Pat) {
-            match i {
-                Pat::Verbatim(tokens) => self.tokens(tokens),
-                _ => syn::visit::visit_pat(self, i),
-            }
-        }
-        fn visit_type_param_bound(&mut self, i: &'ast TypeParamBound) {
-            match i {
-                TypeParamBound::Verbatim(tokens) => self.tokens(tokens),
-                _ => syn::visit::visit_type_param_bound(self, i),
-            }
-        }
-        fn visit_item(&mut self, i: &'ast Item) {
-            match i {
-                _ if !self.1 => (),
-                Item::Verbatim(tokens) => self.tokens(tokens),
-                _ => {
-                    let mut inside = HashSet::new();
-                    syn::visit::visit_item(&mut Names(&mut inside, true), i);
-                    let own = item_generics(i).into_iter().flat_map(|g| &g.params);
-                    for name in own.map(generic_param_name) {
-                        inside.remove(&name);
-                    }
-                    self.0.extend(inside);
-                }
+                self.names.extend(inside);
             }
         }
     }
-    Names(names, items).visit_type(ty)
 }
 
 /// Returns the name of `ident` without `r#`, by which names are compared: its text, made once.
@@ -1263,7 +1296,9 @@ pub(crate) fn without_defaults(generics: &Generics, n: usize) -> Generics {
         .map(generic_param_name)
         .collect();
     let predicates = predicates_of(generics)
-        .filter(|predicate| names_in(predicate).is_disjoint(&later))
+        .filter(|predicate| {
+            outer_names(|names| names.visit_where_predicate(predicate)).is_disjoint(&later)
+        })
         .cloned();
     let has_params = !params.is_empty();
     Generics {
