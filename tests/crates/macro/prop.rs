@@ -4106,10 +4106,18 @@ fn shadow_check(
     };
     // The visitor looks into an entry that a declaration hides: an entry in it is replaced, which
     // the copy without the declaration has whole.
+    let bare = |ix: &EntryId| entry(ix).replace(char::is_whitespace, "");
+    let is_id = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
     let in_hidden = |ix: &EntryId| {
-        let text = format!(" {} ", entry(ix));
+        let text = bare(ix);
         (control.used.iter()).any(|outer| {
-            outer != ix && hidden(outer) && format!(" {} ", entry(outer)).contains(&text)
+            let outer_text = bare(outer);
+            outer != ix
+                && hidden(outer)
+                && (outer_text.match_indices(&text)).any(|(at, _)| {
+                    !is_id(outer_text[..at].chars().next_back())
+                        && !is_id(outer_text[at + text.len()..].chars().next())
+                })
         })
     };
     let replaced: Vec<&EntryId> = (shadowed.used.iter())
