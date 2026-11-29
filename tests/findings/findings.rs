@@ -14350,6 +14350,17 @@ fn f98_the_example_of_an_absolute_path_is_the_same_for_every_help() {
         "{:?}",
         helps
     );
+    // A macro that cannot be read in an array length has its `!` too.
+    let mut leaker = Leaker::new();
+    leaker.intern_struct(&parse_quote!(
+        struct S {
+            a: [u8; m!()],
+        }
+    ));
+    assert_eq!(
+        all_helps(leaker.into_referrer().errors()),
+        ["write `m!` with an absolute path (`crate::m!` for this crate, `::other::m!` for another crate)"]
+    );
 }
 
 // ── F99 ──────────────────────────────────────────────────────────────────────

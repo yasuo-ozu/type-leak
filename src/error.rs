@@ -1655,10 +1655,16 @@ fn absolute_path_help(cause: &Syntax, default_object: bool) -> (TokenStream, Str
             }
             Some(path) if path.leading_colon.is_none() => {
                 let path = without_arguments(path);
+                let mark = if matches!(cause, Syntax::Macro(_)) {
+                    "!"
+                } else {
+                    ""
+                };
                 options.push(format!(
-                    "write `{}` with an absolute path ({})",
+                    "write `{}{}` with an absolute path ({})",
                     tidy(&path.to_token_stream()),
-                    absolute_forms(&path, "")
+                    mark,
+                    absolute_forms(&path, mark)
                 ));
             }
             Some(path) => {
