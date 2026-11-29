@@ -820,10 +820,11 @@ pub const TAG_GAP_CONST_PATH: &str = "gap_const_path";
 /// `gap_block_item`: a field `R1<T>` and a field `[u8; { struct L<T>(R1<T>); 3 }]`, an item in a
 /// block of a type with a generic named like the item's (F160). The Leaker accepts it.
 pub const TAG_GAP_BLOCK_ITEM: &str = "gap_block_item";
-/// `output_path_may_hide`: where the Leaker allows its crate, a signature's output names a path of
-/// it (`-> &'a ::krate::base::B1<u16>`), which may hide the lifetime that elision takes, so a
-/// leaked input type that adds a lifetime is an `ElidedLifetime` (F137). Read loosely from the text
-/// ([`output_names_crate()`]).
+/// `output_path_may_hide`: a signature's output names a path that the Leaker writes as written and
+/// does not know to have no lifetime parameter (`-> ::std::collections::BTreeMap<..>`, a path of its
+/// crate where it allows that), which may hide the lifetime that elision takes, so a leaked input
+/// type that adds a lifetime is an `ElidedLifetime` (F137). Read loosely from the text
+/// ([`output_may_hide()`]).
 pub const TAG_OUTPUT_PATH_MAY_HIDE: &str = "output_path_may_hide";
 /// `host_lifetime`: the copy of the trait is an impl for `Host<'host>`, which the Visitor writes
 /// for `Self` (`host_lifetime = true` in the attribute, `with_self()`): an entry that names `Self`
@@ -4272,7 +4273,7 @@ impl Gen {
             }
         }
         self.note_bounds(text);
-        if self.cfg.allow_crate && output_names_crate(text, &self.cfg.krate) {
+        if output_may_hide(text, &self.cfg) {
             self.tags.insert(TAG_OUTPUT_PATH_MAY_HIDE.to_string());
         }
         self.tags.extend(
@@ -7294,9 +7295,23 @@ pub fn scoped_bound_clauses(text: &str) -> Vec<(String, String, BTreeSet<String>
 }
 
 /// Whether an output in `text` (after `->`, up to the next `;`, `{` or `where`) names a path of the
-/// crate `krate`: an over-approximation, which takes the parameters after a function pointer too.
-fn output_names_crate(text: &str, krate: &str) -> bool {
-    let path = format!("::{}::", krate);
+/// crate where `cfg` allows it, or a type of `std`, `core` or `alloc` besides those the Leaker knows
+/// to have no lifetime parameter (`Box`, `Option`, ..., `elided.rs` `NO_LIFETIME`). Loose: it takes
+/// the parameters after a function pointer too, and the paths that the Leaker leaks.
+fn output_may_hide(text: &str, cfg: &Config) -> bool {
+    const NO_LIFETIME: &[&str] = &[
+        "Box",
+        "Cell",
+        "RefCell",
+        "PhantomData",
+        "Option",
+        "Rc",
+        "Result",
+        "String",
+        "Arc",
+        "Vec",
+    ];
+    let krate = format!("::{}::", cfg.krate);
     text.match_indices("->").any(|(at, _)| {
         let rest = &text[at + 2..];
         let end = [rest.find(';'), rest.find('{'), rest.find(" where ")]
@@ -7305,7 +7320,24 @@ fn output_names_crate(text: &str, krate: &str) -> bool {
             .copied()
             .min()
             .unwrap_or(rest.len());
-        rest[..end].contains(&path)
+        let output = &rest[..end];
+        let std_type = ["std::", "core::", "alloc::"].iter().any(|root| {
+            output.match_indices(root).any(|(at, _)| {
+                let before = output[..at].chars().next_back();
+                if before.map_or(false, |c| c.is_alphanumeric() || c == '_') {
+                    return false;
+                }
+                // The first segment that starts with a capital letter is the type.
+                let path: String = output[at..]
+                    .chars()
+                    .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':')
+                    .collect();
+                path.split("::")
+                    .find(|seg| seg.starts_with(|c: char| c.is_ascii_uppercase()))
+                    .map_or(false, |ty| !NO_LIFETIME.contains(&ty))
+            })
+        });
+        std_type || (cfg.allow_crate && output.contains(&krate))
     })
 }
 
