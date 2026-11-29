@@ -21237,3 +21237,40 @@ fn f151_a_lifetime_in_the_bounds_of_an_impl_trait_argument_is_bounded() {
         assert_eq!(found_entries, *entries, "{}", s(item));
     }
 }
+
+// ── F152 ─────────────────────────────────────────────────────────────────────
+
+/// F152 (fixed): the self type of an impl no longer proved that its bare names are types.
+///
+/// Trigger: `impl ::p::Tr for Local { fn f(&self, x: ::p::W<'_, Local>) {} }` under a rule without
+/// `Rules::bare_types()`: `Local` may be a const in `W<'_, Local>`, and since the self type is no
+/// entry nothing read it alone as a type: `UnknownKind`, `W<'_, Local>` as written.
+/// Fix: the bare names that the self type writes alone as a type (not as a generic argument) are
+/// proved without reading it: no entry, error or question of the rule (more rows in
+/// `bare_const.rs`).
+#[test]
+fn f152_the_self_type_of_an_impl_proves_its_bare_names() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let mut leaker = Leaker::with_rule(common::strict_p_config());
+    leaker.intern_impl(&parse_quote!(
+        impl ::p::Tr for Local {
+            fn f(&self, x: ::p::W<'_, Local>) {}
+        }
+    ));
+    let referrer = leaker.into_referrer();
+    assert!(referrer.errors().is_empty(), "{:?}", referrer.errors());
+    assert_eq!(common::type_texts(&referrer), ["Local"]);
+    // The self type asks the rule nothing.
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&asked);
+    let mut leaker = Leaker::with_rule(move |a: &Assumption| {
+        seen.borrow_mut().push(s(a));
+        false
+    });
+    leaker.intern_impl(&parse_quote!(
+        impl ::p::Tr for (Local, [Other; 2]) {}
+    ));
+    assert!(leaker.into_referrer().clean().is_empty());
+    assert!(asked.borrow().is_empty(), "{:?}", asked.borrow());
+}

@@ -971,6 +971,75 @@ fn a_proved_name_is_not_asked_about() {
     assert!(!asked.borrow().contains(&is_type));
 }
 
+/// The self type of an impl is not analyzed, but its bare names are types (a const is no self
+/// type, E0573), as a generic argument of it is not: through `intern_impl()` and
+/// `View::visit_item()`, with nothing asked of the rule about them.
+#[test]
+fn the_self_type_of_an_impl_proves_its_bare_names() {
+    let unproved = || vec![(Reason::UnknownKind, vec!["resolves(Local)".to_string()])];
+    let rows: Vec<(Item, Outcome)> = vec![
+        (
+            item!(
+                impl ::p::Tr for Local {
+                    fn f(&self, x: ::p::W<'_, Local>) {}
+                }
+            ),
+            (vec![], vec!["Local".to_string()]),
+        ),
+        (
+            item!(
+                impl ::p::Tr<Local> for Local {}
+            ),
+            (vec![], vec!["Local".to_string()]),
+        ),
+        (
+            item!(
+                impl ::p::Tr for (u8, [&'static Local; 2]) {
+                    fn f(&self, x: ::p::W<'_, Local>) {}
+                }
+            ),
+            (vec![], vec!["Local".to_string()]),
+        ),
+        // A generic argument may be a const.
+        (
+            item!(
+                impl ::p::Tr for ::p::S<Local> {
+                    fn f(&self, x: ::p::W<'_, Local>) {}
+                }
+            ),
+            (unproved(), vec![]),
+        ),
+    ];
+    for (item, outcome) in rows {
+        let (errors, referrer) =
+            analysis(common::strict_p_config(), &[item.clone()], (false, false));
+        assert_eq!(
+            (errors, common::type_texts(&referrer)),
+            outcome,
+            "{}",
+            quote!(#item)
+        );
+        // The same in a scope.
+        let mut leaker = Leaker::with_rule(common::strict_p_config());
+        leaker.enter_generics(&Generics::default(), |view| view.visit_item(&item));
+        let referrer = leaker.into_referrer();
+        let errors: Errors = (referrer.errors().iter())
+            .map(|error| {
+                (
+                    error.reason,
+                    error.assumptions.iter().map(common::kinded).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            (errors, common::type_texts(&referrer)),
+            outcome,
+            "{}: view",
+            quote!(#item)
+        );
+    }
+}
+
 /// A scope of `enter_*` knows only the types visited before: the field proves the bound's `LEN`
 /// only if it comes first.
 #[test]

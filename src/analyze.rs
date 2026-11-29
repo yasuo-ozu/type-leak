@@ -2474,6 +2474,14 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             .then(|| at)
         });
         let clean = self.clean_header();
+        // The self type is not read, but its bare names are types: a const is no self type (E0573).
+        if self.position.type_depth == 0 {
+            for ident in self_type_names(&i.self_ty) {
+                if !self.is_generic(&ident) {
+                    push_once(&mut self.records.proved, ident_name(&ident));
+                }
+            }
+        }
         if !clean {
             visit_attributes(self, &i.attrs);
         }
@@ -5177,6 +5185,36 @@ fn is_self_path(ty: &Type) -> bool {
 fn holds_bare_ident(ty: &Type, inner: &Frame, unproved: bool) -> bool {
     !matches!(ty, Type::Group(_) | Type::Paren(_))
         && !ambiguous_types(&inner.effects, unproved).is_empty()
+}
+
+/// The bare names that `ty` writes alone as a type, which the walk of a type proves to be types
+/// (`Records::proved`): not a bare generic argument (it may be a const), nor in an expression.
+fn self_type_names(ty: &Type) -> Vec<Ident> {
+    struct Names(Vec<Ident>);
+    impl<'ast> Visit<'ast> for Names {
+        fn visit_type(&mut self, i: &'ast Type) {
+            if let Type::Path(TypePath { qself: None, path }) = i {
+                self.0
+                    .extend(path.get_ident().filter(|i| *i != "Self").cloned());
+            }
+            syn::visit::visit_type(self, i)
+        }
+        fn visit_angle_bracketed_generic_arguments(
+            &mut self,
+            i: &'ast AngleBracketedGenericArguments,
+        ) {
+            for arg in &i.args {
+                if !matches!(arg, GenericArgument::Type(ty) if bare_ident(ty).is_some()) {
+                    self.visit_generic_argument(arg);
+                }
+            }
+        }
+        fn visit_expr(&mut self, _: &'ast Expr) {}
+        fn visit_macro(&mut self, _: &'ast Macro) {}
+    }
+    let mut names = Names(Vec::new());
+    names.visit_type(ty);
+    names.0
 }
 
 /// The path of `ty` if it is a single identifier (`SIZE`), which may be a const as a generic
