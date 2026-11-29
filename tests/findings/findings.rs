@@ -22233,3 +22233,97 @@ fn f163_an_item_in_a_block_of_a_predicate_names_no_generic_around() {
     assert_eq!(errors(&with), errors(&without));
     assert_eq!(errors(&without).len(), 1);
 }
+
+// ── F164 ─────────────────────────────────────────────────────────────────────
+
+/// F164 (fixed): a local of an expression in a type (a binding, an item of a block, a label), named
+/// like a generic, was read as the generic by the context.
+///
+/// Trigger: `struct S<T, const N: usize> { b: [u8; { let mut N = 3; N += Rel::<u8>::N; N }], .. }`:
+/// the Leaker's walk knows the local, so the entry had no context, but the Visitor's context took
+/// `N` and did not find the entry: the copy wrote the array as written (E0433). A label (`'a: loop
+/// { break 'a .. }`) gave a context with `'a`.
+/// Fix: the context's name walk leaves out the locals of the outermost expression (in valid Rust it
+/// names a generic only alone) and the labels. A capital name in a pattern is still a path, as for
+/// the Leaker's walk. Fixture 9339.
+#[test]
+fn f164_a_local_of_an_expression_in_a_type_is_no_generic() {
+    let rows: Vec<(Item, &str)> = vec![
+        (
+            parse_quote!(
+                pub struct S<T: Clone> {
+                    pub b: [u8; {
+                        struct T;
+                        Rel::<T>::N
+                    }],
+                    pub t: T,
+                }
+            ),
+            "",
+        ),
+        (
+            parse_quote!(
+                pub struct S<T, const N: usize> {
+                    pub b: [u8; {
+                        let mut N = 3;
+                        N += Rel::<u8>::N;
+                        N
+                    }],
+                    pub t: T,
+                }
+            ),
+            "",
+        ),
+        (
+            parse_quote!(
+                pub struct S<T, const x: usize> {
+                    pub b: [u8; match Rel::<u8>::N {
+                        x => x + 1,
+                    }],
+                    pub t: T,
+                }
+            ),
+            "",
+        ),
+        (
+            parse_quote!(
+                pub struct S<'a, T> {
+                    pub b: [u8; 'a: loop {
+                        break 'a Rel::<u8>::N;
+                    }],
+                    pub t: T,
+                    pub r: &'a u8,
+                }
+            ),
+            "",
+        ),
+        // The control: a capital name in a pattern is read as a path.
+        (
+            parse_quote!(
+                pub struct S<T: Clone> {
+                    pub b: [u8; {
+                        let T = 3;
+                        T + Rel::<u8>::N
+                    }],
+                    pub t: T,
+                }
+            ),
+            "< T : Clone >",
+        ),
+    ];
+    let projection = common::projection(repeater(), 7);
+    for (item, generics) in &rows {
+        let what = s(item);
+        let mut leaker = common::std_leaker();
+        let context = common::intern_item(&mut leaker, item);
+        let referrer = leaker.into_referrer();
+        assert_eq!(referrer.iter().count(), 1, "{}", what);
+        assert_eq!(context_text_with_where(&referrer, 0), *generics, "{}", what);
+        let mut copy = item.clone();
+        referrer
+            .visitor(context, &projection)
+            .visit_item_mut(&mut copy);
+        assert!(s(&copy).contains("b : < () as"), "{}: {}", what, s(&copy));
+        referrer.finish().unwrap();
+    }
+}
