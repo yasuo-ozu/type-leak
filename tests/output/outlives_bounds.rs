@@ -1942,9 +1942,12 @@ mod self_outlives {
             Some(SelfRequirement::Type(ty)) => ty,
             _ => unreachable!(),
         };
-        let encoded =
-            common::repeater_args(common::entry(&referrer, 0), common::identity, Some(self_ty))
-                .unwrap();
+        let encoded = common::repeater_args(
+            common::entry(&referrer, 0),
+            common::identity(),
+            Some(self_ty),
+        )
+        .unwrap();
         let expected: Type = parse_quote!((&'a (), T, &'a MyStruct<'a, T>));
         assert_eq!(s(&encoded), s(&expected));
     }

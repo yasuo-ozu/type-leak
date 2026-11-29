@@ -1,7 +1,7 @@
 //! Tests for the Repeater definition and its const slots, for the errors
 //! of the encoders and of the helpers that encode (`DigitProjectionError`): their text, the conversion to
 //! `syn::Error`, and the `std::error::Error` impls, and for the encoding of the generics of an
-//! entry: `DigitProjection::type_of()`, and `Referrer::complete_args()` and `substitute_args()` for
+//! entry: `DigitProjection::type_of()`, and `Referrer::complete_args()` and its `Substitute` for
 //! a site. The last sections are about `complete_args()` and the generics as declared that the
 //! top-level context of a scope keeps for it (where they are kept, how they tell two scopes apart,
 //! and how they are written as tokens and read back), a projection of your own, and the defaults of
@@ -628,103 +628,33 @@ fn text_variant(err: &DigitProjectionError) -> String {
     .to_string()
 }
 
-// ── substitute_args() ───────────────────────────────────────────────────
-
 fn strings(args: &[GenericArgument]) -> Vec<String> {
     args.iter()
         .map(|arg| quote!(#arg).to_string().replace(' ', ""))
         .collect()
 }
 
-/// What `f` is asked, in order, for `args`; it answers nothing.
-fn asked(args: &[&str]) -> Vec<String> {
-    let mut args = arguments(args);
-    let mut asked = Vec::new();
-    substitute_args(args.iter_mut(), |name: &Ident| {
-        asked.push(name.to_string());
-        None
-    })
-    .unwrap();
-    asked
+// ── Substitute ───────────────────────────────────────────────────────────────────────────────
+
+/// The `Substitute` for an impl of the trait with `generics` that gives it `given`.
+fn at(generics: &str, given: &[&str]) -> Substitute {
+    // The generics may have a where clause, which `Generics` does not parse.
+    let item: ItemTrait = parse_str(&format!("trait Tr {} {{}}", generics)).unwrap();
+    common::substitute_for(&item.generics, &arguments(given)).unwrap()
 }
 
+/// The binder `'__tl_s<n>` that the library writes for an elided lifetime is its own name: a
+/// lifetime parameter of that name does not replace it. A lifetime of the copy that is named like it
+/// keeps its name, and the binder takes the next.
 #[test]
-fn substitute_args_asks_for_each_name_once_in_order() {
-    // A type (`u8` too), the first segment of a projection, an expression, a lifetime without its
-    // apostrophe, and `Self` in a type and in a macro.
-    assert_eq!(
-        asked(&[
-            "Vec<T>",
-            "&'a (U, T)",
-            "V::A<W>",
-            "[u8; N]",
-            "Rel<{ M }>",
-            "Self::B",
-            "m!(Self, X)",
-            "'b",
-            "'a",
-        ]),
-        ["T", "a", "U", "V", "W", "u8", "N", "M", "Self", "b"]
-    );
-    // Not `'static`, `'_`, a name behind a leading colon, with arguments or a qualified self, nor
-    // a longer path; `Self` alone in an expression is a value.
-    assert_eq!(
-        asked(&[
-            "&'static T",
-            "Rel<'_>",
-            "::p::X",
-            "p::X",
-            "<X as Tr>::A",
-            "Wrap<[u8; Self]>",
-        ]),
-        ["T", "p", "X", "u8"]
-    );
-    // The first segment of a path in an expression is asked, once, as the name of a type.
-    assert_eq!(
-        asked(&["[u8; a::B]", "{ a::f(T::LEN, ::p::q::r()) }", "&'a u8"]),
-        ["u8", "a", "T"]
-    );
-    // The tokens of a macro are asked for `Self` only if they name it.
-    assert_eq!(asked(&["m!(T, 'a)"]), Vec::<String>::new());
-    assert_eq!(asked(&["m!((Self))"]), ["Self"]);
-}
-
-/// The binder `'__tl_s<n>` that the library writes for an elided lifetime is its own name: `f` is
-/// not asked about it, in `substitute_args()` and in `Substitute`. A lifetime of the copy that is
-/// named like it is asked.
-#[test]
-fn the_fresh_binder_of_a_substitution_is_not_asked_for() {
+fn the_fresh_binder_of_a_substitution_is_its_own_name() {
     // `U` adds a lifetime to the inputs of the function pointer, which gets the binder.
-    let mut args = arguments(&["fn(&U) -> &u8"]);
-    let mut asked = Vec::new();
-    substitute_args(args.iter_mut(), |name: &Ident| {
-        asked.push(name.to_string());
-        (name == "U").then(|| parse_quote!(&'static str))
-    })
-    .unwrap();
-    assert_eq!(
-        args,
-        [parse_quote!(
-            for<'__tl_s0> fn(&'__tl_s0 &'static str) -> &'__tl_s0 u8
-        )]
-    );
-    assert_eq!(asked, ["U", "u8"]);
+    let mut ty: Type = parse_quote!(dyn Fn(&U) -> &u8);
+    at("<'__tl_s0, U>", &["'static", "&'static str"]).visit_type_mut(&mut ty);
+    let expected: Type = parse_quote!(dyn for<'__tl_s0> Fn(&'__tl_s0 &'static str) -> &'__tl_s0 u8);
+    assert_eq!(s(&ty), s(&expected));
 
-    // A catch-all answer, which would be a misfit for a lifetime, is not applied to the binder.
-    let mut args = arguments(&["dyn Fn(&U) -> &u8"]);
-    substitute_args(args.iter_mut(), |name: &Ident| {
-        (name != "u8").then(|| parse_quote!(&'static str))
-    })
-    .unwrap();
-    assert_eq!(
-        args,
-        [parse_quote!(
-            dyn for<'__tl_s0> Fn(&'__tl_s0 &'static str) -> &'__tl_s0 u8
-        )]
-    );
-
-    // The same in a node. A lifetime of the copy that is named `'__tl_s0` is kept, and the binder
-    // takes the next name.
+    // A lifetime of the copy that is named `'__tl_s0` is kept, and the binder takes the next name.
     let mut item: ImplItemFn = parse_quote! {
         fn f(&self, g: Wrap<'__tl_s0, fn(&U) -> &u8>, h: for<'x> fn(&'x fn(&U) -> &u8)) {}
     };
@@ -737,125 +667,6 @@ fn the_fresh_binder_of_a_substitution_is_not_asked_for() {
         ) {}
     };
     assert_eq!(s(&item), s(&expected));
-}
-
-#[test]
-fn substitute_args_replaces_each_name_by_the_kind_that_fits_its_place() {
-    let site = |name: &Ident| -> Option<GenericArgument> {
-        match name.to_string().as_str() {
-            "T" => Some(parse_quote!(Vec<u8>)),
-            "N" => Some(parse_quote!(3)),
-            "M" => Some(parse_quote!(K)),
-            "a" => Some(parse_quote!('static)),
-            "Self" => Some(parse_quote!(Host)),
-            _ => None,
-        }
-    };
-    for (written, expected) in [
-        // A whole argument takes a type or a const.
-        ("T", "Vec<u8>"),
-        ("N", "3"),
-        ("Rel<T, N>", "Rel<Vec<u8>, 3>"),
-        // A const in an expression is braced once, and a type that is one identifier is one.
-        ("[u8; N]", "[u8; { 3 }]"),
-        ("[u8; { N }]", "[u8; { 3 }]"),
-        ("[u8; M]", "[u8; { K }]"),
-        ("Rel<{ M }>", "Rel<{ K }>"),
-        // A lifetime, `Self`, a projection.
-        ("&'a T", "&'static Vec<u8>"),
-        ("&'b T", "&'b Vec<u8>"),
-        (
-            "(Self, Self::A, <Self as Tr>::B)",
-            "(Host, <Host>::A, <Host as Tr>::B)",
-        ),
-        ("<T as Tr>::Item<N>", "<Vec<u8> as Tr>::Item<3>"),
-        // `Self` in a macro; `Self::A` in an expression; `Self` alone in one is a value.
-        ("m!(Self, T)", "m!(Host, T)"),
-        ("[u8; Self::LEN]", "[u8; <Host>::LEN]"),
-        ("[u8; Self]", "[u8; Self]"),
-        // One pass: a value is not substituted again.
-        ("Rel<M, K>", "Rel<K, K>"),
-    ] {
-        let mut args = arguments(&[written]);
-        substitute_args(args.iter_mut(), site).unwrap();
-        assert_eq!(
-            strings(&args),
-            strings(&arguments(&[expected])),
-            "{}",
-            written
-        );
-    }
-}
-
-#[test]
-fn substitute_args_refuses_a_value_that_does_not_fit_and_changes_nothing() {
-    // (the arguments, the name, its value)
-    for (written, name, value) in [
-        // A whole argument is a type or a const, not a lifetime or a binding.
-        (&["T"][..], "T", "'x"),
-        (&["Rel<T>"][..], "T", "'x"),
-        (&["Rel<T>"][..], "T", "Item = u8"),
-        // Part of a type is a type.
-        (&["&T"][..], "T", "3"),
-        (&["(T,)"][..], "T", "'x"),
-        (&["fn(T)"][..], "T", "3"),
-        (&["T::A"][..], "T", "3"),
-        (&["Rel<Item = T>"][..], "T", "3"),
-        // `Self` in a macro is a type.
-        (&["m!(Self)"][..], "Self", "3"),
-        // An expression takes a const, or a type that is one identifier.
-        (&["[u8; N]"][..], "N", "Vec<u8>"),
-        (&["[u8; { N }]"][..], "N", "'x"),
-        (&["[u8; N]"][..], "N", "::p::M"),
-        // A lifetime takes a lifetime.
-        (&["&'a u8"][..], "a", "u8"),
-        (&["Rel<'a>"][..], "a", "3"),
-        // The first of several arguments is replaced, and then the call fails: no change.
-        (&["Rel<U>", "&'a T", "T"][..], "a", "u8"),
-    ] {
-        let mut args = arguments(written);
-        let before = args.clone();
-        let value: GenericArgument = parse_str(value).unwrap();
-        let err = substitute_args(args.iter_mut(), |asked: &Ident| {
-            if asked == name {
-                Some(value.clone())
-            } else if asked == "U" {
-                Some(parse_quote!(u8))
-            } else {
-                None
-            }
-        })
-        .unwrap_err();
-        assert!(
-            matches!(&err, DigitProjectionError::UnexpectedArgument(found) if **found == value),
-            "{:?} with {}: {:?}",
-            written,
-            name,
-            err
-        );
-        assert_eq!(args, before, "{:?} with {}", written, name);
-    }
-}
-
-#[test]
-fn substitute_args_changes_nothing_for_an_empty_list_or_no_answer() {
-    substitute_args(std::iter::empty(), |_: &Ident| -> Option<GenericArgument> {
-        unreachable!()
-    })
-    .unwrap();
-    let mut args = arguments(&["Rel<T, 'a, N>", "&'a Self"]);
-    let before = args.clone();
-    substitute_args(args.iter_mut(), |_: &Ident| None).unwrap();
-    assert_eq!(args, before);
-}
-
-// ── Substitute ───────────────────────────────────────────────────────────────────────────────
-
-/// The `Substitute` for an impl of the trait with `generics` that gives it `given`.
-fn at(generics: &str, given: &[&str]) -> Substitute {
-    // The generics may have a where clause, which `Generics` does not parse.
-    let item: ItemTrait = parse_str(&format!("trait Tr {} {{}}", generics)).unwrap();
-    common::substitute_for(&item.generics, &arguments(given)).unwrap()
 }
 
 #[test]
@@ -1000,7 +811,7 @@ fn substitute_leaves_the_header_and_the_items_in_a_body_alone() {
 }
 
 #[test]
-fn substitute_writes_a_type_as_substitute_args_does() {
+fn substitute_writes_a_visited_type_as_one_unit() {
     // The visited type is one unit: the braces of a const, the parentheses of an object behind a
     // pointer, and what is written is not substituted again.
     let mut sig: Signature = parse_quote!(fn f(a: [u8; N], b: &T, c: Wrap<{ N }, T>) -> Wrap<U, T>);
@@ -1405,7 +1216,7 @@ fn projection_of_writes_the_generics_of_the_entry_by_their_names() {
 // The Leaker analyzes `trait Tr<generics> { fn f(&self) -> All<..>; }`, whose one entry names every
 // generic, so the `Context` of the entry has them (`using()`), and `DigitProjection::type_of()`
 // encodes them by their own names. A site writes the arguments it gives with `complete_args()`,
-// which takes the defaults, and `substitute_args()` (`at_site()`).
+// which takes the defaults, and its `Substitute` (`at_site()`).
 
 /// The generics without their defaults, which the context of an entry has none of.
 fn without_defaults(generics: &Generics) -> Generics {
@@ -1481,7 +1292,7 @@ fn given(args: &str) -> Vec<GenericArgument> {
 }
 
 /// The same at a site that gives `args` for the parameters `written` of the item: the arguments are
-/// completed (`complete_args()`), and take the place of the names (`substitute_args()`).
+/// completed (`complete_args()`), and take the place of the names (its `Substitute`).
 /// `self_ty` is what `Self: 'a` names (`None`: `Self`).
 fn at_site(
     referrer: &Referrer,
@@ -1511,7 +1322,7 @@ fn with_outlives(referrer: &Referrer, outlives: &[&str]) -> (EntryId, Context) {
 
 /// Each const type has its slot of the Repeater, for the generics of an entry and for the arguments
 /// of a site. The context sorts the consts by name (`B`, `I`, `M`, `N`, `X`), and a site writes a
-/// const that it gives in braces (`[(); { 3 }]`), as `substitute_args()` does.
+/// const that it gives in braces (`[(); { 3 }]`), as the `Substitute` does.
 #[test]
 fn the_slots_encode_the_consts_of_the_generics_of_an_entry_and_of_a_site() {
     // The trait as written: `M` has the default `N`.
@@ -1792,8 +1603,8 @@ fn the_arguments_of_a_site_replace_the_names_in_the_encoded_bounds() {
 /// the parameters, and the one with several bounds is parenthesized (`&'a dyn A + 'b` is ambiguous).
 /// A parameter that has no bound on a lifetime takes any argument.
 ///
-/// A `dyn Tr` with no lifetime bound is written as it is (`&'x dyn Tr` for `&'a T`) by
-/// `substitute_args()`, which has no `UnboundedTraitObject`: that error is the one for the type that
+/// A `dyn Tr` with no lifetime bound is written as it is (`&'x dyn Tr` for `&'a T`) by the
+/// `Substitute`, which has no `UnboundedTraitObject`: that error is the one for the type that
 /// `Self: 'a` names (`unbounded_self_error()`).
 #[test]
 fn a_trait_object_that_a_site_gives_for_an_unsized_parameter_is_a_pointer_to_it() {

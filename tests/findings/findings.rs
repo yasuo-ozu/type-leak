@@ -405,7 +405,7 @@ fn f01_unsized_type_param_encoding() {
         assert_eq!(s(&common::impl_args(&r)), encoded, "`{}`", s(&item));
         // The Referrer passes each parameter by its own name: the same encoding.
         let on_referrer_side =
-            common::repeater_args(common::entry(&referrer, 0), common::identity, None).unwrap();
+            common::repeater_args(common::entry(&referrer, 0), common::identity(), None).unwrap();
         assert_eq!(s(&on_referrer_side), encoded, "`{}`", s(&item));
     }
 }
@@ -4361,7 +4361,7 @@ fn check_outlives_case(case: &OutlivesCase) -> (Referrer, ContextId) {
         );
     }
     let arguments =
-        common::repeater_args(common::entry(&referrer, ix), common::identity, None).unwrap();
+        common::repeater_args(common::entry(&referrer, ix), common::identity(), None).unwrap();
     assert_eq!(s(&arguments), *encoded, "`{}`", s(item));
     // The Referrer finds the entry in the copy, which has the signature and no predicate, and
     // in the copy where `Self` is the host.
@@ -6174,7 +6174,8 @@ fn f39_the_default_of_a_nested_trait_that_needs_its_self_is_written_through_the_
         }
     );
     assert_eq!(common::compact(&file.items[0]), common::compact(&expected));
-    let args = common::repeater_args(common::entry(&referrer, 0), common::identity, None).unwrap();
+    let args =
+        common::repeater_args(common::entry(&referrer, 0), common::identity(), None).unwrap();
     assert_eq!(s(&args), "(T ,)");
 
     // A default that names `Self` (`Rhs = Self`) cannot be analyzed alone: its entry is for the
@@ -9278,8 +9279,7 @@ fn f59_trait() -> (ItemTrait, Referrer, ContextId) {
 /// Trigger: `trait Tr<'a, T, U = Rel2<T>>` with `impl Tr<'static, Item = u8, u8>`: `Rel<U>` was
 /// encoded as `(u8,)`, `T`'s argument; too many arguments or a wrong kind were taken as they came.
 /// Fix: `complete_args()` fails with `UnexpectedArgument` (too many, or the wrong kind) or
-/// `MissingArgument`; a binding is no argument. The encoder and `substitute_args()` fail with
-/// `UnexpectedArgument` for a value that does not fit its place. A name with no answer stays.
+/// `MissingArgument`; a binding is no argument. A name with no argument stays.
 #[test]
 fn f59_the_arguments_of_a_use_site_are_checked_against_the_parameters() {
     let (tr, referrer, context) = f59_trait();
@@ -9344,14 +9344,6 @@ fn f59_the_arguments_of_a_use_site_are_checked_against_the_parameters() {
         Err(DigitProjectionError::MissingArgument(_))
     ));
 
-    // The arguments as completed, with a value that does not fit its place: it was taken as it came.
-    unexpected(encode(f, &["'static", "Item = u8", "u8"]), "Item = u8");
-    unexpected(encode(h, &["'static", "Item = u8", "u8"]), "Item = u8");
-    unexpected(encode(f, &["u8", "'static", "u16"]), "u8");
-    unexpected(encode(f, &["'static", "3", "u16"]), "3");
-    unexpected(encode(f, &["'static", "'static", "u16"]), "'static");
-    unexpected(encode(f, &["u8", "u8", "u16"]), "u8");
-
     // The right arguments, as before.
     assert_eq!(
         encode(g, &["'static", "u8", "u16"]).unwrap(),
@@ -9368,19 +9360,11 @@ fn f59_the_arguments_of_a_use_site_are_checked_against_the_parameters() {
     assert_eq!(encode(g, &[]).unwrap(), parse_quote!((U,)));
     // The scope of the analysis has no root parameter.
     assert_eq!(
-        common::repeater_args(common::entry(&referrer, g), common::identity, None).unwrap(),
+        common::repeater_args(common::entry(&referrer, g), common::identity(), None).unwrap(),
         parse_quote!((U,))
     );
 
-    // The arguments of the generics of an entry are what the encoder is given, and fail alike.
-    let args = arguments(&["'static", "Item = u8", "u8"]);
-    assert!(matches!(
-        common::generic_args(
-            &common::entry(&referrer, h).generics,
-            common::answers(params, &args)
-        ),
-        Err(DigitProjectionError::UnexpectedArgument(_))
-    ));
+    // The arguments of the generics of an entry are what the encoder is given.
     let args = arguments(&["'static", "u8"]);
     let generic_args = common::generic_args(
         &common::entry(&referrer, h).generics,
@@ -9418,15 +9402,7 @@ fn f59_a_const_parameter_takes_a_const_a_block_or_an_identifier() {
     ] {
         assert_eq!(encode(&["'x", written]).unwrap(), encoded, "{}", written);
     }
-    for written in ["Vec<u8>", "::m::M", "&u8", "'x", "Item=3"] {
-        match encode(&["'x", written]) {
-            Err(DigitProjectionError::UnexpectedArgument(found)) => {
-                assert_eq!(s(&*found).replace(' ', ""), written)
-            }
-            other => panic!("{}: {:?}", written, other),
-        }
-    }
-    // `complete_args()` refuses the same, and a third argument.
+    // `complete_args()` refuses another kind of argument, and a third argument.
     let complete = |args: &[&str]| common::complete_generics(&tr.generics, &arguments(args));
     for written in ["Vec<u8>", "::m::M", "&u8"] {
         match complete(&["'x", written]) {
@@ -9447,8 +9423,8 @@ fn f59_a_const_parameter_takes_a_const_a_block_or_an_identifier() {
 ///
 /// Trigger: `t: T` in `impl Tr<u8> for ..` stays as written, and each macro wrote its own
 /// substitution, with gaps (lifetimes, consts, `Self`, a trait object behind a reference).
-/// Fix: `substitute_args()` writes a type in one pass: each name replaced by what the site answers,
-/// never again; a trait object with several bounds is parenthesized behind a pointer.
+/// Fix: the `Substitute` of `complete_args()` writes a type in one pass: each name replaced by its
+/// argument, never again; a trait object with several bounds is parenthesized behind a pointer.
 #[test]
 fn f60_a_type_is_written_at_the_use_site() {
     let params: Punctuated<GenericParam, Token![,]> = parse_quote!('a, T, const N: usize);
@@ -9456,9 +9432,6 @@ fn f60_a_type_is_written_at_the_use_site() {
     let site = |args: &[&str]| arguments(args);
     let write = |site: &[GenericArgument], ty: Type| {
         s(&common::substitute_type(&ty, common::answers(&params, site), None).unwrap())
-    };
-    let write_as = |site: &[GenericArgument], ty: Type, self_ty: &Type| {
-        s(&common::substitute_type(&ty, common::answers(&params, site), Some(self_ty)).unwrap())
     };
     let given = site(&["'static", "Vec<u8>", "3"]);
 
@@ -9504,24 +9477,8 @@ fn f60_a_type_is_written_at_the_use_site() {
         t(parse_quote!(&'a Wrap<T, Self::A>))
     );
 
-    // `Self` is the second argument, in a type, a projection and a macro; its own generics are not
-    // substituted again.
+    // `Self` is no parameter: it stays.
     let hosted = site(&["'static", "u8", "3"]);
-    let host: Type = parse_quote!(Host<T>);
-    assert_eq!(
-        write_as(&hosted, parse_quote!(&'a (Self, T, <Self as Tr>::B)), &host),
-        t(parse_quote!(&'static (Host<T>, u8, <Host<T> as Tr>::B)))
-    );
-    let ident: Type = parse_quote!(H);
-    assert_eq!(
-        write_as(&hosted, parse_quote!(Self::A), &ident),
-        t(parse_quote!(<H>::A))
-    );
-    assert_eq!(
-        write_as(&hosted, parse_quote!(m!(Self, T)), &host),
-        t(parse_quote!(m!(Host<T>, T)))
-    );
-    // With `None`, `Self` stays.
     assert_eq!(
         write(&hosted, parse_quote!(m!(Self, T))),
         t(parse_quote!(m!(Self, T)))
@@ -9546,12 +9503,6 @@ fn f60_a_type_is_written_at_the_use_site() {
     assert_eq!(
         write(&object, parse_quote!(&'a T)),
         t(parse_quote!(&'a dyn ::core::fmt::Debug))
-    );
-    // `Self` is a trait object too.
-    let object: Type = parse_quote!(dyn Send + Sync);
-    assert_eq!(
-        write_as(&[], parse_quote!(&'a Self), &object),
-        t(parse_quote!(&'a (dyn Send + Sync)))
     );
 }
 
@@ -10221,8 +10172,8 @@ fn f65_the_default_of_a_nested_trait_is_found() {
 
 // ── F66 ──────────────────────────────────────────────────────────────────────
 
-/// F66 (fixed): `substitute_args()` and `complete_args()` doubled the braces of a braced use of a
-/// const parameter.
+/// F66 (fixed): `complete_args()` and its `Substitute` doubled the braces of a braced use of a const
+/// parameter.
 ///
 /// Trigger: the site `<const N: usize>` with `[M]`: `[u8; { N }]` became `[u8; { { M } }]`,
 /// rejected for a generic `M`; likewise `Rel<{ N }>` and a default `U = [u8; { N }]`.
@@ -10257,7 +10208,7 @@ fn f66_a_braced_const_parameter_is_braced_once_at_a_use_site() {
             arg
         );
         // The default of a parameter that names `N` so is completed the same way
-        // (`complete_args()` and `substitute_args()` replace the parameter alike).
+        // (`complete_args()` and its `Substitute` replace the parameter alike).
         let default: Type = parse_str(written).unwrap();
         let params: Punctuated<GenericParam, Token![,]> =
             parse_quote!(const N: usize, U = #default);
@@ -10597,12 +10548,11 @@ fn f68_every_unstable_bound_keeps_an_optional_self_type_from_being_an_entry() {
 
 // ── F69 ──────────────────────────────────────────────────────────────────────
 
-/// F69 (fixed): `substitute_args()` and `complete_args()` wrote an argument with lifetimes into a
+/// F69 (fixed): `complete_args()` and its `Substitute` wrote an argument with lifetimes into a
 /// function pointer or `Fn(..)` whose output elides its lifetime (E0106).
 ///
 /// Trigger: the site `<U>` with `[&'static str]`: `fn(&::core::cell::Cell<[U; 1]>) -> &u8` got two
-/// input lifetimes; same for `&dyn Fn(&U) -> &u8`, a `Self` with lifetimes, and a completed default
-/// `U = fn(&T) -> &u8`.
+/// input lifetimes; same for `&dyn Fn(&U) -> &u8`, and a completed default `U = fn(&T) -> &u8`.
 /// Fix: where the inputs then show more than one lifetime, the elided one is named with a fresh
 /// binder (`for<'__tl_s0> fn(&'__tl_s0 ..) -> &'__tl_s0 u8`); inputs that name their lifetime give
 /// it to the output. Limitation: a lifetime a path hides (`fn(::core::cell::Ref<U>) -> &u8`) cannot
@@ -10611,17 +10561,15 @@ fn f68_every_unstable_bound_keeps_an_optional_self_type_from_being_an_entry() {
 fn f69_the_elided_lifetime_of_a_signature_is_named_where_a_use_site_adds_lifetimes() {
     let params: Punctuated<GenericParam, Token![,]> = parse_quote!(U);
     let site = |arg: &str| arguments(&[arg]);
-    let same_as = |site: &[GenericArgument], self_ty: Option<&Type>, ty: &str, expected: &str| {
+    let same = |site: &[GenericArgument], ty: &str, expected: &str| {
         let ty = parse_str::<Type>(ty).unwrap();
         assert_eq!(
-            s(&common::substitute_type(&ty, common::answers(&params, site), self_ty).unwrap()),
+            s(&common::substitute_type(&ty, common::answers(&params, site), None).unwrap()),
             s(&parse_str::<Type>(expected).unwrap()),
             "{}",
             s(&ty)
         )
     };
-    let same =
-        |site: &[GenericArgument], ty: &str, expected: &str| same_as(site, None, ty, expected);
 
     // The inputs show one lifetime and the argument adds one: named.
     let site_static = site("&'static str");
@@ -10697,20 +10645,6 @@ fn f69_the_elided_lifetime_of_a_signature_is_named_where_a_use_site_adds_lifetim
         "fn(&'a &'static str) -> &'a u8",
     );
     same(&site_wrap, "fn(&'a U) -> &u8", "fn(&'a Wrap<'a>) -> &u8");
-    // `Self` with lifetimes, as `Visitor::with_self()` does.
-    let with_self: Type = parse_quote!(::p::S<'a>);
-    same_as(
-        &[],
-        Some(&with_self),
-        "fn(&Self) -> &u8",
-        "for<'__tl_s0> fn(&'__tl_s0 ::p::S<'a>) -> &'__tl_s0 u8",
-    );
-    same_as(
-        &[],
-        Some(&with_self),
-        "dyn Fn(&<Self as Tr>::A) -> &u8",
-        "dyn for<'__tl_s0> Fn(&'__tl_s0 <::p::S<'a> as Tr>::A) -> &'__tl_s0 u8",
-    );
 
     // Unchanged: no lifetime added, the lifetime already named, an output that does not elide, no
     // elision to keep (two lifetimes: not valid as written), a lifetime that a path hides.
@@ -11583,8 +11517,8 @@ fn f72_a_type_copied_as_written_for_a_method_lifetime_is_left_only_where_the_cop
 
 // ── F73 ──────────────────────────────────────────────────────────────────────
 
-/// F73 (fixed): `Referrer::complete_args()` braced a braced const argument twice, where
-/// `substitute_args()` braces it once (F66).
+/// F73 (fixed): `Referrer::complete_args()` braced a braced const argument twice, where its
+/// `Substitute` braces it once (F66).
 ///
 /// Trigger: `trait Tr<const N: usize, U = [u8; { N }], V = Rel<{ N }>>` and `impl<const M: usize>
 /// Tr<{ M }> for G<M>`: the default became `[u8; { { M } }]` (fixture 9246).
@@ -11728,7 +11662,7 @@ fn f75_the_generics_of_a_repeater_impl_have_their_angle_brackets() {
 // ── F74 ──────────────────────────────────────────────────────────────────────
 
 /// F74 (fixed): `complete_args()` left the associated type of an earlier parameter in a default as
-/// written (`U = T::Item`), where `substitute_args()` writes `<value>::Item`.
+/// written (`U = T::Item`), where its `Substitute` writes `<value>::Item`.
 ///
 /// Trigger: `trait Tr<T: Iterator, U = T::Item>` and `impl<I: Iterator> Tr<I> for G<I>`: the
 /// completed arguments were `[I, T::Item]`, and `T` is not in the impl (E0433). No fixture: stable
@@ -11748,8 +11682,9 @@ fn f74_complete_args_writes_the_associated_type_of_an_earlier_parameter() {
     let completed = complete_args_of(&params, &arguments(&["IntoIter<u8>"])).unwrap();
     assert_eq!(s(&completed[1]), "< IntoIter < u8 > as Iterator > :: Item");
 
-    // Each default is what `substitute_args()` gives for it, whatever the argument: the same type,
-    // or the same error (`T` has no bound here).
+    // Each default is what the `Substitute` writes for it, whatever the argument. Where `T::A` needs
+    // a trait (`T` has no bound here), only the default fails, with the first such path; the
+    // `Substitute` writes it for rustc to report.
     let only_t: Punctuated<GenericParam, Token![,]> = parse_quote!(T);
     for written in [
         "T::Item",
@@ -11777,16 +11712,16 @@ fn f74_complete_args_writes_the_associated_type_of_an_earlier_parameter() {
             let default: Type = parse_str(written).unwrap();
             let params: Punctuated<GenericParam, Token![,]> = parse_quote!(T, U = #default);
             let site = arguments(&[arg]);
-            let completed = complete_args_of(&params, &site).map(|completed| s(&completed[1]));
             let expected = common::substitute_type(&default, common::answers(&only_t, &site), None)
-                .map(|expected| s(&expected));
-            assert_eq!(
-                completed.map_err(|error| error.to_string()),
-                expected.map_err(|error| error.to_string()),
-                "{} with {}",
-                written,
-                arg
-            );
+                .map(|expected| s(&expected))
+                .unwrap();
+            match complete_args_of(&params, &site) {
+                Ok(completed) => assert_eq!(s(&completed[1]), expected, "{} with {}", written, arg),
+                Err(DigitProjectionError::AmbiguousAssociatedType(path)) => {
+                    assert!(expected.contains(&s(&*path)), "{} with {}", written, arg)
+                }
+                Err(other) => panic!("{} with {}: {}", written, arg, other),
+            }
         }
     }
     // A name that is no parameter before the default is not an argument.
@@ -13041,17 +12976,16 @@ fn f89_the_arguments_of_a_generic_associated_type_replace_its_parameters_in_its_
 
 // ── F90 ──────────────────────────────────────────────────────────────────────
 
-/// F90 (fixed): `substitute_args()` and `complete_args()` wrote the associated type of an argument
-/// that is no type parameter as `<arg>::A`, which rustc rejects.
+/// F90 (fixed): `complete_args()` wrote the associated type of an argument that is no type parameter
+/// as `<arg>::A`, which rustc rejects.
 ///
 /// Trigger: `trait Tr<T: Iterator> { fn f(&self) -> Option<T::Item>; }` with `impl
 /// Tr<::std::vec::IntoIter<u8>> for ..`: `<::std::vec::IntoIter<u8>>::Item` is E0223 (fixture
 /// 9252).
 /// Fix: `complete_args()` writes `<value as Trait>::A` with the parameter's one trait bound (one
 /// identifier too, since #22 i-3: it may name a concrete type). Without that bound, one identifier
-/// keeps `<V>::A`; another value, and every value in `substitute_args()`, fails with
-/// `DigitProjectionError::AmbiguousAssociatedType` and changes nothing. Limit: the trait must declare the
-/// type itself.
+/// keeps `<V>::A`; another value fails with `DigitProjectionError::AmbiguousAssociatedType` and
+/// changes nothing. Limit: the trait must declare the type itself.
 #[test]
 fn f90_the_associated_type_of_an_argument_is_written_through_a_bound_or_refused() {
     let complete = |params: Punctuated<GenericParam, Token![,]>, given: &[&str]| {
@@ -13196,54 +13130,6 @@ fn f90_the_associated_type_of_an_argument_is_written_through_a_bound_or_refused(
         "the associated type `<::std::vec::IntoIter<u8>>::Item` needs its trait: \
          rustc resolves `<Type>::Item` only for a type parameter; write `<Type as Trait>::Item`"
     );
-
-    // `substitute_args()` has no bounds: a value that is not an identifier is refused, and
-    // nothing is replaced.
-    let into = |_: &Ident| Some(parse_quote!(::std::vec::IntoIter<u8>));
-    for (written, first) in [
-        ("T::Item", "<::std::vec::IntoIter<u8>>::Item"),
-        ("<T>::Item", "<::std::vec::IntoIter<u8>>::Item"),
-        ("(<T>::A, T::B)", "<::std::vec::IntoIter<u8>>::A"),
-    ] {
-        let mut args: Vec<GenericArgument> = vec![parse_str(written).unwrap(), parse_quote!(T)];
-        let before = args.clone();
-        match substitute_args(args.iter_mut(), into) {
-            Err(DigitProjectionError::AmbiguousAssociatedType(found)) => {
-                assert_eq!(s(&*found), t(parse_str(first).unwrap()), "{}", written)
-            }
-            other => panic!("{}: {:?}", written, other),
-        }
-        assert_eq!(args, before, "{}", written);
-    }
-    // An identifier is written, and so is the path that has its trait.
-    for (written, expected, value) in [
-        ("T::Item", "<I>::Item", "I"),
-        ("<T>::Item", "<I>::Item", "I"),
-        (
-            "Option<<T as Iterator>::Item>",
-            "Option<<::std::vec::IntoIter<u8> as Iterator>::Item>",
-            "::std::vec::IntoIter<u8>",
-        ),
-        // `Self::A` in an expression is not a type: it stays `<value>::A`.
-        (
-            "[u8; Self::LEN]",
-            "[u8; <::std::vec::IntoIter<u8>>::LEN]",
-            "::std::vec::IntoIter<u8>",
-        ),
-    ] {
-        let value: Type = parse_str(value).unwrap();
-        let mut args: Vec<GenericArgument> = vec![parse_str(written).unwrap()];
-        substitute_args(args.iter_mut(), |name: &Ident| {
-            (name == "T" || name == "Self").then(|| GenericArgument::Type(value.clone()))
-        })
-        .unwrap();
-        let expected: GenericArgument = parse_str(expected).unwrap();
-        assert_eq!(s(&args[0]), s(&expected), "{}", written);
-    }
-    // A value that is not a type is a misfit, as before.
-    let mut args: Vec<GenericArgument> = vec![parse_quote!(T::Item)];
-    let err = substitute_args(args.iter_mut(), |_: &Ident| Some(parse_quote!('a))).unwrap_err();
-    assert!(matches!(err, DigitProjectionError::UnexpectedArgument(_)));
 }
 
 // ── F91 ──────────────────────────────────────────────────────────────────────
@@ -13384,11 +13270,11 @@ fn f91_a_qualified_path_at_the_start_of_a_where_predicate_is_parenthesized() {
 // ── F92 ──────────────────────────────────────────────────────────────────────
 
 /// F92 (fixed): `Referrer::complete_args()` wrote a trait object with several bounds behind a
-/// reference or pointer without parentheses, where `substitute_args()` writes them.
+/// reference or pointer without parentheses, where its `Substitute` writes them.
 ///
 /// Trigger: `trait Tr<T: ?Sized, U = &'static T>` with `dyn A + Send` for `T`: the default became
 /// `&'static dyn A + Send`, "ambiguous `+`" (fixture 9255).
-/// Fix: the completion parenthesizes the pointee as `substitute_args()` does; one bound needs none.
+/// Fix: the completion parenthesizes the pointee as the `Substitute` does; one bound needs none.
 #[test]
 fn f92_complete_args_parenthesizes_a_trait_object_with_several_bounds_behind_a_pointer() {
     let only_t: Punctuated<GenericParam, Token![,]> = parse_quote!(T: ?Sized);
@@ -13433,7 +13319,7 @@ fn f92_complete_args_parenthesizes_a_trait_object_with_several_bounds_behind_a_p
         let site = arguments(&[argument]);
         let completed = complete_args_of(&params, &site).unwrap();
         assert_eq!(s(&completed[1]), expected, "{} with {}", written, argument);
-        // The same as `substitute_args()` writes for the default.
+        // The same as the `Substitute` writes for the default.
         let substituted =
             common::substitute_type(&default, common::answers(&only_t, &site), None).unwrap();
         assert_eq!(
@@ -14083,8 +13969,8 @@ fn f101_a_value_in_a_block_in_an_array_length_is_part_of_the_type() {
 /// statement ending at the block.
 ///
 /// Trigger: `complete_args()` for `trait Tr<const N: usize>` with `{ 3 + 0 }`, then `Substitute`
-/// over `fn len(&self) -> usize { N * 2 }` (also `N.pow(2)`, `N as u64`; `substitute_args()` on `{
-/// N * 2 }`): E0308, E0614.
+/// over `fn len(&self) -> usize { N * 2 }` (also `N.pow(2)`, `N as u64`, and a const argument `{ N
+/// * 2 }`): E0308, E0614.
 /// Cause: `syn` before 2.0.67 prints `Binary(Block, *, 2)` without parentheses.
 /// Fix: a block written as the leftmost operand of an expression that starts a statement or an arm
 /// gets parentheses (`({ 3 + 0 }) * 2`). A block that was there, and a const elsewhere, stay.
@@ -14145,7 +14031,8 @@ fn f96_a_const_that_starts_a_statement_or_an_arm_is_written_in_parentheses() {
     substitute.visit_stmt_mut(&mut stmt);
     assert_eq!(stmt, parse_quote!(({ 3 + 0 }) * 2;));
 
-    // `substitute_args()` on a constant expression with a block: its statements.
+    // A const argument with a block: its statements.
+    let given = arguments(&["3"]);
     for (written, expected) in [
         ("{ N * 2 }", "{ ({ 3 }) * 2 }"),
         ("{ N.pow(2) }", "{ ({ 3 }).pow(2) }"),
@@ -14154,10 +14041,8 @@ fn f96_a_const_that_starts_a_statement_or_an_arm_is_written_in_parentheses() {
         ("{ N }", "{ 3 }"),
     ] {
         let mut args = arguments(&[written]);
-        substitute_args(args.iter_mut(), |name: &Ident| {
-            (name == "N").then(|| parse_quote!(3))
-        })
-        .unwrap();
+        let mut substitute = common::substitute_for(&generics, &given).unwrap();
+        substitute.visit_generic_argument_mut(&mut args[0]);
         assert_eq!(args, arguments(&[expected]), "{}", written);
     }
 }
@@ -14169,11 +14054,10 @@ fn f96_a_const_that_starts_a_statement_or_an_arm_is_written_in_parentheses() {
 /// (E0433).
 ///
 /// Trigger: `complete_args()` for `trait Tr<K: Default>` with `u8`, then `Substitute` over `fn
-/// make(&self) -> K { let a: K = K::default(); a }` gave `K::default()`; `substitute_args()` on `{
+/// make(&self) -> K { let a: K = K::default(); a }` gave `K::default()`; a const argument `{
 /// T::LEN }` the same.
-/// Fix: the first segment of an expression path whose answer is a type is written `<value>::f`. An
-/// answer that is no type leaves the path as written (`a::f()` may be a module path), except for
-/// `Self`.
+/// Fix: the first segment of an expression path whose argument is a type is written `<value>::f`. A
+/// lifetime of that name leaves the path as written (`a::f()` may be a module path).
 #[test]
 fn f97_the_head_of_a_path_in_an_expression_is_substituted() {
     // The trigger.
@@ -14211,27 +14095,18 @@ fn f97_the_head_of_a_path_in_an_expression_is_substituted() {
         assert_eq!(imp, impl_with(expected), "{}", written);
     }
 
-    // The same for `substitute_args()`, with `Self`, and a module that has the name of a lifetime.
-    let site = |name: &Ident| -> Option<GenericArgument> {
-        match name.to_string().as_str() {
-            "T" => Some(parse_quote!(U)),
-            "V" => Some(parse_quote!(Vec<u8>)),
-            "N" => Some(parse_quote!(3)),
-            "Self" => Some(parse_quote!(Host)),
-            "a" => Some(parse_quote!('static)),
-            _ => None,
-        }
-    };
+    // The same in a const argument, and a module that has the name of a lifetime.
+    let generics: Generics = parse_quote!(<'a, T, V, const N: usize>);
+    let given = arguments(&["'static", "U", "Vec<u8>", "3"]);
     for (written, expected) in [
         ("{ T::LEN }", "{ <U>::LEN }"),
         ("{ <T>::LEN }", "{ <U>::LEN }"),
-        ("{ Self::LEN }", "{ <Host>::LEN }"),
         ("[u8; T::LEN]", "[u8; <U>::LEN]"),
         ("{ T::f::<T, N>() }", "{ <U>::f::<U, 3>() }"),
         // A type that is not an identifier is written the same.
         ("{ V::LEN }", "{ <Vec<u8>>::LEN }"),
         ("{ m!(T::LEN) }", "{ m!(T::LEN) }"),
-        // A lifetime answer for `a` is no answer for the module `a`; nothing is an error.
+        // The lifetime `'a` is not the module `a`.
         ("{ a::f() }", "{ a::f() }"),
         (
             "{ std::mem::size_of::<T>() }",
@@ -14240,27 +14115,10 @@ fn f97_the_head_of_a_path_in_an_expression_is_substituted() {
         ("{ crate::LEN }", "{ crate::LEN }"),
     ] {
         let mut args = arguments(&[written]);
-        substitute_args(args.iter_mut(), site).unwrap();
+        let mut substitute = common::substitute_for(&generics, &given).unwrap();
+        substitute.visit_generic_argument_mut(&mut args[0]);
         assert_eq!(args, arguments(&[expected]), "{}", written);
     }
-
-    // A value that is no type for a head is not an error; for `Self` it is, as it was.
-    let mut args = arguments(&["{ T::LEN }"]);
-    substitute_args(args.iter_mut(), |name: &Ident| {
-        (name == "T").then(|| parse_quote!(3))
-    })
-    .unwrap();
-    assert_eq!(args, arguments(&["{ T::LEN }"]));
-    let mut args = arguments(&["{ Self::LEN }"]);
-    let err = substitute_args(args.iter_mut(), |name: &Ident| {
-        (name == "Self").then(|| parse_quote!(3))
-    })
-    .unwrap_err();
-    assert!(
-        matches!(err, DigitProjectionError::UnexpectedArgument(_)),
-        "{:?}",
-        err
-    );
 }
 
 // ── F98 ──────────────────────────────────────────────────────────────────────
@@ -15031,8 +14889,7 @@ fn f107_the_trait_arguments_of_a_gat_projection_are_paired_with_the_declared_par
 /// which is no expression (`<Vec<u8>>::LEN` is); a host like `dyn A + B` broke every `Self::..` in
 /// tokens.
 ///
-/// Trigger: `substitute_args()` on `{ m!(Self::LEN) }`, and `Visitor::with_self()` on a copy that
-/// keeps a macro as written.
+/// Trigger: `Visitor::with_self()` on a copy that keeps a macro as written (`{ m!(Self::LEN) }`).
 /// Fix: a `Self` that a `::` follows is replaced by `<host>`, unless the host is a path without
 /// arguments (`Host`, `a::Host`).
 /// Limit, F118 (not a bug): the `::` must be a `Joint` colon and a colon, as the lexer, `quote!`
@@ -15040,52 +14897,69 @@ fn f107_the_trait_arguments_of_a_gat_projection_are_paired_with_the_declared_par
 /// before.
 #[test]
 fn f108_self_with_a_path_after_it_in_macro_tokens_is_written_in_angle_brackets() {
+    // The tokens in a const argument of a bound, which the copy keeps as written.
+    let in_bound = |argument: &str| -> ItemTrait {
+        let item = format!(
+            "trait Tr<T: ::p::Tr<{}>> {{ fn f(&self, t: T); }}",
+            argument
+        );
+        parse_str(&item).unwrap()
+    };
     for (host, written, expected) in [
         // The trigger.
-        ("Vec<u8>", "{ m!(Self::LEN) }", "{ m!(<Vec<u8>>::LEN) }"),
-        ("Vec<u8>", "{ Self::LEN }", "{ <Vec<u8>>::LEN }"),
-        ("dyn A + B", "{ m!(Self::LEN) }", "{ m!(<dyn A + B>::LEN) }"),
+        ("Vec<u8>", "::p::m!(Self::LEN)", "::p::m!(<Vec<u8>>::LEN)"),
+        (
+            "dyn A + B",
+            "::p::m!(Self::LEN)",
+            "::p::m!(<dyn A + B>::LEN)",
+        ),
         // In groups, and more than one.
         (
             "Vec<u8>",
-            "{ m!([Self::A; 2], (Self::B, Self::C::D)) }",
-            "{ m!([<Vec<u8>>::A; 2], (<Vec<u8>>::B, <Vec<u8>>::C::D)) }",
+            "::p::m!([Self::A; 2], (Self::B, Self::C::D))",
+            "::p::m!([<Vec<u8>>::A; 2], (<Vec<u8>>::B, <Vec<u8>>::C::D))",
         ),
         // A host that is a qualified path, a reference, a tuple.
         (
             "<T as Tr>::X",
-            "{ m!(Self::LEN) }",
-            "{ m!(<<T as Tr>::X>::LEN) }",
+            "::p::m!(Self::LEN)",
+            "::p::m!(<<T as Tr>::X>::LEN)",
         ),
-        ("&'a Host", "{ m!(Self::LEN) }", "{ m!(<&'a Host>::LEN) }"),
-        ("(A, B)", "{ m!(Self::LEN) }", "{ m!(<(A, B)>::LEN) }"),
+        ("&'a Host", "::p::m!(Self::LEN)", "::p::m!(<&'a Host>::LEN)"),
+        ("(A, B)", "::p::m!(Self::LEN)", "::p::m!(<(A, B)>::LEN)"),
         // A host that is a path with no arguments stays as it was.
-        ("Host", "{ m!(Self::LEN) }", "{ m!(Host::LEN) }"),
-        ("a::Host", "{ m!(Self::LEN) }", "{ m!(a::Host::LEN) }"),
-        ("::a::Host", "{ m!(Self::A::B) }", "{ m!(::a::Host::A::B) }"),
+        ("Host", "::p::m!(Self::LEN)", "::p::m!(Host::LEN)"),
+        ("a::Host", "::p::m!(Self::LEN)", "::p::m!(a::Host::LEN)"),
+        (
+            "::a::Host",
+            "::p::m!(Self::A::B)",
+            "::p::m!(::a::Host::A::B)",
+        ),
         // `Self` that no `::` follows is replaced as it was: a bound (`Self: ::p::Tr`, where the
         // `::` is the start of a path), a cast, a type.
         (
             "Vec<u8>",
-            "{ m!(Self, Self: ::p::Tr, Self as Tr, Self<T>) }",
-            "{ m!(Vec<u8>, Vec<u8>: ::p::Tr, Vec<u8> as Tr, Vec<u8><T>) }",
+            "::p::m!(Self, Self: ::p::Tr, Self as Tr, Self<T>)",
+            "::p::m!(Vec<u8>, Vec<u8>: ::p::Tr, Vec<u8> as Tr, Vec<u8><T>)",
         ),
         // Two colons with a space between them are two `Alone` puncts, like a pair built by hand:
         // no path, so the host is written as it was (F118).
-        ("Vec<u8>", "{ m!(Self : : X) }", "{ m!(Vec<u8> : : X) }"),
+        ("Vec<u8>", "::p::m!(Self : : X)", "::p::m!(Vec<u8> : : X)"),
     ] {
-        let host: Type = parse_str(host).unwrap();
-        let mut args = arguments(&[written]);
-        substitute_args(args.iter_mut(), |name: &Ident| {
-            (name == "Self").then(|| GenericArgument::Type(host.clone()))
-        })
-        .unwrap();
+        let tr = in_bound(written);
+        let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude());
+        let context = leaker.intern_trait(&tr);
+        let referrer = leaker.into_referrer().recovered();
+        let mut copy = tr.clone();
+        common::visitor(&referrer, context, common::placeholder)
+            .with_self(parse_str(host).unwrap())
+            .visit_item_trait_mut(&mut copy);
         // Without spaces: the spacing of the tokens that were written differs from the parsed ones.
         assert_eq!(
-            s(&args[0]).replace(' ', ""),
-            s(&arguments(&[expected])[0]).replace(' ', ""),
-            "substitute_args, {}: {}",
-            s(&host),
+            s(&copy).replace(' ', ""),
+            s(&in_bound(expected)).replace(' ', ""),
+            "{}: {}",
+            host,
             written
         );
     }
@@ -15846,8 +15720,7 @@ fn f112_the_impls_and_the_assertions_keep_the_spelling() {
     assert_eq!(s(&impls[0].self_ty), "()");
 }
 
-/// F112: `complete_args()` writes the argument of `r#T` for `T`, and `substitute_args()` asks once
-/// for `r#T` and `T`.
+/// F112: `complete_args()` writes the argument of `r#T` for `T` too.
 #[test]
 fn f112_the_arguments_of_a_site_replace_a_raw_name_and_its_plain_one() {
     let item: ItemTrait = parse_quote! {
@@ -15869,15 +15742,6 @@ fn f112_the_arguments_of_a_site_replace_a_raw_name_and_its_plain_one() {
         s(&method.sig),
         "fn f (& 'static self , a : Rel < u8 > , b : Option < u8 >) -> & 'static u8"
     );
-    let mut asked = Vec::new();
-    let mut args: Vec<GenericArgument> = arguments(&["(r#T, T, U)"]);
-    substitute_args(args.iter_mut(), |name: &Ident| {
-        asked.push(name.to_string());
-        Some(parse_quote!(u8)).filter(|_: &GenericArgument| name != "U")
-    })
-    .unwrap();
-    assert_eq!(asked, ["r#T", "U"]);
-    assert_eq!(s(&args[0]), "(u8 , u8 , U)");
 }
 
 // ── F113 ─────────────────────────────────────────────────────────────────────
@@ -19464,9 +19328,8 @@ fn f130_a_label_at_the_top_of_an_array_length_is_local() {
 ///
 /// Trigger: `trait Tr<K> { fn get(&self, a: [u8; { const K: usize = 3; K }]); }` implemented as
 /// `Tr<u8>`: the signature was `[u8; { const K: usize = 3; { u8 } }]` (E0423). A type parameter is
-/// no value, so a name there is a local or a const that hides it. Cause: an answer of one
-/// identifier was taken for a bare const argument, which only `substitute_args()` needs. Fix: a
-/// `Substitute` writes only a const there.
+/// no value, so a name there is a local or a const that hides it. Cause: an argument of one
+/// identifier was taken for a bare const argument. Fix: a `Substitute` writes only a const there.
 #[test]
 fn f131_a_substitute_writes_no_type_for_a_name_in_an_expression() {
     let generics: Generics = parse_quote!(<K, V, const N: usize>);
@@ -19491,13 +19354,6 @@ fn f131_a_substitute_writes_no_type_for_a_name_in_an_expression() {
     let mut substitute = common::substitute_for(&generics, &given).unwrap();
     substitute.visit_signature_mut(&mut sig);
     assert_eq!(s(&sig), s(&expected));
-    // `substitute_args()` knows no kinds: a bare const argument is parsed as a type.
-    let mut args: Vec<GenericArgument> = vec![parse_quote!([u8; { N }])];
-    substitute_args(args.iter_mut(), |name: &Ident| {
-        (name == "N").then(|| parse_quote!(M))
-    })
-    .unwrap();
-    assert_eq!(s(&args[0]), s(&quote!([u8; { M }])));
 }
 
 /// F137 (fixed): an output whose elided lifetime a path may hide (`-> Ref<u8>`) was no elided
@@ -20467,7 +20323,7 @@ fn f141_an_entry_that_adds_a_lifetime_to_a_method_with_an_elided_output_is_named
 /// Fix: `Substitute` writes the types of a signature as one function pointer, whose elided output
 /// it names where the arguments add lifetimes to the inputs (F70), and declares the name on the
 /// method: `fn m<'__tl_s0>(x: L<'b>, y: &'__tl_s0 u8) -> &'__tl_s0 u8`. Not where a receiver has a
-/// lifetime, and not by `substitute_args()`, which writes types one by one.
+/// lifetime.
 #[test]
 fn f142_an_argument_with_a_lifetime_breaks_the_elided_output_of_a_method_at_a_use_site() {
     let item: ItemTrait = parse_quote!(

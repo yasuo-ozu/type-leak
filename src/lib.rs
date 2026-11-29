@@ -28,5 +28,5 @@ pub use crate::context::{Context, ContextId, SelfRequirement};
 pub use crate::error::{Allow, Assumption, ErrorItem, Reason, ReferrerError, Rules};
 pub use crate::leaker::Leaker;
 pub use crate::referrer::{EntryId, Referrer, Visitor};
-pub use crate::substitute::{substitute_args, Substitute};
+pub use crate::substitute::Substitute;
 pub use crate::view::View;

@@ -14,8 +14,8 @@ use type_leak::repeater::{
     DigitProjection, DigitProjectionError, DigitRepeater, Projection, Repeater,
 };
 use type_leak::{
-    substitute_args, Allow, Assumption, CheckResult, Context, ContextId, EntryId, ErrorItem,
-    Leaker, Reason, Referrer, Rules, SelfRequirement, Substitute, View, Visitor,
+    Allow, Assumption, CheckResult, Context, ContextId, EntryId, ErrorItem, Leaker, Reason,
+    Referrer, Rules, SelfRequirement, Substitute, View, Visitor,
 };
 
 /// The tokens of `x`, as text.
@@ -679,23 +679,14 @@ pub fn slot(
     let mut context = context.clone();
     context.generics = parse_quote!(<const N: #ty>);
     let own = projection(repeater.clone(), 0).type_of(&parse_quote!(Self), &context, entry)?;
-    let site = |name: &Ident| (name == "N").then(|| GenericArgument::Const(value.clone()));
+    let site = answers(
+        &context.generics.params,
+        &[GenericArgument::Const(value.clone())],
+    );
     match projection_args(&own) {
-        Type::Tuple(tuple) => {
-            let mut arg = GenericArgument::Type(tuple.elems.first().expect("one slot").clone());
-            substitute_args(std::iter::once(&mut arg), site)?;
-            match arg {
-                GenericArgument::Type(ty) => Ok(ty),
-                other => Err(DigitProjectionError::UnexpectedArgument(Box::new(other))),
-            }
-        }
+        Type::Tuple(tuple) => substitute_type(tuple.elems.first().expect("one slot"), site, None),
         other => panic!("not a tuple: {}", quote!(#other)),
     }
-}
-
-/// A site where every generic is passed by its own name (the scope of the analysis).
-pub fn identity(_: &Ident) -> Option<GenericArgument> {
-    None
 }
 
 /// The argument that passes `param` on by its own name.
@@ -713,14 +704,16 @@ pub fn own_name_arg(param: &GenericParam) -> GenericArgument {
     }
 }
 
-/// The arguments for `generics` at a site that answers names with `f`: the generics as arguments,
-/// each by its own name, substituted (`substitute_args()`).
+/// The arguments for `generics` at `site`: the generics as arguments, each by its own name,
+/// written at the site ([`substitute_arg()`]).
 pub fn generic_args(
     generics: &Generics,
-    f: impl FnMut(&Ident) -> Option<GenericArgument>,
+    site: Site,
 ) -> std::result::Result<Vec<GenericArgument>, DigitProjectionError> {
     let mut args: Vec<GenericArgument> = generics.params.iter().map(own_name_arg).collect();
-    substitute_args(args.iter_mut(), f)?;
+    for arg in &mut args {
+        substitute_arg(arg, &site)?;
+    }
     Ok(args)
 }
 
@@ -767,23 +760,23 @@ pub fn impl_args(r: &Impl) -> Type {
     }
 }
 
-/// The first argument of the Repeater for an entry with `context`, as written at a site that
-/// answers names with `f`: the one of `DigitProjection::type_of()` (the generics of the context by
-/// their own names, encoded), with the site substituted (`substitute_args()`). `self_ty` is what
-/// `Self: 'a` names (`None`: `Self`).
+/// The first argument of the Repeater for an entry with `context`, as written at `site`: the one
+/// of `DigitProjection::type_of()` (the generics of the context by their own names, encoded),
+/// written at the site ([`substitute_type()`]). `self_ty` is what `Self: 'a` names (`None`:
+/// `Self`).
 pub fn repeater_args(
     context: &Context,
-    f: impl FnMut(&Ident) -> Option<GenericArgument>,
+    site: Site,
     self_ty: Option<&Type>,
 ) -> std::result::Result<Type, DigitProjectionError> {
-    repeater_args_at(&parse_quote!(crate::__repeater), context, f, self_ty)
+    repeater_args_at(&parse_quote!(crate::__repeater), context, site, self_ty)
 }
 
 /// Like [`repeater_args()`], for the Repeater at the path `repeater`.
 pub fn repeater_args_at(
     repeater: &Path,
     context: &Context,
-    f: impl FnMut(&Ident) -> Option<GenericArgument>,
+    site: Site,
     self_ty: Option<&Type>,
 ) -> std::result::Result<Type, DigitProjectionError> {
     let default: Type = parse_quote!(Self);
@@ -792,7 +785,7 @@ pub fn repeater_args_at(
         context,
         parse_str::<EntryId>("0").unwrap(),
     )?;
-    substitute_type(&projection_args(&written), f, None)
+    substitute_type(&projection_args(&written), site, None)
 }
 
 /// Replaces the leaked types in the type `ty`, which is inside the scope `context`, with what
@@ -910,64 +903,25 @@ pub fn complete_generics(
         .collect())
 }
 
-/// Writes what a site answers into the syntax of a copy (step 3 of the recipe of
-/// `Referrer::visitor()`): one `substitute_args()` pass for each type, generic argument,
-/// expression and lifetime that it visits (what a visited type holds is substituted with it, not
-/// again). The first error is kept in `error`.
-pub struct Written<F> {
-    f: F,
-    pub error: Option<DigitProjectionError>,
-}
-impl<F: FnMut(&Ident) -> Option<GenericArgument>> Written<F> {
-    pub fn new(f: F) -> Self {
-        Written { f, error: None }
-    }
+/// Writes what a site gives into the syntax of a copy (step 3 of the recipe of
+/// `Referrer::visitor()`): the `Substitute` of the site ([`Site::substitute()`]).
+pub struct Written(pub Site);
 
-    fn write(&mut self, arg: &mut GenericArgument) {
-        if let Err(error) = substitute_args(std::iter::once(arg), &mut self.f) {
-            self.error.get_or_insert(error);
-        }
-    }
-
-    fn misfit(&mut self, arg: GenericArgument) {
-        self.error
-            .get_or_insert(DigitProjectionError::UnexpectedArgument(Box::new(arg)));
+impl Written {
+    pub fn new(site: Site) -> Self {
+        Written(site)
     }
 
     /// Writes into the fields of `item` (its generics are the declaration of the copy), and returns
-    /// it. Panics if a value does not fit.
-    pub fn item(mut self, mut item: ItemStruct) -> ItemStruct {
+    /// it. Panics if the site does not fit the parameters.
+    pub fn item(self, mut item: ItemStruct) -> ItemStruct {
         use syn::visit_mut::VisitMut;
-        self.visit_fields_mut(&mut item.fields);
-        if let Some(error) = self.error {
-            panic!("{}", error);
-        }
+        let mut substitute = self
+            .0
+            .substitute(None)
+            .unwrap_or_else(|error| panic!("{}", error));
+        substitute.visit_fields_mut(&mut item.fields);
         item
-    }
-}
-
-impl<F: FnMut(&Ident) -> Option<GenericArgument>> syn::visit_mut::VisitMut for Written<F> {
-    fn visit_type_mut(&mut self, ty: &mut Type) {
-        let mut arg = GenericArgument::Type(ty.clone());
-        self.write(&mut arg);
-        match arg {
-            GenericArgument::Type(written) => *ty = written,
-            other => self.misfit(other),
-        }
-    }
-
-    // A bare const parameter is parsed as a type argument (`N` in `Foo<N>`), and becomes a const.
-    fn visit_generic_argument_mut(&mut self, arg: &mut GenericArgument) {
-        self.write(arg)
-    }
-
-    fn visit_lifetime_mut(&mut self, lifetime: &mut Lifetime) {
-        let mut arg = GenericArgument::Lifetime(lifetime.clone());
-        self.write(&mut arg);
-        match arg {
-            GenericArgument::Lifetime(written) => *lifetime = written,
-            other => self.misfit(other),
-        }
     }
 }
 

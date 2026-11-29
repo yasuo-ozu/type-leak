@@ -2387,7 +2387,7 @@ fn rewrite_with(
         root_params: generics.map(|g| g.params.clone()).unwrap_or_default(),
         // The arguments of an instantiation are not written here: the visitor writes the entries by
         // the names of their generics, and the position of the copy gets the arguments in one pass
-        // at the site (`instance_check_fn()`, `substituted_trait()`: `substitute_args()`), which
+        // at the site (`instance_check_fn()`, `substituted_trait()`: `substitute_type()`), which
         // names the lifetime that an argument adds to the inputs of an elided signature (F70).
         root_args: generics.map(identity_args).unwrap_or_default(),
         bound_self: None,
@@ -2815,7 +2815,7 @@ fn concrete_type(traits: &std::collections::BTreeSet<String>, draw: &mut Draw) -
 /// A type that holds a lifetime and has the marker traits and comparisons of [`FRIENDLY`], for a
 /// parameter that [`friendly_type()`] allows: written into a function pointer or `Fn(..)` whose
 /// output has an elided lifetime, it adds one to the inputs, which the copy must still name (the
-/// `for<'e>` binder of `substitute_args()`).
+/// `for<'e>` binder of the `Substitute`).
 fn lifetime_type(draw: &mut Draw) -> Type {
     let mut choices: Vec<Type> = vec![
         parse_quote!(&'static str),
@@ -2874,7 +2874,7 @@ impl<'ast> Visit<'ast> for SignatureLifetimes {
 /// The names of the parameters among `names` that appear in the inputs of each signature of an item
 /// (a function pointer, or the sugar of `Fn(..)`) whose output has an elided lifetime that the one
 /// lifetime of its inputs gives: the signatures that a use site must keep valid by naming it
-/// (`substitute_args()`).
+/// (the `Substitute`).
 struct ElidedSignatures {
     names: Vec<String>,
     found: Vec<ElidedSignature>,
@@ -3062,8 +3062,8 @@ fn concrete_const(ty: &Type, draw: &mut Draw) -> GenericArgument {
 ///   [`complete_defaults()`] gives them.
 ///
 /// The copy is written with the arguments ([`DigitProjection::type_of()`],
-/// [`substitute_args()`]) and compared with the original at them: the witness of each
-/// position is called with them.
+/// [`substitute_type()`](crate::substitute_type)) and compared with the original at them: the
+/// witness of each position is called with them.
 pub(crate) struct Instance {
     id: u64,
     /// The generics of the item.
@@ -3088,8 +3088,8 @@ impl Instance {
         ident(&format!("Host{}I", self.id))
     }
 
-    /// What the use site answers for a name: the argument of the parameter of the item.
-    fn answers(&self) -> impl Fn(&Ident) -> Option<GenericArgument> + '_ {
+    /// The use site: the arguments of the parameters of the item.
+    fn answers(&self) -> crate::Site {
         crate::answers(&self.params, &self.completed)
     }
 
@@ -3373,11 +3373,8 @@ fn complete_defaults(
                 ))
             }
         };
-        substitute_args(
-            std::iter::once(&mut arg),
-            crate::answers(visited, &completed),
-        )
-        .map_err(Error::from)?;
+        crate::substitute_arg(&mut arg, crate::answers(visited, &completed))
+            .map_err(Error::from)?;
         completed.push(arg);
     }
     Ok(completed)
@@ -3402,7 +3399,8 @@ fn braced_unless_simple(expr: &Expr) -> Expr {
 }
 
 /// Substitutes the instantiation in the syntax of a copy (a signature, an associated type): the
-/// types by [`substitute_args()`] and the lifetimes that appear outside a type.
+/// types by [`substitute_type()`](crate::substitute_type) and the lifetimes that appear outside a
+/// type.
 struct SiteSubst<'a> {
     inst: &'a Instance,
     /// What `Self` is written as (`None`: as it is).
@@ -3714,9 +3712,7 @@ fn defaults_check(inst: &Instance, item: &Item, target: &Path, host: Option<&Typ
 /// Checks the refusals of the arguments of the generics of the item. `Referrer::complete_args()`
 /// takes the generics' own names, and refuses a list with one argument too many
 /// (`UnexpectedArgument`), one with the last missing (`MissingArgument`, unless that parameter has a
-/// default) and one of another kind in the first place. `substitute_args()` on the generics of the
-/// context of each entry that names the first parameter takes the same arguments, and refuses the one
-/// of another kind too (`UnexpectedArgument`).
+/// default) and one of another kind in the first place.
 fn check_refusals(
     referrer: &Referrer,
     top_level: Option<ContextId>,
@@ -3804,48 +3800,11 @@ fn check_refusals(
             )));
         }
     }
-    let entries = referrer
-        .iter()
-        .map(|(ix, _, context)| (format!("the context of the entry {}", ix), context));
-    for (context_name, entry) in entries {
-        let substituted = |answers: &[GenericArgument]| {
-            let mut args: Vec<GenericArgument> =
-                entry.generics.params.iter().map(own_name_arg).collect();
-            substitute_args(args.iter_mut(), crate::answers(params, answers)).map(|()| args)
-        };
-        match substituted(&valid) {
-            Ok(args) if args.len() == entry.generics.params.len() => (),
-            other => {
-                return Err(fail(format!(
-                    "refused the arguments that are the generics' own names in {}: {:?}",
-                    context_name,
-                    other.map(|a| a.len())
-                )))
-            }
-        }
-        let names_first = entry
-            .generics
-            .params
-            .iter()
-            .any(|param| param_name(param) == param_name(first));
-        match (names_first, substituted(&wrong)) {
-            (true, Err(DigitProjectionError::UnexpectedArgument(_))) | (false, Ok(_)) => (),
-            (_, other) => {
-                return Err(fail(format!(
-                    "one of another kind in {} (its generics {} `{}`) gives {:?}",
-                    context_name,
-                    if names_first { "name" } else { "do not name" },
-                    param_name(first),
-                    other.map(|a| a.len())
-                )))
-            }
-        }
-    }
     Ok(())
 }
 
 /// The argument that passes `param` on by its own name: a lifetime, a type, or a const (a `Const`
-/// argument, which `substitute_args()` turns into what the site gives).
+/// argument, which the `Substitute` turns into what the site gives).
 fn own_name_arg(param: &GenericParam) -> GenericArgument {
     match param {
         GenericParam::Lifetime(param) => GenericArgument::Lifetime(param.lifetime.clone()),

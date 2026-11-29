@@ -534,8 +534,8 @@ impl Projection for DigitProjection {
 
 /// An error of writing a path through the Repeater, or the arguments of an impl. It is the
 /// [`Error`](Projection::Error) of [`DigitProjection`], and
-/// [`substitute_args()`](crate::substitute_args) returns it. `syn::Error::from()` puts it at the
-/// tokens that it holds.
+/// [`Referrer::complete_args()`](crate::Referrer::complete_args) converts its own errors from it.
+/// `syn::Error::from()` puts it at the tokens that it holds.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum DigitProjectionError {
@@ -544,8 +544,7 @@ pub enum DigitProjectionError {
     /// can have one: the analysis reports [`Reason::ConstWithoutSlot`](crate::Reason::ConstWithoutSlot)
     /// instead.
     UnsupportedConstType(Box<Type>),
-    /// An argument does not fit: one too many, a const for a type parameter, or a value of
-    /// [`substitute_args()`](crate::substitute_args) that does not fit the place of its name.
+    /// An argument does not fit: one too many, or a const for a type parameter.
     UnexpectedArgument(Box<GenericArgument>),
     /// A parameter has no argument and no default.
     MissingArgument(Box<GenericParam>),
@@ -557,9 +556,7 @@ pub enum DigitProjectionError {
     /// `<IntoIter<u8>>::Item` only for a type parameter (E0223), and needs the trait
     /// (`<IntoIter<u8> as Iterator>::Item`).
     /// [`Referrer::complete_args()`](crate::Referrer::complete_args) writes that in a default from the
-    /// one trait bound of `T`, and fails without one. [`substitute_args()`](crate::substitute_args)
-    /// knows no bounds, so it fails: write `<T as Iterator>::Item` in the copy. The type is the path
-    /// that would be written.
+    /// one trait bound of `T`, and fails without one. The type is the path that would be written.
     AmbiguousAssociatedType(Box<Type>),
 }
 

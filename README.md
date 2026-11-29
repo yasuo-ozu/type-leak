@@ -221,7 +221,7 @@ give.
 - [`Leaker`] analyzes ([`intern_trait()`], [`enter_impl()`]); [`Rules`] and [`Assumption`] say what
   a rule vouches for.
 - [`Referrer`]: [`repeater_impls()`] in crate A; its [`Visitor`] rewrites the copy;
-  [`complete_args()`], [`Substitute`] and [`substitute_args()`] write the impl's arguments.
+  [`complete_args()`] and [`Substitute`] write the impl's arguments.
 - The module `type_leak::repeater`: [`DigitRepeater`] ([`Repeater`]) and [`DigitProjection`]
   ([`Projection`]), the Repeater module.
 - [`ErrorItem`] and [`ReferrerError`]: the errors.
@@ -250,7 +250,6 @@ give.
 [`Visitor::with_self()`]: https://docs.rs/type-leak/latest/type_leak/struct.Visitor.html#method.with_self
 [`SelfRequirement::Public`]: https://docs.rs/type-leak/latest/type_leak/enum.SelfRequirement.html#variant.Public
 [`Substitute`]: https://docs.rs/type-leak/latest/type_leak/struct.Substitute.html
-[`substitute_args()`]: https://docs.rs/type-leak/latest/type_leak/fn.substitute_args.html
 [`EntryId`]: https://docs.rs/type-leak/latest/type_leak/struct.EntryId.html
 [`Projection`]: https://docs.rs/type-leak/latest/type_leak/repeater/trait.Projection.html
 [`Repeater`]: https://docs.rs/type-leak/latest/type_leak/repeater/trait.Repeater.html

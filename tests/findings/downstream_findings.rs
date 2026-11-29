@@ -90,7 +90,7 @@ fn impl_and_args(result: &Referrer, ty: Type) -> ItemImpl {
     let repeater = common::repeater();
     let r = common::impls(result, &common::projection(repeater.clone(), 7)).remove(ix);
     let at_site =
-        common::repeater_args(common::entry(&referrer, ix), common::identity, None).unwrap();
+        common::repeater_args(common::entry(&referrer, ix), common::identity(), None).unwrap();
     assert_eq!(
         at_site,
         common::impl_args(&r),
@@ -264,7 +264,7 @@ fn one_a_method_bound_naming_a_trait_parameter_brings_it_in() {
     // A site that passes `T` by its own name writes both arguments.
     let ix = common::entry_index(&referrer, "inner :: LocalG < U >");
     assert_eq!(
-        common::repeater_args(common::entry(&referrer, ix), common::identity, None).unwrap(),
+        common::repeater_args(common::entry(&referrer, ix), common::identity(), None).unwrap(),
         parse_quote!((T, U))
     );
 }

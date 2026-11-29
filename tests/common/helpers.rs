@@ -4,12 +4,17 @@
 //! each.
 #![allow(dead_code)] // Each crate uses a part.
 
+use proc_macro2::{Spacing, Span, TokenStream, TokenTree};
+use std::borrow::Borrow;
 use std::collections::HashSet;
 use std::result::Result;
 use syn::punctuated::Punctuated;
+use syn::visit_mut::VisitMut;
 use syn::*;
-use type_leak::repeater::{DigitProjectionError, Projection};
-use type_leak::{substitute_args, Assumption, EntryId, ErrorItem, Reason, Referrer, ReferrerError};
+use template_quote::{quote, ToTokens};
+use type_leak::repeater::{DigitProjectionError, DigitRepeater, Projection, Repeater};
+use type_leak::{Assumption, EntryId, ErrorItem, Leaker, Reason, Referrer, ReferrerError};
+use type_leak::{ContextId, Substitute};
 
 /// The messages of the errors, one per line.
 pub fn messages(errors: &[ErrorItem]) -> String {
@@ -49,45 +54,182 @@ pub fn to_syn_error(items: &[ErrorItem]) -> syn::Error {
     combined
 }
 
-/// The name of a generic parameter, as `substitute_args()` asks for it.
-pub fn param_ident(param: &GenericParam) -> &Ident {
+/// A use site: the arguments `args` of the parameters `params`, each by its position
+/// ([`answers()`]). A parameter that `args` do not reach keeps its name.
+#[derive(Clone, Debug, Default)]
+pub struct Site {
+    params: Punctuated<GenericParam, Token![,]>,
+    args: Vec<GenericArgument>,
+}
+
+/// The site that gives the parameter at each position in `params` the argument at that position in
+/// `args`.
+pub fn answers(params: &Punctuated<GenericParam, Token![,]>, args: &[GenericArgument]) -> Site {
+    Site {
+        params: params.clone(),
+        args: args.to_vec(),
+    }
+}
+
+/// The site that gives nothing: every name stays (the scope of the analysis).
+pub fn identity() -> Site {
+    Site::default()
+}
+
+/// The name that stands for `Self` in [`Site::substitute()`].
+const SELF_PARAM: &str = "__TlSelf";
+
+impl Site {
+    /// What `Referrer::complete_args()` gives for the site, at an item that declares the parameters
+    /// that the arguments reach, without their bounds and defaults. With `self_ty`, a last type
+    /// parameter [`SELF_PARAM`] has it.
+    pub fn substitute(&self, self_ty: Option<&Type>) -> Result<Substitute, DigitProjectionError> {
+        let mut params: Punctuated<GenericParam, Token![,]> = self
+            .params
+            .iter()
+            .take(self.args.len())
+            .map(bare_param)
+            .collect();
+        let mut given: Vec<GenericArgument> =
+            self.args.iter().take(params.len()).cloned().collect();
+        if let Some(self_ty) = self_ty {
+            params.push(GenericParam::Type(
+                Ident::new(SELF_PARAM, Span::call_site()).into(),
+            ));
+            given.push(GenericArgument::Type(self_ty.clone()));
+        }
+        let generics = Generics {
+            lt_token: Some(Default::default()),
+            params,
+            gt_token: Some(Default::default()),
+            where_clause: None,
+        };
+        let mut leaker = Leaker::with_rule(|_: &Assumption| true);
+        let (context, ()): (ContextId, ()) = leaker.enter_generics(&generics, |_| ());
+        let projection = DigitRepeater::new(parse_quote!(crate::__repeater), 17).projection(0);
+        leaker
+            .into_referrer()
+            .complete_args(context, &given, &projection)
+    }
+}
+
+/// `param` without its attributes, bounds and default.
+fn bare_param(param: &GenericParam) -> GenericParam {
     match param {
-        GenericParam::Lifetime(param) => &param.lifetime.ident,
-        GenericParam::Type(param) => &param.ident,
-        GenericParam::Const(param) => &param.ident,
+        GenericParam::Lifetime(param) => LifetimeParam::new(param.lifetime.clone()).into(),
+        GenericParam::Type(param) => TypeParam::from(param.ident.clone()).into(),
+        GenericParam::Const(param) => GenericParam::Const(ConstParam {
+            attrs: Vec::new(),
+            eq_token: None,
+            default: None,
+            ..param.clone()
+        }),
     }
 }
 
-/// What a site answers for a name: the argument at the position of the parameter of that name in
-/// `params`, if `args` reach it. Pass it to `substitute_args()`.
-pub fn answers<'a>(
-    params: &'a Punctuated<GenericParam, Token![,]>,
-    args: &'a [GenericArgument],
-) -> impl Fn(&Ident) -> Option<GenericArgument> + 'a {
-    move |name| {
-        let at = params.iter().position(|param| param_ident(param) == name)?;
-        args.get(at).cloned()
-    }
-}
-
-/// `ty` written at a site that answers names with `f` and `Self` with `self_ty` (`None`: `Self`
-/// stays): `substitute_args()` on `ty` as an argument.
+/// `ty` written at `site` (`Referrer::complete_args()` and the `Substitute`), with `Self` as
+/// `self_ty` (`None`: `Self` stays). What is written is not written again.
 pub fn substitute_type(
     ty: &Type,
-    mut f: impl FnMut(&Ident) -> Option<GenericArgument>,
+    site: impl Borrow<Site>,
     self_ty: Option<&Type>,
 ) -> Result<Type, DigitProjectionError> {
-    let mut arg = GenericArgument::Type(ty.clone());
-    substitute_args(std::iter::once(&mut arg), |name: &Ident| {
-        if name == "Self" {
-            self_ty.map(|ty| GenericArgument::Type(ty.clone()))
-        } else {
-            f(name)
+    let mut substitute = site.borrow().substitute(self_ty)?;
+    let mut ty = ty.clone();
+    if let Some(self_ty) = self_ty {
+        SelfAsParam(self_ty).visit_type_mut(&mut ty);
+    }
+    substitute.visit_type_mut(&mut ty);
+    Ok(ty)
+}
+
+/// `arg` written at `site`, as [`substitute_type()`] writes a type.
+pub fn substitute_arg(
+    arg: &mut GenericArgument,
+    site: impl Borrow<Site>,
+) -> Result<(), DigitProjectionError> {
+    site.borrow()
+        .substitute(None)?
+        .visit_generic_argument_mut(arg);
+    Ok(())
+}
+
+/// Names `Self` [`SELF_PARAM`] where the `Substitute` replaces a type (a type, the head of a path in
+/// an expression), and writes the host in the tokens of a macro.
+struct SelfAsParam<'a>(&'a Type);
+
+impl SelfAsParam<'_> {
+    /// `Self` that a `::` follows is `<host>`, unless the host is a path with no arguments.
+    fn tokens(&self, tokens: TokenStream) -> TokenStream {
+        let plain = matches!(self.0, Type::Path(TypePath { qself: None, path })
+            if path.segments.iter().all(|seg| seg.arguments.is_none()));
+        let tokens: Vec<TokenTree> = tokens.into_iter().collect();
+        let mut written = TokenStream::new();
+        for (at, tt) in tokens.iter().enumerate() {
+            match tt {
+                TokenTree::Ident(ident) if ident == "Self" => {
+                    let path_follows = match (tokens.get(at + 1), tokens.get(at + 2)) {
+                        (Some(TokenTree::Punct(a)), Some(TokenTree::Punct(b))) => {
+                            a.as_char() == ':'
+                                && a.spacing() == Spacing::Joint
+                                && b.as_char() == ':'
+                        }
+                        _ => false,
+                    };
+                    let host = self.0;
+                    written.extend(if path_follows && !plain {
+                        quote!(<#host>)
+                    } else {
+                        host.to_token_stream()
+                    });
+                }
+                TokenTree::Group(group) => {
+                    let mut new =
+                        proc_macro2::Group::new(group.delimiter(), self.tokens(group.stream()));
+                    new.set_span(group.span());
+                    written.extend(Some(TokenTree::Group(new)));
+                }
+                tt => written.extend(Some(tt.clone())),
+            }
         }
-    })?;
-    match arg {
-        GenericArgument::Type(ty) => Ok(ty),
-        other => Err(DigitProjectionError::UnexpectedArgument(Box::new(other))),
+        written
+    }
+}
+
+/// Names `Self` at the head of `path` [`SELF_PARAM`].
+fn self_as_param(path: &mut Path) {
+    if let (None, Some(head)) = (path.leading_colon, path.segments.first_mut()) {
+        if head.ident == "Self" && head.arguments.is_none() {
+            head.ident = Ident::new(SELF_PARAM, head.ident.span());
+        }
+    }
+}
+
+impl VisitMut for SelfAsParam<'_> {
+    fn visit_type_path_mut(&mut self, ty: &mut TypePath) {
+        if ty.qself.is_none() {
+            self_as_param(&mut ty.path);
+        }
+        syn::visit_mut::visit_type_path_mut(self, ty)
+    }
+
+    // `Self` alone in an expression is a value.
+    fn visit_expr_path_mut(&mut self, expr: &mut ExprPath) {
+        if expr.qself.is_none() && expr.path.segments.len() > 1 {
+            self_as_param(&mut expr.path);
+        }
+        syn::visit_mut::visit_expr_path_mut(self, expr)
+    }
+
+    fn visit_macro_mut(&mut self, mac: &mut Macro) {
+        mac.tokens = self.tokens(std::mem::take(&mut mac.tokens));
+    }
+
+    fn visit_type_mut(&mut self, ty: &mut Type) {
+        match ty {
+            Type::Verbatim(tokens) => *tokens = self.tokens(std::mem::take(tokens)),
+            ty => syn::visit_mut::visit_type_mut(self, ty),
+        }
     }
 }
 

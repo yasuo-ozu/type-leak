@@ -746,7 +746,7 @@ fn the_arguments_at_a_site_are_the_projection_with_the_names_of_the_site_replace
         let got = common::repeater_args_at(
             &repeater(),
             common::entry(&referrer, ix),
-            common::identity,
+            common::identity(),
             Some(&own_host),
         )
         .unwrap();

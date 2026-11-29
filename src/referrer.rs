@@ -931,9 +931,8 @@ impl Referrer {
     /// Call it last, after visiting and after the `Substitute` wrote the impl, and drop the errors
     /// that you accept with [`assume()`](Referrer::assume) first. In a proc macro, `?` turns the
     /// rest into one [`syn::Error`]. It covers the visitors of this Referrer only (a clone has its
-    /// own record). It does not check syntax that a macro writes without a visitor, nor the host
-    /// that [`substitute_args()`](crate::substitute_args) writes for `Self`: such a macro reports
-    /// [`errors()`](Referrer::errors) itself.
+    /// own record). It does not check syntax that a macro writes without a visitor: such a macro
+    /// reports [`errors()`](Referrer::errors) itself.
     ///
     /// Dropping a Referrer panics if a visitor recorded a remaining error and `finish()` was not
     /// called. A macro that gives up after visiting calls `let _ = referrer.finish();`.
