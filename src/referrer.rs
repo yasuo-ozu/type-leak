@@ -610,8 +610,9 @@ enum Defaults {
     /// The generics of a trait nested in the visited syntax: the Leaker analyzed a default without
     /// `Self`, or with the trait's `Self` if it names it (`Rhs = Self`).
     OwnTrait,
-    /// A default of `OwnTrait`: the entry analyzed without `Self` first, else the trait's.
-    OwnTraitDefault,
+    /// A default of `OwnTrait`, with the index of the trait's scope: the entry analyzed without
+    /// `Self` first, else the trait's.
+    OwnTraitDefault(usize),
 }
 
 /// Where the visited syntax is in the item, for the parts.
@@ -665,9 +666,8 @@ struct Lookup<'a> {
     /// type that does not name it but has a bound that does is for any type
     /// ([`SelfRequirement::Any`]).
     nested_type: bool,
-    /// The type is the default of a parameter of a nested trait, whose entry is the one analyzed
-    /// without `Self` if there is one (see [`Defaults::OwnTrait`]).
-    without_self_first: bool,
+    /// The type is in a default of [`Defaults::OwnTraitDefault`]: the index of the trait's scope.
+    without_self_first: Option<usize>,
     /// The type is in a default of [`Defaults::OwnDefault`]: the index of the item's scope.
     without_bounds_first: Option<usize>,
     /// The entries that a visited item hides (see `Visitor::shadow_items()`).
@@ -1386,13 +1386,13 @@ impl Referrer {
             without_bounds_first,
             ..
         } = at;
-        let first = without_self_first || without_bounds_first.is_some();
+        let first = without_self_first.is_some() || without_bounds_first.is_some();
         if first {
             let mut scopes = scopes.to_vec();
             if let Some(own) = without_bounds_first {
                 scopes[own].without_self();
-            } else if let Some(last) = scopes.last_mut() {
-                last.set_self(None);
+            } else if let Some(own) = without_self_first {
+                scopes[own].set_self(None);
             }
             let without_self = Context::of(ty, &scopes, None, false, enclosing);
             if without_self.map_or(false, |context| context == *entry) {
@@ -2087,7 +2087,10 @@ where
             self_ty: self.state.self_req.as_ref(),
             no_self: matches!(self.state.own_self, OwnSelf::InMod),
             nested_type: self.nested_type(),
-            without_self_first: self.state.defaults == Defaults::OwnTraitDefault,
+            without_self_first: match self.state.defaults {
+                Defaults::OwnTraitDefault(own) => Some(own),
+                _ => None,
+            },
             without_bounds_first: match self.state.defaults {
                 Defaults::OwnDefault(own) => Some(own),
                 _ => None,
@@ -2353,7 +2356,7 @@ where
         let defaults = self.state.defaults;
         if matches!(
             defaults,
-            Defaults::Plain | Defaults::OwnTraitDefault | Defaults::OwnDefault(_)
+            Defaults::Plain | Defaults::OwnTraitDefault(_) | Defaults::OwnDefault(_)
         ) {
             return syn::visit_mut::visit_type_param_mut(self, i);
         }
@@ -2368,7 +2371,7 @@ where
         if defaults == Defaults::OwnTrait {
             // An entry of either kind is found, the one without `Self` first (it is what an impl
             // of the trait can use, for `complete_args()`): see `Defaults::OwnTrait`.
-            self.state.defaults = Defaults::OwnTraitDefault;
+            self.state.defaults = Defaults::OwnTraitDefault(self.state.scopes.len() - 1);
             self.visit_type_mut(default);
             self.state.defaults = Defaults::OwnTrait;
         } else {

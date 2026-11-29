@@ -22045,3 +22045,110 @@ fn f161_a_default_keeps_a_bound_without_the_bindings_that_name_self() {
         referrer.finish().unwrap();
     }
 }
+
+// ── F162 ─────────────────────────────────────────────────────────────────────
+
+/// F162 (fixed): the default of a nested trait's parameter, inside a `for<..>`, was looked up with
+/// the trait's `Self`.
+///
+/// Trigger: `trait Tr<T: AsRef<Self>, U = for<'x> fn(&'x Rel<T>)>` visited by `View::visit_item()`:
+/// the copy kept `Rel<T>` as written, or took the entry of a method for the trait's `Self`, whose
+/// arguments name `U` (E0128).
+/// Cause: the Visitor unset `Self` on the innermost scope, the binder's, not the trait's.
+/// Fix: the lookup unsets it on the trait's scope, as for a struct (`Defaults::OwnDefault`).
+/// Fixture 9337.
+#[test]
+fn f162_the_default_of_a_nested_trait_is_found_inside_a_binder() {
+    let rows: Vec<(Item, Item)> = vec![
+        (
+            parse_quote!(
+                pub trait Tr<T: ::core::convert::AsRef<Self>, U = for<'x> fn(&'x Rel<T>)> {
+                    fn f(&self, u: U);
+                }
+            ),
+            parse_quote!(
+                pub trait Tr<T: ::core::convert::AsRef<Self>, U = for<'x> fn(&'x P<0usize>)> {
+                    fn f(&self, u: U);
+                }
+            ),
+        ),
+        (
+            parse_quote!(
+                pub trait Tr<
+                    T: ::core::convert::AsRef<Self>,
+                    U: ?Sized = dyn for<'x> Fn(&'x Rel<T>),
+                >
+                {
+                    fn f(&self, u: &U);
+                }
+            ),
+            parse_quote!(
+                pub trait Tr<
+                    T: ::core::convert::AsRef<Self>,
+                    U: ?Sized = dyn for<'x> Fn(&'x P<0usize>),
+                >
+                {
+                    fn f(&self, u: &U);
+                }
+            ),
+        ),
+        (
+            parse_quote!(
+                pub trait Tr<
+                    T: ::core::convert::AsRef<Self>,
+                    U = Box<dyn for<'x> Fn(&'x u8) -> Rel<T>>,
+                >
+                {
+                    fn f(&self, u: U);
+                }
+            ),
+            parse_quote!(
+                pub trait Tr<
+                    T: ::core::convert::AsRef<Self>,
+                    U = Box<dyn for<'x> Fn(&'x u8) -> P<0usize>>,
+                >
+                {
+                    fn f(&self, u: U);
+                }
+            ),
+        ),
+    ];
+    for (item, expected) in &rows {
+        for nest in NESTS {
+            let what = format!("{:?} `{}`", nest, s(item));
+            let (copy, referrer, calls) = nested_copy_logged(nest, item);
+            // The entry analyzed without `Self`: no closure.
+            assert!(calls.is_empty(), "{}: {:?}", what, calls);
+            assert_eq!(entries_of(&referrer, "Rel < T >"), [(0, false)], "{}", what);
+            assert_eq!(s(&copy), s(expected), "{}", what);
+        }
+    }
+
+    // A method has the same type, an entry for the trait's `Self`: the default takes the other.
+    let item: Item = parse_quote!(
+        pub trait Tr<T: ::core::convert::AsRef<Self>, U = for<'x> fn(&'x Rel<T>)> {
+            fn f(&self, u: U);
+            fn g(&self, x: Rel<T>);
+        }
+    );
+    for nest in NESTS {
+        let what = format!("{:?}", nest);
+        let (copy, referrer, calls) = nested_copy_logged(nest, &item);
+        assert_eq!(calls, ["Self: Tr < T , U >"], "{}", what);
+        let own = entries_of(&referrer, "Rel < T >");
+        let alone = own
+            .iter()
+            .find(|(ix, _)| common::entry(&referrer, *ix).self_ty.is_none());
+        let trait_self = own
+            .iter()
+            .find(|(ix, _)| common::entry(&referrer, *ix).self_ty.is_some());
+        let (alone, trait_self) = (alone.unwrap().0, trait_self.unwrap().0);
+        let expected: Item = parse_quote!(
+            pub trait Tr<T: ::core::convert::AsRef<Self>, U = for<'x> fn(&'x P<#alone>)> {
+                fn f(&self, u: U);
+                fn g(&self, x: P<#trait_self>);
+            }
+        );
+        assert_eq!(s(&copy), s(&expected), "{}", what);
+    }
+}
