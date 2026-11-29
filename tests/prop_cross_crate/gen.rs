@@ -633,7 +633,8 @@ pub const TAG_BOUND_AT: &str = "bound_cycle=";
 /// `type_predicate=<predicate>`: a where predicate on a type that is no generic names a leaked type
 /// and a type or const generic, and not `Self` (`R1<T>: Default`; not of `Sized` only), as `norm()`
 /// writes it (`Gen::note_bounds()`). The Leaker cannot tell whether the impl that proves it needs
-/// it, so each leaked type in it is copied as written with a `BoundCycle` (F139).
+/// it, so each leaked type in it is copied as written with a `BoundCycle` (F139). Half of those of
+/// `supertrait_item` and `alias_item` need it (`RD<X>: Default`, `conditional_head()`).
 pub const TAG_TYPE_PREDICATE_AT: &str = "type_predicate=";
 /// `hidden_bound=<generic>|<bound>`: a bound of the generic (`norm()`) names it in the arguments of a
 /// path that may be a type alias of a projection (`U: Fn(BIt<U>) -> u8`), another bound of the
@@ -1391,12 +1392,29 @@ fn types_template(p: &str) -> String {
              impl<{generics}> ::core::default::Default for {ty} {{ fn default() -> {ty} {{ loop {{}} }} }}\n"
         );
     }
+    // A type whose `Default` needs its parameter's, named only by the predicates of
+    // `conditional_head()`: such a predicate holds only because it says so.
+    s += &format!("pub struct {p}D<T: ?::core::marker::Sized>({phantom}<*const T>);\n");
+    s += &format!(
+        "impl<T: ::core::default::Default> ::core::default::Default for {p}D<T> {{ fn default() -> Self {{ loop {{}} }} }}\n"
+    );
     s += &format!("pub trait {p}T0 {{}}\n");
     s += &format!("pub trait {p}T1<T: ?::core::marker::Sized> {{}}\n");
     s += &format!("pub trait {p}T2 {{ type Out; }}\n");
     s += &format!("pub trait {p}TC<const N: usize> {{}}\n");
     s += &format!("pub const {p}LEN: usize = 2;\n");
     s
+}
+
+/// The type `RD` (or `BD`) named as the type `head` of shape `T1` is (`R1`, `super::base::B1`;
+/// an import names the module's own): its `Default` needs `T: Default`, so a predicate `RD<X>:
+/// Default` holds only because the item says so, and a copy that replaced `RD<X>` by a path
+/// through the Repeater could not prove it (F139).
+fn conditional_head(head: &str) -> String {
+    match head.strip_suffix("R1").or_else(|| head.strip_suffix("B1")) {
+        Some(path) => format!("{}{}D", path, &head[path.len()..path.len() + 1]),
+        None => "RD".to_string(),
+    }
 }
 
 /// The types that every module declares with the name of a generic parameter (`T`, `U`: the
@@ -3325,6 +3343,11 @@ impl Gen {
                     let (fn_path, default) = (self.trait_path("Fn"), self.trait_path("Default"));
                     sk.preds
                         .push(format!("{}: {}({}) -> u8", x.name, fn_path, item));
+                    let head = if self.hash_percent(b"conditional_predicate", 50) {
+                        conditional_head(&head)
+                    } else {
+                        head
+                    };
                     sk.preds.push(format!("{}<{}>: {}", head, x.name, default));
                 }
             }
