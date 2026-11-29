@@ -3180,3 +3180,11 @@ fn a_lifetime_in_the_bounds_of_an_impl_trait_argument_is_bounded() {
     let x = 6u8;
     assert_eq!(*<Local9320 as Tr9320>::m(0u8, Rel9320(&x)), 6);
 }
+
+/// Fixture 9321 (F153): the Repeater's impl of the entry in the bound of the `impl Trait` and the
+/// copy build.
+#[test]
+fn the_type_of_a_where_predicate_is_an_entry_outside_it() {
+    use type_leak_test_referrer::p9321::Local9321;
+    assert_eq!(Local9321::<core::option::IntoIter<u8>>::f(0u8), 1);
+}

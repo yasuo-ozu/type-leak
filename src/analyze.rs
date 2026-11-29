@@ -24,8 +24,8 @@ use crate::unstable::{
     Unstable, Why,
 };
 use crate::util::{
-    absolute_forms, binder_declares, binder_lifetimes, bound_cause, declared_names,
-    first_associated_self_in_generics, first_self_in_generics, first_self_in_type,
+    absolute_forms, binder_declares, binder_lifetimes, bound_cause, canonical_bounds,
+    declared_names, first_associated_self_in_generics, first_self_in_generics, first_self_in_type,
     generic_param_mentions_self, generic_param_name, has_lifetime, has_lifetime_bound, ident_name,
     is_bare_self, is_lifetime_param, is_named, is_self_projection, is_std_crate_path,
     is_type_param_named, is_whole_reference, lifetime_name, names_in, or_list, path_type,
@@ -504,6 +504,9 @@ struct Position {
     /// An argument of a function or method is being visited: an `impl Trait` in it is a generic of
     /// the function, and its bounds are predicates of the item (see `env_depth`).
     in_fn_arg: bool,
+    /// The text of the where predicate being visited, with its bounds sorted as a context has them
+    /// ([`AnalyzeVisitor::type_predicate()`]).
+    predicate: Option<String>,
     hints: ArgHints,
     /// The trait of the `Fn(..) -> R` whose arguments are visited next: the example of its elision
     /// names it ([`Elision::with_example()`]).
@@ -2185,7 +2188,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Returns the where predicate of `context` that holds `ty`, is on a type that is no generic and
-    /// holds a type that must be leaked (`Pair<T, T>: Clone`), if a predicate of the item is being
+    /// holds a type that must be leaked (`Pair<T, T>: Clone`), if it is the predicate being
     /// visited: the copy writes it with a path through the Repeater, whose impl needs the
     /// predicate, and the impl that proves it may need it too (a derived `Clone` needs `T: Clone`;
     /// E0277). Not one of `Sized` only, which rustc proves by the fields, nor one that names `Self`
@@ -2201,9 +2204,11 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         if !self.checks_env() || !(context.generics.params.iter().any(generic) || parameter_self) {
             return None;
         }
+        let visited = self.position.predicate.clone()?;
         predicates_of(&context.generics)
             .find(|predicate| {
-                predicate_contains(predicate, ty)
+                tokens_text(predicate) == visited
+                    && predicate_contains(predicate, ty)
                     && !needs_environment(predicate, context)
                     && !only_sized(predicate)
                     && !where_predicate_mentions_self(predicate)
@@ -4113,6 +4118,11 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
 
     fn visit_predicate_type(&mut self, i: &PredicateType) {
         self.position.env_depth += 1;
+        let canonical = WherePredicate::Type(PredicateType {
+            bounds: canonical_bounds(i.bounds.clone()),
+            ..i.clone()
+        });
+        let outer = (self.position.predicate).replace(tokens_text(&canonical));
         // rustc checks each bound on its own, with the bounded type among its inputs.
         let bounds: Vec<(&TraitBound, Option<Lifetime>)> = (i.bounds.iter())
             .filter_map(|bound| match bound {
@@ -4132,6 +4142,7 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
         self.with_bound_lifetimes(i.lifetimes.as_ref(), groups, |v| {
             syn::visit::visit_predicate_type(v, i)
         });
+        self.position.predicate = outer;
         self.position.env_depth -= 1;
     }
 

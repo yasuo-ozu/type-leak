@@ -19805,6 +19805,13 @@ fn f139_a_where_predicate_on_a_type_that_holds_a_leaked_type_is_copied_as_writte
             vec!["Cl".to_string()],
         )
     };
+    let rel = || {
+        (
+            Reason::BoundCycle,
+            "Rel<T>".to_string(),
+            vec!["Rel".to_string()],
+        )
+    };
     // Each item, the rule (prelude only if `true`), its errors and its entries once vouched for.
     let rows: Vec<(Item, bool, Vec<Assumed>, Vec<&str>)> = vec![
         // The trigger, also with the type in a field (vouched for, the field is written as written).
@@ -19995,6 +20002,52 @@ fn f139_a_where_predicate_on_a_type_that_holds_a_leaked_type_is_copied_as_writte
         assert_eq!(
             (&found, recovered),
             (errors, entries.iter().map(|e| e.to_string()).collect()),
+            "{}",
+            s(item)
+        );
+    }
+
+    // The same type outside the predicate is an entry, though its tokens are the same: in the
+    // bound of an `impl Trait`, a predicate of a method (no context has it) or the bound of an
+    // associated type.
+    let outside: Vec<Item> = vec![
+        parse_quote!(
+            impl<T> S<T>
+            where
+                Rel<T>: Clone,
+            {
+                fn f(x: impl ::p::Tr<Rel<T>>) {}
+            }
+        ),
+        parse_quote!(
+            impl<T> S<T>
+            where
+                Rel<T>: Clone,
+            {
+                fn f()
+                where
+                    u8: ::core::convert::From<Rel<T>>,
+                {
+                }
+            }
+        ),
+        parse_quote!(
+            pub trait Tr<T>
+            where
+                Rel<T>: Clone,
+            {
+                type A: ::p::Tr<Rel<T>>;
+            }
+        ),
+    ];
+    for item in &outside {
+        let (found, _, _) = f139_leak(item, false);
+        assert_eq!(found, [rel()], "{}", s(item));
+        let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude());
+        common::intern_item(&mut leaker, item);
+        assert_eq!(
+            common::type_texts(&leaker.into_referrer()),
+            ["Rel < T >"],
             "{}",
             s(item)
         );
@@ -21273,4 +21326,36 @@ fn f152_the_self_type_of_an_impl_proves_its_bare_names() {
     ));
     assert!(leaker.into_referrer().clean().is_empty());
     assert!(asked.borrow().is_empty(), "{:?}", asked.borrow());
+}
+
+// ── F153 ─────────────────────────────────────────────────────────────────────
+
+/// F153 (fixed): a type equal to that of a where predicate on a type (F139) had its own `BoundCycle`
+/// outside that predicate.
+///
+/// Trigger: `impl<T> S<T> where Rel<T>: Clone { fn f(x: impl ::p::Tr<Rel<T>>) {} }`: the second
+/// `Rel<T>` got "`Rel<T>` is in a where predicate that holds a leaked type", though it is in the
+/// bound of an `impl Trait`; also in a predicate of a method that no context has, or in the bound of
+/// an associated type. The predicates of the context were matched by tokens.
+/// Fix: only the where predicate being visited counts; the other type is an entry (rows in the F139
+/// test, fixture 9321). The copy still writes it as written there: the part of the predicate covers
+/// a bound with the same tokens and context.
+#[test]
+fn f153_only_the_where_predicate_being_visited_holds_its_type() {
+    let item: Item = parse_quote!(
+        impl<T> S<T>
+        where
+            Rel<T>: Clone,
+        {
+            fn f(x: impl ::p::Tr<Rel<T>>, y: Rel<T>) {}
+        }
+    );
+    let (errors, entries, copy) = f148_leak(&item);
+    assert_eq!(errors, ["BoundCycle Rel < T >"]);
+    assert_eq!(entries, ["Rel < T >"]);
+    assert!(
+        copy.contains("x : impl :: p :: Tr < Rel < T > > , y : P < 0usize >"),
+        "{}",
+        copy
+    );
 }

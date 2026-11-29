@@ -4130,3 +4130,32 @@ pub mod p9320 {
         }
     }
 }
+
+/// Fixture 9321 (F153): the type of a where predicate (copied as written, vouched for) in the bound
+/// of an `impl Trait` too, where it is an entry now, whose Repeater impl builds (a qualified path
+/// keeps the rule's vouching from removing it). It had a second error on the code before the fix.
+pub mod p9321 {
+    use type_leak_test_macro::leak_type;
+
+    #[derive(Clone)]
+    pub struct Rel9321<T>(pub T);
+
+    pub trait Tr9321<X> {}
+
+    impl<X> Tr9321<X> for u8 {}
+
+    pub struct S9321<T>(pub T);
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9321, accept = true)]
+    impl<T: ::core::iter::Iterator> S9321<T>
+    where
+        Rel9321<<T as ::core::iter::Iterator>::Item>: Clone,
+    {
+        pub fn f(
+            x: impl ::type_leak_test_leaker::p9321::Tr9321<Rel9321<<T as ::core::iter::Iterator>::Item>>,
+        ) -> usize {
+            let _ = x;
+            1
+        }
+    }
+}

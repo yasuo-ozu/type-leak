@@ -1125,3 +1125,27 @@ pub mod p9320 {
         }
     });
 }
+
+/// 9321 (F153): the copy of the impl on `Local9321<T>`, which writes the predicate as written (and
+/// the same type in the bound of the `impl Trait`: the part of the predicate covers it).
+pub mod p9321 {
+    use type_leak_test_leaker::p9321::Rel9321;
+
+    pub struct Local9321<T>(pub T);
+
+    type_leak_test_leaker::__tl_type_S9321!(copy [] {
+        impl<T: ::core::iter::Iterator> Local9321<T>
+        where
+            Rel9321<<T as ::core::iter::Iterator>::Item>: Clone,
+        {
+            pub fn f(
+                x: impl ::type_leak_test_leaker::p9321::Tr9321<
+                    Rel9321<<T as ::core::iter::Iterator>::Item>,
+                >,
+            ) -> usize {
+                let _ = x;
+                1
+            }
+        }
+    });
+}
