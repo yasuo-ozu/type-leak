@@ -3331,3 +3331,13 @@ fn the_default_of_a_nested_trait_is_found_inside_a_binder() {
     }
     assert_eq!((Local9337.f(read), Local9337.g(&read)), (3, 4));
 }
+
+/// Fixture 9338 (F163): the copy's default is the Leaker's crate's `Wrap9338<T>`.
+#[test]
+fn an_item_in_a_block_of_a_predicate_names_no_generic_of_the_default() {
+    use type_leak_test_leaker::p9338::Wrap9338;
+    use type_leak_test_referrer::p9338::Def9338;
+    let d: Def9338<u8> = Def9338(1, Wrap9338(2));
+    let w: Wrap9338<u8> = d.1;
+    assert_eq!((d.0, w.0), (1, 2));
+}

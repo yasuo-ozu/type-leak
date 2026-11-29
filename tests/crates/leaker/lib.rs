@@ -4437,3 +4437,28 @@ pub mod p9337 {
         ];
     }
 }
+
+/// Fixture 9338 (F163): a default, and a predicate whose block declares an item with a generic
+/// named like the defaulted parameter. The Leaker left the predicate out of the default's entry and
+/// the Visitor did not, so the copy wrote `Wrap9338<T>` as written: the Referrer's crate failed to
+/// build (E0425).
+pub mod p9338 {
+    use type_leak_test_macro::leak_type;
+
+    pub trait Len9338<const N: usize> {}
+
+    impl<T, const N: usize> Len9338<N> for T {}
+
+    pub struct Wrap9338<T>(pub T);
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9338)]
+    pub struct Def9338<T, U = Wrap9338<T>>(pub T, pub U)
+    where
+        T: ::type_leak_test_leaker::p9338::Len9338<
+            {
+                #[allow(dead_code)]
+                struct L<U>(U);
+                3
+            },
+        >;
+}

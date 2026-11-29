@@ -1390,3 +1390,18 @@ pub mod p9337 {
         }
     }
 }
+
+/// 9338 (F163): the copy writes the default through the impl (`Wrap9338` is not in scope here).
+pub mod p9338 {
+    type_leak_test_leaker::__tl_type_Def9338!(copy [] {
+        pub struct Def9338<T, U = Wrap9338<T>>(pub T, pub U)
+        where
+            T: ::type_leak_test_leaker::p9338::Len9338<
+                {
+                    #[allow(dead_code)]
+                    struct L<U>(U);
+                    3
+                },
+            >;
+    });
+}
