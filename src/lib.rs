@@ -25,7 +25,7 @@ pub use syn;
 
 pub use crate::analysis::CheckResult;
 pub use crate::context::{Context, ContextId, SelfRequirement};
-pub use crate::encode::{substitute_args, EncodeError, Substitute};
+pub use crate::encode::{substitute_args, Substitute};
 pub use crate::error::{Allow, Assumption, ErrorItem, Reason, ReferrerError, Rules};
 pub use crate::leaker::Leaker;
 pub use crate::referrer::{EntryId, Referrer, Visitor};

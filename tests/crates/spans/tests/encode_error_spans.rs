@@ -1,15 +1,17 @@
-//! The spans of `EncodeError`, and of the `syn::Error` made of it.
+//! The spans of `DigitProjectionError`, and of the `syn::Error` made of it.
 //!
 //! The code is parsed from a string, so that it has a place (see `tests/diagnostic.rs`), and the
 //! span of the error is compared with the place of the part of the string that is at fault. The text
-//! of the errors is in `tests/referrer/encode.rs` of `type-leak`. (`EncodeError::NeedsSelf` was
-//! removed with `ImplSelf` in format 17, and so was its case.)
+//! of the errors is in `tests/referrer/encode.rs` of `type-leak`. (`DigitProjectionError::NeedsSelf`
+//! was removed with `ImplSelf` in format 17, and so was its case.)
 
 mod support;
 
 use support::assert_span_at;
 use syn::*;
-use type_leak::repeater::{DigitProjection, DigitRepeater, Projection, Repeater};
+use type_leak::repeater::{
+    DigitProjection, DigitProjectionError, DigitRepeater, Projection, Repeater,
+};
 use type_leak::*;
 
 fn projection() -> DigitProjection {
@@ -17,7 +19,7 @@ fn projection() -> DigitProjection {
 }
 
 /// The error of completing the arguments in `args` for the parameters in `generics`.
-fn args_error(generics: &str, args: &str) -> EncodeError {
+fn args_error(generics: &str, args: &str) -> DigitProjectionError {
     let generics: Generics = parse_str(generics).unwrap();
     let args: AngleBracketedGenericArguments = parse_str(args).unwrap();
     // The scope of the generics, where every path is written as it is: the defaults are what they say.
@@ -32,7 +34,7 @@ fn args_error(generics: &str, args: &str) -> EncodeError {
 
 /// The error of writing the path through the Repeater for an entry that needs `Self: 'a`, for the
 /// type in `source` as `Self`, a trait object without a lifetime bound.
-fn unbounded_self_error(source: &str) -> EncodeError {
+fn unbounded_self_error(source: &str) -> DigitProjectionError {
     let item: ItemTrait = parse_quote!(
         trait Tr<'a> {
             fn f(&self, x: &'a Wrap<Self>);
@@ -48,7 +50,7 @@ fn unbounded_self_error(source: &str) -> EncodeError {
 }
 
 /// The error of encoding the const parameter `N` of `generics` for the entry `Wrap<{ N }>`.
-fn params_error(generics: &str) -> EncodeError {
+fn params_error(generics: &str) -> DigitProjectionError {
     let mut leaker = Leaker::new();
     leaker.enter_generics(&parse_quote!(<const N: u8>), |view| {
         view.visit_type(&parse_quote!(Wrap<{ N }>))
@@ -65,7 +67,7 @@ fn params_error(generics: &str) -> EncodeError {
 }
 
 /// Every variant, with the source it is parsed from and the part of it that is at fault.
-fn errors() -> Vec<(EncodeError, &'static str, &'static str, usize)> {
+fn errors() -> Vec<(DigitProjectionError, &'static str, &'static str, usize)> {
     vec![
         (
             params_error("<const N: MyIdx>"),
@@ -88,11 +90,23 @@ fn errors() -> Vec<(EncodeError, &'static str, &'static str, usize)> {
 #[test]
 fn the_span_of_every_variant_is_the_part_that_is_at_fault() {
     let all = errors();
-    assert!(matches!(all[0].0, EncodeError::UnsupportedConstType(_)));
-    assert!(matches!(all[1].0, EncodeError::UnexpectedArgument(_)));
-    assert!(matches!(all[2].0, EncodeError::MissingArgument(_)));
-    assert!(matches!(all[3].0, EncodeError::UnboundedTraitObject(_)));
-    assert!(matches!(all[4].0, EncodeError::AmbiguousAssociatedType(_)));
+    assert!(matches!(
+        all[0].0,
+        DigitProjectionError::UnsupportedConstType(_)
+    ));
+    assert!(matches!(
+        all[1].0,
+        DigitProjectionError::UnexpectedArgument(_)
+    ));
+    assert!(matches!(all[2].0, DigitProjectionError::MissingArgument(_)));
+    assert!(matches!(
+        all[3].0,
+        DigitProjectionError::UnboundedTraitObject(_)
+    ));
+    assert!(matches!(
+        all[4].0,
+        DigitProjectionError::AmbiguousAssociatedType(_)
+    ));
     for (err, source, needle, nth) in all {
         assert_span_at(err.span(), source, needle, nth);
     }

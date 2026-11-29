@@ -10,10 +10,9 @@ use common::{leak_traits_in, s, Recovered};
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::{quote, ToTokens};
-use type_leak::repeater::{DigitProjection, Projection};
+use type_leak::repeater::{DigitProjection, DigitProjectionError, Projection};
 use type_leak::{
-    Assumption, Context, ContextId, EncodeError, EntryId, Leaker, Reason, Referrer, Rules,
-    SelfRequirement,
+    Assumption, Context, ContextId, EntryId, Leaker, Reason, Referrer, Rules, SelfRequirement,
 };
 
 /// Rewrites `item` with the Referrer of the leaked types `types` (in its serialized form, without
@@ -1136,8 +1135,8 @@ fn with_nested_self_writes_a_trait_object_with_static_where_self_outlives() {
 
 /// The const parameter `N` has an alias for its type, which has no slot: `Wrap<N>` is no entry, so
 /// the copy writes it as written, and the others through the Repeater. `DigitProjection::type_of()`
-/// refuses a context with such a const (`EncodeError::UnsupportedConstType`), which only a changed
-/// copy of a context can have. (`EncodeError::UnboundedTraitObject` cannot happen during a visit
+/// refuses a context with such a const (`DigitProjectionError::UnsupportedConstType`), which only a changed
+/// copy of a context can have. (`DigitProjectionError::UnboundedTraitObject` cannot happen during a visit
 /// either: the visitor gives a bare trait-object host `+ 'static` where an entry needs `Self: 'a`.)
 #[test]
 fn a_type_that_uses_a_const_without_a_slot_is_written_as_written() {
@@ -1165,7 +1164,7 @@ fn a_type_that_uses_a_const_without_a_slot_is_written_as_written() {
     changed.generics = parse_quote!(<const N: ::my_crate::Alias>);
     assert!(matches!(
         projection.type_of(&parse_quote!(Self), &changed, other),
-        Err(EncodeError::UnsupportedConstType(_))
+        Err(DigitProjectionError::UnsupportedConstType(_))
     ));
     let mut copy: ItemTrait = parse_quote!(
         trait Tr<const N: ::my_crate::Alias> {

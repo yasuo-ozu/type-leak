@@ -2809,7 +2809,7 @@ pub mod kinds {
     /// 9284: `N` has the type `Size9284`, an alias, so the Repeater cannot know its slot. The rule
     /// allows the alias and `Rel9284`, and `Local9284` is a bare identifier, so
     /// `Rel9284<N, Local9284>` was leaked whole, with `N` in its context: `repeater_impls()` failed
-    /// for the whole item (`EncodeError::UnsupportedConstType`). Now it is no entry: the copy writes
+    /// for the whole item (`DigitProjectionError::UnsupportedConstType`). Now it is no entry: the copy writes
     /// `Rel9284<N, ..>` as written, with the path for `Local9284` in it, and `Other9284` is an
     /// entry as before.
     #[prop_leak(

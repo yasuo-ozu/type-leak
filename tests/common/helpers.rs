@@ -8,10 +8,8 @@ use std::collections::HashSet;
 use std::result::Result;
 use syn::punctuated::Punctuated;
 use syn::*;
-use type_leak::repeater::Projection;
-use type_leak::{
-    substitute_args, Assumption, EncodeError, EntryId, ErrorItem, Reason, Referrer, ReferrerError,
-};
+use type_leak::repeater::{DigitProjectionError, Projection};
+use type_leak::{substitute_args, Assumption, EntryId, ErrorItem, Reason, Referrer, ReferrerError};
 
 /// The messages of the errors, one per line.
 pub fn messages(errors: &[ErrorItem]) -> String {
@@ -78,7 +76,7 @@ pub fn substitute_type(
     ty: &Type,
     mut f: impl FnMut(&Ident) -> Option<GenericArgument>,
     self_ty: Option<&Type>,
-) -> Result<Type, EncodeError> {
+) -> Result<Type, DigitProjectionError> {
     let mut arg = GenericArgument::Type(ty.clone());
     substitute_args(std::iter::once(&mut arg), |name: &Ident| {
         if name == "Self" {
@@ -89,7 +87,7 @@ pub fn substitute_type(
     })?;
     match arg {
         GenericArgument::Type(ty) => Ok(ty),
-        other => Err(EncodeError::UnexpectedArgument(Box::new(other))),
+        other => Err(DigitProjectionError::UnexpectedArgument(Box::new(other))),
     }
 }
 

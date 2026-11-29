@@ -5,100 +5,20 @@ use crate::elided::{
     fold_bare_fn, fold_bound, merge_binders, write_as_fn_pointer, FreshLifetimes, Site,
 };
 use crate::referrer::BoundRecording;
-use crate::repeater::slot_const;
+use crate::repeater::{slot_const, DigitProjectionError};
 use crate::util::{
     after_head, has_lifetime_bound, is_named, lifetime_name, names_in, parenthesize_bounded,
     parenthesize_leading_qualified_path, parenthesize_pointee, predicates_of, projection,
-    projection_head, qself_of, reference, same_lifetime, same_name, tidy, unwrap_type_group,
-    ReplaceSelf, Sorted,
+    projection_head, qself_of, reference, same_lifetime, same_name, unwrap_type_group, ReplaceSelf,
+    Sorted,
 };
 use proc_macro2::{Span, TokenStream};
 use std::collections::HashMap;
 use syn::ext::IdentExt;
 use syn::fold::Fold;
 use syn::punctuated::Punctuated;
-use syn::spanned::Spanned;
 use syn::visit_mut::VisitMut;
 use syn::*;
-use template_quote::quote;
-
-/// An error of writing a path through the Repeater, or the arguments of an impl. It is the
-/// [`Error`](crate::repeater::Projection::Error) of [`DigitProjection`](crate::repeater::DigitProjection), and
-/// [`substitute_args()`] returns it. `syn::Error::from()` puts it at the tokens that it holds.
-#[derive(Clone, Debug)]
-#[non_exhaustive]
-pub enum EncodeError {
-    /// The type of a const parameter is not a primitive type (`const N: MyAlias`): an alias is refused
-    /// too, as its const slot is unknown. Only a [`Context`] that no [`Referrer`](crate::Referrer) gave
-    /// can have one: the analysis reports [`Reason::ConstWithoutSlot`](crate::Reason::ConstWithoutSlot)
-    /// instead.
-    UnsupportedConstType(Box<Type>),
-    /// An argument does not fit: one too many, a const for a type parameter, or a value of
-    /// [`substitute_args()`] that does not fit the place of its name.
-    UnexpectedArgument(Box<GenericArgument>),
-    /// A parameter has no argument and no default.
-    MissingArgument(Box<GenericParam>),
-    /// `Self` is a trait object with no lifetime bound (`dyn Tr`), and an entry needs `Self: 'a`.
-    /// Write a bound: `dyn Tr + 'static`. [`Visitor::with_self()`](crate::Visitor::with_self) does
-    /// that itself.
-    UnboundedTraitObject(Box<Type>),
-    /// `T::A`, where the argument of `T` is not one identifier (`T` is `IntoIter<u8>`): rustc reads
-    /// `<IntoIter<u8>>::Item` only for a type parameter (E0223), and needs the trait
-    /// (`<IntoIter<u8> as Iterator>::Item`).
-    /// [`Referrer::complete_args()`](crate::Referrer::complete_args) writes that in a default from the
-    /// one trait bound of `T`, and fails without one. [`substitute_args()`] knows no bounds, so it fails:
-    /// write `<T as Iterator>::Item` in the copy. The type is the path that would be written.
-    AmbiguousAssociatedType(Box<Type>),
-}
-
-impl std::fmt::Display for EncodeError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            EncodeError::UnsupportedConstType(ty) => {
-                write!(f, "unsupported type of const parameter: `{}`", tidy(&quote!(#ty)))
-            }
-            EncodeError::UnexpectedArgument(arg) => {
-                write!(f, "unexpected generic argument: `{}`", tidy(&quote!(#arg)))
-            }
-            EncodeError::MissingArgument(param) => {
-                write!(f, "missing generic argument for `{}`", tidy(&quote!(#param)))
-            }
-            EncodeError::UnboundedTraitObject(ty) => write!(
-                f,
-                "the trait object `{}` has no lifetime bound, which defaults to different lifetimes \
-                 in the encoding of a type with a lifetime bound; write it (e.g. `+ 'static`)",
-                tidy(&quote!(#ty))
-            ),
-            EncodeError::AmbiguousAssociatedType(ty) => write!(
-                f,
-                "the associated type `{}` needs its trait: rustc resolves `<Type>::Item` only for a \
-                 type parameter; write `<Type as Trait>::Item`",
-                tidy(&quote!(#ty))
-            ),
-        }
-    }
-}
-
-impl std::error::Error for EncodeError {}
-
-impl EncodeError {
-    /// Returns the span of the parameter, argument or type that the error holds.
-    pub fn span(&self) -> Span {
-        match self {
-            EncodeError::UnsupportedConstType(ty)
-            | EncodeError::UnboundedTraitObject(ty)
-            | EncodeError::AmbiguousAssociatedType(ty) => ty.span(),
-            EncodeError::UnexpectedArgument(arg) => arg.span(),
-            EncodeError::MissingArgument(param) => param.span(),
-        }
-    }
-}
-
-impl From<EncodeError> for syn::Error {
-    fn from(err: EncodeError) -> Self {
-        syn::Error::new(err.span(), err)
-    }
-}
 
 /// The elements of `ARGS` for an entry of `context`, whose generics are `generics` (with `Self` as
 /// the impl writes it), and `self_ty` for `Self`; a const is in a slot of `slot_trait`. Fails as
@@ -108,7 +28,7 @@ pub(crate) fn encode_entry_args(
     context: &Context,
     self_ty: &Type,
     slot_trait: &Path,
-) -> std::result::Result<Vec<Type>, EncodeError> {
+) -> std::result::Result<Vec<Type>, DigitProjectionError> {
     let params: Vec<&GenericParam> = generics.params.iter().collect();
     let public = match &context.self_ty {
         Some(SelfRequirement::Public(item)) => Some(public_self_tuple(item, &params)),
@@ -116,7 +36,7 @@ pub(crate) fn encode_entry_args(
     };
     let mut elems = params
         .iter()
-        .map(|param| -> std::result::Result<Type, EncodeError> {
+        .map(|param| -> std::result::Result<Type, DigitProjectionError> {
             Ok(match param {
                 GenericParam::Lifetime(LifetimeParam { lifetime, .. }) => {
                     parse_quote!(& #lifetime ())
@@ -225,7 +145,7 @@ fn encode_self_outlives(
     params: &[&GenericParam],
     self_ty: &Type,
     lifetimes: &[Lifetime],
-) -> std::result::Result<Vec<Type>, EncodeError> {
+) -> std::result::Result<Vec<Type>, DigitProjectionError> {
     let mut elems = Vec::new();
     for lifetime in lifetimes {
         if let Some(outliving) = encoded_outliving(params, lifetime) {
@@ -358,11 +278,13 @@ fn unsized_element(ident: &Ident) -> Type {
 
 /// `ty` as the referent of a reference: a trait object is parenthesized, and needs a lifetime bound,
 /// or it would take that of the reference. Only the caller's `Self` can be one.
-fn referent_of_reference(ty: &Type) -> std::result::Result<Type, EncodeError> {
+fn referent_of_reference(ty: &Type) -> std::result::Result<Type, DigitProjectionError> {
     match unwrap_type_group(ty) {
         Type::TraitObject(object) => {
             if !has_lifetime_bound(object) {
-                return Err(EncodeError::UnboundedTraitObject(Box::new(ty.clone())));
+                return Err(DigitProjectionError::UnboundedTraitObject(Box::new(
+                    ty.clone(),
+                )));
             }
             Ok(Type::Paren(TypeParen {
                 paren_token: Default::default(),
@@ -422,7 +344,7 @@ pub(crate) fn complete_params<'a>(
     generics: &Generics,
     given: impl IntoIterator<Item = &'a GenericArgument>,
     recording: Option<BoundRecording>,
-) -> std::result::Result<Substitute, EncodeError> {
+) -> std::result::Result<Substitute, DigitProjectionError> {
     let mut substitute = ParamFold::new(generics, recording);
     let mut lifetime_args = Vec::new();
     let mut other_args = Vec::new();
@@ -438,7 +360,7 @@ pub(crate) fn complete_params<'a>(
     let mut other_args = other_args.into_iter();
     let (mut lifetimes, mut others) = (HashMap::new(), HashMap::new());
     for param in &generics.params {
-        let missing = || EncodeError::MissingArgument(Box::new(param.clone()));
+        let missing = || DigitProjectionError::MissingArgument(Box::new(param.clone()));
         match param {
             GenericParam::Lifetime(LifetimeParam { lifetime, .. }) => match lifetime_args.next() {
                 Some(GenericArgument::Lifetime(arg)) => {
@@ -454,7 +376,9 @@ pub(crate) fn complete_params<'a>(
                 let ty: Type = match (other_args.next(), &tp.default) {
                     (Some(GenericArgument::Type(ty)), _) => ty.clone(),
                     (Some(arg), _) => {
-                        return Err(EncodeError::UnexpectedArgument(Box::new(arg.clone())))
+                        return Err(DigitProjectionError::UnexpectedArgument(Box::new(
+                            arg.clone(),
+                        )))
                     }
                     (None, Some(default)) => substitute.default_of(default, Fold::fold_type)?,
                     (None, None) => return Err(missing()),
@@ -466,7 +390,11 @@ pub(crate) fn complete_params<'a>(
                 let value: Expr = match (other_args.next(), &cp.default) {
                     (Some(arg), _) => match const_argument(arg) {
                         Some(value) => value,
-                        None => return Err(EncodeError::UnexpectedArgument(Box::new(arg.clone()))),
+                        None => {
+                            return Err(DigitProjectionError::UnexpectedArgument(Box::new(
+                                arg.clone(),
+                            )))
+                        }
                     },
                     (None, Some(default)) => substitute.default_of(default, Fold::fold_expr)?,
                     (None, None) => return Err(missing()),
@@ -478,7 +406,9 @@ pub(crate) fn complete_params<'a>(
         }
     }
     if let Some(arg) = lifetime_args.next().or_else(|| other_args.next()) {
-        return Err(EncodeError::UnexpectedArgument(Box::new(arg.clone())));
+        return Err(DigitProjectionError::UnexpectedArgument(Box::new(
+            arg.clone(),
+        )));
     }
     Ok(Substitute {
         lifetimes: Sorted(lifetimes),
@@ -692,7 +622,7 @@ struct ParamFold {
     /// bindings (`Iterator` for `T: Iterator<Item = u8>`).
     bounds: HashMap<Ident, Path>,
     /// The first associated type that could not be written.
-    error: Option<EncodeError>,
+    error: Option<DigitProjectionError>,
     consts: HashMap<Ident, Expr>,
     lifetimes: HashMap<String, Lifetime>,
     /// The lifetimes that the copy of a signature binds, if the arguments add lifetimes to its inputs.
@@ -734,7 +664,7 @@ impl ParamFold {
         &mut self,
         default: &T,
         fold: impl FnOnce(&mut Self, T) -> T,
-    ) -> std::result::Result<T, EncodeError> {
+    ) -> std::result::Result<T, DigitProjectionError> {
         let value = fold(self, default.clone());
         match self.error.take() {
             Some(error) => Err(error),
@@ -796,7 +726,7 @@ impl syn::fold::Fold for ParamFold {
                         Ok(projected) => projected,
                         // `ty` stays, and the error is kept.
                         Err(ambiguous) => {
-                            let error = EncodeError::AmbiguousAssociatedType(ambiguous);
+                            let error = DigitProjectionError::AmbiguousAssociatedType(ambiguous);
                             self.error.get_or_insert(error);
                             ty
                         }
@@ -883,16 +813,16 @@ fn braced_const(value: &Expr) -> Expr {
 ///
 /// On an error, `args` stay as they were.
 ///
-/// - [`EncodeError::UnexpectedArgument`]: a value does not fit the place of its name. A whole
-///   argument (`T` in `Vec<T>`) takes a `Type` or a `Const`. A part of a type (`&T`, `T::A`) and
-///   `Self` in a macro take a `Type`. An expression takes a `Const`, or a `Type` that is one
-///   identifier. A lifetime takes a `Lifetime`.
-/// - [`EncodeError::AmbiguousAssociatedType`]: `T::A` in a type, and the value of `T` is not one
-///   identifier. rustc would refuse `<value>::A` (E0223), and this function knows no bounds. Write
-///   the trait in the copy (`<T as Iterator>::A`): `T` is replaced in it as usual.
+/// - [`DigitProjectionError::UnexpectedArgument`]: a value does not fit the place of its name.
+///   A whole argument (`T` in `Vec<T>`) takes a `Type` or a `Const`. A part of a type (`&T`,
+///   `T::A`) and `Self` in a macro take a `Type`. An expression takes a `Const`, or a `Type` that
+///   is one identifier. A lifetime takes a `Lifetime`.
+/// - [`DigitProjectionError::AmbiguousAssociatedType`]: `T::A` in a type, and the value of `T` is
+///   not one identifier. rustc would refuse `<value>::A` (E0223), and this function knows no
+///   bounds. Write the trait in the copy (`<T as Iterator>::A`): `T` is replaced in it as usual.
 ///
 /// ```
-/// # use type_leak::*;
+/// # use type_leak::{repeater::DigitProjectionError, *};
 /// # use syn::*;
 /// // `impl Tr<u8> for Host`, for `trait Tr<T> { fn f(&self) -> Option<(T, Self)>; }`.
 /// let mut args: Vec<GenericArgument> = vec![parse_quote!(Option<(T, Self)>)];
@@ -908,7 +838,7 @@ fn braced_const(value: &Expr) -> Expr {
 /// let into_iter = |_: &Ident| Some(parse_quote!(IntoIter<u8>));
 /// let mut args: Vec<GenericArgument> = vec![parse_quote!(Option<T::Item>)];
 /// let err = substitute_args(args.iter_mut(), into_iter).unwrap_err();
-/// assert!(matches!(err, EncodeError::AmbiguousAssociatedType(_)));
+/// assert!(matches!(err, DigitProjectionError::AmbiguousAssociatedType(_)));
 /// let mut args: Vec<GenericArgument> = vec![parse_quote!(Option<<T as Iterator>::Item>)];
 /// substitute_args(args.iter_mut(), into_iter).unwrap();
 /// assert_eq!(args, [parse_quote!(Option<<IntoIter<u8> as Iterator>::Item>)]);
@@ -916,7 +846,7 @@ fn braced_const(value: &Expr) -> Expr {
 pub fn substitute_args<'a>(
     args: impl IntoIterator<Item = &'a mut GenericArgument>,
     mut f: impl FnMut(&Ident) -> Option<GenericArgument>,
-) -> std::result::Result<(), EncodeError> {
+) -> std::result::Result<(), DigitProjectionError> {
     let answer = |name: &Ident, _: Kind| f(name);
     substitute_in(answer, args.into_iter().collect(), Mode::Args)
 }
@@ -936,7 +866,7 @@ fn substitute_in<F: FnMut(&Ident, Kind) -> Option<GenericArgument>>(
     answer: F,
     mut args: Vec<&mut GenericArgument>,
     mode: Mode,
-) -> std::result::Result<(), EncodeError> {
+) -> std::result::Result<(), DigitProjectionError> {
     let mut answers = SiteAnswers::new(answer, matches!(mode, Mode::Impl(..)));
     // The first pass asks for the names; what it writes is dropped.
     let mut asking = SiteFold {
@@ -1245,13 +1175,13 @@ struct SiteFold<'f, F> {
     naming: bool,
     mode: Mode<'f>,
     /// The first value that did not fit its place, or associated type that could not be written.
-    error: Option<EncodeError>,
+    error: Option<DigitProjectionError>,
 }
 
 impl<F: FnMut(&Ident, Kind) -> Option<GenericArgument>> SiteFold<'_, F> {
     fn misfit(&mut self, value: GenericArgument) {
         self.error
-            .get_or_insert(EncodeError::UnexpectedArgument(Box::new(value)));
+            .get_or_insert(DigitProjectionError::UnexpectedArgument(Box::new(value)));
     }
 
     /// The type for `name`, if there is an answer: only a type fits.
@@ -1412,7 +1342,7 @@ impl<F: FnMut(&Ident, Kind) -> Option<GenericArgument>> syn::fold::Fold for Site
                         Err(ambiguous) if matches!(self.mode, Mode::Impl(..)) => *ambiguous,
                         // The bounds of `T` are not known: `ty` stays, and the error is kept.
                         Err(ambiguous) => {
-                            let error = EncodeError::AmbiguousAssociatedType(ambiguous);
+                            let error = DigitProjectionError::AmbiguousAssociatedType(ambiguous);
                             self.error.get_or_insert(error);
                             ty
                         }

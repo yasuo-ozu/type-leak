@@ -1,7 +1,7 @@
 //! The Repeater module that crate A writes, and the projection of each Leaker through it.
 
 use crate::context::{Context, SelfRequirement};
-use crate::encode::{encode_entry_args, with_trailing_comma, without_encoded_bounds, EncodeError};
+use crate::encode::{encode_entry_args, with_trailing_comma, without_encoded_bounds};
 use crate::referrer::EntryId;
 #[cfg(doc)]
 use crate::referrer::Referrer;
@@ -329,7 +329,7 @@ impl DigitProjection {
 }
 
 impl Projection for DigitProjection {
-    type Error = EncodeError;
+    type Error = DigitProjectionError;
 
     /// Returns `<HOST as PATH::Repeater{N}<(ARGS), KEY>>::Type`, with `N` = `KEY % M`.
     ///
@@ -352,11 +352,11 @@ impl Projection for DigitProjection {
     ///
     /// # Errors
     ///
-    /// - [`EncodeError::UnsupportedConstType`]: the type of a const parameter of `context` is not a
-    ///   primitive type. No entry of a [`Referrer`] has such a context
+    /// - [`DigitProjectionError::UnsupportedConstType`]: the type of a const parameter of `context`
+    ///   is not a primitive type. No entry of a [`Referrer`] has such a context
     ///   ([`Reason::ConstWithoutSlot`](crate::Reason::ConstWithoutSlot)): only a changed copy can.
-    /// - [`EncodeError::UnboundedTraitObject`]: `self_ty` is a trait object with no lifetime bound
-    ///   (`dyn Tr`), and the entry needs `Self: 'a`.
+    /// - [`DigitProjectionError::UnboundedTraitObject`]: `self_ty` is a trait object with no
+    ///   lifetime bound (`dyn Tr`), and the entry needs `Self: 'a`.
     ///
     /// ```
     /// # use type_leak::*;
@@ -391,7 +391,7 @@ impl Projection for DigitProjection {
         self_ty: &Type,
         context: &Context,
         entry: EntryId,
-    ) -> std::result::Result<Type, EncodeError> {
+    ) -> std::result::Result<Type, DigitProjectionError> {
         // The impl of an entry that needs `Self` is for what `Self` is in the copy, the others
         // (and those of a `pub` item's own `Self`) for `()`: see `impl_of()`.
         let host = if context.needs_host() {
@@ -532,6 +532,86 @@ impl Projection for DigitProjection {
     }
 }
 
+/// An error of writing a path through the Repeater, or the arguments of an impl. It is the
+/// [`Error`](Projection::Error) of [`DigitProjection`], and
+/// [`substitute_args()`](crate::substitute_args) returns it. `syn::Error::from()` puts it at the
+/// tokens that it holds.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum DigitProjectionError {
+    /// The type of a const parameter is not a primitive type (`const N: MyAlias`): an alias is refused
+    /// too, as its const slot is unknown. Only a [`Context`] that no [`Referrer`] gave
+    /// can have one: the analysis reports [`Reason::ConstWithoutSlot`](crate::Reason::ConstWithoutSlot)
+    /// instead.
+    UnsupportedConstType(Box<Type>),
+    /// An argument does not fit: one too many, a const for a type parameter, or a value of
+    /// [`substitute_args()`](crate::substitute_args) that does not fit the place of its name.
+    UnexpectedArgument(Box<GenericArgument>),
+    /// A parameter has no argument and no default.
+    MissingArgument(Box<GenericParam>),
+    /// `Self` is a trait object with no lifetime bound (`dyn Tr`), and an entry needs `Self: 'a`.
+    /// Write a bound: `dyn Tr + 'static`. [`Visitor::with_self()`](crate::Visitor::with_self) does
+    /// that itself.
+    UnboundedTraitObject(Box<Type>),
+    /// `T::A`, where the argument of `T` is not one identifier (`T` is `IntoIter<u8>`): rustc reads
+    /// `<IntoIter<u8>>::Item` only for a type parameter (E0223), and needs the trait
+    /// (`<IntoIter<u8> as Iterator>::Item`).
+    /// [`Referrer::complete_args()`](crate::Referrer::complete_args) writes that in a default from the
+    /// one trait bound of `T`, and fails without one. [`substitute_args()`](crate::substitute_args)
+    /// knows no bounds, so it fails: write `<T as Iterator>::Item` in the copy. The type is the path
+    /// that would be written.
+    AmbiguousAssociatedType(Box<Type>),
+}
+
+impl std::fmt::Display for DigitProjectionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DigitProjectionError::UnsupportedConstType(ty) => {
+                write!(f, "unsupported type of const parameter: `{}`", tidy(&quote!(#ty)))
+            }
+            DigitProjectionError::UnexpectedArgument(arg) => {
+                write!(f, "unexpected generic argument: `{}`", tidy(&quote!(#arg)))
+            }
+            DigitProjectionError::MissingArgument(param) => {
+                write!(f, "missing generic argument for `{}`", tidy(&quote!(#param)))
+            }
+            DigitProjectionError::UnboundedTraitObject(ty) => write!(
+                f,
+                "the trait object `{}` has no lifetime bound, which defaults to different lifetimes \
+                 in the encoding of a type with a lifetime bound; write it (e.g. `+ 'static`)",
+                tidy(&quote!(#ty))
+            ),
+            DigitProjectionError::AmbiguousAssociatedType(ty) => write!(
+                f,
+                "the associated type `{}` needs its trait: rustc resolves `<Type>::Item` only for a \
+                 type parameter; write `<Type as Trait>::Item`",
+                tidy(&quote!(#ty))
+            ),
+        }
+    }
+}
+
+impl std::error::Error for DigitProjectionError {}
+
+impl DigitProjectionError {
+    /// Returns the span of the parameter, argument or type that the error holds.
+    pub fn span(&self) -> Span {
+        match self {
+            DigitProjectionError::UnsupportedConstType(ty)
+            | DigitProjectionError::UnboundedTraitObject(ty)
+            | DigitProjectionError::AmbiguousAssociatedType(ty) => ty.span(),
+            DigitProjectionError::UnexpectedArgument(arg) => arg.span(),
+            DigitProjectionError::MissingArgument(param) => param.span(),
+        }
+    }
+}
+
+impl From<DigitProjectionError> for syn::Error {
+    fn from(err: DigitProjectionError) -> Self {
+        syn::Error::new(err.span(), err)
+    }
+}
+
 /// Writes `PATH ID M` (`crate::detail::__repeater 7u64 17usize`: the path, the id as a `u64`
 /// literal, then `M` as a `usize` literal). Other tokens may follow: [`Parse`] reads no more.
 impl ToTokens for DigitProjection {
@@ -622,14 +702,15 @@ fn check_definition_path(path: &Path) -> Result<&PathSegment> {
 
 /// Encodes the const parameter `value` of type `ty`: `[(); N]` for a `usize`, else the type that
 /// holds it in a slot of `slot_trait` (`Repeater0`), which crate A and crate B write alike. Fails
-/// with [`EncodeError::UnsupportedConstType`] for a type that is no primitive, an alias too.
+/// with [`DigitProjectionError::UnsupportedConstType`] for a type that is no primitive, an alias
+/// too.
 pub(crate) fn slot_const(
     slot_trait: &Path,
     value: &Ident,
     ty: &Type,
-) -> std::result::Result<Type, EncodeError> {
+) -> std::result::Result<Type, DigitProjectionError> {
     let prim = const_param_primitive(ty)
-        .ok_or_else(|| EncodeError::UnsupportedConstType(Box::new(ty.clone())))?;
+        .ok_or_else(|| DigitProjectionError::UnsupportedConstType(Box::new(ty.clone())))?;
     if prim == "usize" {
         return Ok(parse_quote!([(); #value]));
     }

@@ -1,5 +1,5 @@
 //! Tests for the Repeater definition and its const slots, for the errors
-//! of the encoders and of the helpers that encode (`EncodeError`): their text, the conversion to
+//! of the encoders and of the helpers that encode (`DigitProjectionError`): their text, the conversion to
 //! `syn::Error`, and the `std::error::Error` impls, and for the encoding of the generics of an
 //! entry: `DigitProjection::type_of()`, and `Referrer::complete_args()` and `substitute_args()` for
 //! a site. The last sections are about `complete_args()` and the generics as declared that the
@@ -19,7 +19,9 @@ use syn::parse::Parser;
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::{quote, ToTokens};
-use type_leak::repeater::{DigitProjection, DigitRepeater, Projection, Repeater};
+use type_leak::repeater::{
+    DigitProjection, DigitProjectionError, DigitRepeater, Projection, Repeater,
+};
 use type_leak::*;
 
 /// `DigitRepeater::define()` docs: the module has `M` traits, each with `T` (which may be unsized),
@@ -416,7 +418,7 @@ fn the_repeater_key_has_the_id_above_the_index() {
 
 /// The error of completing the arguments in `args` for the parameters in `generics`, then writing
 /// them at a use site of an entry that uses every generic.
-fn args_error(generics: &str, args: &str) -> EncodeError {
+fn args_error(generics: &str, args: &str) -> DigitProjectionError {
     let generics: Generics = parse_str(generics).unwrap();
     let args: AngleBracketedGenericArguments = parse_str(args).unwrap();
     let args: Vec<GenericArgument> = args.args.into_iter().collect();
@@ -443,7 +445,7 @@ fn args_error(generics: &str, args: &str) -> EncodeError {
 
 /// The error of writing the path through the Repeater for an entry that needs `Self: 'a`, for
 /// `self_ty` a trait object without a lifetime bound.
-fn unbounded_self_error(self_ty: &str) -> EncodeError {
+fn unbounded_self_error(self_ty: &str) -> DigitProjectionError {
     let item: ItemTrait = parse_quote!(
         trait Tr<'a> {
             fn f(&self, x: &'a Wrap<Self>);
@@ -460,7 +462,7 @@ fn unbounded_self_error(self_ty: &str) -> EncodeError {
 }
 
 /// The error of encoding `generics` itself: the const parameter of the first one.
-fn params_error(generics: &str) -> EncodeError {
+fn params_error(generics: &str) -> DigitProjectionError {
     let generics: Generics = parse_str(generics).unwrap();
     let param = generics
         .params
@@ -474,7 +476,7 @@ fn params_error(generics: &str) -> EncodeError {
 }
 
 /// Every variant.
-fn errors() -> Vec<EncodeError> {
+fn errors() -> Vec<DigitProjectionError> {
     vec![
         params_error("<const N: MyIdx>"),
         args_error("<T>", "<u8, u16>"),
@@ -494,8 +496,10 @@ fn complete_args_matches_the_arguments_by_kind() {
         let generics: Generics = parse_str(&format!("<{}>", params)).unwrap();
         match common::complete_generics(&generics, &arguments(given)) {
             Ok(completed) => format!("ok {}", strings(&completed).join(" ")),
-            Err(EncodeError::MissingArgument(param)) => format!("missing {}", s(&*param)),
-            Err(EncodeError::UnexpectedArgument(arg)) => format!("unexpected {}", s(&*arg)),
+            Err(DigitProjectionError::MissingArgument(param)) => format!("missing {}", s(&*param)),
+            Err(DigitProjectionError::UnexpectedArgument(arg)) => {
+                format!("unexpected {}", s(&*arg))
+            }
             Err(other) => panic!("{}", other),
         }
     };
@@ -552,11 +556,23 @@ fn the_text_of_every_variant() {
              rustc resolves `<Type>::Item` only for a type parameter; write `<Type as Trait>::Item`",
         ]
     );
-    assert!(matches!(all[0], EncodeError::UnsupportedConstType(_)));
-    assert!(matches!(all[1], EncodeError::UnexpectedArgument(_)));
-    assert!(matches!(all[2], EncodeError::MissingArgument(_)));
-    assert!(matches!(all[3], EncodeError::UnboundedTraitObject(_)));
-    assert!(matches!(all[4], EncodeError::AmbiguousAssociatedType(_)));
+    assert!(matches!(
+        all[0],
+        DigitProjectionError::UnsupportedConstType(_)
+    ));
+    assert!(matches!(
+        all[1],
+        DigitProjectionError::UnexpectedArgument(_)
+    ));
+    assert!(matches!(all[2], DigitProjectionError::MissingArgument(_)));
+    assert!(matches!(
+        all[3],
+        DigitProjectionError::UnboundedTraitObject(_)
+    ));
+    assert!(matches!(
+        all[4],
+        DigitProjectionError::AmbiguousAssociatedType(_)
+    ));
     for err in all {
         let text = err.to_string();
         // A `syn::Error` with its text: one error, which renders as `compile_error!`.
@@ -600,13 +616,13 @@ fn the_text_of_an_unbounded_trait_object_is_that_of_its_type() {
 }
 
 /// The name of the variant of `err`.
-fn text_variant(err: &EncodeError) -> String {
+fn text_variant(err: &DigitProjectionError) -> String {
     match err {
-        EncodeError::UnsupportedConstType(_) => "UnsupportedConstType(",
-        EncodeError::UnexpectedArgument(_) => "UnexpectedArgument(",
-        EncodeError::MissingArgument(_) => "MissingArgument(",
-        EncodeError::UnboundedTraitObject(_) => "UnboundedTraitObject(",
-        EncodeError::AmbiguousAssociatedType(_) => "AmbiguousAssociatedType(",
+        DigitProjectionError::UnsupportedConstType(_) => "UnsupportedConstType(",
+        DigitProjectionError::UnexpectedArgument(_) => "UnexpectedArgument(",
+        DigitProjectionError::MissingArgument(_) => "MissingArgument(",
+        DigitProjectionError::UnboundedTraitObject(_) => "UnboundedTraitObject(",
+        DigitProjectionError::AmbiguousAssociatedType(_) => "AmbiguousAssociatedType(",
         _ => unreachable!(),
     }
     .to_string()
@@ -811,7 +827,7 @@ fn substitute_args_refuses_a_value_that_does_not_fit_and_changes_nothing() {
         })
         .unwrap_err();
         assert!(
-            matches!(&err, EncodeError::UnexpectedArgument(found) if **found == value),
+            matches!(&err, DigitProjectionError::UnexpectedArgument(found) if **found == value),
             "{:?} with {}: {:?}",
             written,
             name,
@@ -1452,7 +1468,7 @@ fn using(generics: &Generics, outlives: &[&str]) -> Referrer {
 /// The first argument of the Repeater that `DigitProjection::type_of()` writes for the only entry of
 /// `referrer`, `ARGS` of `<self_ty as Repeater<ARGS, KEY>>::Type`: the generics of its context, by
 /// their own names.
-fn args_of(referrer: &Referrer, self_ty: &Type) -> std::result::Result<Type, EncodeError> {
+fn args_of(referrer: &Referrer, self_ty: &Type) -> std::result::Result<Type, DigitProjectionError> {
     let (ix, _, context) = referrer.iter().next().unwrap();
     let projection = common::projection(repeater(), 7).type_of(self_ty, context, ix)?;
     Ok(common::projection_args(&projection))
@@ -1472,7 +1488,7 @@ fn at_site(
     written: &Generics,
     args: &[GenericArgument],
     self_ty: Option<&Type>,
-) -> std::result::Result<Type, EncodeError> {
+) -> std::result::Result<Type, DigitProjectionError> {
     let completed = common::complete_generics(written, args)?;
     common::repeater_args_at(
         &repeater(),
@@ -1871,14 +1887,14 @@ fn self_outlives_is_encoded_after_the_lifetime_bounds_with_the_type_for_self() {
     let dyn_self: Type = parse_quote!(dyn Tr);
     let err = args_of(&with_self, &dyn_self).unwrap_err();
     assert!(
-        matches!(err, EncodeError::UnboundedTraitObject(_)),
+        matches!(err, DigitProjectionError::UnboundedTraitObject(_)),
         "{}",
         err
     );
     let args = given("<'x>");
     let err = at_site(&with_self, &generics, &args, Some(&dyn_self)).unwrap_err();
     assert!(
-        matches!(err, EncodeError::UnboundedTraitObject(_)),
+        matches!(err, DigitProjectionError::UnboundedTraitObject(_)),
         "{}",
         err
     );
@@ -1943,7 +1959,7 @@ fn completed(
     context: ContextId,
     generics: &Generics,
     given: &[&str],
-) -> std::result::Result<Vec<String>, EncodeError> {
+) -> std::result::Result<Vec<String>, DigitProjectionError> {
     common::completed_args_for(
         referrer,
         context,
@@ -2059,7 +2075,7 @@ fn complete_args_completes_the_arguments_of_an_analyzed_trait() {
             case
         );
     }
-    // The errors are `EncodeError`s, from the declaration.
+    // The errors are `DigitProjectionError`s, from the declaration.
     for (case, given) in [
         ("a type for the lifetime", &["u8", "u8"][..]),
         ("nothing for `T`", &["'static"][..]),
@@ -2672,7 +2688,11 @@ fn a_projection_of_your_own_completes_the_arguments_of_a_use_site() {
     let err = referrer
         .complete_args(context, &arguments(&["'x"]), &common::NoEntries)
         .unwrap_err();
-    assert!(matches!(err, EncodeError::MissingArgument(_)), "{}", err);
+    assert!(
+        matches!(err, DigitProjectionError::MissingArgument(_)),
+        "{}",
+        err
+    );
 }
 
 /// A projection of your own, with an error of its own: it writes
@@ -2685,10 +2705,10 @@ fn a_projection_of_your_own_writes_the_entries() {
     #[derive(Debug)]
     enum Refused {
         NeedsSelf,
-        Encode(EncodeError),
+        Encode(DigitProjectionError),
     }
-    impl From<EncodeError> for Refused {
-        fn from(error: EncodeError) -> Self {
+    impl From<DigitProjectionError> for Refused {
+        fn from(error: DigitProjectionError) -> Self {
             Refused::Encode(error)
         }
     }
@@ -2748,7 +2768,7 @@ fn a_projection_of_your_own_writes_the_entries() {
     assert!(
         matches!(
             missing,
-            Err(Refused::Encode(EncodeError::MissingArgument(_)))
+            Err(Refused::Encode(DigitProjectionError::MissingArgument(_)))
         ),
         "{:?}",
         missing.map(|_| ())

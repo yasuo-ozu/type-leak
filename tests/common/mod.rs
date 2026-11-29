@@ -10,10 +10,12 @@ use syn::parse::{ParseStream, Parser};
 use syn::punctuated::Punctuated;
 use syn::*;
 use template_quote::{quote, ToTokens};
-use type_leak::repeater::{DigitProjection, DigitRepeater, Projection, Repeater};
+use type_leak::repeater::{
+    DigitProjection, DigitProjectionError, DigitRepeater, Projection, Repeater,
+};
 use type_leak::{
-    substitute_args, Allow, Assumption, CheckResult, Context, ContextId, EncodeError, EntryId,
-    ErrorItem, Leaker, Reason, Referrer, Rules, SelfRequirement, Substitute, View, Visitor,
+    substitute_args, Allow, Assumption, CheckResult, Context, ContextId, EntryId, ErrorItem,
+    Leaker, Reason, Referrer, Rules, SelfRequirement, Substitute, View, Visitor,
 };
 
 /// The tokens of `x`, as text.
@@ -372,14 +374,14 @@ pub fn projection(path: Path, id: u64) -> DigitProjection {
 pub struct NoEntries;
 
 impl Projection for NoEntries {
-    type Error = EncodeError;
+    type Error = DigitProjectionError;
 
     fn type_of(
         &self,
         _: &Type,
         _: &Context,
         entry: EntryId,
-    ) -> std::result::Result<Type, EncodeError> {
+    ) -> std::result::Result<Type, DigitProjectionError> {
         panic!("NoEntries writes no entry: {}", entry)
     }
 
@@ -662,7 +664,11 @@ pub fn needs_self(referrer: &Referrer, ix: EntryId) -> bool {
 /// What the Repeater at `repeater` makes of a const `value` of the type `ty`: the slot of the
 /// entry `Wrap<{ N }>` of the scope `<const N: ty>`, as written at a site that gives `N` the
 /// `value`.
-pub fn slot(repeater: &Path, value: &Expr, ty: &Type) -> std::result::Result<Type, EncodeError> {
+pub fn slot(
+    repeater: &Path,
+    value: &Expr,
+    ty: &Type,
+) -> std::result::Result<Type, DigitProjectionError> {
     let mut leaker = Leaker::new();
     leaker.enter_generics(&parse_quote!(<const N: u8>), |view| {
         view.visit_type(&parse_quote!(Wrap<{ N }>))
@@ -680,7 +686,7 @@ pub fn slot(repeater: &Path, value: &Expr, ty: &Type) -> std::result::Result<Typ
             substitute_args(std::iter::once(&mut arg), site)?;
             match arg {
                 GenericArgument::Type(ty) => Ok(ty),
-                other => Err(EncodeError::UnexpectedArgument(Box::new(other))),
+                other => Err(DigitProjectionError::UnexpectedArgument(Box::new(other))),
             }
         }
         other => panic!("not a tuple: {}", quote!(#other)),
@@ -712,7 +718,7 @@ pub fn own_name_arg(param: &GenericParam) -> GenericArgument {
 pub fn generic_args(
     generics: &Generics,
     f: impl FnMut(&Ident) -> Option<GenericArgument>,
-) -> std::result::Result<Vec<GenericArgument>, EncodeError> {
+) -> std::result::Result<Vec<GenericArgument>, DigitProjectionError> {
     let mut args: Vec<GenericArgument> = generics.params.iter().map(own_name_arg).collect();
     substitute_args(args.iter_mut(), f)?;
     Ok(args)
@@ -769,7 +775,7 @@ pub fn repeater_args(
     context: &Context,
     f: impl FnMut(&Ident) -> Option<GenericArgument>,
     self_ty: Option<&Type>,
-) -> std::result::Result<Type, EncodeError> {
+) -> std::result::Result<Type, DigitProjectionError> {
     repeater_args_at(&parse_quote!(crate::__repeater), context, f, self_ty)
 }
 
@@ -779,7 +785,7 @@ pub fn repeater_args_at(
     context: &Context,
     f: impl FnMut(&Ident) -> Option<GenericArgument>,
     self_ty: Option<&Type>,
-) -> std::result::Result<Type, EncodeError> {
+) -> std::result::Result<Type, DigitProjectionError> {
     let default: Type = parse_quote!(Self);
     let written = projection(repeater.clone(), 0).type_of(
         self_ty.unwrap_or(&default),
@@ -836,7 +842,7 @@ pub fn completed_args<'a>(
     context: ContextId,
     generics: &Generics,
     given: impl IntoIterator<Item = &'a GenericArgument>,
-) -> std::result::Result<Vec<GenericArgument>, EncodeError> {
+) -> std::result::Result<Vec<GenericArgument>, DigitProjectionError> {
     completed_args_for(
         referrer,
         context,
@@ -852,8 +858,8 @@ pub fn completed_args_for<'a>(
     context: ContextId,
     generics: &Generics,
     given: impl IntoIterator<Item = &'a GenericArgument>,
-    projection: &impl Projection<Error = EncodeError>,
-) -> std::result::Result<Vec<GenericArgument>, EncodeError> {
+    projection: &impl Projection<Error = DigitProjectionError>,
+) -> std::result::Result<Vec<GenericArgument>, DigitProjectionError> {
     use syn::visit_mut::VisitMut;
     let mut substitute = referrer.complete_args(context, given, projection)?;
     Ok(generics
@@ -873,7 +879,7 @@ pub fn completed_args_for<'a>(
 pub fn substitute_for(
     generics: &Generics,
     given: &[GenericArgument],
-) -> std::result::Result<Substitute, EncodeError> {
+) -> std::result::Result<Substitute, DigitProjectionError> {
     let mut leaker = Leaker::with_rule(|_: &Assumption| true);
     let (context, ()) = leaker.enter_generics(generics, |_| ());
     let referrer = leaker.into_referrer().clean();
@@ -890,7 +896,7 @@ pub fn substitute_for(
 pub fn complete_generics(
     generics: &Generics,
     given: &[GenericArgument],
-) -> std::result::Result<Vec<GenericArgument>, EncodeError> {
+) -> std::result::Result<Vec<GenericArgument>, DigitProjectionError> {
     use syn::visit_mut::VisitMut;
     let mut substitute = substitute_for(generics, given)?;
     Ok(generics
@@ -910,7 +916,7 @@ pub fn complete_generics(
 /// again). The first error is kept in `error`.
 pub struct Written<F> {
     f: F,
-    pub error: Option<EncodeError>,
+    pub error: Option<DigitProjectionError>,
 }
 impl<F: FnMut(&Ident) -> Option<GenericArgument>> Written<F> {
     pub fn new(f: F) -> Self {
@@ -925,7 +931,7 @@ impl<F: FnMut(&Ident) -> Option<GenericArgument>> Written<F> {
 
     fn misfit(&mut self, arg: GenericArgument) {
         self.error
-            .get_or_insert(EncodeError::UnexpectedArgument(Box::new(arg)));
+            .get_or_insert(DigitProjectionError::UnexpectedArgument(Box::new(arg)));
     }
 
     /// Writes into the fields of `item` (its generics are the declaration of the copy), and returns

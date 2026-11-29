@@ -73,7 +73,7 @@ use syn::visit::Visit;
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::{quote, ToTokens};
-use type_leak::repeater::{DigitProjection, Projection};
+use type_leak::repeater::{DigitProjection, DigitProjectionError, Projection};
 use type_leak::*;
 
 use crate::Finished;
@@ -3769,7 +3769,7 @@ fn check_refusals(
             }
         }
         match complete(&extra) {
-            Err(EncodeError::UnexpectedArgument(_)) => (),
+            Err(DigitProjectionError::UnexpectedArgument(_)) => (),
             other => {
                 return Err(fail(format!(
                     "one too many in the item is not an `UnexpectedArgument`: {:?}",
@@ -3783,7 +3783,7 @@ fn check_refusals(
             GenericParam::Const(param) => param.default.is_some(),
         };
         match (has_default, complete(&short)) {
-            (false, Err(EncodeError::MissingArgument(_))) | (true, Ok(_)) => (),
+            (false, Err(DigitProjectionError::MissingArgument(_))) | (true, Ok(_)) => (),
             (_, other) => {
                 return Err(fail(format!(
                     "the last argument missing in the item (`{}` {}) gives {:?}",
@@ -3829,7 +3829,7 @@ fn check_refusals(
             .iter()
             .any(|param| param_name(param) == param_name(first));
         match (names_first, substituted(&wrong)) {
-            (true, Err(EncodeError::UnexpectedArgument(_))) | (false, Ok(_)) => (),
+            (true, Err(DigitProjectionError::UnexpectedArgument(_))) | (false, Ok(_)) => (),
             (_, other) => {
                 return Err(fail(format!(
                     "one of another kind in {} (its generics {} `{}`) gives {:?}",

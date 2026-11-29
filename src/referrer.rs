@@ -6,15 +6,13 @@ use crate::analyze::{
 };
 use crate::context::{Context, ContextId, Enclosing, Gat, Scope, SelfRequirement};
 use crate::elided::{after_fold, before_fold, merge_binders, FnSig, Lifetimeless, MethodSig};
-use crate::encode::{
-    complete_params, defaulted_params, with_static_bound, EncodeError, Substitute,
-};
+use crate::encode::{complete_params, defaulted_params, with_static_bound, Substitute};
 use crate::error::{Allow, Answers, Assumption, ErrorItem, Key, ReferrerError, Syntax};
 use crate::fastpath::vouched_entry;
 use crate::graph::TypeKey;
 #[cfg(doc)]
 use crate::repeater::Repeater;
-use crate::repeater::{DigitProjection, Projection};
+use crate::repeater::{DigitProjection, DigitProjectionError, Projection};
 use crate::util::{
     bound_cause, declared_names, generic_param_name, has_lifetime, ident_name,
     parenthesize_bounded, parenthesize_leading_qualified_path, path_type, same_name, tidy,
@@ -1090,10 +1088,10 @@ impl Referrer {
     /// # Errors
     ///
     /// The error of [`Projection::type_of()`] for a leaked type in a default, or, converted with
-    /// `From`, [`EncodeError::MissingArgument`] (no argument of its kind and no default),
-    /// [`EncodeError::UnexpectedArgument`] (an argument is left over or does not fit) or
-    /// [`EncodeError::AmbiguousAssociatedType`] (`T` does not have exactly one trait bound for
-    /// `<V as Trait>::A`).
+    /// `From`, [`DigitProjectionError::MissingArgument`] (no argument of its kind and no default),
+    /// [`DigitProjectionError::UnexpectedArgument`] (an argument is left over or does not fit) or
+    /// [`DigitProjectionError::AmbiguousAssociatedType`] (`T` does not have exactly one trait bound
+    /// for `<V as Trait>::A`).
     ///
     /// # Panics
     ///
@@ -1130,7 +1128,7 @@ impl Referrer {
     ) -> std::result::Result<Substitute, P::Error>
     where
         P: Projection + ?Sized,
-        P::Error: From<EncodeError>,
+        P::Error: From<DigitProjectionError>,
     {
         let found = self.context(context);
         let declared = found.declared.clone().unwrap_or_else(|| {
@@ -1991,7 +1989,7 @@ where
     /// has its own lifetime bound must be written with it (`dyn Inner<'a> + 'a`).
     ///
     /// The result is always `Ok`.
-    pub fn with_self(mut self, self_ty: Type) -> std::result::Result<Self, EncodeError> {
+    pub fn with_self(mut self, self_ty: Type) -> std::result::Result<Self, DigitProjectionError> {
         self.state.written_self = Some(self_ty);
         Ok(self)
     }

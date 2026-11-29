@@ -25,7 +25,7 @@ use syn::visit::Visit;
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::quote;
-use type_leak::repeater::{DigitRepeater, Projection};
+use type_leak::repeater::{DigitProjectionError, DigitRepeater, Projection};
 use type_leak::*;
 
 // ── helpers ──────────────────────────────────────────────────────────────────
@@ -9249,7 +9249,7 @@ fn f58_the_walk_in_the_scope_does_not_cut_the_self_type_of_the_impl() {
 fn complete_args_of(
     params: &Punctuated<GenericParam, Token![,]>,
     given: &[GenericArgument],
-) -> std::result::Result<Vec<GenericArgument>, EncodeError> {
+) -> std::result::Result<Vec<GenericArgument>, DigitProjectionError> {
     let generics = Generics {
         params: params.clone(),
         ..Default::default()
@@ -9306,10 +9306,11 @@ fn f59_the_arguments_of_a_use_site_are_checked_against_the_parameters() {
             None,
         )
     };
-    let unexpected = |result: std::result::Result<Type, EncodeError>, arg: &str| match result {
-        Err(EncodeError::UnexpectedArgument(found)) => assert_eq!(s(&*found), arg),
-        other => panic!("{:?}, not an unexpected `{}`", other, arg),
-    };
+    let unexpected =
+        |result: std::result::Result<Type, DigitProjectionError>, arg: &str| match result {
+            Err(DigitProjectionError::UnexpectedArgument(found)) => assert_eq!(s(&*found), arg),
+            other => panic!("{:?}, not an unexpected `{}`", other, arg),
+        };
 
     // The arguments as written, with a binding: it was `(u8,)` for `Rel<U>`. A binding is no
     // argument, so `U` takes its default, `Rel2<u8>` through the Repeater.
@@ -9336,11 +9337,11 @@ fn f59_the_arguments_of_a_use_site_are_checked_against_the_parameters() {
     // A parameter with no default and no argument is missing.
     assert!(matches!(
         written(g, &["'static"]),
-        Err(EncodeError::MissingArgument(_))
+        Err(DigitProjectionError::MissingArgument(_))
     ));
     assert!(matches!(
         written(g, &[]),
-        Err(EncodeError::MissingArgument(_))
+        Err(DigitProjectionError::MissingArgument(_))
     ));
 
     // The arguments as completed, with a value that does not fit its place: it was taken as it came.
@@ -9378,7 +9379,7 @@ fn f59_the_arguments_of_a_use_site_are_checked_against_the_parameters() {
             &common::entry(&referrer, h).generics,
             common::answers(params, &args)
         ),
-        Err(EncodeError::UnexpectedArgument(_))
+        Err(DigitProjectionError::UnexpectedArgument(_))
     ));
     let args = arguments(&["'static", "u8"]);
     let generic_args = common::generic_args(
@@ -9419,7 +9420,7 @@ fn f59_a_const_parameter_takes_a_const_a_block_or_an_identifier() {
     }
     for written in ["Vec<u8>", "::m::M", "&u8", "'x", "Item=3"] {
         match encode(&["'x", written]) {
-            Err(EncodeError::UnexpectedArgument(found)) => {
+            Err(DigitProjectionError::UnexpectedArgument(found)) => {
                 assert_eq!(s(&*found).replace(' ', ""), written)
             }
             other => panic!("{}: {:?}", written, other),
@@ -9429,7 +9430,7 @@ fn f59_a_const_parameter_takes_a_const_a_block_or_an_identifier() {
     let complete = |args: &[&str]| common::complete_generics(&tr.generics, &arguments(args));
     for written in ["Vec<u8>", "::m::M", "&u8"] {
         match complete(&["'x", written]) {
-            Err(EncodeError::UnexpectedArgument(found)) => {
+            Err(DigitProjectionError::UnexpectedArgument(found)) => {
                 assert_eq!(s(&*found).replace(' ', ""), written)
             }
             other => panic!("{}: {:?}", written, other),
@@ -9437,7 +9438,7 @@ fn f59_a_const_parameter_takes_a_const_a_block_or_an_identifier() {
     }
     assert!(matches!(
         complete(&["'x", "3", "4"]),
-        Err(EncodeError::UnexpectedArgument(_))
+        Err(DigitProjectionError::UnexpectedArgument(_))
     ));
 }
 
@@ -13049,7 +13050,7 @@ fn f89_the_arguments_of_a_generic_associated_type_replace_its_parameters_in_its_
 /// Fix: `complete_args()` writes `<value as Trait>::A` with the parameter's one trait bound (one
 /// identifier too, since #22 i-3: it may name a concrete type). Without that bound, one identifier
 /// keeps `<V>::A`; another value, and every value in `substitute_args()`, fails with
-/// `EncodeError::AmbiguousAssociatedType` and changes nothing. Limit: the trait must declare the
+/// `DigitProjectionError::AmbiguousAssociatedType` and changes nothing. Limit: the trait must declare the
 /// type itself.
 #[test]
 fn f90_the_associated_type_of_an_argument_is_written_through_a_bound_or_refused() {
@@ -13063,7 +13064,7 @@ fn f90_the_associated_type_of_an_argument_is_written_through_a_bound_or_refused(
             &params,
             &arguments(given),
         ) {
-            Err(EncodeError::AmbiguousAssociatedType(ty)) => s(&*ty),
+            Err(DigitProjectionError::AmbiguousAssociatedType(ty)) => s(&*ty),
             other => panic!("{}: {:?}", s(&params), other),
         };
     let into_iter = ["::std::vec::IntoIter<u8>"];
@@ -13162,7 +13163,7 @@ fn f90_the_associated_type_of_an_argument_is_written_through_a_bound_or_refused(
                 "{}",
                 generics
             ),
-            (Err(EncodeError::AmbiguousAssociatedType(found)), Err(expected)) => {
+            (Err(DigitProjectionError::AmbiguousAssociatedType(found)), Err(expected)) => {
                 assert_eq!(s(&*found), t(parse_str(expected).unwrap()), "{}", generics)
             }
             (other, _) => panic!("{}: {:?}", generics, other),
@@ -13207,7 +13208,7 @@ fn f90_the_associated_type_of_an_argument_is_written_through_a_bound_or_refused(
         let mut args: Vec<GenericArgument> = vec![parse_str(written).unwrap(), parse_quote!(T)];
         let before = args.clone();
         match substitute_args(args.iter_mut(), into) {
-            Err(EncodeError::AmbiguousAssociatedType(found)) => {
+            Err(DigitProjectionError::AmbiguousAssociatedType(found)) => {
                 assert_eq!(s(&*found), t(parse_str(first).unwrap()), "{}", written)
             }
             other => panic!("{}: {:?}", written, other),
@@ -13242,7 +13243,7 @@ fn f90_the_associated_type_of_an_argument_is_written_through_a_bound_or_refused(
     // A value that is not a type is a misfit, as before.
     let mut args: Vec<GenericArgument> = vec![parse_quote!(T::Item)];
     let err = substitute_args(args.iter_mut(), |_: &Ident| Some(parse_quote!('a))).unwrap_err();
-    assert!(matches!(err, EncodeError::UnexpectedArgument(_)));
+    assert!(matches!(err, DigitProjectionError::UnexpectedArgument(_)));
 }
 
 // ── F91 ──────────────────────────────────────────────────────────────────────
@@ -13653,7 +13654,7 @@ fn f94_with_self_checks_only_the_entries_of_the_visited_self() {
         .with_self(host.clone())
     {
         Ok(_) => None,
-        Err(EncodeError::UnboundedTraitObject(ty)) => Some(*ty),
+        Err(DigitProjectionError::UnboundedTraitObject(ty)) => Some(*ty),
         Err(error) => panic!("another error: {:?}", error),
     };
     // The copy of `item` that the visitor writes with the host.
@@ -14256,7 +14257,7 @@ fn f97_the_head_of_a_path_in_an_expression_is_substituted() {
     })
     .unwrap_err();
     assert!(
-        matches!(err, EncodeError::UnexpectedArgument(_)),
+        matches!(err, DigitProjectionError::UnexpectedArgument(_)),
         "{:?}",
         err
     );
@@ -14405,7 +14406,7 @@ fn f99_the_self_that_ties_the_entry_is_the_one_in_the_outlives_predicate() {
 
 // ── F100 ─────────────────────────────────────────────────────────────────────
 
-/// F100 (fixed): the text of `EncodeError::NeedsSelf` said that the entry "names `Self`, or its
+/// F100 (fixed): the text of `DigitProjectionError::NeedsSelf` said that the entry "names `Self`, or its
 /// generics do".
 ///
 /// Trigger: `trait Tr<'a> where Self: 'a { fn f(&self) -> Rel<'a>; }`: neither `Rel<'a>` nor `<'a>`
@@ -15161,7 +15162,7 @@ fn f109_a_where_predicate_with_a_binder_is_not_a_single_bound() {
     ] {
         let item: ItemTrait = parse_str(&format!("trait Tr {} {{}}", generics)).unwrap();
         match common::complete_generics(&item.generics, &arguments(&into_iter)) {
-            Err(EncodeError::AmbiguousAssociatedType(found)) => assert_eq!(
+            Err(DigitProjectionError::AmbiguousAssociatedType(found)) => assert_eq!(
                 s(&*found),
                 t(parse_quote!(<::std::vec::IntoIter<u8>>::Out)),
                 "{}",

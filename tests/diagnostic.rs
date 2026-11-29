@@ -571,7 +571,7 @@ mod spans {
     //! Runs the tests of the spans of the errors, `tests/crates/spans`.
     //!
     //! The spans of the errors are where a macro reports them (`ErrorItem::span()`, the tokens of its
-    //! notes and help, `EncodeError::span()`), and only a test that knows the line and the column of
+    //! notes and help, `DigitProjectionError::span()`), and only a test that knows the line and the column of
     //! a span can tell a wrong one. Code parsed from a string has them if `proc-macro2` is built with
     //! the feature `span-locations`. A feature is shared by the whole build of a package, and this one
     //! makes the spans larger, which is enough for the deep recursion of other tests
@@ -603,7 +603,7 @@ mod spans {
         assert!(output.status.success(), "{}\n{}", stdout, stderr);
         // The tests ran (the other targets of the package have none): 16 of the Leaker (its errors
         // and its assertions), 4 of the location of the calls the Visitor writes and of the type
-        // item of the impl of an entry, and 2 of `EncodeError`.
+        // item of the impl of an entry, and 2 of `DigitProjectionError`.
         assert!(stdout.contains("test result: ok. 16 passed"), "{}", stdout);
         assert!(stdout.contains("test result: ok. 4 passed"), "{}", stdout);
         assert!(stdout.contains("test result: ok. 2 passed"), "{}", stdout);
