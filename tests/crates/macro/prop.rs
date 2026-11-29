@@ -380,7 +380,8 @@ fn ident(name: &str) -> Ident {
 /// - `generics`: a struct, an enum or a union with no `Self`, in `enter_generics(..)`.
 /// - `trait`: a trait without a generic associated type, in `enter_trait(..)`.
 /// - `impl`: an impl in `enter_impl(.., None, ..)`, where only the arguments of the trait are
-///   visited (the shape of a macro that resolves the trait by its name, so it gives none). The generics and the items of the impl are not analyzed, and not compared.
+///   visited (the shape of a macro that resolves the trait by its name, so it gives none). The
+///   generics and the items of the impl are not analyzed, and not compared.
 ///
 /// `via` (`Args::via`) analyzes the item within its scope by other calls of the same API; the
 /// analysis must be that of the plain scope ([`leak()`] compares them). `"view"` and `"nested"`
@@ -1265,7 +1266,7 @@ pub(crate) struct Position {
 type Host = (Type, Path);
 
 /// `scope`: how the item is analyzed (`Args::scope`). With `impl`, only the fragments the scope
-/// visits are positions: the self type and the arguments of the trait.
+/// visits are positions: the arguments of the trait.
 fn collect_positions(item: &Item, host: Option<&Host>, args: &Args) -> Vec<Position> {
     let mut out = Vec::new();
     collect_item(item, &mut out, host, args.scope == "impl", args.bodies);
@@ -1485,7 +1486,7 @@ fn collect_item(
                 trait_ref: i.trait_.as_ref().map(|(_, path, _)| path.clone()),
                 bound: false,
             });
-            push(&[&i.generics], &sub, &i.self_ty);
+            // The copy names the self type by crate A's alias of it: no position.
             if let Some((_, path, _)) = &i.trait_ {
                 for seg in &path.segments {
                     if let PathArguments::AngleBracketed(args) = &seg.arguments {

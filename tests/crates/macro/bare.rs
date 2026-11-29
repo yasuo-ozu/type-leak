@@ -106,8 +106,8 @@ impl Spellings {
 
 /// The bare spellings in `item`.
 ///
-/// With `fragments_only`, in the fragments of an impl that `enter_impl` visits (the self type and
-/// the arguments of the trait): its generics and items are not analyzed there.
+/// With `fragments_only`, in the fragments of an impl that `enter_impl` visits (the arguments of
+/// the trait): its self type, generics and items are not analyzed there.
 pub(crate) fn spellings(item: &Item, fragments_only: bool) -> Spellings {
     #[derive(Default)]
     struct Found {
@@ -147,7 +147,6 @@ pub(crate) fn spellings(item: &Item, fragments_only: bool) -> Spellings {
     let mut found = Found::default();
     match item {
         Item::Impl(i) if fragments_only => {
-            found.visit_type(&i.self_ty);
             if let Some((_, path, _)) = &i.trait_ {
                 for seg in &path.segments {
                     found.visit_path_arguments(&seg.arguments);

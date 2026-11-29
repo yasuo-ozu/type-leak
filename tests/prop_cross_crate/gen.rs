@@ -6067,8 +6067,10 @@ impl Gen {
                 self.tags.insert(TAG_IMPL_SELF_CUT.to_string());
             }
         }
-        let scope = self.impl_scope(&format!("{}{}", sk.params(), sk.where_clause()));
-        let attr = self.attr_with(ann, scope);
+        // `enter_impl` visits only the arguments of the trait, which an inherent impl has none of:
+        // the draw stays, so that the items are the same, and the impl goes to `intern_impl`.
+        let _ = self.impl_scope(&format!("{}{}", sk.params(), sk.where_clause()));
+        let attr = self.attr_with(ann, "");
         format!(
             "{}impl{} {}{} {{\n{}\n}}\n",
             attr,
