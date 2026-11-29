@@ -135,12 +135,7 @@ pub fn substitute_type(
     self_ty: Option<&Type>,
 ) -> Result<Type, DigitProjectionError> {
     let mut substitute = site.borrow().substitute(self_ty)?;
-    let mut ty = ty.clone();
-    if let Some(self_ty) = self_ty {
-        SelfAsParam(self_ty).visit_type_mut(&mut ty);
-    }
-    substitute.visit_type_mut(&mut ty);
-    Ok(ty)
+    Ok(write_type(&mut substitute, ty, self_ty))
 }
 
 /// `arg` written at `site`, as [`substitute_type()`] writes a type.
@@ -152,6 +147,44 @@ pub fn substitute_arg(
         .substitute(None)?
         .visit_generic_argument_mut(arg);
     Ok(())
+}
+
+/// `ty` written by `substitute`, which `Site::substitute(self_ty)` gave.
+fn write_type(substitute: &mut Substitute, ty: &Type, self_ty: Option<&Type>) -> Type {
+    let mut ty = ty.clone();
+    if let Some(self_ty) = self_ty {
+        SelfAsParam(self_ty).visit_type_mut(&mut ty);
+    }
+    substitute.visit_type_mut(&mut ty);
+    ty
+}
+
+/// [`substitute_type()`] for one site and one `self_ty` that writes many types: the `Substitute`
+/// is built at the first one.
+pub struct SiteWriter {
+    site: Site,
+    self_ty: Option<Type>,
+    substitute: Option<Substitute>,
+}
+
+impl SiteWriter {
+    pub fn new(site: Site, self_ty: Option<&Type>) -> Self {
+        SiteWriter {
+            site,
+            self_ty: self_ty.cloned(),
+            substitute: None,
+        }
+    }
+
+    /// `ty` written at the site, as `substitute_type(ty, site, self_ty)`.
+    pub fn write_type(&mut self, ty: &Type) -> Result<Type, DigitProjectionError> {
+        let self_ty = self.self_ty.as_ref();
+        if self.substitute.is_none() {
+            self.substitute = Some(self.site.substitute(self_ty)?);
+        }
+        let substitute = self.substitute.as_mut().expect("built");
+        Ok(write_type(substitute, ty, self_ty))
+    }
 }
 
 /// Names `Self` [`SELF_PARAM`] where the `Substitute` replaces a type (a type, the head of a path in
