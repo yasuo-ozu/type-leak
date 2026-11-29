@@ -125,8 +125,8 @@ pub trait Repeater {
 /// Give each crate the path as it names the module: `crate::__repeater` in crate A (a
 /// `macro_rules!` may give `$crate::__repeater`), `::a::__repeater` in crate B. The module can be
 /// anywhere in crate A that crate B can reach by the path (each module on the way must be `pub`).
-/// Both crates must give the same `M`. Any `M` of 1 or more works; 16 or 17 traits compile fastest
-/// for a crate with many entries that need `Self`.
+/// Both crates must give the same `M`. Any `M` of 1 or more works; an odd `M`, such as 17, compiles
+/// fastest for a crate with many entries that need `Self`.
 ///
 /// ```
 /// # use type_leak::*;
