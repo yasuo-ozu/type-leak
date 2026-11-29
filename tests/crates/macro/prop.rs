@@ -6866,33 +6866,47 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
     // names it leaks: the ordinary Referrer's crate only (the others do not ask for it).
     let mut more = TokenStream::new();
     if inst.is_some() || shadow.is_some() {
-        let referrer = crate::recovered(result.clone());
-        if let Some(seed) = inst {
-            let ask = InstAsk {
-                seed,
-                lifetime_args,
-            };
-            let (tokens, n, [elided, entry, elided_pairs, entry_pairs]) = instance_part(
-                &referrer,
-                context,
-                &item,
-                &whole_item,
-                &args,
-                &path,
-                dyn_host,
-                ask,
-            )?;
-            more.extend(tokens);
-            counted("inst", id, n);
-            counted("inst_elided", id, elided);
-            counted("inst_elided_entry", id, entry);
-            counted("inst_elided_candidates", id, elided_pairs);
-            counted("inst_elided_entry_candidates", id, entry_pairs);
+        // A cut copy here writes none of the errors, which assuming them would remove the entries
+        // of (`Referrer::assume()`): its Referrer is as the copy's.
+        let referrer = match args.cut {
+            true => result.clone(),
+            false => crate::recovered(result.clone()),
+        };
+        let made = (|| -> Result<()> {
+            if let Some(seed) = inst {
+                let ask = InstAsk {
+                    seed,
+                    lifetime_args,
+                };
+                let (tokens, n, [elided, entry, elided_pairs, entry_pairs]) = instance_part(
+                    &referrer,
+                    context,
+                    &item,
+                    &whole_item,
+                    &args,
+                    &path,
+                    dyn_host,
+                    ask,
+                )?;
+                more.extend(tokens);
+                counted("inst", id, n);
+                counted("inst_elided", id, elided);
+                counted("inst_elided_entry", id, entry);
+                counted("inst_elided_candidates", id, elided_pairs);
+                counted("inst_elided_entry_candidates", id, entry_pairs);
+            }
+            if let Some(seed) = shadow {
+                let hidden = shadow_check(&referrer, context, &item, &args, &path, dyn_host, seed)?;
+                counted("shadow", id, hidden);
+            }
+            Ok(())
+        })();
+        // What `complete_args()` writes of the whole item's defaults, the cut copy does not: its
+        // errors are not this copy's to report.
+        if args.cut {
+            let _ = referrer.finish();
         }
-        if let Some(seed) = shadow {
-            let hidden = shadow_check(&referrer, context, &item, &args, &path, dyn_host, seed)?;
-            counted("shadow", id, hidden);
-        }
+        made?;
     }
     // `TYPE_LEAK_PROP_DUMP=<id>` prints what the copy at an instantiation adds, to debug it.
     if std::env::var("TYPE_LEAK_PROP_DUMP").is_ok_and(|dump| dump == id.to_string()) {
