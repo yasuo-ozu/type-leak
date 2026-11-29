@@ -3091,3 +3091,12 @@ fn the_copy_of_an_impl_of_a_pub_struct_in_a_module_is_written() {
     let get: fn(&c::Pub9324) -> Rel9324<Pub9324> = c::Pub9324::get;
     let _ = (copy, get);
 }
+
+/// Fixture 9325: the impl whose method declares `'__tl_s0` builds and forwards.
+#[test]
+fn a_method_that_declares_a_name_of_the_library_gets_another() {
+    use type_leak_test_leaker::p9325::Take9325;
+    use type_leak_test_referrer::p9325::{Arg9325, Inner9325, Outer9325};
+    let (x, y) = (1u8, 2u8);
+    assert_eq!(*Outer9325(Inner9325).take(Arg9325(&x), &y), 2);
+}

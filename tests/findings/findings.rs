@@ -20416,6 +20416,7 @@ fn f142_an_argument_with_a_lifetime_breaks_the_elided_output_of_a_method_at_a_us
             fn n(x: Rel<T>, y: &u8) -> &u8;
             fn k(&self, x: T, y: &u8) -> &u8;
             fn b(self: &Box<Self>, x: T, y: &u8) -> &u8;
+            fn o<'__tl_s0>(x: T, y: &u8) -> &u8;
         }
     );
     let mut leaker = common::std_leaker();
@@ -20459,6 +20460,8 @@ fn f142_an_argument_with_a_lifetime_breaks_the_elided_output_of_a_method_at_a_us
             "k  (& self, x : L < 'b >, y : & u8) -> & u8",
             // A receiver with a lifetime: each type alone, as before.
             "b  (self : & Box < Self >, x : L < 'b >, y : & u8) -> & u8",
+            // A name that the method declares is not made again (E0403).
+            "o < '__tl_s0 , '__tl_s1 > (x : L < 'b >, y : & '__tl_s1 u8) -> & '__tl_s1 u8",
         ]
     );
     // The path of `n` has the argument.

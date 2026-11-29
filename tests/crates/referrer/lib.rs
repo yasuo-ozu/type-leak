@@ -982,3 +982,24 @@ pub mod p9324 {
         nested(c, 0, 1)
     );
 }
+
+/// 9325: the impl for `Arg9325<'b>`, whose method declares `'__tl_s0` itself: the elided output is
+/// named `'__tl_s1`.
+pub mod p9325 {
+    use type_leak_test_leaker::p9325::Take9325;
+
+    pub struct Arg9325<'a>(pub &'a u8);
+
+    pub struct Inner9325;
+
+    impl<'b> Take9325<Arg9325<'b>> for Inner9325 {
+        fn take<'__tl_s0, 'y>(self, x: Arg9325<'b>, y: &'y u8) -> &'y u8 {
+            let _ = x;
+            y
+        }
+    }
+
+    pub struct Outer9325(pub Inner9325);
+
+    type_leak_test_leaker::p9325::Take9325!(impl<'b> Take9325<Arg9325<'b>> for Outer9325 => 0);
+}

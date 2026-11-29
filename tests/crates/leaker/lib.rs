@@ -3935,3 +3935,14 @@ pub mod p9324 {
         ];
     }
 }
+
+/// Fixture 9325: the method of fixture 9310 declares `'__tl_s0` itself. The impl that the Referrer's
+/// crate writes through `complete_args()` declared it twice (E0403).
+pub mod p9325 {
+    use type_leak_test_macro::leak;
+
+    #[leak(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9325)]
+    pub trait Take9325<T> {
+        fn take<'__tl_s0>(self, x: T, y: &u8) -> &u8;
+    }
+}

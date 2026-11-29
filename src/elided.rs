@@ -262,10 +262,17 @@ impl MethodSig<'_> {
 /// as it does for a function pointer ([`fold_bare_fn()`]): the name is declared on the function.
 /// Returns `false`, writing nothing, where a receiver has a lifetime.
 pub(crate) fn write_as_fn_pointer(sig: &mut Signature, write: impl FnOnce(&mut Type)) -> bool {
+    // The pointer declares the function's lifetimes while it is written: no name is made twice.
+    let own: syn::punctuated::Punctuated<GenericParam, Token![,]> = (sig.generics.lifetimes())
+        .map(|param| GenericParam::Lifetime(LifetimeParam::new(param.lifetime.clone())))
+        .collect();
     let mut method = MethodSig { sig, binder: None };
     let mut ty = match method.parts() {
         Some((_, inputs, output)) => Type::BareFn(TypeBareFn {
-            lifetimes: None,
+            lifetimes: (!own.is_empty()).then(|| BoundLifetimes {
+                lifetimes: own.clone(),
+                ..Default::default()
+            }),
             unsafety: None,
             abi: None,
             fn_token: Default::default(),
@@ -293,7 +300,10 @@ pub(crate) fn write_as_fn_pointer(sig: &mut Signature, write: impl FnOnce(&mut T
         }
         *output = written.output;
     }
-    method.binder = written.lifetimes;
+    method.binder = written.lifetimes.and_then(|mut binder| {
+        binder.lifetimes = binder.lifetimes.into_iter().skip(own.len()).collect();
+        Some(binder).filter(|binder| !binder.lifetimes.is_empty())
+    });
     method.declare();
     true
 }
