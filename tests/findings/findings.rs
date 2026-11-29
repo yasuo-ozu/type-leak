@@ -3957,14 +3957,14 @@ fn f32_parentheses_only_where_rustc_needs_them() {
     let self_tys: Vec<(Type, &str)> = vec![
         (
             parse_quote!(dyn ::p::A + Send),
-            "pub trait Tr { fn p (& self , a : & (dyn :: p :: A + Send + 'static) , b : * const (dyn \
-             :: p :: A + Send + 'static)) where & 'static (dyn :: p :: A + Send + 'static) : Clone ; }",
+            "pub trait Tr { fn p (& self , a : & (dyn :: p :: A + Send) , b : * const (dyn :: p :: A \
+             + Send)) where & 'static (dyn :: p :: A + Send) : Clone ; }",
         ),
-        // A trait object without a bound gets one (`with_self()`).
+        // A trait object is written as given: no entry here needs `Self: 'a` (`with_self()`).
         (
             parse_quote!(dyn ::p::A),
-            "pub trait Tr { fn p (& self , a : & (dyn :: p :: A + 'static) , b : * const (dyn :: p :: \
-             A + 'static)) where & 'static (dyn :: p :: A + 'static) : Clone ; }",
+            "pub trait Tr { fn p (& self , a : & dyn :: p :: A , b : * const dyn :: p :: A) where & \
+             'static dyn :: p :: A : Clone ; }",
         ),
         (
             parse_quote!(dyn ::p::A + 'static),
@@ -13639,8 +13639,8 @@ fn f95_a_conflict_that_holds_a_bare_identifier_is_copied_whole() {
 /// Self>; }` and `trait Plain { fn name(&self) -> Name<Self>; }`: `visitor(plain, ..).with_self(dyn
 /// Shape)` was `Err(UnboundedTraitObject)` (also for a nested item).
 /// Fix: `with_self()` checked only the entries whose `self_ty` is the visited context's. Now it
-/// refuses nothing: `dyn Shape` is written `(dyn Shape + 'static)` (#22 W1), so no entry can refuse
-/// the host, and a host of another `Self` is never written.
+/// refuses nothing: for an entry with `Self: 'a`, `dyn Shape` is written `(dyn Shape + 'static)`
+/// (#22 W1, F157), and a host of another `Self` is never written.
 #[test]
 fn f94_with_self_checks_only_the_entries_of_the_visited_self() {
     let projection = common::projection(parse_quote!(Repeater), 7);
@@ -13691,15 +13691,10 @@ fn f94_with_self_checks_only_the_entries_of_the_visited_self() {
     let referrer = leaker.into_referrer().clean();
     assert!(has_outlives(&referrer, "Ref < 'a , Self >"));
     let name_entry = common::entry_id_at(&referrer, entry_index(&referrer, "Name < Self >"));
-    for (host, written_host) in [(&bare, &bare_written), (&bounded, &bounded)] {
+    // No `Self: 'a`: the host as given.
+    for host in [&bare, &bounded] {
         assert_eq!(refused(&referrer, plain_id, host), None, "{}", s(host));
-        let call = common::entry_path(
-            &parse_quote!(Repeater),
-            7,
-            name_entry,
-            written_host,
-            quote!(),
-        );
+        let call = common::entry_path(&parse_quote!(Repeater), 7, name_entry, host, quote!());
         let expected: ItemTrait = parse_quote!(
             pub trait Plain {
                 fn name(&self) -> #call;
@@ -13712,7 +13707,8 @@ fn f94_with_self_checks_only_the_entries_of_the_visited_self() {
             s(host)
         );
     }
-    // The entry of the visited item itself, with `Self: 'a`, fits the host without a bound too.
+    // The entry of the visited item itself, with `Self: 'a`, fits the host without a bound too: its
+    // path has `+ 'static`, the `Self` of the copy is the host as given.
     for (host, written_host) in [(&bare, &bare_written), (&bounded, &bounded)] {
         assert_eq!(refused(&referrer, borrowing_id, host), None, "{}", s(host));
         let ref_entry = common::entry_id_at(&referrer, entry_index(&referrer, "Ref < 'a , Self >"));
@@ -13726,7 +13722,7 @@ fn f94_with_self_checks_only_the_entries_of_the_visited_self() {
         let expected: ItemTrait = parse_quote!(
             pub trait Borrowing<'a>
             where
-                #written_host: 'a,
+                #host: 'a,
             {
                 fn get(&self) -> #call;
             }
@@ -13816,15 +13812,9 @@ fn f94_with_self_checks_only_the_entries_of_the_visited_self() {
             }
         }
     );
-    for (host, written_host) in [(&bare, &bare_written), (&bounded, &bounded)] {
+    for host in [&bare, &bounded] {
         assert_eq!(refused(&referrer, outer_id, host), None, "{}", s(host));
-        let call = common::entry_path(
-            &parse_quote!(Repeater),
-            7,
-            name_entry,
-            written_host,
-            quote!(),
-        );
+        let call = common::entry_path(&parse_quote!(Repeater), 7, name_entry, host, quote!());
         let expected = common::compact(&outer).replace("Name<Self>", &common::compact(&call));
         assert_eq!(
             written(&referrer, outer_id, host, Item::Trait(outer.clone())).replace(' ', ""),
@@ -15119,10 +15109,7 @@ fn f108_self_with_a_path_after_it_in_macro_tokens_is_written_in_angle_brackets()
         ),
         (
             "dyn A + B",
-            quote!(::p::m!(
-                <(dyn A + B + 'static)>::LEN,
-                [<(dyn A + B + 'static)>::A; 2]
-            )),
+            quote!(::p::m!(<dyn A + B>::LEN, [<dyn A + B>::A; 2])),
         ),
         ("Host", quote!(::p::m!(Host::LEN, [Host::A; 2]))),
     ] {
@@ -21434,5 +21421,77 @@ fn f156_an_inherent_item_of_a_qualified_type_in_an_array_length_is_leaked_with_t
         let referrer = leaker.into_referrer();
         assert!(referrer.errors().is_empty(), "{:?}", referrer.errors());
         assert_eq!(common::type_texts(&referrer), [entry]);
+    }
+}
+
+// ── F157 ─────────────────────────────────────────────────────────────────────
+
+/// F157 (fixed): `with_self()` wrote every trait object host with no lifetime bound with `+
+/// 'static` (#22 W1), which is not the impl's type for a trait with a lifetime bound of its own.
+///
+/// Trigger: crate A's `impl<'a> Plain<'a> for dyn Inner<'a>` with `trait Inner<'a>: 'a`, whose
+/// entry `Rel<Self>` needs no `Self: 'a`, copied with the host `dyn Inner<'a>`: the copy wrote
+/// `<(dyn Inner<'a> + 'static) as ..>::Type`, while the impl's `dyn Inner<'a>` is `+ 'a` (fixture
+/// 9326: a lifetime error on stable, E0495 on 1.56).
+/// Fix: the host is written as given; a trait object with no lifetime bound gets `+ 'static` only
+/// for an entry that needs `Self: 'a`, which refused it before #22 W1. There a host whose trait has
+/// its own lifetime bound must be written with it (`dyn Inner<'a> + 'a`).
+#[test]
+fn f157_a_trait_object_host_is_written_as_given_where_no_entry_needs_self_outlives() {
+    let plain: ItemTrait = parse_quote!(
+        trait Plain<'a> {
+            fn rel(&self) -> Rel<Self>;
+        }
+    );
+    let hosted: ItemTrait = parse_quote!(
+        trait Hosted<'a>
+        where
+            Self: 'a,
+        {
+            fn me(&self) -> Wrap<'a, Self>;
+        }
+    );
+    // The trait, the host, and the host of the entry's path with what `&'a` holds, if any.
+    let rows: Vec<(&ItemTrait, Type, &str)> = vec![
+        // As given: `<dyn Inner<'a> as ..>` is the impl's `dyn Inner<'a> + 'a`.
+        (&plain, parse_quote!(dyn Inner<'a>), "<dynInner<'a>as"),
+        (
+            &plain,
+            parse_quote!(dyn Inner<'a> + 'a),
+            "<dynInner<'a>+'aas",
+        ),
+        // `Self: 'a`: the bound must be written, else it is `'static`.
+        (
+            &hosted,
+            parse_quote!(dyn Inner<'a> + 'a),
+            "<dynInner<'a>+'aasRepeater",
+        ),
+        (
+            &hosted,
+            parse_quote!(dyn Inner<'a>),
+            "<(dynInner<'a>+'static)asRepeater",
+        ),
+    ];
+    for (tr, host, written) in rows {
+        let mut leaker = Leaker::with_rule(Rules::new().primitive().prelude());
+        let context = leaker.intern_trait(tr);
+        let referrer = leaker.into_referrer().clean();
+        let projection = common::projection(parse_quote!(Repeater), 7);
+        let mut copy = tr.clone();
+        referrer
+            .visitor(context, &projection)
+            .with_self(host.clone())
+            .unwrap()
+            .visit_item_trait_mut(&mut copy);
+        let text = common::compact(&copy);
+        assert!(text.contains(written), "{}: {}", s(&host), text);
+        // `'static` is written only where the row says so.
+        assert_eq!(
+            text.contains("'static"),
+            written.contains("'static"),
+            "{}",
+            text
+        );
+        let _ = referrer.finish();
     }
 }

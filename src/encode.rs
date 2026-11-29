@@ -376,9 +376,9 @@ fn referent_of_reference(ty: &Type) -> std::result::Result<Type, EncodeError> {
     }
 }
 
-/// `ty` as a host: a trait object with no lifetime bound gets `+ 'static`, in parentheses. A bare
-/// `dyn Tr` means `+ 'static` as the self type of an impl, but takes the lifetime of a reference
-/// (`&'x dyn Tr`) where the host is written.
+/// `ty` as a host: a trait object with no lifetime bound gets `+ 'static`, in parentheses, which it
+/// means as the self type of an impl if its trait has no lifetime bound of its own. Behind a
+/// reference (`&'x dyn Tr`) it would take `'x`.
 pub(crate) fn with_static_bound(ty: Type) -> Type {
     match unwrap_type_group(&ty) {
         Type::TraitObject(object) if !has_lifetime_bound(object) => {

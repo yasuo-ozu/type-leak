@@ -21,6 +21,7 @@ use crate::util::{
     trait_head, type_mentions_self, type_names, ReplaceSelf, Sorted,
 };
 use proc_macro2::{Literal, Punct, Spacing, Span, TokenStream, TokenTree};
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::{Rc, Weak};
@@ -1576,16 +1577,10 @@ where
     fn write(&self, ix: usize, original: &Type) -> Option<Type> {
         let (_, context) = self.referrer.entry(ix);
         let own;
-        let self_ty = match (self.nested, &context.self_ty) {
+        let given = match (self.nested, &context.self_ty) {
             // The impl of the entry is for the Leaker's item, which the copy's `Self` is not.
             (Some(nested), Some(SelfRequirement::Type(_) | SelfRequirement::Bound(_))) => {
-                // `<dyn Tr as ..>` means what the impl's `dyn Tr` does, but `&'a dyn Tr` (for
-                // `Self: 'a`) does not: there a bare trait object gets `'static` (`with_self()`).
-                let answer = nested.self_ty(self.nested_self)?;
-                own = match context.self_outlives.is_empty() {
-                    true => answer,
-                    false => with_static_bound(answer),
-                };
+                own = nested.self_ty(self.nested_self)?;
                 &own
             }
             _ => match self.self_ty {
@@ -1599,13 +1594,24 @@ where
         if self.at.signature.map_or(false, SignatureFacts::probing) {
             return Some(unit_type());
         }
-        match self.projection.type_of(self_ty, context, EntryId::new(ix)) {
+        let self_ty = entry_host(given, context);
+        match self.projection.type_of(&self_ty, context, EntryId::new(ix)) {
             Ok(written) => Some(located_at(written, original)),
             Err(error) => {
                 self.failed.borrow_mut().get_or_insert(error);
                 None
             }
         }
+    }
+}
+
+/// The host of an entry of `context`: `host` as given, but a bare trait object gets `+ 'static`
+/// where the entry needs `Self: 'a`. `<dyn Tr as ..>` means what the impl's `dyn Tr` does, but
+/// `&'a dyn Tr` takes `'a`.
+fn entry_host<'t>(host: &'t Type, context: &Context) -> Cow<'t, Type> {
+    match context.self_outlives.is_empty() {
+        true => Cow::Borrowed(host),
+        false => Cow::Owned(with_static_bound(host.clone())),
     }
 }
 
@@ -1889,13 +1895,14 @@ where
     /// are written with `()` whatever `self_ty` is ([`SelfRequirement::Public`]); a bound of the
     /// copy that names `Self` still gets `self_ty`.
     ///
-    /// A trait object with no lifetime bound (`dyn Tr`) is written `(dyn Tr + 'static)`, which is
-    /// what it means as the self type of an impl: `&Self` keeps its meaning. Any other type is
-    /// written as given.
+    /// `self_ty` is written as given (behind `&` in the copy, a bare `dyn Tr` takes the lifetime of
+    /// the reference). For an entry that needs `Self: 'a`, a trait object with no lifetime bound is
+    /// written `(dyn Tr + 'static)`, what it means as the self type of an impl; a host whose trait
+    /// has its own lifetime bound must be written with it (`dyn Inner<'a> + 'a`).
     ///
     /// The result is always `Ok`.
     pub fn with_self(mut self, self_ty: Type) -> std::result::Result<Self, EncodeError> {
-        self.state.written_self = Some(with_static_bound(self_ty));
+        self.state.written_self = Some(self_ty);
         Ok(self)
     }
 

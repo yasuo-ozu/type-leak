@@ -3652,9 +3652,9 @@ pub mod p9305 {
     }
 }
 
-/// Fixture 9306 (#22 W1): traits whose entries need `Self`, copied for a trait object host with no
-/// lifetime bound (`dyn Shape9306`). As the self type of an impl that means `+ 'static`: the copy
-/// writes `&Self`, and the `&'a Self` that `Self: 'a` adds to the arguments of an entry, with it.
+/// Fixture 9306 (#22 W1, F157): traits whose entries need `Self`, copied for a trait object host
+/// with no lifetime bound (`dyn Shape9306`). The host is written as given, but the `&'a Self` that
+/// `Self: 'a` adds to the arguments of an entry has `+ 'static`, what it means in the impl.
 pub mod p9306 {
     use core::marker::PhantomData;
     use type_leak_test_macro::leak;
@@ -4185,5 +4185,29 @@ pub mod p9322 {
     #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9322)]
     pub struct S9322 {
         pub a: [u8; <Rel9322>::N],
+    }
+}
+
+/// Fixture 9326 (F157): a trait object host of a trait with a lifetime bound of its own
+/// (`Inner9326<'a>: 'a`), for an entry that needs no `Self: 'a`. The host was written with `+
+/// 'static`, which is not the impl's `dyn Inner9326<'a>` (`+ 'a`): the Referrer's crate failed to
+/// build.
+pub mod p9326 {
+    use core::marker::PhantomData;
+    use type_leak_test_macro::leak;
+
+    pub trait Inner9326<'a>: 'a {}
+
+    pub struct Rel<T: ?Sized>(pub PhantomData<*const T>);
+
+    #[leak(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9326)]
+    pub trait Plain9326<'a> {
+        fn rel(&self) -> Rel<Self>;
+    }
+
+    impl<'a> Plain9326<'a> for dyn Inner9326<'a> {
+        fn rel(&self) -> Rel<Self> {
+            Rel(PhantomData)
+        }
     }
 }

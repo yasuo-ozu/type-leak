@@ -720,11 +720,12 @@ pub mod p9305 {
     });
 }
 
-/// 9306 (#22 W1): copies for the host `dyn Shape9306`, which has no lifetime bound. `&Self` is `&'x
-/// (dyn Shape9306 + 'static)` as in the original (`same()` returns it as it takes it), and the path of
-/// the entry `Rel<Self>` has the host, so it is the `Rel` of the Leaker's crate (`rel()`). The second
-/// entry has `Self: 'a`, which adds `&'a host` to its path (`wrapped()`). `Rel` and `Wrap` are not in
-/// scope here.
+/// 9306 (#22 W1, F157): copies for the host `dyn Shape9306`, which has no lifetime bound. The host
+/// is written as given: `&'x Self` is `&'x dyn Shape9306`, which takes `'x` (`same()`), and the path
+/// of the entry `Rel<Self>` has the host, which means `+ 'static` there as in the impl, so it is the
+/// `Rel` of the Leaker's crate (`rel()`). The second entry has `Self: 'a`: its host is `(dyn
+/// Shape9306 + 'static)`, which `&'a host` in its path needs (`wrapped()`). `Rel` and `Wrap` are not
+/// in scope here.
 pub mod p9306 {
     use core::marker::PhantomData;
 
@@ -734,7 +735,7 @@ pub mod p9306 {
         impl Local9306<'static> {
             pub fn same<'x>(
                 x: PhantomData<*mut &'x Self>,
-            ) -> PhantomData<*mut &'x (dyn ::type_leak_test_leaker::p9306::Shape9306 + 'static)> {
+            ) -> PhantomData<*mut &'x (dyn ::type_leak_test_leaker::p9306::Shape9306 + 'x)> {
                 x
             }
             pub fn rel(
@@ -1157,6 +1158,24 @@ pub mod p9322 {
     type_leak_test_leaker::__tl_type_S9322!(copy [] {
         pub struct LocalS9322 {
             pub a: [u8; <Rel9322>::N],
+        }
+    });
+}
+
+/// 9326 (F157): the copy for the host `dyn Inner9326<'a>`, written as given: `<dyn Inner9326<'a> as
+/// ..>` is the impl's `dyn Inner9326<'a> + 'a` (`Rel` is not in scope here).
+pub mod p9326 {
+    use core::marker::PhantomData;
+
+    pub struct Local9326<'a>(pub PhantomData<&'a ()>);
+
+    type_leak_test_leaker::p9326::Plain9326!(copy [dyn ::type_leak_test_leaker::p9326::Inner9326<'a>] {
+        impl<'a> Local9326<'a> {
+            pub fn rel(
+                r: Rel<Self>,
+            ) -> ::type_leak_test_leaker::p9326::Rel<dyn ::type_leak_test_leaker::p9326::Inner9326<'a>> {
+                r
+            }
         }
     });
 }

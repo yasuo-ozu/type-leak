@@ -978,12 +978,13 @@ fn test_visitor_names_the_elided_lifetime_of_a_bound_where_the_path_names_a_life
     );
 }
 
-/// `Visitor::with_self()` writes a trait object host with no lifetime bound as `(dyn Tr + 'static)`,
-/// wherever the copy has the host: `Self`, `Self::A`, `&Self`, the host of an entry and its `Self:
-/// 'a` argument. As the self type of an impl a bare `dyn Tr` means that, but behind `&'x` it would
-/// take `'x` (#22 W1). A host with a bound, or another type, is written as given.
+/// `Visitor::with_self()` writes the host as given wherever the copy has `Self` (`Self`, `Self::A`,
+/// `&Self`), but a trait object with no lifetime bound gets `+ 'static` in the path of an entry that
+/// needs `Self: 'a` and in the `&'a ..` that this adds: there a bare `dyn Tr` would take `'a`, which
+/// is not what it means as the self type of an impl (#22 W1, F157). A host with a bound, or another
+/// type, is written as given there too.
 #[test]
-fn with_self_writes_a_trait_object_host_without_a_lifetime_bound_with_static() {
+fn with_self_writes_static_on_a_trait_object_host_only_where_self_outlives() {
     let projection = common::projection(parse_quote!(Repeater), 7);
     let tr: ItemTrait = parse_quote! {
         trait Tr<'a> where Self: 'a {
@@ -996,30 +997,36 @@ fn with_self_writes_a_trait_object_host_without_a_lifetime_bound_with_static() {
     let referrer = leaker.into_referrer().clean();
     assert_eq!(referrer.iter().count(), 1);
     let entry = common::entry_id_at(&referrer, 0);
-    // The host given, the type written where `Self` is, and the type behind `&` and in `&'a ..`.
-    let cases: Vec<(Type, Type, Type)> = vec![
+    // The host given, the type written behind `&` for `&Self`, and the host of the entry and the
+    // type behind `&'a` in its arguments.
+    let cases: Vec<(Type, Type, Type, Type)> = vec![
         (
+            parse_quote!(dyn Shape),
             parse_quote!(dyn Shape),
             parse_quote!((dyn Shape + 'static)),
             parse_quote!((dyn Shape + 'static)),
         ),
         (
             parse_quote!(dyn Shape + Send),
+            parse_quote!((dyn Shape + Send)),
             parse_quote!((dyn Shape + Send + 'static)),
             parse_quote!((dyn Shape + Send + 'static)),
         ),
         (
+            parse_quote!((dyn Shape)),
             parse_quote!((dyn Shape)),
             parse_quote!((dyn Shape + 'static)),
             parse_quote!((dyn Shape + 'static)),
         ),
         (
             parse_quote!(dyn Shape + 'static),
+            parse_quote!((dyn Shape + 'static)),
             parse_quote!(dyn Shape + 'static),
             parse_quote!((dyn Shape + 'static)),
         ),
         (
             parse_quote!(dyn Shape + 'h),
+            parse_quote!((dyn Shape + 'h)),
             parse_quote!(dyn Shape + 'h),
             parse_quote!((dyn Shape + 'h)),
         ),
@@ -1027,10 +1034,16 @@ fn with_self_writes_a_trait_object_host_without_a_lifetime_bound_with_static() {
             parse_quote!(::std::boxed::Box<dyn Shape>),
             parse_quote!(::std::boxed::Box<dyn Shape>),
             parse_quote!(::std::boxed::Box<dyn Shape>),
+            parse_quote!(::std::boxed::Box<dyn Shape>),
         ),
-        (parse_quote!(Host), parse_quote!(Host), parse_quote!(Host)),
+        (
+            parse_quote!(Host),
+            parse_quote!(Host),
+            parse_quote!(Host),
+            parse_quote!(Host),
+        ),
     ];
-    for (given, written, behind) in cases {
+    for (given, as_referent, host, behind) in cases {
         let mut copy = tr.clone();
         referrer
             .visitor(context, &projection)
@@ -1041,13 +1054,13 @@ fn with_self_writes_a_trait_object_host_without_a_lifetime_bound_with_static() {
             &parse_quote!(Repeater),
             7,
             entry,
-            &written,
+            &host,
             quote!(&'a (), &'a #behind),
         );
         let expected: ItemTrait = parse_quote! {
-            trait Tr<'a> where #written: 'a {
+            trait Tr<'a> where #given: 'a {
                 type A;
-                fn f(&self, x: &#behind, y: ::std::boxed::Box<#written>, z: <#written>::A) -> #call;
+                fn f(&self, x: &#as_referent, y: ::std::boxed::Box<#given>, z: <#given>::A) -> #call;
             }
         };
         assert_eq!(
@@ -1124,7 +1137,7 @@ fn with_nested_self_writes_a_trait_object_with_static_where_self_outlives() {
 /// the copy writes it as written, and the others through the Repeater. `DigitProjection::type_of()`
 /// refuses a context with such a const (`EncodeError::UnsupportedConstType`), which only a changed
 /// copy of a context can have. (`EncodeError::UnboundedTraitObject` cannot happen during a visit
-/// either: `with_self()` writes `+ 'static` for the host.)
+/// either: the visitor gives a bare trait-object host `+ 'static` where an entry needs `Self: 'a`.)
 #[test]
 fn a_type_that_uses_a_const_without_a_slot_is_written_as_written() {
     let tr: ItemTrait = parse_quote! {
