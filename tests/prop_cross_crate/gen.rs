@@ -4761,15 +4761,6 @@ impl Gen {
                 .collect();
             variants.push(fields);
         }
-        // What rustc infers from the fields (`inferred_outlives`), a witness has no field to infer
-        // from: a bound of the item that names `Self` would need it there, so the item has none
-        // (nor the predicates of `hidden_elision` below).
-        if base.infer {
-            sk.preds.retain(|p| !has_word(p, "Self"));
-            for t in sk.tys.iter_mut() {
-                t.bound_texts.retain(|b| !has_word(b, "Self"));
-            }
-        }
         // A function pointer or trait object that names a type parameter in the input that gives
         // its elided lifetime to the output (`ELIDED_PARAM_PERCENT`), decided by the hash of the
         // state, which draws nothing. An enum's variant with no field is written without a draw
@@ -4886,6 +4877,15 @@ impl Gen {
             phantoms.push("::core::marker::PhantomData<*const Self>".to_string());
         }
         self.preds(Level::Item, &sc, &mut sk, 2);
+        // What rustc infers from the fields (`inferred_outlives`), a witness has no field to infer
+        // from: a bound of the item that names `Self` would need it there, so the item has none
+        // (nor the predicates of `hidden_elision` below).
+        if base.infer {
+            sk.preds.retain(|p| !has_word(p, "Self"));
+            for t in sk.tys.iter_mut() {
+                t.bound_texts.retain(|b| !has_word(b, "Self"));
+            }
+        }
         // The `Self` that `enter_generics` gives no meaning is written as written, with no error,
         // also under a relative head, which the Referrer's crate may not resolve (`RC<Self, 0>`,
         // `super::base::B1<[Self]>`): crate A gives it a meaning, the Leaker does not. Such a
