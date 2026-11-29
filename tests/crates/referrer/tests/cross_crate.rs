@@ -3114,3 +3114,20 @@ fn an_impl_for_a_trait_object_with_self_outliving_a_lifetime_builds() {
     let x = 5u8;
     assert_eq!(*same::<u8>(Wrap9314(&x)).0, 5);
 }
+
+/// Fixture 9315 (F146): the copy's associated type is the original's.
+#[test]
+fn the_self_type_gives_the_outlives_bound_of_a_projection_to_the_entries_of_self() {
+    use type_leak_test_leaker::p9315::{MyType9315, Rel9315, TrL9315};
+    use type_leak_test_referrer::p9315::Local9315;
+    fn same<'a, T: Iterator>(
+        x: <Local9315<T> as TrL9315<'a>>::O,
+    ) -> <MyType9315<&'a T::Item, T> as TrL9315<'a>>::O
+    where
+        T::Item: 'a,
+    {
+        x
+    }
+    type Iter = core::option::IntoIter<u8>;
+    let _: Rel9315<MyType9315<&u8, Iter>> = same::<Iter>(Rel9315(core::marker::PhantomData));
+}

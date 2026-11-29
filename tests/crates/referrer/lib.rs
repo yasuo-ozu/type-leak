@@ -1018,3 +1018,18 @@ pub mod p9314 {
         }
     });
 }
+
+/// 9315 (F146): the copy on `Local9315<T>`, with the host `MyType9315<&'a T::Item, T>` and
+/// `T::Item: 'a`, which the host needs (`Rel9315` is not in scope here).
+pub mod p9315 {
+    pub struct Local9315<T>(pub T);
+
+    type_leak_test_leaker::__tl_type_MyType9315!(copy [::type_leak_test_leaker::p9315::MyType9315<&'a T::Item, T>] {
+        impl<'a, T: Iterator> ::type_leak_test_leaker::p9315::TrL9315<'a> for Local9315<T>
+        where
+            T::Item: 'a,
+        {
+            type O = Rel9315<Self>;
+        }
+    });
+}

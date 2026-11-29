@@ -3969,3 +3969,24 @@ pub mod p9314 {
         type O = Wrap9314<'a, T>;
     }
 }
+
+/// Fixture 9315 (F146): `MyType9315<&'a T::Item, T>` implies `T::Item: 'a`, which the context of
+/// `Rel9315<Self>` now has. The copy on another type writes it: it did not find the entry before,
+/// and wrote `Rel9315<Self>` as written (E0412 in the Referrer's crate).
+pub mod p9315 {
+    use core::marker::PhantomData;
+    use type_leak_test_macro::leak_type;
+
+    pub struct Rel9315<T: ?Sized>(pub PhantomData<*const T>);
+
+    pub struct MyType9315<A, B>(pub A, pub B);
+
+    pub trait TrL9315<'a> {
+        type O: ?Sized;
+    }
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9315)]
+    impl<'a, T: Iterator> ::type_leak_test_leaker::p9315::TrL9315<'a> for MyType9315<&'a T::Item, T> {
+        type O = Rel9315<Self>;
+    }
+}

@@ -1049,6 +1049,11 @@ impl Context {
         {
             let env = Binding::of(&params, &predicates);
             let found = implied_outlives(self_ty, scopes, &params, &env, None, &[]);
+            for (bounded, lifetime) in &found {
+                if let Bounded::Projection(projection) = bounded {
+                    predicates.push(parse_quote!(#projection: #lifetime));
+                }
+            }
             add_outlives(&mut params, found);
         }
         let mut self_outlives = Vec::new();

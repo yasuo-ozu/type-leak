@@ -20829,3 +20829,44 @@ fn f145_an_impl_for_a_trait_object_with_self_outliving_a_lifetime_is_read() {
     common::visitor(&referrer, context, common::placeholder).visit_item_impl_mut(&mut copy);
     assert!(s(&copy).contains("type O = P < 0usize >"), "{}", s(&copy));
 }
+
+// ── F146 ─────────────────────────────────────────────────────────────────────
+
+/// F146 (fixed): the outlives bound of a projection that the self type of an impl implies was not
+/// in the context of an entry that needs `Self`.
+///
+/// Trigger: `impl<'a, T: Iterator> TrL<'a> for (&'a T::Item, T) { type O = Rel<Self>; }`: the self
+/// type implies `T::Item: 'a`, which only a where predicate can say, and it was dropped. A copy that
+/// writes it did not find the entry (`Rel<Self>` as written, `finish()` Ok).
+/// Fix: the projection's bound is a where predicate of the context (fixture 9315).
+#[test]
+fn f146_the_outlives_bound_of_a_projection_that_the_self_type_implies_is_in_the_context() {
+    let item: ItemImpl = parse_quote!(
+        impl<'a, T: Iterator> ::p::TrL<'a> for (&'a T::Item, T) {
+            type O = Rel<Self>;
+        }
+    );
+    let mut leaker = common::p_leaker();
+    let context = leaker.intern_impl(&item);
+    let referrer = leaker.into_referrer().clean();
+    assert_eq!(
+        common::entries_with_generics(&referrer),
+        [common::e(
+            "Rel < Self >",
+            "< 'a , T : Iterator > where T :: Item : 'a"
+        )]
+    );
+    // A copy on another type that writes the bound finds the entry.
+    let mut copy: ItemImpl = parse_quote!(
+        impl<'a, T: Iterator> LocalTrL<'a> for Local<T>
+        where
+            T::Item: 'a,
+        {
+            type O = Rel<Self>;
+        }
+    );
+    common::visitor(&referrer, context, common::placeholder)
+        .with_self(parse_quote!((&'a T::Item, T)))
+        .visit_item_impl_mut(&mut copy);
+    assert!(s(&copy).contains("type O = P < 0usize >"), "{}", s(&copy));
+}
