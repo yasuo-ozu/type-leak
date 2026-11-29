@@ -265,9 +265,9 @@
 //!   `complete_args()`, `complete_defaults()` of the test macro): a trait is implemented for a host with them, each position is
 //!   compared with the witness called with them, `S<given>` must be `S<completed>`, and the library
 //!   must refuse a list with an argument too many or the last missing (`complete_args()`),
-//!   or one of another kind (`substitute_args()`). A parameter that a function pointer or `Fn(..)` with an elided output names in
+//!   or one of another kind. A parameter that a function pointer or `Fn(..)` with an elided output names in
 //!   its inputs is given a type that holds a lifetime (`&'static str`) in a share of the items, and
-//!   the copy must name the elided lifetime there (F69, `substitute_args()`, and F70 where the
+//!   the copy must name the elided lifetime there (F69, the `Substitute`, and F70 where the
 //!   path through the Repeater that replaces an entry in the inputs names it): the summary counts the
 //!   pairs of a parameter and a signature (`inst_elided`), and those with a replaced entry in the
 //!   inputs (`inst_elided_entry`), each with the pairs the instantiation could have made

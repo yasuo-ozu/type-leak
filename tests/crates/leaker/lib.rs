@@ -645,9 +645,8 @@ pub mod s {
     }
 
     /// 9252 (F90): the associated type of a parameter of the trait (`T::Item`), for an impl that
-    /// gives a concrete type for `T`. `<IntoIter<u8>>::Item` is E0223 in the Referrer's crate:
-    /// `substitute_args()` refuses to write it, and the macro writes `<T as Iterator>::Item`, in
-    /// which it replaces `T`.
+    /// gives a concrete type for `T`. `<IntoIter<u8>>::Item` is E0223 in the Referrer's crate: the
+    /// `Substitute` writes `<IntoIter<u8> as Iterator>::Item` with the one bound of `T`.
     #[leak(
         helper = crate::__macro,
         repeater = crate::Repeater,
