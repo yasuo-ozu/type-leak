@@ -793,6 +793,11 @@ pub const TAG_HIDDEN_OUTPUT_HIDES: &str = "forced:hidden_output_hides";
 /// or not (`fn(&u8, Self) -> Split<char>`, [`hidden_field_signature()`]). It is an entry for `Self`,
 /// which the Leaker accepts; the host that the copy writes for `Self` would break the elision.
 pub const TAG_HIDDEN_FIELD: &str = "hidden_field";
+/// `elided_entry_method`: a trait method without a receiver whose output takes the elided lifetime
+/// of an input, beside an entry whose context has `T: 'a` (`fn m_el(x: &u8, y: R1<T>) -> &u8`): the
+/// path through the Repeater names `'a`, so the copy names the output's lifetime as one of the
+/// method, and the Leaker accepts it (F140, F141).
+pub const TAG_ELIDED_ENTRY_METHOD: &str = "elided_entry_method";
 /// The shapes the Leaker must reject, under the settings of every item (`main.rs`, `FORCED`, which
 /// says which `Reason` rejects each). Of the tags above `nested_self_in_bounds`,
 /// `self_in_default` and `unreadable_value` are such shapes. The others are
@@ -988,6 +993,10 @@ const HIDDEN_FIELD_PERCENT: u32 = 25;
 /// Into<self::R0>` and a method with the predicate `Y: AsRef<Self>` ([`TAG_IMPL_SELF_CUT`]). Not
 /// under `relative_std`, whose pass would draw for the paths of `::core`.
 const IMPL_SELF_CUT_PERCENT: u32 = 25;
+/// The share of the traits with a type parameter that outlives a lifetime (`T: 'a`) that get the
+/// method `fn m_el(x: &u8, y: R1<T>) -> &u8` ([`TAG_ELIDED_ENTRY_METHOD`]), by the hash after the
+/// draws.
+const ELIDED_ENTRY_METHOD_PERCENT: u32 = 50;
 
 // ---------------------------------------------------------------------------------------------
 // The model: bounds, types, the generics in scope.
@@ -1636,6 +1645,8 @@ struct TraitInfo {
     preds_leakable: bool,
     /// An elided `fn(&Self) -> &R` or `Fn(..)` is in it (`self_elision`).
     elided_self: bool,
+    /// The method of [`TAG_ELIDED_ENTRY_METHOD`]: an impl writes it with a body that draws nothing.
+    elided_method: Option<String>,
 }
 
 pub struct Gen {
@@ -5678,6 +5689,8 @@ impl Gen {
                 None => format!("{};", m),
             });
         }
+        let elided_method = self.elided_entry_method(&sk);
+        method_texts.extend(elided_method.iter().map(|m| format!("{};", m)));
         self.self_prob = saved_prob;
         self.no_self = saved_no_self;
 
@@ -5731,6 +5744,7 @@ impl Gen {
             self_assoc_in_pred,
             preds_leakable,
             elided_self: self.elided_self,
+            elided_method,
             uses_self_outlives: body.iter().any(|item| {
                 item.contains("Self: '")
                     || ((item.contains("(&'x self") || item.contains("(&'y self"))
@@ -5740,6 +5754,28 @@ impl Gen {
             implemented: false,
         });
         text
+    }
+
+    /// The method of [`TAG_ELIDED_ENTRY_METHOD`] for a trait with the generics `sk`, if it has a
+    /// type parameter that outlives a lifetime (`ELIDED_ENTRY_METHOD_PERCENT`, by the hash).
+    fn elided_entry_method(&mut self, sk: &Skeleton) -> Option<String> {
+        let params: Vec<&TyParam> = (sk.tys.iter()).filter(|t| !t.outlives.is_empty()).collect();
+        let heads: Vec<String> = (self.env.heads.iter())
+            .filter(|head| head.shape == Shape::T1 && !head.name.starts_with("::"))
+            .filter(|head| !is_shadow_name(&head.name))
+            .map(|head| head.name.clone())
+            .collect();
+        if params.is_empty()
+            || heads.is_empty()
+            || !self.hash_percent(b"elided_entry_method", ELIDED_ENTRY_METHOD_PERCENT)
+        {
+            return None;
+        }
+        let draw = self.hash_draw(b"elided_entry_method shape") as usize;
+        let param = &params[draw % params.len()].name;
+        let head = &heads[(draw / 100) % heads.len()];
+        self.tags.insert(TAG_ELIDED_ENTRY_METHOD.to_string());
+        Some(format!("fn m_el(x: &u8, y: {}<{}>) -> &u8", head, param))
     }
 
     /// An impl of a trait of this module that is not implemented yet.
@@ -5916,6 +5952,11 @@ impl Gen {
             let value = self.method_body(&sc, 35);
             body.push(format!("{} {}", m, value));
         }
+        body.extend(
+            tr.elided_method
+                .iter()
+                .map(|m| format!("{} {{ loop {{}} }}", m)),
+        );
         let scope = self.impl_scope(&format!("{}{}", sk.params(), sk.where_clause()));
         let attr = self.attr_with(ann, scope);
         Some(format!(

@@ -4578,10 +4578,11 @@ fn comparable(copy: &Item, item: &Item, args: &Args, host: Option<&Host>) -> Vec
         _ => None,
     };
     let mut out = Vec::new();
-    for (j, (pos, orig)) in copied.into_iter().zip(original).enumerate() {
+    for (j, (mut pos, orig)) in copied.into_iter().zip(original).enumerate() {
         if has_no_witness(&orig) {
             continue;
         }
+        without_added_lifetimes(&mut pos, &orig);
         let impl_self = matches!(item, Item::Impl(_)) && projects_self(&orig);
         out.push(Check {
             j,
@@ -4592,6 +4593,25 @@ fn comparable(copy: &Item, item: &Item, args: &Args, host: Option<&Host>) -> Vec
     }
     out.extend(header);
     out
+}
+
+/// Takes out of the generics of `pos` the lifetimes that the copy declared and `orig` has not: the
+/// name of an elided output (`'__tl_e0`), which no position with a witness uses.
+fn without_added_lifetimes(pos: &mut Position, orig: &Position) {
+    for (layer, original) in pos.layers.iter_mut().zip(&orig.layers) {
+        let declared: HashSet<String> = (original.lifetimes())
+            .map(|param| param.lifetime.ident.to_string())
+            .collect();
+        layer.params = std::mem::take(&mut layer.params)
+            .into_iter()
+            .filter(|param| match param {
+                GenericParam::Lifetime(param) => {
+                    declared.contains(&param.lifetime.ident.to_string())
+                }
+                _ => true,
+            })
+            .collect();
+    }
 }
 
 /// Whether the copy has an entry here: a path through the Repeater.

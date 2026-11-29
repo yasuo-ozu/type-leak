@@ -2877,6 +2877,10 @@ const SHAPE_TAGS: &[(&str, &str)] = &[
         "a function pointer field that names `Self`, with an elided output",
     ),
     (gen::FORCED_VALUE_PATH, "relative path in a value"),
+    (
+        gen::TAG_ELIDED_ENTRY_METHOD,
+        "an entry with `'a` beside an elided output",
+    ),
 ];
 
 /// A shape that the generator writes so that the Leaker must reject the item, under the settings
