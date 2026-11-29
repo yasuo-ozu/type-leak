@@ -21839,10 +21839,7 @@ fn f159_an_entry_in_a_default_of_a_struct_takes_no_bound_that_names_self() {
         // The copy writes the default with the host `()`, whatever host it is given.
         let mut copy = item.clone();
         let host: Type = parse_quote!(::l::S);
-        let mut visitor = referrer
-            .visitor(context, &projection)
-            .with_self(host)
-            .unwrap();
+        let mut visitor = referrer.visitor(context, &projection).with_self(host);
         visitor.visit_item_mut(&mut copy);
         drop(visitor);
         let default = common::projection(repeater(), 7)
