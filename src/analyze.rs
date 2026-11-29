@@ -609,6 +609,8 @@ struct SignatureWalk {
     /// Its lifetimes that the copy would leave unconstrained (E0195) if a trait object inherits
     /// them.
     risky: Vec<Lifetime>,
+    /// The names in its output: an unconstrained lifetime that it lacks, it takes by elision.
+    output: HashSet<String>,
     leaked: HashMap<usize, LeakedType>,
 }
 
@@ -1458,7 +1460,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             advice.clone().give(&mut conflict);
         }
         if let (None, Some(lifetime)) = (&conflict.note, &inner.unconstrained) {
-            unconstrained_advice(&mut conflict, lifetime, Keeper::Object);
+            let elided = self.by_elision(lifetime);
+            unconstrained_advice(&mut conflict, lifetime, Keeper::Object, elided);
         }
         let self_is_type = matches!(
             self.self_scope.ty,
@@ -2734,6 +2737,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                     .map(|param| param.lifetime.clone())
                     .collect(),
                 risky,
+                output: names_in(&sig.output),
                 leaked: HashMap::new(),
             });
         }
@@ -2787,6 +2791,13 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         self.signatures
             .iter()
             .any(|walk| walk.at == scope && has_lifetime(&walk.risky, lifetime))
+    }
+
+    /// Returns `true` if the output of the signature being walked takes `lifetime` only by elision.
+    fn by_elision(&self, lifetime: &Lifetime) -> bool {
+        (self.signatures.last()).map_or(false, |walk| {
+            !walk.output.contains(&lifetime_name(lifetime))
+        })
     }
 
     /// Notes that `ty` is leaked whole if it names a lifetime of the signature being visited
@@ -2914,7 +2925,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                         }
                         None => Keeper::Type,
                     };
-                    unconstrained_advice(&mut conflict, lifetime, keeper);
+                    let elided = self.by_elision(lifetime);
+                    unconstrained_advice(&mut conflict, lifetime, keeper, elided);
                     if let Some(bare) = owner {
                         conflict = bare_conflict(conflict, Some(&bare.ty), &bare.idents);
                     }
@@ -4606,10 +4618,11 @@ enum Keeper {
 }
 
 /// Makes `conflict` the error of a type that would leave `lifetime`, a lifetime of the method,
-/// unconstrained in the copy (E0195), which `keeper` takes.
-fn unconstrained_advice(conflict: &mut Checked, lifetime: &Lifetime, keeper: Keeper) {
+/// unconstrained in the copy (E0195), which `keeper` takes, and the output too (by elision if
+/// `elided`).
+fn unconstrained_advice(conflict: &mut Checked, lifetime: &Lifetime, keeper: Keeper, elided: bool) {
     conflict.note = Some(format!(
-        "{} `{1}`, a lifetime of the method which its return type mentions and no other argument \
+        "{} `{1}`, a lifetime of the method which its return type {2} and no other argument \
          keeps as written (e.g. `&{1} self`), so the copy would have `{1}` only in a projection, \
          and rustc rejects the implementation of a method whose lifetime is early-bound where \
          the trait's is late-bound (E0195)",
@@ -4618,7 +4631,12 @@ fn unconstrained_advice(conflict: &mut Checked, lifetime: &Lifetime, keeper: Kee
             Keeper::Holder => "the type that holds it names",
             Keeper::Object => "the lifetime of the trait object defaults to",
         },
-        lifetime
+        lifetime,
+        if elided {
+            "takes by elision"
+        } else {
+            "mentions"
+        }
     ));
     let cause = conflict.must.first().map(|cause| tidy(&cause.shown()));
     conflict.help = cause.as_ref().map(|cause| {

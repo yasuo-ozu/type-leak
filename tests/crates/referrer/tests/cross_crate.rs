@@ -3142,3 +3142,12 @@ fn static_bounds_what_it_refers_to_in_the_context() {
     let _: Rel9316<&'static Held9316<u8>> = Local9316(1u8).me();
     let _: RelS9316<u8> = Local9316::<u8>::get(RelS9316(PhantomData));
 }
+
+/// Fixture 9317 (F148): the copy implements the trait.
+#[test]
+fn a_lifetime_that_an_elided_output_takes_is_kept_by_the_copy() {
+    use type_leak_test_leaker::p9317::{Rel9317, Tr9317};
+    use type_leak_test_referrer::p9317::Local9317;
+    let x = 3u8;
+    assert_eq!(*<Local9317 as Tr9317>::m(Rel9317(&x)), 3);
+}

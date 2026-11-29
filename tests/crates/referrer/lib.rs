@@ -1061,3 +1061,20 @@ pub mod p9316 {
         }
     });
 }
+
+/// 9317 (F148): the copy of the impl for `Local9317`, which writes `Rel9317<'x>` as written.
+// The output elides the lifetime that the input names, on purpose.
+#[allow(unknown_lints, mismatched_lifetime_syntaxes)]
+pub mod p9317 {
+    use type_leak_test_leaker::p9317::Rel9317;
+
+    pub struct Local9317;
+
+    type_leak_test_leaker::__tl_type_S9317!(copy [] {
+        impl ::type_leak_test_leaker::p9317::Tr9317 for Local9317 {
+            fn m<'x>(y: Rel9317<'x>) -> &u8 {
+                y.0
+            }
+        }
+    });
+}

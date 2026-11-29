@@ -20971,3 +20971,100 @@ fn f147_static_bounds_what_it_refers_to_in_the_context() {
         ]
     );
 }
+
+// ── F148 ─────────────────────────────────────────────────────────────────────
+
+/// The errors of `item` (reason and syntax), its entries, and the copy that the Visitor writes.
+fn f148_leak(item: &Item) -> (Vec<String>, Vec<String>, String) {
+    let mut leaker = common::p_leaker();
+    let context = common::intern_item(&mut leaker, item);
+    let referrer = leaker.into_referrer();
+    let errors = (referrer.errors().iter())
+        .map(|error| format!("{:?} {}", error.reason, s(&error.syntax)))
+        .collect();
+    let mut copy = item.clone();
+    common::visitor(&referrer, context, common::placeholder).visit_item_mut(&mut copy);
+    let entries = common::type_texts(&referrer);
+    let _ = referrer.finish();
+    (errors, entries, s(&copy))
+}
+
+/// F148 (fixed): a method's elided output took a lifetime that only a leaked type kept.
+///
+/// Trigger: `impl ::p::Tr for S { fn m<'x>(y: Rel<'x>) -> &u8 { .. } }`: the output takes `'x` by
+/// elision, and in the copy only a projection has `'x`, so `'x` is early-bound against the trait's
+/// late-bound one (E0195; E0581 before about rustc 1.6x). `-> &'x u8` gave `UnconstrainedLifetime`.
+/// Also a second entry (the Visitor named the output, `-> &'x u8`) and a trait's method.
+/// Fix: a lifetime that the output takes by elision counts as one it names (fixture 9317).
+#[test]
+fn f148_a_lifetime_that_an_elided_output_takes_is_one_that_it_names() {
+    let unconstrained = |ty: &str| format!("UnconstrainedLifetime {}", ty);
+    let rows: Vec<(Item, Vec<String>, Vec<&str>)> = vec![
+        (
+            parse_quote!(
+                impl ::p::Tr for S {
+                    fn m<'x>(y: Rel<'x>) -> &u8 {
+                        y.0
+                    }
+                }
+            ),
+            vec![unconstrained("Rel < 'x >")],
+            vec![],
+        ),
+        (
+            parse_quote!(
+                impl<'a, T: 'a> ::p::Tr2<'a, T> for S {
+                    fn m<'x>(y: Rel<'x>, z: Rel2<T>) -> &u8 {
+                        y.0
+                    }
+                }
+            ),
+            vec![unconstrained("Rel < 'x >")],
+            vec!["Rel2 < T >"],
+        ),
+        (
+            parse_quote!(
+                trait Tr3 {
+                    fn m<'x>(y: Rel<'x>) -> &u8;
+                }
+            ),
+            vec![unconstrained("Rel < 'x >")],
+            vec![],
+        ),
+        // An inherent method is compared with no trait.
+        (
+            parse_quote!(
+                impl S {
+                    pub fn m<'x>(y: Rel<'x>) -> &u8 {
+                        y.0
+                    }
+                }
+            ),
+            vec![],
+            vec!["Rel < 'x >"],
+        ),
+    ];
+    for (item, errors, entries) in &rows {
+        let (found_errors, found_entries, _) = f148_leak(item);
+        assert_eq!(found_errors, *errors, "{}", s(item));
+        assert_eq!(found_entries, *entries, "{}", s(item));
+    }
+    // The copy keeps `Rel<'x>`, and the output names `'x`.
+    let (_, _, copy) = f148_leak(&rows[1].0);
+    assert!(
+        copy.contains("fn m < 'x > (y : Rel < 'x > , z : P < 0usize >) -> & 'x u8"),
+        "{}",
+        copy
+    );
+    // The note says how the output takes the lifetime.
+    let mut leaker = common::p_leaker();
+    common::intern_item(&mut leaker, &rows[0].0);
+    let referrer = leaker.into_referrer();
+    assert!(
+        referrer.errors()[0].notes[0]
+            .1
+            .contains("a lifetime of the method which its return type takes by elision and"),
+        "{:?}",
+        referrer.errors()[0].notes
+    );
+}

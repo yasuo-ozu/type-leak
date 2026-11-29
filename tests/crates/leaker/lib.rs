@@ -4032,3 +4032,27 @@ pub mod p9316 {
         fn me(&self) -> Rel9316<&'static Self>;
     }
 }
+
+/// Fixture 9317 (F148): a trait method whose elided output takes the lifetime that only
+/// `Rel9317<'x>` keeps. The copy had `'x` only in a projection (E0195 in the Referrer's crate) on
+/// the code before the fix; now `Rel9317<'x>` is an error, vouched for, and written as written.
+// The output elides the lifetime that the input names, on purpose.
+#[allow(unknown_lints, mismatched_lifetime_syntaxes)]
+pub mod p9317 {
+    use type_leak_test_macro::leak_type;
+
+    pub struct Rel9317<'x>(pub &'x u8);
+
+    pub trait Tr9317 {
+        fn m<'x>(y: Rel9317<'x>) -> &u8;
+    }
+
+    pub struct S9317;
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9317, accept = true)]
+    impl ::type_leak_test_leaker::p9317::Tr9317 for S9317 {
+        fn m<'x>(y: Rel9317<'x>) -> &u8 {
+            y.0
+        }
+    }
+}
