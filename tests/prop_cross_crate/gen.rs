@@ -5801,7 +5801,12 @@ impl Gen {
                 None => format!("{};", m),
             });
         }
-        let mut extra_methods: Vec<String> = self.elided_entry_method(&sk).into_iter().collect();
+        // Not in a trait nested in `enter_generics`: an instance of it has no `complete_args()` to
+        // name the elided output that an argument breaks.
+        let mut extra_methods: Vec<String> = match in_mod {
+            true => Vec::new(),
+            false => self.elided_entry_method(&sk).into_iter().collect(),
+        };
         extra_methods.extend(self.gap_methods(&sk, in_mod));
         method_texts.extend(extra_methods.iter().map(|m| format!("{};", m)));
         self.self_prob = saved_prob;
@@ -5948,13 +5953,18 @@ impl Gen {
         };
         let (t1, lt) = (heads(self, Shape::T1), heads(self, Shape::Lt));
         let draw = self.hash_draw(b"gap_methods shape") as usize;
-        if !self.no_self && !t1.is_empty() && self.hash_percent(b"gap m_st", GAP_METHOD_PERCENT) {
+        if !in_mod
+            && !self.no_self
+            && !t1.is_empty()
+            && self.hash_percent(b"gap m_st", GAP_METHOD_PERCENT)
+        {
             let head = &t1[draw % t1.len()];
             out.push(format!("fn m_st(x: {}<&'static Self>) -> &u8", head));
             self.tags.insert(TAG_GAP_STATIC.to_string());
         }
         let outliving: Vec<&TyParam> = (sk.tys.iter()).filter(|t| !t.outlives.is_empty()).collect();
-        if !outliving.is_empty()
+        if !in_mod
+            && !outliving.is_empty()
             && !t1.is_empty()
             && self.hash_percent(b"gap m_it", GAP_METHOD_PERCENT)
         {
