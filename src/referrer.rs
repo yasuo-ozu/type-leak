@@ -1628,14 +1628,10 @@ fn entry_host<'t>(host: &'t Type, context: &Context) -> Cow<'t, Type> {
 }
 
 /// Gives the type `written` the location of the type `original` that it replaces, so that an error
-/// of rustc at it points at `original`. Each token keeps its own name resolution
-/// (`Span::located_at()`): `T`, `'a`, `Self` and `$crate` mean what they meant. The first token
-/// takes the location of the first token of `original`, the last token that of its last, so the
-/// type spans `original`; the tokens between take the span of all of it (on stable Rust, its first
-/// token only). If the tokens do not parse back to a type, `written` is returned as it is. The
-/// spans of `written` and `original` are of one kind (`proc-macro2` decides once whether it is
-/// inside a proc macro), so `located_at()` cannot panic.
+/// of rustc at it points at `original`: the first and last token take those of `original`, the
+/// others its whole span. Each token keeps its resolution. `written` stays if it cannot parse.
 fn located_at(written: Type, original: &Type) -> Type {
+    // The spans are of one kind (`proc-macro2` decides once), so `located_at()` cannot panic.
     let tokens = original.to_token_stream();
     let whole = tokens.span();
     let mut trees = tokens.into_iter();
@@ -1658,27 +1654,17 @@ fn located_at(written: Type, original: &Type) -> Type {
 
 /// `tokens` with the place of each token (and the delimiters of each group) that of `place`.
 fn located_tokens(tokens: TokenStream, place: Span) -> TokenStream {
-    use proc_macro2::Group;
     tokens
         .into_iter()
-        .map(|tree| match tree {
-            TokenTree::Group(group) => {
-                let mut new = Group::new(group.delimiter(), located_tokens(group.stream(), place));
-                new.set_span(group.span().located_at(place));
-                TokenTree::Group(new)
+        .map(|mut tree| {
+            if let TokenTree::Group(group) = &tree {
+                let inside = located_tokens(group.stream(), place);
+                let mut new = proc_macro2::Group::new(group.delimiter(), inside);
+                new.set_span(group.span());
+                tree = TokenTree::Group(new);
             }
-            TokenTree::Ident(mut ident) => {
-                ident.set_span(ident.span().located_at(place));
-                TokenTree::Ident(ident)
-            }
-            TokenTree::Punct(mut punct) => {
-                punct.set_span(punct.span().located_at(place));
-                TokenTree::Punct(punct)
-            }
-            TokenTree::Literal(mut literal) => {
-                literal.set_span(literal.span().located_at(place));
-                TokenTree::Literal(literal)
-            }
+            tree.set_span(tree.span().located_at(place));
+            tree
         })
         .collect()
 }
