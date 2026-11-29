@@ -3919,6 +3919,25 @@ fn shadowable(referrer: &Referrer, ix: EntryId) -> std::collections::BTreeSet<St
             }
             syn::visit::visit_path(self, path)
         }
+        // An item in a block of the type names its own generics, which no declaration around hides.
+        fn visit_item(&mut self, item: &'ast Item) {
+            let mut inside = Heads(Default::default());
+            syn::visit::visit_item(&mut inside, item);
+            let generics = match item {
+                Item::Struct(i) => Some(&i.generics),
+                Item::Enum(i) => Some(&i.generics),
+                Item::Union(i) => Some(&i.generics),
+                Item::Trait(i) => Some(&i.generics),
+                Item::Type(i) => Some(&i.generics),
+                Item::Impl(i) => Some(&i.generics),
+                Item::Fn(i) => Some(&i.sig.generics),
+                _ => None,
+            };
+            for param in generics.into_iter().flat_map(|g| &g.params) {
+                inside.0.remove(&param_name(param));
+            }
+            self.0.extend(inside.0);
+        }
     }
     let (ty, context) = (
         crate::entry_type(referrer, ix),
