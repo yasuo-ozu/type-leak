@@ -20758,9 +20758,10 @@ fn f144_the_outlives_bounds_that_the_self_type_implies_are_in_the_context_of_sel
 
 /// F145 (fixed): an impl for a trait object of two bounds with `Self: 'a` panicked.
 ///
-/// Trigger: `impl<'a, T> Tr<'a, T> for dyn Foo + Send where Self: 'a { .. }` with an entry that names
-/// `'a` and not `Self`: what `Self: 'a` gives the generics was read from `&'a dyn Foo + Send`, made
-/// by parsing tokens, where `+ Send` is left over (also `dyn Foo + 'b`, the 2015 form `Foo + Send`).
+/// Trigger: `impl<'a, T> Tr<'a, T> for dyn Foo + Send where Self: 'a { .. }` with an entry that
+/// names `'a` and not `Self`: what `Self: 'a` gives the generics was read from the type `&'a dyn
+/// Foo + Send` made by parsing tokens, where `+ Send` is left over (also `dyn Foo + 'b`, the 2015
+/// form `Foo + Send`).
 /// Fix: the reference is built as a node (fixture 9314).
 #[test]
 fn f145_an_impl_for_a_trait_object_with_self_outliving_a_lifetime_is_read() {
@@ -20835,8 +20836,8 @@ fn f145_an_impl_for_a_trait_object_with_self_outliving_a_lifetime_is_read() {
 /// in the context of an entry that needs `Self`.
 ///
 /// Trigger: `impl<'a, T: Iterator> TrL<'a> for (&'a T::Item, T) { type O = Rel<Self>; }`: the self
-/// type implies `T::Item: 'a`, which only a where predicate can say, and it was dropped. A copy that
-/// writes it did not find the entry (`Rel<Self>` as written, `finish()` Ok).
+/// type implies `T::Item: 'a`, which only a where predicate can say, and it was dropped. A copy
+/// that writes it did not find the entry (`Rel<Self>` as written, `finish()` Ok).
 /// Fix: the projection's bound is a where predicate of the context (fixture 9315).
 #[test]
 fn f146_the_outlives_bound_of_a_projection_that_the_self_type_implies_is_in_the_context() {
@@ -21189,7 +21190,8 @@ fn f150_the_lifetimes_of_an_impl_trait_argument_do_not_count_for_elision() {
 ///
 /// Trigger: `impl ::p::Tr for S { fn m<'x>(a: impl ::p::Q<'x>, y: Rel<'x>) -> &'x u8 { .. } }`: the
 /// bound makes `'x` early-bound, in the trait and in the copy, so the copy builds, but the Leaker
-/// gave `UnconstrainedLifetime` at `Rel<'x>`, as it did not for `fn m<'x, A: ::p::Q<'x>>(a: A, ..)`.
+/// gave `UnconstrainedLifetime` at `Rel<'x>`, as it did not for `fn m<'x, A: ::p::Q<'x>>(a: A,
+/// ..)`.
 /// Fix: the bounds of an `impl Trait` argument count as those of a type parameter (fixture 9320).
 #[test]
 fn f151_a_lifetime_in_the_bounds_of_an_impl_trait_argument_is_bounded() {
@@ -21275,13 +21277,13 @@ fn f152_the_self_type_of_an_impl_proves_its_bare_names() {
 
 // ── F153 ─────────────────────────────────────────────────────────────────────
 
-/// F153 (fixed): a type equal to that of a where predicate on a type (F139) had its own `BoundCycle`
-/// outside that predicate.
+/// F153 (fixed): a type equal to that of a where predicate on a type (F139) had its own
+/// `BoundCycle` outside that predicate.
 ///
 /// Trigger: `impl<T> S<T> where Rel<T>: Clone { fn f(x: impl ::p::Tr<Rel<T>>) {} }`: the second
 /// `Rel<T>` got "`Rel<T>` is in a where predicate that holds a leaked type", though it is in the
-/// bound of an `impl Trait`; also in a predicate of a method that no context has, or in the bound of
-/// an associated type. The predicates of the context were matched by tokens.
+/// bound of an `impl Trait`; also in a predicate of a method that no context has, or in the bound
+/// of an associated type. The predicates of the context were matched by tokens.
 /// Fix: only the where predicate being visited counts; the other type is an entry (rows in the F139
 /// test, fixture 9321). The copy still writes it as written there: the part of the predicate covers
 /// a bound with the same tokens and context.
@@ -21307,8 +21309,8 @@ fn f153_only_the_where_predicate_being_visited_holds_its_type() {
 
 // ── F154 ─────────────────────────────────────────────────────────────────────
 
-/// F154 (fixed): `View::visit_item_impl()` in the `enter_impl()` scope entered for the impl reported
-/// a relative trait path twice.
+/// F154 (fixed): `View::visit_item_impl()` in the `enter_impl()` scope entered for the impl
+/// reported a relative trait path twice.
 ///
 /// Trigger: `enter_impl(&g, &self_ty, Some(&RelTr<Rel<T>>), |v| v.visit_item_impl(&item))`: the
 /// scope checked the trait, and the impl, visited as a nested item, checked it again.

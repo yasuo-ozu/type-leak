@@ -632,8 +632,9 @@ pub(crate) fn kept_lifetimes(
     }
 }
 
-/// The lifetimes of the method `sig` that its output names, or takes by elision, and no bound does:
-/// where only types leaked whole hold them in the inputs, the copy leaves them unconstrained (E0195).
+/// The lifetimes of the method `sig` that its output names, or takes by elision, and no bound
+/// does: where only types leaked whole hold them in the inputs, the copy leaves them unconstrained
+/// (E0195).
 pub(crate) fn unconstrained_in_output(sig: &Signature) -> Vec<Lifetime> {
     // A lifetime in a bound is early-bound: `'b: 'c` (both), `T: 'b` and `T: Tr<'b>`.
     let generics = &sig.generics;

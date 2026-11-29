@@ -753,9 +753,9 @@ pub struct Context {
     pub generics: Generics,
     /// What `Self` means for the entries ([`SelfRequirement`]), or `None` if they do not need `Self`.
     pub self_ty: Option<SelfRequirement>,
-    /// The lifetime parameters `'a` for which the entries need `Self: 'a`, sorted; empty if `self_ty`
-    /// is `None`. `Self` is not a generic, so these bounds are not in `generics` (`Self: 'static`
-    /// is a where predicate there).
+    /// The lifetime parameters `'a` for which the entries need `Self: 'a`, sorted; empty if
+    /// `self_ty` is `None`. `Self` is not a generic, so these bounds are not in `generics`
+    /// (`Self: 'static` is a where predicate there).
     ///
     /// ```ignore
     /// // In crate a: `&'a Self` in the entry needs `Self: 'a`, as does `where Self: 'a` on the trait

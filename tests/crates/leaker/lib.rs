@@ -4049,7 +4049,12 @@ pub mod p9317 {
 
     pub struct S9317;
 
-    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9317, accept = true)]
+    #[leak_type(
+        helper = crate::__macro,
+        repeater = crate::Repeater,
+        module = crate::p9317,
+        accept = true
+    )]
     impl ::type_leak_test_leaker::p9317::Tr9317 for S9317 {
         fn m<'x>(y: Rel9317<'x>) -> &u8 {
             y.0
@@ -4085,8 +4090,8 @@ pub mod p9318 {
 }
 
 /// Fixture 9319 (F150): an `impl Trait` argument with a lifetime beside an elided output. The copy
-/// of `Rel9319<T>` adds `'b` to the inputs, and kept `-> &u8` (E0106 in the Referrer's crate) on the
-/// code before the fix.
+/// of `Rel9319<T>` adds `'b` to the inputs, and kept `-> &u8` (E0106 in the Referrer's crate) on
+/// the code before the fix.
 pub mod p9319 {
     use core::marker::PhantomData;
     use type_leak_test_macro::leak_type;
@@ -4105,8 +4110,8 @@ pub mod p9319 {
 }
 
 /// Fixture 9320 (F151): a method lifetime in the bound of an `impl Trait` argument, beside a leaked
-/// type that names it. The Leaker reported `UnconstrainedLifetime`, so this crate failed to build on
-/// the code before the fix.
+/// type that names it. The Leaker reported `UnconstrainedLifetime`, so this crate failed to build
+/// on the code before the fix.
 pub mod p9320 {
     use type_leak_test_macro::leak_type;
 
@@ -4146,13 +4151,18 @@ pub mod p9321 {
 
     pub struct S9321<T>(pub T);
 
-    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9321, accept = true)]
-    impl<T: ::core::iter::Iterator> S9321<T>
+    #[leak_type(
+        helper = crate::__macro,
+        repeater = crate::Repeater,
+        module = crate::p9321,
+        accept = true
+    )]
+    impl<T: Iterator> S9321<T>
     where
-        Rel9321<<T as ::core::iter::Iterator>::Item>: Clone,
+        Rel9321<<T as Iterator>::Item>: Clone,
     {
         pub fn f(
-            x: impl ::type_leak_test_leaker::p9321::Tr9321<Rel9321<<T as ::core::iter::Iterator>::Item>>,
+            x: impl ::type_leak_test_leaker::p9321::Tr9321<Rel9321<<T as Iterator>::Item>>,
         ) -> usize {
             let _ = x;
             1
@@ -4160,9 +4170,9 @@ pub mod p9321 {
     }
 }
 
-/// Fixture 9322 (F156): `<Rel9322>::N` in an array length, an inherent const that the Repeater's impl writes
-/// as written. It was an `UnknownTrait` error ("an associated type with no trait"), so this crate
-/// failed to build on the code before the fix.
+/// Fixture 9322 (F156): `<Rel9322>::N` in an array length, an inherent const that the Repeater's
+/// impl writes as written. It was an `UnknownTrait` error ("an associated type with no trait"), so
+/// this crate failed to build on the code before the fix.
 pub mod p9322 {
     use type_leak_test_macro::leak_type;
 

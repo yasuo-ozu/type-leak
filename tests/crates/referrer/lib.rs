@@ -1024,7 +1024,9 @@ pub mod p9314 {
 pub mod p9315 {
     pub struct Local9315<T>(pub T);
 
-    type_leak_test_leaker::__tl_type_MyType9315!(copy [::type_leak_test_leaker::p9315::MyType9315<&'a T::Item, T>] {
+    type_leak_test_leaker::__tl_type_MyType9315!(copy [
+        ::type_leak_test_leaker::p9315::MyType9315<&'a T::Item, T>
+    ] {
         impl<'a, T: Iterator> ::type_leak_test_leaker::p9315::TrL9315<'a> for Local9315<T>
         where
             T::Item: 'a,
@@ -1134,13 +1136,13 @@ pub mod p9321 {
     pub struct Local9321<T>(pub T);
 
     type_leak_test_leaker::__tl_type_S9321!(copy [] {
-        impl<T: ::core::iter::Iterator> Local9321<T>
+        impl<T: Iterator> Local9321<T>
         where
-            Rel9321<<T as ::core::iter::Iterator>::Item>: Clone,
+            Rel9321<<T as Iterator>::Item>: Clone,
         {
             pub fn f(
                 x: impl ::type_leak_test_leaker::p9321::Tr9321<
-                    Rel9321<<T as ::core::iter::Iterator>::Item>,
+                    Rel9321<<T as Iterator>::Item>,
                 >,
             ) -> usize {
                 let _ = x;

@@ -1011,8 +1011,11 @@ fn the_self_type_of_an_impl_proves_its_bare_names() {
         ),
     ];
     for (item, outcome) in rows {
-        let (errors, referrer) =
-            analysis(common::strict_p_config(), &[item.clone()], (false, false));
+        let (errors, referrer) = analysis(
+            common::strict_p_config(),
+            std::slice::from_ref(&item),
+            (false, false),
+        );
         assert_eq!(
             (errors, common::type_texts(&referrer)),
             outcome,
