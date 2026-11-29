@@ -3161,3 +3161,13 @@ fn the_copy_writes_the_lifetime_that_an_elided_output_takes_from_a_projection() 
     assert_eq!(*Local9318::<u8>::get(Wrap9318(&x)), 4);
     assert_eq!(*Local9318::<u8>::pin(Rel9318(core::marker::PhantomData)), 7);
 }
+
+/// Fixture 9319 (F150): the copy's method returns what the original does.
+#[test]
+fn the_lifetimes_of_an_impl_trait_argument_do_not_count_for_elision() {
+    use type_leak_test_leaker::p9319::Rel9319;
+    use type_leak_test_referrer::p9319::LocalW9319;
+    let y = 5u8;
+    let z = Rel9319::<u8>(core::marker::PhantomData);
+    assert_eq!(*LocalW9319::<u8>::m(1u8, &y, z), 5);
+}

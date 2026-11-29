@@ -1477,14 +1477,23 @@ impl<'ast> Visit<'ast> for ShownSelf {
 /// Returns `true` if `output` has a reference without a lifetime or `'_`: the elision of the
 /// signature, which a leaked type can break. A function pointer or `Fn(..)` inside has its own.
 pub(crate) fn output_is_elided(output: &ReturnType) -> bool {
-    matches!(output, ReturnType::Type(_, ty)
-        if InputLifetimes::of(std::iter::once(&**ty)).elided > 0)
+    matches!(output, ReturnType::Type(_, ty) if {
+        let mut lifetimes = InputLifetimes {
+            output: true,
+            ..InputLifetimes::default()
+        };
+        lifetimes.visit_type(ty);
+        lifetimes.elided > 0
+    })
 }
 
 /// The lifetimes of the inputs of a signature as elision counts them: each elided one is its own, a
-/// name once. Not those of a signature inside, nor those that a `for<..>` inside declares.
+/// name once. Not those of a signature inside, of an `impl Trait` argument, nor those that a
+/// `for<..>` inside declares.
 #[derive(Default)]
 struct InputLifetimes {
+    /// Counts an `impl Trait` too, as in an output.
+    output: bool,
     elided: usize,
     named: Vec<Lifetime>,
     declared: Vec<Lifetime>,
@@ -1529,6 +1538,11 @@ impl<'ast> Visit<'ast> for InputLifetimes {
         self.declared.extend(binder_lifetimes(i.lifetimes.as_ref()));
         syn::visit::visit_trait_bound(self, i);
         self.declared.truncate(outer);
+    }
+    fn visit_type_impl_trait(&mut self, i: &'ast TypeImplTrait) {
+        if self.output {
+            syn::visit::visit_type_impl_trait(self, i)
+        }
     }
     fn visit_type_bare_fn(&mut self, _: &'ast TypeBareFn) {}
     fn visit_parenthesized_generic_arguments(&mut self, _: &'ast ParenthesizedGenericArguments) {}

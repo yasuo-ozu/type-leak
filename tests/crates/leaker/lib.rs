@@ -4083,3 +4083,23 @@ pub mod p9318 {
         }
     }
 }
+
+/// Fixture 9319 (F150): an `impl Trait` argument with a lifetime beside an elided output. The copy
+/// of `Rel9319<T>` adds `'b` to the inputs, and kept `-> &u8` (E0106 in the Referrer's crate) on the
+/// code before the fix.
+pub mod p9319 {
+    use core::marker::PhantomData;
+    use type_leak_test_macro::leak_type;
+
+    pub struct Rel9319<T>(pub PhantomData<T>);
+
+    pub struct W9319<'b, T>(pub &'b T);
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9319)]
+    impl<'b, T: 'b> W9319<'b, T> {
+        pub fn m<'a>(x: impl Sized + 'a, y: &u8, z: Rel9319<T>) -> &u8 {
+            let _ = (x, z);
+            y
+        }
+    }
+}

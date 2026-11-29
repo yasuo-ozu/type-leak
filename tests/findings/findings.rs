@@ -21119,3 +21119,68 @@ fn f149_the_copy_writes_the_lifetime_that_an_elided_output_takes_from_a_projecti
     assert!(s(&copy).contains("(& 'q u8 ,)"), "{}", s(&copy));
     referrer.finish().unwrap();
 }
+
+// ── F150 ─────────────────────────────────────────────────────────────────────
+
+/// F150 (fixed): the lifetimes of an `impl Trait` argument counted for elision.
+///
+/// Trigger: `fn m<'a>(x: impl Sized + 'a, y: &u8, z: Rel2<T>) -> &u8` with `T: 'b`: rustc leaves an
+/// `impl Trait` argument out of elision, so the output takes the lifetime of `y`, but the Leaker
+/// counted `'a` too and saw no elision: the copy of `Rel2<T>` added `'b`, and the output stayed
+/// `-> &u8` (E0106). Also a trait method, and the host of `Self`.
+/// Fix: the inputs leave out the lifetimes of an `impl Trait` (an output still counts them), so the
+/// copy names the output (fixture 9319).
+#[test]
+fn f150_the_lifetimes_of_an_impl_trait_argument_do_not_count_for_elision() {
+    let named = "fn m < 'a , '__tl_e0 > (x : impl Sized + 'a , y : & '__tl_e0 u8 , z :";
+    let rows: Vec<(Item, Option<Type>)> = vec![
+        (
+            parse_quote!(
+                impl<'b, T: 'b> W<'b, T> {
+                    pub fn m<'a>(x: impl Sized + 'a, y: &u8, z: Rel2<T>) -> &u8 {
+                        y
+                    }
+                }
+            ),
+            None,
+        ),
+        (
+            parse_quote!(
+                trait Tr<'b, T: 'b> {
+                    fn m<'a>(x: impl Sized + 'a, y: &u8, z: Rel2<T>) -> &u8;
+                }
+            ),
+            None,
+        ),
+        (
+            parse_quote!(
+                trait Tr {
+                    fn m<'a>(x: impl Sized + 'a, y: &u8, z: Rel2<Self>) -> &u8;
+                }
+            ),
+            Some(parse_quote!(Host<'h>)),
+        ),
+    ];
+    for (item, host) in rows {
+        let mut leaker = common::p_leaker();
+        let context = common::intern_item(&mut leaker, &item);
+        let referrer = leaker.into_referrer();
+        assert!(referrer.errors().is_empty(), "{}", s(&item));
+        let mut copy = item.clone();
+        let visitor = common::visitor(&referrer, context, common::placeholder);
+        match host {
+            Some(host) => visitor.with_self(host).visit_item_mut(&mut copy),
+            None => {
+                let mut visitor = visitor;
+                visitor.visit_item_mut(&mut copy)
+            }
+        }
+        let text = s(&copy);
+        assert!(
+            text.contains(named) && text.contains("-> & '__tl_e0 u8"),
+            "{}",
+            text
+        );
+        referrer.finish().unwrap();
+    }
+}

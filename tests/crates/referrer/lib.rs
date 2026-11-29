@@ -1097,3 +1097,17 @@ pub mod p9318 {
         }
     });
 }
+
+/// 9319 (F150): the copy of the impl on `LocalW9319<'b, T>` (`Rel9319` is not in scope here).
+pub mod p9319 {
+    pub struct LocalW9319<'b, T>(pub &'b T);
+
+    type_leak_test_leaker::__tl_type_W9319!(copy [] {
+        impl<'b, T: 'b> LocalW9319<'b, T> {
+            pub fn m<'a>(x: impl Sized + 'a, y: &u8, z: Rel9319<T>) -> &u8 {
+                let _ = (x, z);
+                y
+            }
+        }
+    });
+}
