@@ -5399,32 +5399,19 @@ impl ByDeclaration {
             _ => unreachable!("a context number"),
         };
         let parts = parts.map(|parts| {
-            parts
-                .stream()
-                .into_iter()
-                .map(|item| match item {
-                    TokenTree::Group(item) => {
-                        let inner: Vec<TokenTree> = item.stream().into_iter().collect();
-                        let named = |at: usize| {
-                            at > 0
-                                && matches!(&inner[at - 1], TokenTree::Group(g) if g.delimiter() == Delimiter::Parenthesis)
-                                && (at == 2 || matches!(&inner[at - 2], TokenTree::Ident(i) if i == "in"))
-                                && matches!(&inner[at], TokenTree::Literal(_))
-                        };
-                        let written: Vec<String> = inner
-                            .iter()
-                            .enumerate()
-                            .map(|(at, token)| {
-                                if named(at) {
-                                    format!("<{}>", name_of(token))
-                                } else {
-                                    token.to_string()
-                                }
-                            })
-                            .collect();
-                        format!("{{ {} }}", written.join(" "))
-                    }
-                    other => other.to_string(),
+            let inner: Vec<TokenTree> = parts.stream().into_iter().collect();
+            // `KIND ( CAUSE ) id`, and `in ( Type ) id`.
+            let named = |at: usize| {
+                at >= 2
+                    && matches!(&inner[at], TokenTree::Literal(_))
+                    && matches!(&inner[at - 1], TokenTree::Group(g) if g.delimiter() == Delimiter::Parenthesis)
+                    && matches!(&inner[at - 2], TokenTree::Ident(i)
+                        if ["type", "trait", "unreadable", "in"].contains(&i.to_string().as_str()))
+            };
+            (inner.iter().enumerate())
+                .map(|(at, token)| match named(at) {
+                    true => format!("<{}>", name_of(token)),
+                    false => token.to_string(),
                 })
                 .collect::<Vec<_>>()
                 .join(" ")

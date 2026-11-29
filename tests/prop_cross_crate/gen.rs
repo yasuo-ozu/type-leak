@@ -4049,11 +4049,11 @@ impl Gen {
         let chars: Vec<char> = text.chars().collect();
         let n = chars.len();
         let is_id = |c: char| c.is_alphanumeric() || c == '_';
-        // The depth in brackets, and the depth of the trait object (`dyn A + B`) being read: a bare
-        // trait of the prelude in it is a path in a type, which is leaked where the prelude is not
-        // allowed (as a bound `T: Fn(..)` it is a trait, another reason).
+        // The depth in brackets, and the depths of the trait objects (`dyn A + B`) being read, the
+        // innermost last: a bare trait of the prelude in one is a path in a type, which is leaked
+        // where the prelude is not allowed (as a bound `T: Fn(..)` it is a trait, another reason).
         let mut depth = 0i32;
-        let mut dyn_at: Option<i32> = None;
+        let mut dyn_at: Vec<i32> = Vec::new();
         let mut i = 0;
         while i < n {
             let c = chars[i];
@@ -4078,11 +4078,13 @@ impl Gen {
                     '(' | '[' | '<' => depth += 1,
                     ')' | ']' => depth -= 1,
                     '>' if i == 0 || chars[i - 1] != '-' => depth -= 1,
-                    ',' if dyn_at == Some(depth) => dyn_at = None,
+                    ',' if dyn_at.last() == Some(&depth) => {
+                        dyn_at.pop();
+                    }
                     _ => (),
                 }
-                if dyn_at.map_or(false, |at| depth < at) {
-                    dyn_at = None;
+                while dyn_at.last().map_or(false, |at| depth < *at) {
+                    dyn_at.pop();
                 }
                 i += 1;
                 continue;
@@ -4134,7 +4136,7 @@ impl Gen {
             } else if segments.len() == 1 {
                 match head {
                     "dyn" | "impl" => {
-                        dyn_at = Some(depth);
+                        dyn_at.push(depth);
                         false
                     }
                     "as" | "for" | "fn" | "unsafe" | "extern" | "mut" | "const" | "where"
@@ -4142,7 +4144,9 @@ impl Gen {
                     "Self" => true,
                     _ if generics.contains(head) => false,
                     _ if PRIMITIVE_NAMES.contains(&head) => !self.cfg.primitive,
-                    _ if is_prelude_trait(head) => dyn_at == Some(depth) && !self.cfg.prelude,
+                    _ if is_prelude_trait(head) => {
+                        dyn_at.last() == Some(&depth) && !self.cfg.prelude
+                    }
                     "String" | "Vec" | "Box" | "Option" | "Result" => !self.cfg.prelude,
                     _ => true,
                 }
