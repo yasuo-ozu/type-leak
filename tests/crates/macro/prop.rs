@@ -4100,11 +4100,21 @@ fn shadow_check(
         .filter(|ix| !hidden(ix))
         .collect();
     let hides = control.used.iter().filter(|ix| hidden(ix)).count();
-    if shadowed.used != expected {
-        let entry = |ix: &EntryId| {
-            let ty = crate::entry_type(referrer, *ix);
-            quote!(#ty).to_string()
-        };
+    let entry = |ix: &EntryId| {
+        let ty = crate::entry_type(referrer, *ix);
+        quote!(#ty).to_string()
+    };
+    // The visitor looks into an entry that a declaration hides: an entry in it is replaced, which
+    // the copy without the declaration has whole.
+    let in_hidden = |ix: &EntryId| {
+        let text = entry(ix);
+        (control.used.iter())
+            .any(|outer| outer != ix && hidden(outer) && entry(outer).contains(&text))
+    };
+    let replaced: Vec<&EntryId> = (shadowed.used.iter())
+        .filter(|ix| !expected.contains(ix) && !in_hidden(ix))
+        .collect();
+    if !replaced.is_empty() || !expected.is_subset(&shadowed.used) {
         let list = |set: Vec<&EntryId>| set.into_iter().map(entry).collect::<Vec<_>>().join(", ");
         return Err(Error::new(
             Span::call_site(),
@@ -4112,7 +4122,7 @@ fn shadow_check(
                 "SHADOWED ENTRIES (in {} that declares {:?}): the visitor replaced {} that a declaration of its first segment hides, and left {} that nothing hides",
                 if block { "a block" } else { "a module" },
                 declared,
-                list(shadowed.used.iter().filter(|ix| !expected.contains(ix)).collect()),
+                list(replaced),
                 list(expected.iter().filter(|ix| !shadowed.used.contains(ix)).collect()),
             ),
         ));
