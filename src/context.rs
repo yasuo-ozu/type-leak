@@ -8,7 +8,7 @@ use crate::util::{
     generic_param_mentions_self, generic_param_name, has_lifetime, ident_name, is_bare_self,
     is_lifetime_param, is_named, is_self_projection, is_type_param_named, lifetime_name, names_in,
     path_type, plain_self_head, predicate_head, predicates_of, projection, projection_head,
-    push_once, same_lifetime, same_name, sorted_by_tokens, tokens_text, type_contains,
+    push_once, reference, same_lifetime, same_name, sorted_by_tokens, tokens_text, type_contains,
     type_mentions_self, type_names, unwrap_type_group, where_clause, where_predicate_mentions_self,
     without_default,
 };
@@ -2193,7 +2193,7 @@ fn self_type_outlives(
             .iter()
             .any(|param| is_lifetime_param(param, lifetime))
         {
-            let referent: Type = parse_quote!(&#lifetime #self_ty);
+            let referent = reference(lifetime, self_ty.clone());
             found.extend(implied_outlives(&referent, scopes, params, &env, None, &[]));
         }
     }

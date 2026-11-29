@@ -9,8 +9,8 @@ use crate::repeater::slot_const;
 use crate::util::{
     after_head, has_lifetime_bound, is_named, lifetime_name, names_in, parenthesize_bounded,
     parenthesize_leading_qualified_path, parenthesize_pointee, predicates_of, projection,
-    projection_head, qself_of, same_lifetime, same_name, tidy, unwrap_type_group, ReplaceSelf,
-    Sorted,
+    projection_head, qself_of, reference, same_lifetime, same_name, tidy, unwrap_type_group,
+    ReplaceSelf, Sorted,
 };
 use proc_macro2::{Span, TokenStream};
 use std::collections::HashMap;
@@ -333,15 +333,6 @@ fn encode_implied(implied: &[WherePredicate], params: &[&GenericParam]) -> Vec<T
         }
     }
     elems
-}
-
-fn reference(lifetime: &Lifetime, referent: Type) -> Type {
-    Type::Reference(TypeReference {
-        and_token: Default::default(),
-        lifetime: Some(lifetime.clone()),
-        mutability: None,
-        elem: Box::new(referent),
-    })
 }
 
 /// Whether `param` may be unsized: it has a `?Sized` bound (the Leaker moves a where predicate

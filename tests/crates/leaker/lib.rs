@@ -3946,3 +3946,26 @@ pub mod p9325 {
         fn take<'__tl_s0>(self, x: T, y: &u8) -> &u8;
     }
 }
+
+/// Fixture 9314 (F145): an impl for a trait object of two bounds, with `Self: 'a`. The macro
+/// panicked on the code before the fix, so this crate failed to build. `T: 'a` comes from `Self:
+/// 'a` (E0309 in the impl of the Repeater without it).
+pub mod p9314 {
+    use type_leak_test_macro::leak_type;
+
+    pub struct Wrap9314<'a, T>(pub &'a T);
+
+    pub trait Foo9314<T> {}
+
+    pub trait TrL9314<'a> {
+        type O;
+    }
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9314)]
+    impl<'a, T> ::type_leak_test_leaker::p9314::TrL9314<'a> for dyn Foo9314<T> + Send
+    where
+        Self: 'a,
+    {
+        type O = Wrap9314<'a, T>;
+    }
+}

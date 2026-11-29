@@ -1003,3 +1003,18 @@ pub mod p9325 {
 
     type_leak_test_leaker::p9325::Take9325!(impl<'b> Take9325<Arg9325<'b>> for Outer9325 => 0);
 }
+
+/// 9314 (F145): the copy on a trait object of this crate, with `Self: 'a` (`Wrap9314` is not in
+/// scope here).
+pub mod p9314 {
+    pub trait LocalFoo9314<T> {}
+
+    type_leak_test_leaker::__tl_type_Foo9314!(copy [] {
+        impl<'a, T> ::type_leak_test_leaker::p9314::TrL9314<'a> for dyn LocalFoo9314<T> + Send
+        where
+            Self: 'a,
+        {
+            type O = Wrap9314<'a, T>;
+        }
+    });
+}

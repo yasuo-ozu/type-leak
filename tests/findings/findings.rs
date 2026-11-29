@@ -20754,3 +20754,78 @@ fn f155_the_copy_of_an_impl_of_a_pub_struct_in_a_module_is_written() {
         }
     }
 }
+
+// ── F145 ─────────────────────────────────────────────────────────────────────
+
+/// F145 (fixed): an impl for a trait object of two bounds with `Self: 'a` panicked.
+///
+/// Trigger: `impl<'a, T> Tr<'a, T> for dyn Foo + Send where Self: 'a { .. }` with an entry that names
+/// `'a` and not `Self`: what `Self: 'a` gives the generics was read from `&'a dyn Foo + Send`, made
+/// by parsing tokens, where `+ Send` is left over (also `dyn Foo + 'b`, the 2015 form `Foo + Send`).
+/// Fix: the reference is built as a node (fixture 9314).
+#[test]
+fn f145_an_impl_for_a_trait_object_with_self_outliving_a_lifetime_is_read() {
+    let rows: Vec<(Item, Vec<&str>)> = vec![
+        (
+            parse_quote!(
+                impl<'a, T> ::p::Tr<'a, T> for dyn ::p::Foo + Send
+                where
+                    Self: 'a,
+                {
+                    fn f(&self, x: Wrap<'a, T>) {}
+                }
+            ),
+            vec!["Wrap < 'a , T > | < 'a , T > | -"],
+        ),
+        // `T: 'a` from `Self: 'a`, as rustc gives it.
+        (
+            parse_quote!(
+                impl<'a, 'b, T> ::p::TrL<'a> for dyn ::p::Foo<T> + 'b
+                where
+                    Self: 'a,
+                {
+                    type O = Wrap<'a, T>;
+                }
+            ),
+            vec!["Wrap < 'a , T > | < 'a , T : 'a > | -"],
+        ),
+        (
+            parse_quote!(
+                impl<'a, T> ::p::TrL<'a> for ::p::Foo<T> + Send
+                where
+                    Self: 'a,
+                {
+                    type O = Wrap<'a, T>;
+                }
+            ),
+            vec!["Wrap < 'a , T > | < 'a , T : 'a > | -"],
+        ),
+    ];
+    for (item, entries) in &rows {
+        let (errors, found) = f143_leak(item);
+        assert!(errors.is_empty(), "{:?}", errors);
+        assert_eq!(found, *entries, "{}", s(item));
+    }
+    // The Visitor reads the copy's self type the same way.
+    let item: ItemImpl = parse_quote!(
+        impl<'a, T> ::p::TrL<'a> for dyn ::p::Foo<T> + Send
+        where
+            Self: 'a,
+        {
+            type O = Wrap<'a, T>;
+        }
+    );
+    let mut leaker = common::p_leaker();
+    let context = leaker.intern_impl(&item);
+    let referrer = leaker.into_referrer().clean();
+    let mut copy: ItemImpl = parse_quote!(
+        impl<'a, T> LocalTrL<'a> for dyn LocalFoo<T> + Send
+        where
+            Self: 'a,
+        {
+            type O = Wrap<'a, T>;
+        }
+    );
+    common::visitor(&referrer, context, common::placeholder).visit_item_impl_mut(&mut copy);
+    assert!(s(&copy).contains("type O = P < 0usize >"), "{}", s(&copy));
+}

@@ -3100,3 +3100,17 @@ fn a_method_that_declares_a_name_of_the_library_gets_another() {
     let (x, y) = (1u8, 2u8);
     assert_eq!(*Outer9325(Inner9325).take(Arg9325(&x), &y), 2);
 }
+
+/// Fixture 9314 (F145): the copy's associated type is the original's.
+#[test]
+fn an_impl_for_a_trait_object_with_self_outliving_a_lifetime_builds() {
+    use type_leak_test_leaker::p9314::{Foo9314, TrL9314, Wrap9314};
+    use type_leak_test_referrer::p9314::LocalFoo9314;
+    fn same<'a, T: 'a>(
+        x: <dyn LocalFoo9314<T> + Send as TrL9314<'a>>::O,
+    ) -> <dyn Foo9314<T> + Send as TrL9314<'a>>::O {
+        x
+    }
+    let x = 5u8;
+    assert_eq!(*same::<u8>(Wrap9314(&x)).0, 5);
+}

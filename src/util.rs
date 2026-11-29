@@ -630,6 +630,16 @@ pub(crate) fn path_type(path: &Path) -> Type {
     })
 }
 
+/// The type `&'lifetime referent`, whatever `referent` is (`dyn A + B` too).
+pub(crate) fn reference(lifetime: &Lifetime, referent: Type) -> Type {
+    Type::Reference(TypeReference {
+        and_token: Default::default(),
+        lifetime: Some(lifetime.clone()),
+        mutability: None,
+        elem: Box::new(referent),
+    })
+}
+
 /// Returns the type inside invisible groups (from `$t:ty` in `macro_rules!`) and parentheses.
 pub(crate) fn unwrap_type_group(ty: &Type) -> &Type {
     match ty {
