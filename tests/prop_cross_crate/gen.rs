@@ -4119,8 +4119,7 @@ impl Gen {
     /// names a leaked type, it is `type_predicate=<predicate>`.
     fn note_bounds(&mut self, text: &str) {
         let mut found = BTreeSet::new();
-        let generics = declared_generics(text);
-        for (bounded, bounds) in bound_clauses(text) {
+        for (bounded, bounds, generics) in scoped_bound_clauses(text) {
             let generic = bounded_generic(&bounded, &generics).is_some();
             let item = bounded.contains("::Item") || bounds.contains("::Item");
             if !generic {
@@ -6991,6 +6990,46 @@ pub fn bound_clauses(text: &str) -> Vec<(String, String)> {
         out.push((w[0].to_string(), bounds.trim().to_string()));
     }
     out
+}
+
+/// The predicates of `text` ([`bound_clauses()`]), each with the generics of its scope: those of
+/// the item whose header is the last line that starts an item, and those of the method that its
+/// line declares. A name that another method declares is no generic there (`T: Into<X>` beside
+/// `fn m<X>` on another line names the module's `X`).
+pub fn scoped_bound_clauses(text: &str) -> Vec<(String, String, BTreeSet<String>)> {
+    let mut item = BTreeSet::new();
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if starts_item(line) {
+            item = declared_generics(line);
+        }
+        let mut generics = item.clone();
+        generics.extend(declared_generics(line));
+        out.extend(
+            bound_clauses(line)
+                .into_iter()
+                .map(|(bounded, bounds)| (bounded, bounds, generics.clone())),
+        );
+    }
+    out
+}
+
+/// Whether `line` starts a struct, an enum, a union, a trait or an impl.
+fn starts_item(line: &str) -> bool {
+    let mut line = line.trim_start();
+    if let Some(rest) = line.strip_prefix("pub") {
+        let rest = rest.trim_start();
+        line = match rest.strip_prefix('(') {
+            Some(inner) => inner
+                .find(')')
+                .map_or(rest, |end| inner[end + 1..].trim_start()),
+            None => rest,
+        };
+    }
+    let line = line.strip_prefix("unsafe ").unwrap_or(line);
+    ["struct ", "enum ", "union ", "trait ", "impl<", "impl "]
+        .iter()
+        .any(|start| line.starts_with(start))
 }
 
 /// Whether the header of the trait or the impl in `text` (its generics, supertraits and where
