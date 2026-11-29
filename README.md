@@ -153,9 +153,8 @@ referrer.finish().unwrap();
 The visitor replaces only the entries. [`Referrer::complete_args()`] pairs the parameters of the
 trait with the arguments of the impl, and uses the defaults for missing arguments. The
 [`Substitute`] that it returns writes them into the items (`T` becomes `U`, also in the paths
-through the Repeater). Skip
-this if the copy declares the trait's generics with the same names and bounds
-(`impl<T> MyTrait<T> for Foo`).
+through the Repeater). Skip this if the copy declares the trait's generics with the same names and
+bounds (`impl<T> MyTrait<T> for Foo`).
 
 # Errors and assumptions
 
