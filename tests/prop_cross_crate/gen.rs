@@ -799,6 +799,10 @@ pub const TAG_HIDDEN_FIELD: &str = "hidden_field";
 /// the host, [`TAG_HOST_LIFETIME`]), so the copy names the output's lifetime as one of the method,
 /// and the Leaker accepts it (F140, F141).
 pub const TAG_ELIDED_ENTRY_METHOD: &str = "elided_entry_method";
+/// `gap_static`: a trait method `fn m_st(x: R1<&'static Self>) -> &u8` ([`Gen::gap_methods()`]):
+/// the impl of the entry needs `Self: 'static` (F147), and the copy writes the output `&'static u8`
+/// (F149). The Leaker accepts it.
+pub const TAG_GAP_STATIC: &str = "gap_static";
 /// `gap_impl_trait`: a trait method with an `impl Trait` argument with a lifetime, or one in its
 /// bound ([`Gen::gap_methods()`], F150, F151). The Leaker accepts it.
 pub const TAG_GAP_IMPL_TRAIT: &str = "gap_impl_trait";
@@ -5896,6 +5900,8 @@ impl Gen {
     /// The methods of a trait for the fixes that no other shape reaches, each in
     /// `GAP_METHOD_PERCENT` of the traits by the hash (`m_lt` in `GAP_FORCED_PERCENT`):
     ///
+    /// - `fn m_st(x: R1<&'static Self>) -> &u8`: the entry's impl needs `Self: 'static` (F147), and
+    ///   the copy writes the output `&'static u8` (F149) ([`TAG_GAP_STATIC`]);
     /// - `fn m_it<'q>(x: impl Sized + 'q, y: &u8, z: R1<T>) -> &u8` with `T: 'a`: the lifetime of the
     ///   `impl Trait` does not count for elision, and the copy names the output (F150, F140);
     /// - `fn m_ib<'x>(a: impl AsRef<&'x u8>, y: RL<'x, u8>) -> &'x u8`: the bound of the `impl
@@ -5918,6 +5924,11 @@ impl Gen {
         };
         let (t1, lt) = (heads(self, Shape::T1), heads(self, Shape::Lt));
         let draw = self.hash_draw(b"gap_methods shape") as usize;
+        if !self.no_self && !t1.is_empty() && self.hash_percent(b"gap m_st", GAP_METHOD_PERCENT) {
+            let head = &t1[draw % t1.len()];
+            out.push(format!("fn m_st(x: {}<&'static Self>) -> &u8", head));
+            self.tags.insert(TAG_GAP_STATIC.to_string());
+        }
         let outliving: Vec<&TyParam> = (sk.tys.iter()).filter(|t| !t.outlives.is_empty()).collect();
         if !outliving.is_empty()
             && !t1.is_empty()

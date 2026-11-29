@@ -2883,6 +2883,10 @@ const SHAPE_TAGS: &[(&str, &str)] = &[
     ),
     (gen::TAG_HOST_LIFETIME, "a trait copied for `Host<'host>`"),
     (
+        gen::TAG_GAP_STATIC,
+        "`R1<&'static Self>` beside an elided output",
+    ),
+    (
         gen::TAG_GAP_IMPL_TRAIT,
         "an `impl Trait` argument with a lifetime",
     ),
