@@ -816,6 +816,11 @@ pub const TAG_GAP_CONST_PATH: &str = "gap_const_path";
 /// `gap_block_item`: a field `R1<T>` and a field `[u8; { struct L<T>(R1<T>); 3 }]`, an item in a
 /// block of a type with a generic named like the item's (F160). The Leaker accepts it.
 pub const TAG_GAP_BLOCK_ITEM: &str = "gap_block_item";
+/// `output_path_may_hide`: where the Leaker allows its crate, a signature's output names a path of
+/// it (`-> &'a ::krate::base::B1<u16>`), which may hide the lifetime that elision takes, so a
+/// leaked input type that adds a lifetime is an `ElidedLifetime` (F137). Read loosely from the text
+/// ([`output_names_crate()`]).
+pub const TAG_OUTPUT_PATH_MAY_HIDE: &str = "output_path_may_hide";
 /// `host_lifetime`: the copy of the trait is an impl for `Host<'host>`, which the Visitor writes
 /// for `Self` (`host_lifetime = true` in the attribute, `with_self()`): an entry that names `Self`
 /// adds `'host` to the inputs of a signature, whose elided output the copy names (F140).
@@ -4263,6 +4268,9 @@ impl Gen {
             }
         }
         self.note_bounds(text);
+        if self.cfg.allow_crate && output_names_crate(text, &self.cfg.krate) {
+            self.tags.insert(TAG_OUTPUT_PATH_MAY_HIDE.to_string());
+        }
         self.tags.extend(
             hidden_bounds_in(text)
                 .into_iter()
@@ -4753,6 +4761,15 @@ impl Gen {
                 .collect();
             variants.push(fields);
         }
+        // What rustc infers from the fields (`inferred_outlives`), a witness has no field to infer
+        // from: a bound of the item that names `Self` would need it there, so the item has none
+        // (nor the predicates of `hidden_elision` below).
+        if base.infer {
+            sk.preds.retain(|p| !has_word(p, "Self"));
+            for t in sk.tys.iter_mut() {
+                t.bound_texts.retain(|b| !has_word(b, "Self"));
+            }
+        }
         // A function pointer or trait object that names a type parameter in the input that gives
         // its elided lifetime to the output (`ELIDED_PARAM_PERCENT`), decided by the hash of the
         // state, which draws nothing. An enum's variant with no field is written without a draw
@@ -4900,6 +4917,7 @@ impl Gen {
         let hidden_tag = format!("hidden_elision {}", name);
         if scope.is_empty()
             && !self.flags.relative_std
+            && !base.infer
             && !sk.lifetimes.is_empty()
             && self.hash_percent(hidden_tag.as_bytes(), HIDDEN_ELISION_PERCENT)
         {
@@ -4940,6 +4958,7 @@ impl Gen {
         if scope.is_empty() && !self.flags.relative_std && !sk.lifetimes.is_empty() {
             let hides_tag = format!("hidden_hides {}", name);
             if !self.tags.contains(TAG_HIDDEN_ELISION)
+                && !base.infer
                 && self.hash_percent(hides_tag.as_bytes(), HIDDEN_HIDES_PERCENT)
             {
                 let draw = self.hash_draw(format!("{} shape", hides_tag).as_bytes());
@@ -7268,6 +7287,22 @@ pub fn scoped_bound_clauses(text: &str) -> Vec<(String, String, BTreeSet<String>
         );
     }
     out
+}
+
+/// Whether an output in `text` (after `->`, up to the next `;`, `{` or `where`) names a path of the
+/// crate `krate`: an over-approximation, which takes the parameters after a function pointer too.
+fn output_names_crate(text: &str, krate: &str) -> bool {
+    let path = format!("::{}::", krate);
+    text.match_indices("->").any(|(at, _)| {
+        let rest = &text[at + 2..];
+        let end = [rest.find(';'), rest.find('{'), rest.find(" where ")]
+            .iter()
+            .flatten()
+            .copied()
+            .min()
+            .unwrap_or(rest.len());
+        rest[..end].contains(&path)
+    })
 }
 
 /// Whether `line` starts a struct, an enum, a union, a trait or an impl.

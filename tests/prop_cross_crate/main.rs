@@ -1932,6 +1932,9 @@ impl Family {
 /// of its trait (it was the reason `SelfInTraitPredicate`).
 const TRAIT_PREDICATE_NOTE: &str = "whose impl is for the implementors of the trait";
 
+/// What the note of an `ElidedLifetime` says of an output path that may hide the lifetime (F137).
+const OUTPUT_PATH_NOTE: &str = "may have an elided lifetime that a path hides";
+
 /// What the note of a `BoundCycle` says of a leaked type in a where predicate on a type (F139).
 const TYPE_PREDICATE_NOTE: &str = "whose impl needs that predicate";
 
@@ -2013,6 +2016,12 @@ fn family(error: &Rejection) -> Option<Family> {
                 gen::TAG_HIDDEN_OUTPUT_PATH,
                 gen::TAG_HIDDEN_OUTPUT_HIDES,
             ],
+        ),
+        // F137: a path of the Leaker's crate in the output may hide the lifetime that elision
+        // takes, and a leaked type in the inputs adds one.
+        "ElidedLifetime" if error.note.contains(OUTPUT_PATH_NOTE) => family_of(
+            "an output path that may hide the lifetime elision takes, beside a leaked type that adds one",
+            &[gen::TAG_OUTPUT_PATH_MAY_HIDE],
         ),
         // A path that the copy writes as written, for what keeps the type around it from being
         // leaked whole.

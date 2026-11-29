@@ -746,10 +746,10 @@ thread_local! {
 /// parameters are not checked: they have a scope of their own.
 fn check_positions<A: Allow>(view: &mut View<'_, '_, A>, item: &Item, args: &Args, check: bool) {
     let skip = match item {
-        Item::Struct(i) => default_positions(&i.generics).len(),
-        Item::Enum(i) => default_positions(&i.generics).len(),
-        Item::Union(i) => default_positions(&i.generics).len(),
-        Item::Trait(i) => default_positions(&i.generics).len(),
+        Item::Struct(i) => default_positions(&i.generics, None).len(),
+        Item::Enum(i) => default_positions(&i.generics, None).len(),
+        Item::Union(i) => default_positions(&i.generics, None).len(),
+        Item::Trait(i) => default_positions(&i.generics, None).len(),
         _ => 0,
     };
     for (j, pos) in collect_positions(item, None, args)
@@ -1291,13 +1291,24 @@ fn tokens_name_self(tokens: TokenStream) -> bool {
     })
 }
 
-/// The bounds of `bounds` that do not name `Self`.
+/// Whether the tokens name `Self`, or `own`: the type itself, which a copy writes for `Self`
+/// (`Visitor::with_self()`).
+fn tokens_name_self_as(tokens: TokenStream, own: Option<&Ident>) -> bool {
+    tokens.into_iter().any(|tree| match tree {
+        proc_macro2::TokenTree::Ident(ident) => ident == "Self" || Some(&ident) == own,
+        proc_macro2::TokenTree::Group(group) => tokens_name_self_as(group.stream(), own),
+        _ => false,
+    })
+}
+
+/// The bounds of `bounds` that do not name `Self` (nor `own`, [`tokens_name_self_as()`]).
 fn bounds_without_self(
     bounds: &Punctuated<TypeParamBound, Token![+]>,
+    own: Option<&Ident>,
 ) -> Punctuated<TypeParamBound, Token![+]> {
     bounds
         .iter()
-        .filter(|bound| !tokens_name_self(quote!(#bound)))
+        .filter(|bound| !tokens_name_self_as(quote!(#bound), own))
         .cloned()
         .collect()
 }
@@ -1307,8 +1318,8 @@ fn bounds_without_self(
 /// context of its entries has them, so the Repeater's impl needs them). The bounds that name `Self`
 /// are left out: a default has no `Self`, and for a nested struct, enum or union the Leaker leaves
 /// them out of the context of an entry in a default (the copy cannot write `Self` there), where the
-/// others stay.
-fn default_positions(generics: &Generics) -> Vec<(Generics, Type)> {
+/// others stay. So are those that name `own`, the item, which the copy writes for `Self`.
+fn default_positions(generics: &Generics, own: Option<&Ident>) -> Vec<(Generics, Type)> {
     fn name(param: &GenericParam) -> String {
         match param {
             GenericParam::Type(t) => t.ident.to_string(),
@@ -1336,24 +1347,26 @@ fn default_positions(generics: &Generics) -> Vec<(Generics, Type)> {
                 .where_clause
                 .iter()
                 .flat_map(|wc| wc.predicates.iter())
-                .filter(|p| !mentions_later(p))
                 .filter_map(|p| match p {
                     WherePredicate::Type(p) => {
                         let bounded = &p.bounded_ty;
-                        let bounds = bounds_without_self(&p.bounds);
-                        (!tokens_name_self(quote!(#bounded)) && !bounds.is_empty()).then(|| {
-                            WherePredicate::Type(PredicateType {
-                                bounds,
-                                ..p.clone()
-                            })
-                        })
+                        let bounds = bounds_without_self(&p.bounds, own);
+                        (!tokens_name_self_as(quote!(#bounded), own) && !bounds.is_empty()).then(
+                            || {
+                                WherePredicate::Type(PredicateType {
+                                    bounds,
+                                    ..p.clone()
+                                })
+                            },
+                        )
                     }
                     other => Some(other.clone()),
                 })
+                .filter(|p| !mentions_later(p))
                 .collect();
             let params = generics.params.iter().take(i).cloned().map(|mut param| {
                 if let GenericParam::Type(t) = &mut param {
-                    t.bounds = bounds_without_self(&t.bounds);
+                    t.bounds = bounds_without_self(&t.bounds, own);
                 }
                 param
             });
@@ -1404,7 +1417,7 @@ fn collect_item(
                 bound: false,
                 implied: false,
             });
-            for (before, ty) in default_positions(&i.generics) {
+            for (before, ty) in default_positions(&i.generics, Some(&i.ident)) {
                 push(&[&before], &None, &ty);
             }
             for ty in fields_of(&i.fields) {
@@ -1418,7 +1431,7 @@ fn collect_item(
                 bound: false,
                 implied: false,
             });
-            for (before, ty) in default_positions(&i.generics) {
+            for (before, ty) in default_positions(&i.generics, Some(&i.ident)) {
                 push(&[&before], &None, &ty);
             }
             for variant in &i.variants {
@@ -1434,7 +1447,7 @@ fn collect_item(
                 bound: false,
                 implied: false,
             });
-            for (before, ty) in default_positions(&i.generics) {
+            for (before, ty) in default_positions(&i.generics, Some(&i.ident)) {
                 push(&[&before], &None, &ty);
             }
             for field in &i.fields.named {
@@ -1459,7 +1472,7 @@ fn collect_item(
                     },
                 }
             });
-            for (before, ty) in default_positions(&i.generics) {
+            for (before, ty) in default_positions(&i.generics, None) {
                 // A bound that names `Self` (`T: AsRef<Self>`, `where T: AsRef<Self>`) is for the
                 // implementor, as in a method: the position is generic over it, with the trait's
                 // generics (the bound on the implementor names the defaulted parameter too).
