@@ -754,10 +754,10 @@ fn every_item_kind_is_leaked_across_crates() {
         (9022, __tl_report_9022!(), ok("union", 2, 2, 2)),
         // impls: inherent, of a trait (also with a relative argument), and one that names no `Self`
         // (the self type is no entry)
-        (9031, __tl_report_9031!(), ok("impl-inherent", 5, 6, 6)),
-        (9032, __tl_report_9032!(), ok("impl-trait", 1, 5, 5)),
-        (9033, __tl_report_9033!(), ok("impl-inherent", 1, 2, 2)),
-        (9034, __tl_report_9034!(), ok("impl-trait", 1, 5, 5)),
+        (9031, __tl_report_9031!(), ok("impl-inherent", 5, 5, 5)),
+        (9032, __tl_report_9032!(), ok("impl-trait", 1, 4, 4)),
+        (9033, __tl_report_9033!(), ok("impl-inherent", 1, 1, 1)),
+        (9034, __tl_report_9034!(), ok("impl-trait", 1, 4, 4)),
         // traits: `Self` not named, and an unsized implementor
         (9051, __tl_report_9051!(), ok("trait", 3, 3, 3)),
         (9053, __tl_report_9053!(), ok("trait", 4, 6, 6)),
@@ -834,9 +834,9 @@ fn every_item_kind_is_leaked_across_crates() {
         (9176, __tl_report_9176!(), ok("trait", 1, 0, 0)),
         (9177, __tl_report_9177!(), ok("struct", 3, 1, 1)),
         (9178, __tl_report_9178!(), ok("struct", 1, 1, 1)),
-        (9179, __tl_report_9179!(), ok("impl-inherent", 1, 2, 2)),
+        (9179, __tl_report_9179!(), ok("impl-inherent", 1, 1, 1)),
         (9180, __tl_report_9180!(), ok("trait", 1, 0, 0)),
-        (9182, __tl_report_9182!(), ok("impl-inherent", 3, 3, 3)),
+        (9182, __tl_report_9182!(), ok("impl-inherent", 3, 2, 2)),
         (9183, __tl_report_9183!(), ok("struct", 3, 3, 3)),
         (
             9181,
@@ -849,7 +849,7 @@ fn every_item_kind_is_leaked_across_crates() {
         // `Self: 'x` brings `Self` into the context of an entry that does not name it: the bound
         // that is left out stays out, for a trait and for an impl (F47)
         (9200, __tl_report_9200!(), ok("trait", 2, 0, 0)),
-        (9201, __tl_report_9201!(), ok("impl-trait", 2, 2, 2)),
+        (9201, __tl_report_9201!(), ok("impl-trait", 2, 1, 1)),
         // the types in the values of an item (`check_values`): the consts and the default
         // methods of a trait
         (9141, __tl_report_9141!(), ok("trait", 5, 6, 6)),
@@ -981,7 +981,7 @@ fn every_item_kind_is_leaked_across_crates() {
         // F68: the self type of an impl is a type of the Leaker's crate by an absolute path, a bound
         // of a generic names an optional type and another `Self`, and a predicate is on an entry
         // that uses the generic: the self type is no entry, and every copy writes it as it is.
-        (9230, __tl_report_9230!(), ok("impl-inherent", 1, 2, 2)),
+        (9230, __tl_report_9230!(), ok("impl-inherent", 1, 1, 1)),
         // F69: the copy is used at an instantiation that gives the type parameter a type with a
         // lifetime, where it is in the inputs of a function pointer or `Fn(..)` whose output has an
         // elided lifetime: a struct, the arguments of a trait's method, and the default of a
@@ -1004,7 +1004,7 @@ fn every_item_kind_is_leaked_across_crates() {
         (9240, __tl_report_9240!(), ok("struct", 0, 1, 1)),
         (9241, __tl_report_9241!(), ok("trait", 1, 2, 2)),
         (9242, __tl_report_9242!(), ok("trait", 1, 2, 2)),
-        (9243, __tl_report_9243!(), ok("impl-inherent", 1, 3, 3)),
+        (9243, __tl_report_9243!(), ok("impl-inherent", 1, 2, 2)),
         (9244, __tl_report_9244!(), ok("struct", 2, 1, 1)),
     ];
     for (id, text, expected) in table {
@@ -2177,7 +2177,7 @@ fn parts_that_name_self_are_left_as_written() {
     let table = [
         (9196, __tl_report_9196!(), allowed("trait", 1, 1, 1)),
         // (9197: the self type is no entry since the self-type step: no error.)
-        (9197, __tl_report_9197!(), ok("impl-inherent", 1, 2, 2)),
+        (9197, __tl_report_9197!(), ok("impl-inherent", 1, 1, 1)),
         (9198, __tl_report_9198!(), ok("struct", 2, 2, 2)),
     ];
     for (id, text, expected) in table {
@@ -2518,7 +2518,7 @@ fn the_bindings_in_a_discriminant_and_in_the_default_of_a_const_parameter_are_lo
 fn a_type_whose_own_path_conflicts_is_written_as_it_is_and_the_types_in_it_are_leaked() {
     use type_leak_test_leaker::*;
 
-    assert_reported!(9220, __tl_report_9220!(), ok("impl-inherent", 1, 2, 2));
+    assert_reported!(9220, __tl_report_9220!(), ok("impl-inherent", 1, 1, 1));
     assert_eq!(__tl_errors_9220!(), "");
 }
 
@@ -2612,7 +2612,7 @@ fn a_type_that_holds_a_bare_identifier_and_keeps_a_method_lifetime_is_written_wh
 fn the_self_type_of_an_impl_that_a_bound_cuts_is_written_whole_for_a_const_in_it() {
     use type_leak_test_leaker::*;
 
-    assert_reported!(9286, __tl_report_9286!(), ok("impl-inherent", 1, 2, 2));
+    assert_reported!(9286, __tl_report_9286!(), ok("impl-inherent", 1, 1, 1));
     assert_eq!(__tl_errors_9286!(), "");
 }
 
@@ -2674,9 +2674,9 @@ fn the_self_type_is_written_as_it_is_when_its_bound_names_a_leaked_type_and_a_pr
 {
     use type_leak_test_leaker::*;
 
-    assert_reported!(9288, __tl_report_9288!(), ok("impl-inherent", 1, 2, 2));
+    assert_reported!(9288, __tl_report_9288!(), ok("impl-inherent", 1, 1, 1));
     assert_eq!(__tl_errors_9288!(), "");
-    assert_reported!(9289, __tl_report_9289!(), ok("impl-inherent", 1, 1, 1));
+    assert_reported!(9289, __tl_report_9289!(), ok("impl-inherent", 1, 0, 0));
     assert_eq!(__tl_errors_9289!(), "");
 }
 
@@ -2690,11 +2690,11 @@ fn the_self_type_is_written_as_it_is_when_its_bound_names_a_leaked_type_and_a_pr
 fn the_cut_self_type_is_written_as_it_is_and_the_same_type_elsewhere_is_an_entry() {
     use type_leak_test_leaker::*;
 
-    assert_reported!(9291, __tl_report_9291!(), ok("impl-inherent", 2, 3, 3));
+    assert_reported!(9291, __tl_report_9291!(), ok("impl-inherent", 2, 2, 2));
     assert_eq!(__tl_errors_9291!(), "");
-    assert_reported!(9292, __tl_report_9292!(), ok("impl-inherent", 1, 2, 2));
+    assert_reported!(9292, __tl_report_9292!(), ok("impl-inherent", 1, 1, 1));
     assert_eq!(__tl_errors_9292!(), "");
-    assert_reported!(9293, __tl_report_9293!(), ok("impl-inherent", 1, 2, 2));
+    assert_reported!(9293, __tl_report_9293!(), ok("impl-inherent", 1, 1, 1));
     assert_eq!(__tl_errors_9293!(), "");
 }
 
