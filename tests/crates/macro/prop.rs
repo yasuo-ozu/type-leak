@@ -2063,6 +2063,8 @@ struct Projector<'a> {
     id: u64,
     root_params: Punctuated<GenericParam, Token![,]>,
     root_args: Vec<GenericArgument>,
+    /// Writes the types at the site of `root_params` and `root_args`, which does not change.
+    writer: std::cell::RefCell<crate::SiteWriter>,
     /// `Self` of an entry whose context bounds `Self` by the trait: the host type.
     bound_self: Option<Type>,
     /// `Self` of an entry whose context says what `Self` is: the type, as the Referrer names it.
@@ -2101,8 +2103,7 @@ impl Projector<'_> {
         // The entry by its own generics, then the arguments of the site in one pass: the type of
         // `Self` is written with the generics of the item (`Name<'a, T>`) too.
         let projection = self.projection.type_of(&self_ty, context, ix)?;
-        let site = crate::answers(&self.root_params, &self.root_args);
-        Ok(crate::substitute_type(&projection, &site, None)?)
+        Ok(self.writer.borrow_mut().write_type(&projection)?)
     }
 }
 
@@ -2259,8 +2260,7 @@ impl<'a> Finish<'a> {
             );
         if hooked {
             projector.used.borrow_mut().insert(ix);
-            let site = crate::answers(&projector.root_params, &projector.root_args);
-            *ty = crate::substitute_type(ty, &site, None)?;
+            *ty = projector.writer.borrow_mut().write_type(ty)?;
             return Ok(());
         }
         // What the Visitor wrote: `DigitProjection::type_of()` with `Self`, or with the host given
@@ -2434,17 +2434,21 @@ fn rewrite_with(
         _ => None,
     };
     let id = args.repeater_id();
+    let root_params: Punctuated<GenericParam, Token![,]> =
+        generics.map(|g| g.params.clone()).unwrap_or_default();
+    // The arguments of an instantiation are not written here: the visitor writes the entries by
+    // the names of their generics, and the position of the copy gets the arguments in one pass
+    // at the site (`instance_check_fn()`, `substituted_trait()`: `substitute_type()`), which
+    // names the lifetime that an argument adds to the inputs of an elided signature (F70).
+    let root_args: Vec<GenericArgument> = generics.map(identity_args).unwrap_or_default();
     let mut projector = Projector {
         referrer,
         projection: crate::projection(repeater.clone(), id),
         module: repeater,
         id,
-        root_params: generics.map(|g| g.params.clone()).unwrap_or_default(),
-        // The arguments of an instantiation are not written here: the visitor writes the entries by
-        // the names of their generics, and the position of the copy gets the arguments in one pass
-        // at the site (`instance_check_fn()`, `substituted_trait()`: `substitute_type()`), which
-        // names the lifetime that an argument adds to the inputs of an elided signature (F70).
-        root_args: generics.map(identity_args).unwrap_or_default(),
+        writer: crate::SiteWriter::new(crate::answers(&root_params, &root_args), None).into(),
+        root_params,
+        root_args,
         bound_self: None,
         type_self: None,
         used: Default::default(),
@@ -3144,6 +3148,8 @@ pub(crate) struct Instance {
     lifetimes: Vec<(Lifetime, Lifetime)>,
     /// The type and const parameters given a type or a value: they are not declared.
     concrete: std::collections::HashSet<String>,
+    /// Writes the types at the use site ([`Instance::answers()`]) with `Self` left as it is.
+    plain: std::cell::RefCell<Option<crate::SiteWriter>>,
 }
 
 impl Instance {
@@ -3156,6 +3162,14 @@ impl Instance {
     /// The use site: the arguments of the parameters of the item.
     fn answers(&self) -> crate::Site {
         crate::answers(&self.params, &self.completed)
+    }
+
+    /// `ty` written at the use site, with `Self` left as it is: `substitute_type(ty, self.answers(),
+    /// None)`, with the `Substitute` built once.
+    fn write(&self, ty: &Type) -> std::result::Result<Type, DigitProjectionError> {
+        let mut plain = self.plain.borrow_mut();
+        let writer = plain.get_or_insert_with(|| crate::SiteWriter::new(self.answers(), None));
+        writer.write_type(ty)
     }
 
     /// How many times a parameter that was given a type with a lifetime is named in the inputs of a
@@ -3407,6 +3421,7 @@ fn plan_instance(
         declared: Generics::default(),
         lifetimes,
         concrete,
+        plain: Default::default(),
     }))
 }
 
@@ -3470,6 +3485,8 @@ struct SiteSubst<'a> {
     inst: &'a Instance,
     /// What `Self` is written as (`None`: as it is).
     self_ty: Option<&'a Type>,
+    /// Writes the types for a `self_ty` (`inst` writes them for `None`).
+    writer: Option<crate::SiteWriter>,
     lifetimes: &'a [(Lifetime, Lifetime)],
     /// The const parameters of the item and their arguments: a bare name in the arguments of a path
     /// is parsed as a type.
@@ -3490,6 +3507,7 @@ impl<'a> SiteSubst<'a> {
         SiteSubst {
             inst,
             self_ty,
+            writer: None,
             lifetimes: &inst.lifetimes,
             consts,
         }
@@ -3498,7 +3516,17 @@ impl<'a> SiteSubst<'a> {
 
 impl VisitMut for SiteSubst<'_> {
     fn visit_type_mut(&mut self, ty: &mut Type) {
-        *ty = crate::substitute_type(ty, self.inst.answers(), self.self_ty).unwrap_or_else(|e| {
+        let written = match self.self_ty {
+            None => self.inst.write(ty),
+            Some(self_ty) => {
+                let inst = self.inst;
+                let writer = self
+                    .writer
+                    .get_or_insert_with(|| crate::SiteWriter::new(inst.answers(), Some(self_ty)));
+                writer.write_type(ty)
+            }
+        };
+        *ty = written.unwrap_or_else(|e| {
             panic!(
                 "test macro: the instance does not fit `{}`: {}",
                 quote!(#ty),
@@ -3596,7 +3624,7 @@ fn instance_check_fn(
     host: Option<&Type>,
 ) -> Option<TokenStream> {
     let (generics, ty) = lowered(pos, Implementor::Fixed);
-    let ty = crate::substitute_type(&ty, inst.answers(), None).unwrap_or_else(|e| {
+    let ty = inst.write(&ty).unwrap_or_else(|e| {
         panic!(
             "test macro: the instance does not fit `{}`: {}",
             quote!(#ty),
@@ -4317,6 +4345,8 @@ fn rewrite_defaults(
         projection: projector.projection.clone(),
         module: projector.module.clone(),
         id: projector.id,
+        writer: crate::SiteWriter::new(crate::answers(&projector.root_params, &root_args), None)
+            .into(),
         root_params: projector.root_params.clone(),
         root_args,
         bound_self: projector.bound_self.clone(),
@@ -7247,6 +7277,7 @@ mod tests {
                 declared: Generics::default(),
                 lifetimes: Vec::new(),
                 concrete: Default::default(),
+                plain: Default::default(),
             };
             inst.declare(&item.generics);
             let out = defaults_check(&inst, &Item::Trait(item), &parse_quote!(::k), Some(&host));
