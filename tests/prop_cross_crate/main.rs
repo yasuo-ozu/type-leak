@@ -388,13 +388,10 @@
 //! - `TYPE_LEAK_PROP_SHARED`: if set, an `allow_stages` copy after the result that fails like the
 //!   copy after the config, with no listed failure (`SHARED`), is printed with its item, its tags and
 //!   the diagnostics; with `all`, the listed failures too (`LISTED`, the class, the item and its tags).
-//! - `TYPE_LEAK_PROP_FEATURES`: a comma-separated list of constructs that `type-leak` is known to
-//!   fail on (see `gen::Features`). The generator avoids them by default, so that the test passes
-//!   on the current library, and a new failure is a new finding. A name turns a feature on and
-//!   `-name` turns it off, also one that is on by default (`-nested_self_entries`); `all` turns
-//!   every feature on, and the words are read in order (`all,-strict_anchors`). With one of `inferred_outlives`,
-//!   `impl_self_outlives`, or `all`, the test fails with the reproduction of that finding
-//!   (`tests/findings/findings.rs` has most of them as a library-level test). `strict_anchors` (F18, about the
+//! - `TYPE_LEAK_PROP_FEATURES`: a comma-separated list of constructs that `type-leak` once failed
+//!   on (see `gen::Features`): each is a fixed finding, on by default. A name turns a feature on
+//!   and `-name` turns it off (`-nested_self_entries`); `all` turns every feature on, and the words
+//!   are read in order (`all,-strict_anchors`). `strict_anchors` (F18, about the
 //!   copies that replace optional entries) is fixed, and on by default (`-strict_anchors`: the
 //!   items that have it are not generated on purpose). `unsized_params`,
 //!   `bound_cycles`, `impl_assoc_self`, `method_lifetime_paths`,
@@ -8035,7 +8032,7 @@ mod checks {
         let changed = Features::parse("-nested_self_entries, -strict_anchors");
         assert!(!changed.nested_self_entries && !changed.strict_anchors);
         // The others stay as they are.
-        assert!(changed.nested_self && !changed.inferred_outlives);
+        assert!(changed.nested_self && changed.inferred_outlives);
         let all = Features::parse("all");
         assert!(all.strict_anchors && all.inferred_outlives && all.nested_self_entries);
         // In order.
