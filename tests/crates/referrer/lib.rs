@@ -1322,3 +1322,39 @@ pub mod p9335 {
 
     type_leak_test_leaker::p9335::Block9335!(impl Block9335<u8> for Concrete9335 => 0);
 }
+
+/// 9336 (F161): the copies write the defaults through the impls for `()` (`Wrap9336` is not in
+/// scope here).
+pub mod p9336 {
+    type_leak_test_leaker::__tl_type_Def9336!(copy [] {
+        pub struct Def9336<T: Iterator<Item = Self>, U = Wrap9336<T>>(pub T, pub U);
+    });
+    type_leak_test_leaker::__tl_type_Pick9336!(copy [] {
+        pub enum Pick9336<T, U = Wrap9336<T>>
+        where
+            T: Clone + Iterator<Item = Self>,
+        {
+            A(T),
+            B(U),
+        }
+    });
+
+    pub struct Each9336(pub u8);
+
+    impl Iterator for Each9336 {
+        type Item = Def9336<Each9336>;
+        fn next(&mut self) -> Option<Self::Item> {
+            None
+        }
+    }
+
+    #[derive(Clone)]
+    pub struct Picks9336;
+
+    impl Iterator for Picks9336 {
+        type Item = Pick9336<Picks9336>;
+        fn next(&mut self) -> Option<Self::Item> {
+            None
+        }
+    }
+}

@@ -3301,3 +3301,16 @@ fn complete_args_keeps_the_generics_of_an_item_in_a_default() {
     let c = Concrete9335(Inner9335);
     assert_eq!(<Concrete9335 as Block9335<u8>>::rel(&c, Rel9335(1)), [7; 3]);
 }
+
+/// Fixture 9336 (F161): the copies' defaults are the Leaker's crate's `Wrap9336<T>`.
+#[test]
+fn a_default_keeps_a_bound_without_the_binding_that_names_self() {
+    use type_leak_test_leaker::p9336::Wrap9336;
+    use type_leak_test_referrer::p9336::{Def9336, Each9336, Pick9336, Picks9336};
+    let mut d: Def9336<Each9336> = Def9336(Each9336(1), Wrap9336(Each9336(2)));
+    let w: &mut Wrap9336<Each9336> = &mut d.1;
+    assert!(w.0.next().is_none());
+    assert_eq!((d.0).0, 1);
+    let p: Pick9336<Picks9336> = Pick9336::B(Wrap9336(Picks9336));
+    assert!(matches!(p, Pick9336::B(_)));
+}

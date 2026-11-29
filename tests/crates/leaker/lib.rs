@@ -4398,3 +4398,23 @@ pub mod p9335 {
         }
     }
 }
+
+/// Fixture 9336 (F161): defaults whose entry needs a bound that names `Self` in a binding. The
+/// entry lost the whole bound, so its impl failed: this crate failed to build (E0277).
+pub mod p9336 {
+    use type_leak_test_macro::leak_type;
+
+    pub struct Wrap9336<T: Iterator>(pub T);
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9336)]
+    pub struct Def9336<T: Iterator<Item = Self>, U = Wrap9336<T>>(pub T, pub U);
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9336)]
+    pub enum Pick9336<T, U = Wrap9336<T>>
+    where
+        T: Clone + Iterator<Item = Self>,
+    {
+        A(T),
+        B(U),
+    }
+}
