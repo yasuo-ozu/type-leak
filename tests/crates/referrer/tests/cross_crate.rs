@@ -3076,3 +3076,18 @@ fn the_self_type_gives_its_outlives_bounds_to_the_entries_of_self() {
     }
     let _: Rel9313<&MyType9313<u8>> = same::<u8>(Rel9313(core::marker::PhantomData));
 }
+
+/// Fixture 9324 (F155): the copies of the struct and of its impl have the original types.
+#[test]
+fn the_copy_of_an_impl_of_a_pub_struct_in_a_module_is_written() {
+    use core::marker::PhantomData;
+    use type_leak_test_leaker::p9324::{Pub9324, Rel9324, Wrap9324};
+    use type_leak_test_referrer::p9324::c;
+    assert_eq!(
+        type_leak_test_leaker::__shared_report_9324!(),
+        "9324|entries=2|errors="
+    );
+    let copy = c::Pub9324(Wrap9324::<Pub9324>(PhantomData));
+    let get: fn(&c::Pub9324) -> Rel9324<Pub9324> = c::Pub9324::get;
+    let _ = (copy, get);
+}

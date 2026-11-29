@@ -973,3 +973,12 @@ pub mod p9313 {
         }
     });
 }
+
+/// 9324 (F155): the struct and its impl copied together in a module (`Rel9324` and `Wrap9324` are
+/// not in scope here).
+pub mod p9324 {
+    type_leak_test_leaker::__shared_apply_9324!(
+        path = ::type_leak_test_leaker::p9324,
+        nested(c, 0, 1)
+    );
+}

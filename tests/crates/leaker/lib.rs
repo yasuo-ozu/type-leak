@@ -3913,3 +3913,25 @@ pub mod p9313 {
         type O = Rel9313<Self>;
     }
 }
+
+/// Fixture 9324 (F155): a `pub` struct and an impl of it, analyzed by one Leaker. The copy of the
+/// impl nested in a module kept `Rel9324<Self>` as written, which the Referrer's crate cannot name.
+pub mod p9324 {
+    use core::marker::PhantomData;
+
+    pub struct Rel9324<T: ?Sized>(pub PhantomData<*const T>);
+
+    pub struct Wrap9324<T: ?Sized>(pub PhantomData<*const T>);
+
+    type_leak_test_macro::shared_leak! {
+        id = 9324;
+        items [
+            pub struct Pub9324(pub Wrap9324<Self>);
+            impl Pub9324 {
+                pub fn get(&self) -> Rel9324<Self> {
+                    unimplemented!()
+                }
+            }
+        ];
+    }
+}

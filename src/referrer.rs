@@ -1317,9 +1317,10 @@ impl Referrer {
         }
     }
 
-    /// Returns what `Self` is in a nested item of the copy that declares `requirement`: the
-    /// [`SelfRequirement::Public`] of the Leaker's item if it is of the same type, so that a copy of
-    /// the item placed in a module or a block finds its entries, else `requirement`.
+    /// Returns what `Self` is in a nested struct, enum or union of the copy that declares
+    /// `requirement`: the [`SelfRequirement::Public`] of the Leaker's item if it is of the same
+    /// type, so that a copy of the item in a module or a block finds its entries; else
+    /// `requirement`.
     fn public_self(&self, requirement: &SelfRequirement) -> SelfRequirement {
         let ty = match requirement {
             SelfRequirement::Type(ty) => ty,
@@ -2048,7 +2049,11 @@ where
                     visitor.state.shadows.unshadow(visitor.referrer, name);
                 }
                 own_trait = matches!(nested.requirement, SelfRequirement::Bound(_));
-                visitor.state.self_req = Some(self.referrer.public_self(&nested.requirement));
+                visitor.state.self_req = Some(if nested.adt {
+                    self.referrer.public_self(&nested.requirement)
+                } else {
+                    nested.requirement.clone()
+                });
                 visitor.state.own_self = OwnSelf::Nested(Rc::new(nested));
             }
         }

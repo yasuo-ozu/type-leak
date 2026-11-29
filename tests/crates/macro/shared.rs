@@ -23,7 +23,9 @@
 //! or a union as a new item (and a function that moves the fields of the Leaker's into it, which
 //! compiles only if their types are the same), a trait as an implementation for a host type (which
 //! rustc compares with the trait). The module that expands it names what the parts that are copied
-//! as written name, and nothing else.
+//! as written name, and nothing else. `nested(m, 0, 1)` copies the items 0 and 1 together in `pub
+//! mod m`, where each is a nested item, with the context of the last; `with_nested_self()` gives
+//! the Leaker's type for a `Self` that is a type.
 
 use proc_macro2::{Punct, Spacing, Span, TokenStream};
 use syn::ext::IdentExt;
@@ -81,6 +83,7 @@ pub(crate) fn leak(input: TokenStream) -> Result<TokenStream> {
             Item::Struct(i) => leaker.intern_struct(i),
             Item::Enum(i) => leaker.intern_enum(i),
             Item::Union(i) => leaker.intern_union(i),
+            Item::Impl(i) => leaker.intern_impl(i),
             other => return Err(Error::new_spanned(other, "unsupported item")),
         });
     }
@@ -124,7 +127,7 @@ pub(crate) fn leak(input: TokenStream) -> Result<TokenStream> {
 }
 
 /// Input of `__shared_apply!`: the Referrer, the contexts, the id and the items, `path =
-/// ::leaker::mod`, and the items to copy (`, copy(1)`).
+/// ::leaker::mod`, and the items to copy (`, copy(1)`, `, nested(m, 0, 1)`).
 struct Apply {
     referrer: Referrer,
     contexts: Vec<ContextId>,
@@ -132,6 +135,7 @@ struct Apply {
     items: Vec<Item>,
     path: Path,
     copies: Vec<usize>,
+    nested: Vec<(Ident, Vec<usize>)>,
 }
 
 impl Parse for Apply {
@@ -155,12 +159,23 @@ impl Parse for Apply {
         keyword(input, "path")?;
         input.parse::<Token![=]>()?;
         let path = Path::parse_mod_style(input)?;
-        let mut copies = Vec::new();
+        let (mut copies, mut nested) = (Vec::new(), Vec::new());
         while input.parse::<Option<Token![,]>>()?.is_some() {
-            keyword(input, "copy")?;
+            let word = input.call(Ident::parse_any)?;
             let content;
             parenthesized!(content in input);
-            copies.push(content.parse::<LitInt>()?.base10_parse()?);
+            if word == "nested" {
+                let name = content.parse()?;
+                let mut numbers = Vec::new();
+                while content.parse::<Option<Token![,]>>()?.is_some() {
+                    numbers.push(content.parse::<LitInt>()?.base10_parse()?);
+                }
+                nested.push((name, numbers));
+            } else if word == "copy" {
+                copies.push(content.parse::<LitInt>()?.base10_parse()?);
+            } else {
+                return Err(Error::new(word.span(), "expected `copy` or `nested`"));
+            }
         }
         Ok(Self {
             referrer,
@@ -169,6 +184,7 @@ impl Parse for Apply {
             items,
             path,
             copies,
+            nested,
         })
     }
 }
@@ -182,6 +198,7 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
         items,
         path,
         copies,
+        nested,
     } = parse2(input)?;
     let krate = path
         .segments
@@ -235,6 +252,23 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
             }
             other => out.extend(quote!(#other)),
         }
+    }
+    for (name, numbers) in nested {
+        let copied = numbers.iter().map(|&n| &items[n]);
+        let mut copy: Item = parse_quote!(pub mod #name { #(#copied)* });
+        let context = contexts[*numbers.last().expect("an item to copy")];
+        let leaker_type = |requirement: &SelfRequirement| match requirement {
+            SelfRequirement::Type(Type::Path(TypePath {
+                qself: None,
+                path: ty,
+            })) => Some(parse_quote!(#path::#ty)),
+            _ => None,
+        };
+        referrer
+            .visitor(context, &projection)
+            .with_nested_self(leaker_type)
+            .visit_item_mut(&mut copy);
+        out.extend(quote!(#copy));
     }
     // The errors were checked on the Leaker's side.
     let _ = referrer.finish();
