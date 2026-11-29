@@ -21495,3 +21495,270 @@ fn f157_a_trait_object_host_is_written_as_given_where_no_entry_needs_self_outliv
         let _ = referrer.finish();
     }
 }
+
+// ── F160 ─────────────────────────────────────────────────────────────────────
+
+/// F160 (fixed): an item in a block of a type was read with the scopes around it.
+///
+/// Trigger: `struct S<T: Clone> { a: Rel<T>, b: [u8; { struct L<T>(Rel<T>); 3 }] }`: the copy did
+/// not find the entry of the array and wrote `struct L<T>(..)` with the entry of `a`, whose impl
+/// needs `T: Clone` (E0277 in crate B, fixture 9330), with `finish()` Ok.
+/// Cause: the context of a type took the names and `Self` in such an item for its own, and the copy
+/// went into the item with the generics, `Self` and host around, and without the items of the
+/// block. Crate A's impl wrote the self type into the item's `Self` (fixture 9331),
+/// `complete_args()` a parameter into its own, and elision counted its lifetimes for the signature.
+/// Fix: the item has its own scope, as in the Leaker: it names no generic of the type, the copy
+/// visits it as a nested item, and a block declares its items for the types in it.
+#[test]
+fn f160_an_item_in_a_block_of_a_type_has_its_own_scope() {
+    let leaked = "struct S < T : Clone > { a : P < 0usize > , b : P < 1usize > , }";
+    for (item, contexts, copy) in [
+        // The example, and `L<U>`, which was right.
+        (
+            quote!(
+                struct S<T: Clone> {
+                    a: Rel<T>,
+                    b: [u8; {
+                        struct L<T>(Rel<T>);
+                        3
+                    }],
+                }
+            ),
+            ["< T : Clone >", ""],
+            leaked,
+        ),
+        (
+            quote!(
+                struct S<T: Clone> {
+                    a: Rel<T>,
+                    b: [u8; {
+                        struct L<U>(Rel<U>);
+                        3
+                    }],
+                }
+            ),
+            ["< T : Clone >", ""],
+            leaked,
+        ),
+        // A function and an impl.
+        (
+            quote!(
+                struct S<T: Clone> {
+                    a: Rel<T>,
+                    b: [u8; {
+                        fn f<T>(x: Rel<T>) {}
+                        3
+                    }],
+                }
+            ),
+            ["< T : Clone >", ""],
+            leaked,
+        ),
+        (
+            quote!(
+                struct S<T: Clone> {
+                    a: Rel<T>,
+                    b: [u8; {
+                        struct L<T>(T);
+                        impl<T> L<T> {
+                            fn f(x: Rel<T>) {}
+                        }
+                        3
+                    }],
+                }
+            ),
+            ["< T : Clone >", ""],
+            leaked,
+        ),
+        // A generic that the type names takes no other.
+        (
+            quote!(
+                struct S<T: Clone, const N: usize> {
+                    a: Rel<T>,
+                    b: [u8; {
+                        struct L<T>(Rel<T>);
+                        N
+                    }],
+                }
+            ),
+            ["< T : Clone >", "< const N : usize >"],
+            "struct S < T : Clone , const N : usize > { a : P < 0usize > , b : P < 1usize > , }",
+        ),
+    ] {
+        let item: Item = parse2(item).unwrap();
+        let mut leaker = common::p_leaker();
+        let context = common::intern_item(&mut leaker, &item);
+        let referrer = leaker.into_referrer().clean();
+        let found: Vec<String> = (0..2).map(|ix| context_text(&referrer, ix)).collect();
+        assert_eq!(found, contexts, "`{}`", s(&item));
+        assert_eq!(
+            rewrite(&referrer, context, item.clone()),
+            copy,
+            "`{}`",
+            s(&item)
+        );
+        referrer.finish().unwrap();
+    }
+    // Copied as written for an error, the array is a part: nothing in it is replaced.
+    let item: ItemStruct = parse_quote!(
+        struct S<T: Clone> {
+            a: Rel<T>,
+            b: [u8; {
+                struct L<T>(Rel<T>);
+                m!()
+            }],
+        }
+    );
+    let mut leaker = common::p_leaker();
+    let context = leaker.intern_struct(&item);
+    let referrer = leaker.into_referrer();
+    assert_eq!(referrer.errors().len(), 1);
+    let copy = rewrite(&referrer, context, Item::Struct(item));
+    assert!(copy.contains("struct L < T > (Rel < T >)"), "{}", copy);
+    assert_eq!(referrer.finish().unwrap_err().len(), 1);
+}
+
+/// F160: the copy writes no host and no entry of the scope around in an item of a block of a type,
+/// and the items of the block hide the entries that name them there.
+#[test]
+fn f160_the_copy_of_an_item_in_a_block_of_a_type_keeps_its_meaning() {
+    // The own `Self` of `L` is not the host.
+    let item: Item = parse_quote!(
+        impl<T> ::p::Tr for S<T> {
+            fn f(
+                &self,
+                a: Rel<T>,
+                x: [u8; {
+                    struct L(Option<Box<Self>>);
+                    3
+                }],
+            ) {
+            }
+        }
+    );
+    let mut leaker = common::p_leaker();
+    let context = common::intern_item(&mut leaker, &item);
+    let referrer = leaker.into_referrer();
+    let mut copy = item.clone();
+    common::visitor(&referrer, context, common::placeholder)
+        .with_self(parse_quote!(Host<T>))
+        .visit_item_mut(&mut copy);
+    let text = s(&copy);
+    assert!(
+        text.contains("struct L (Option < Box < Self > >)"),
+        "{}",
+        text
+    );
+    referrer.finish().unwrap();
+    // `Rel` is the block's own in `A`, and `T` is that of `L`; `Rel` of the module hides it.
+    let item: ItemStruct = parse_quote!(
+        struct S<T: Clone> {
+            a: Option<Rel>,
+            b: [u8; {
+                struct Rel;
+                type A = Option<Rel>;
+                3
+            }],
+            c: [u8; {
+                struct L<T>(Rel2<T>);
+                3
+            }],
+        }
+    );
+    let mut leaker = common::p_leaker();
+    let context = leaker.intern_struct(&item);
+    let referrer = leaker.into_referrer().clean();
+    assert_eq!(
+        rewrite(&referrer, context, Item::Struct(item.clone())),
+        "struct S < T : Clone > { a : P < 0usize > , \
+         b : [u8 ; { struct Rel ; type A = Option < Rel > ; 3 }] , c : P < 1usize > , }"
+    );
+    for (declared, hidden) in [("T", false), ("Rel2", true)] {
+        let declared = common::ident(declared);
+        let copy = rewrite(
+            &referrer,
+            context,
+            parse_quote!(mod m { pub struct #declared; #item }),
+        );
+        assert_eq!(copy.contains("P < 1usize >"), !hidden, "{}", copy);
+    }
+}
+
+/// F160: crate A's impl keeps the own `Self` of an item of a block of a type, `complete_args()` its
+/// own generics, and elision counts none of the lifetimes in an expression of a type.
+#[test]
+fn f160_an_item_in_a_block_of_a_type_is_left_alone() {
+    for item in [
+        quote!(
+            trait Tr {
+                fn f(
+                    &self,
+                ) -> Rel<
+                    Self,
+                    [u8; {
+                        struct L(Option<Box<Self>>);
+                        3
+                    }],
+                >;
+            }
+        ),
+        quote!(
+            pub struct S<T> {
+                a: Rel<
+                    Self,
+                    [u8; {
+                        struct L(Option<Box<Self>>);
+                        3
+                    }],
+                >,
+                t: T,
+            }
+        ),
+    ] {
+        let item: Item = parse2(item).unwrap();
+        let mut leaker = common::p_leaker();
+        common::intern_item(&mut leaker, &item);
+        let referrer = leaker.into_referrer().clean();
+        let impls = common::impls(&referrer, common::test_projection());
+        let ty = s(&impls[0].ty);
+        assert!(ty.contains("struct L (Option < Box < Self > >)"), "{}", ty);
+    }
+    let params: Punctuated<GenericParam, Token![,]> = parse_quote!(
+        T,
+        U = [u8; {
+            struct L<T>(T);
+            3
+        }]
+    );
+    let completed = complete_args_of(&params, &arguments(&["u8"])).unwrap();
+    assert_eq!(s(&completed[1]), "[u8 ; { struct L < T > (T) ; 3 }]");
+    // F128's signature, with a function in an array length: its `&u8` are not inputs of the bound.
+    let item: Item = parse_quote!(
+        struct S<'a, T>(T, &'a u8)
+        where
+            T: Fn(
+                ::core::slice::Iter<u8>,
+                Self,
+                [u8; {
+                    fn g(a: &u8) -> &u8 {
+                        a
+                    }
+                    3
+                }],
+            ) -> &u8;
+    );
+    let mut leaker = common::p_leaker();
+    let context = common::intern_item(&mut leaker, &item);
+    let referrer = leaker.into_referrer();
+    let mut copy = item.clone();
+    common::visitor(&referrer, context, common::placeholder)
+        .with_self(parse_quote!(Host<'a, T>))
+        .visit_item_mut(&mut copy);
+    assert_eq!(
+        s(&copy),
+        "struct S < 'a , T > (T , & 'a u8) where T : for < '__tl_h0 > Fn (:: core :: slice :: \
+         Iter < '__tl_h0 , u8 > , Host < 'a , T > , [u8 ; { fn g (a : & u8) -> & u8 { a } 3 }] ,) \
+         -> & '__tl_h0 u8 ;"
+    );
+    referrer.finish().unwrap();
+}

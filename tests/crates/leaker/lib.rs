@@ -3047,6 +3047,26 @@ pub mod kinds {
     where
         T: Fn(::core::slice::Iter<u8>, Self) -> ::core::cell::Ref<u8>;
 
+    // F160 (`tests/findings/findings.rs`): F128's bound, with a function in an array length. It
+    // fails to build on the code before the fix.
+
+    /// 9334: the `&u8` of `g` counted as inputs of the bound, so the copy did not name the lifetime
+    /// that `Iter<u8>` hides for the host: E0106 in the Referrer's crate.
+    #[prop_leak(id = 9334, prelude = true)]
+    pub struct InArrayLength9334<'a, T>(pub T, pub &'a u8)
+    where
+        T: Fn(
+            ::core::slice::Iter<u8>,
+            Self,
+            [u8; {
+                #[allow(dead_code)]
+                fn g(a: &u8) -> &u8 {
+                    a
+                }
+                3
+            }],
+        ) -> &u8;
+
     /// 9298: the copy named the elided lifetime of the bound with `for<'e>` on the bound, in a
     /// predicate that has `for<'x>`: E0316 in the Referrer's crate. Now the predicate declares it.
     #[prop_leak(id = 9298, prelude = true)]
@@ -4208,6 +4228,125 @@ pub mod p9326 {
     impl<'a> Plain9326<'a> for dyn Inner9326<'a> {
         fn rel(&self) -> Rel<Self> {
             Rel(PhantomData)
+        }
+    }
+}
+
+/// Fixture 9330 (F160): an item in a block of a type, with a generic named like one of the type.
+/// The copy wrote `struct L<T>(..)` with the entry of `a`, whose impl needs `T: Clone`: the
+/// Referrer's crate failed to build (E0277).
+pub mod p9330 {
+    use type_leak_test_macro::leak_type;
+
+    pub struct Rel9330<T>(pub T);
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9330)]
+    pub struct S9330<T: Clone> {
+        pub a: Rel9330<T>,
+        pub b: [u8; {
+            #[allow(dead_code)]
+            struct L<T>(Rel9330<T>);
+            3
+        }],
+    }
+}
+
+/// Fixture 9331 (F160): the own `Self` of an item in a block of a leaked type. The Repeater's impl
+/// wrote `S9331<T>` for it, a generic in a constant: this crate failed to build.
+pub mod p9331 {
+    use core::marker::PhantomData;
+    use type_leak_test_macro::leak_type;
+
+    pub struct Rel9331<A: ?Sized, B>(pub PhantomData<*const A>, pub PhantomData<B>);
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9331)]
+    pub struct S9331<T> {
+        pub a: Rel9331<
+            Self,
+            [u8; {
+                #[allow(dead_code)]
+                struct L(Option<Box<Self>>);
+                3
+            }],
+        >,
+        pub t: T,
+    }
+}
+
+/// Fixture 9332 (F160): the own `Self` of an item in a block of a type, in a copy with a host. The
+/// copy wrote the host for it, a generic in a constant: the Referrer's crate failed to build.
+pub mod p9332 {
+    use type_leak_test_macro::leak_type;
+
+    pub struct Rel9332<T>(pub T);
+
+    pub struct S9332<T>(pub T);
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9332)]
+    impl<T> S9332<T> {
+        pub fn f(
+            &self,
+            a: Rel9332<T>,
+            x: [u8; {
+                #[allow(dead_code)]
+                struct L(Option<Box<Self>>);
+                3
+            }],
+        ) -> usize {
+            let _ = (a, x);
+            1
+        }
+    }
+}
+
+/// Fixture 9333 (F160): an item of a block of a type, named like a leaked path. The copy replaced
+/// `Option<Rel9333>` in the block, where `Rel9333` is the block's own: the Referrer's crate failed
+/// to build (E0308).
+pub mod p9333 {
+    use type_leak_test_macro::leak_type;
+
+    pub struct Rel9333;
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9333)]
+    pub struct S9333 {
+        pub a: Option<Rel9333>,
+        pub b: [u8; {
+            #[allow(dead_code)]
+            struct Rel9333;
+            type A = Option<Rel9333>;
+            let _x: A = None::<Rel9333>;
+            3
+        }],
+    }
+}
+
+/// Fixture 9335 (F160): an item in a block of the default of a parameter, with a generic named
+/// like the parameter. `complete_args()` wrote the argument into it (`struct L<T>(u8)`, E0392): the
+/// Referrer's crate failed to build.
+pub mod p9335 {
+    use type_leak_test_macro::leak;
+
+    pub struct Rel9335<T>(pub T);
+
+    pub struct Inner9335;
+
+    #[leak(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9335)]
+    pub trait Block9335<
+        T,
+        D = [u8; {
+                #[allow(dead_code)]
+                struct L<T>(T);
+                3
+            }],
+    >
+    {
+        fn rel(&self, x: Rel9335<T>) -> D;
+    }
+
+    impl<T> Block9335<T> for Inner9335 {
+        fn rel(&self, x: Rel9335<T>) -> [u8; 3] {
+            let _ = x;
+            [7; 3]
         }
     }
 }

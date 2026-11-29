@@ -3209,3 +3209,69 @@ fn a_trait_object_host_of_a_trait_with_a_lifetime_bound_is_written_as_given() {
     let r: Rel<dyn Inner9326<'_>> = Local9326::rel(Rel(PhantomData));
     let _ = r;
 }
+
+/// Fixture 9330 (F160): the copy's array is the original's type.
+#[test]
+fn an_item_in_a_block_of_a_type_names_no_generic_of_the_type() {
+    use type_leak_test_leaker::p9330::Rel9330;
+    use type_leak_test_referrer::p9330::LocalS9330;
+    let copy = LocalS9330 {
+        a: Rel9330(1u8),
+        b: [0; 3],
+    };
+    let a: Rel9330<u8> = copy.a;
+    assert_eq!((a.0, copy.b.len()), (1, 3));
+}
+
+/// Fixture 9331 (F160): the Repeater's impl keeps the own `Self` of `L`, and the copy's field is
+/// the original's type.
+#[test]
+fn the_impl_of_an_entry_keeps_the_self_of_an_item_in_its_block() {
+    use core::marker::PhantomData;
+    use type_leak_test_leaker::p9331::{Rel9331, S9331};
+    use type_leak_test_referrer::p9331::LocalS9331;
+    let copy = LocalS9331 {
+        a: Rel9331(PhantomData, PhantomData),
+        t: 1u8,
+    };
+    let _: Rel9331<S9331<u8>, [u8; 3]> = copy.a;
+    assert_eq!(copy.t, 1);
+}
+
+/// Fixture 9332 (F160): the copy with a host builds, and its method takes the original's types.
+#[test]
+fn the_host_is_not_the_self_of_an_item_in_a_block_of_a_type() {
+    use type_leak_test_leaker::p9332::Rel9332;
+    use type_leak_test_referrer::p9332::Local9332;
+    assert_eq!(Local9332(0u8).f(Rel9332(1u8), [0; 3]), 1);
+}
+
+/// Fixture 9333 (F160): the copy's field is the original's type, and the block keeps its own.
+#[test]
+fn an_item_of_a_block_of_a_type_hides_a_leaked_path() {
+    use type_leak_test_leaker::p9333::Rel9333;
+    use type_leak_test_referrer::p9333::LocalS9333;
+    let copy = LocalS9333 {
+        a: Some(Rel9333),
+        b: [0; 3],
+    };
+    assert!(copy.a.is_some());
+}
+
+/// Fixture 9334 (F160): the copy names the lifetime that `Iter<u8>` hides for the host, so
+/// `finish()` reports nothing and the copy builds.
+#[test]
+fn the_lifetimes_in_an_array_length_are_not_inputs_of_a_bound() {
+    use type_leak_test_leaker::*;
+    assert_eq!(reported(9334, __tl_report_9334!()), ok("struct", 0, 2, 0));
+    assert_eq!(__tl_errors_9334!(), "");
+}
+
+/// Fixture 9335 (F160): `D` is the default, with `L` as declared.
+#[test]
+fn complete_args_keeps_the_generics_of_an_item_in_a_default() {
+    use type_leak_test_leaker::p9335::{Block9335, Inner9335, Rel9335};
+    use type_leak_test_referrer::p9335::Concrete9335;
+    let c = Concrete9335(Inner9335);
+    assert_eq!(<Concrete9335 as Block9335<u8>>::rel(&c, Rel9335(1)), [7; 3]);
+}

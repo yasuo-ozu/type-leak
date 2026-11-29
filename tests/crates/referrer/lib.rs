@@ -416,6 +416,8 @@ pub mod kinds {
     // (F134).
     type_leak_test_leaker::__tl_prop_9297!(path = ::type_leak_test_leaker::kinds);
     type_leak_test_leaker::__tl_prop_9298!(path = ::type_leak_test_leaker::kinds);
+    // F128's bound with a function in an array length: the copy names the lifetime (F160).
+    type_leak_test_leaker::__tl_prop_9334!(path = ::type_leak_test_leaker::kinds);
     // Outputs whose paths hide no lifetime: one that the prelude rule vouches for, and an entry
     // (F133's remedy).
     type_leak_test_leaker::__tl_prop_9299!(path = ::type_leak_test_leaker::kinds);
@@ -1178,4 +1180,82 @@ pub mod p9326 {
             }
         }
     });
+}
+
+/// 9330 (F160): the copy of `S9330`, whose array is one entry (`Rel9330` is not in scope here).
+pub mod p9330 {
+    type_leak_test_leaker::__tl_type_S9330!(copy [] {
+        pub struct LocalS9330<T: Clone> {
+            pub a: Rel9330<T>,
+            pub b: [u8; {
+                #[allow(dead_code)]
+                struct L<T>(Rel9330<T>);
+                3
+            }],
+        }
+    });
+}
+
+/// 9331 (F160): the copy of `S9331` (`Rel9331` is not in scope here).
+pub mod p9331 {
+    type_leak_test_leaker::__tl_type_S9331!(copy [] {
+        pub struct LocalS9331<T> {
+            pub a: Rel9331<
+                Self,
+                [u8; {
+                    #[allow(dead_code)]
+                    struct L(Option<Box<Self>>);
+                    3
+                }],
+            >,
+            pub t: T,
+        }
+    });
+}
+
+/// 9332 (F160): the copy of the impl on `Local9332<T>`, with the host `S9332<T>`, which `L` does not
+/// take (`Rel9332` is not in scope here).
+pub mod p9332 {
+    pub struct Local9332<T>(pub T);
+
+    type_leak_test_leaker::__tl_type_S9332!(copy [::type_leak_test_leaker::p9332::S9332<T>] {
+        impl<T> Local9332<T> {
+            pub fn f(
+                &self,
+                a: Rel9332<T>,
+                x: [u8; {
+                    #[allow(dead_code)]
+                    struct L(Option<Box<Self>>);
+                    3
+                }],
+            ) -> usize {
+                let _ = (a, x);
+                1
+            }
+        }
+    });
+}
+
+/// 9333 (F160): the copy of `S9333`, whose block keeps its own `Rel9333` (the module's is not in
+/// scope here).
+pub mod p9333 {
+    type_leak_test_leaker::__tl_type_S9333!(copy [] {
+        pub struct LocalS9333 {
+            pub a: Option<Rel9333>,
+            pub b: [u8; {
+                #[allow(dead_code)]
+                struct Rel9333;
+                type A = Option<Rel9333>;
+                let _x: A = None::<Rel9333>;
+                3
+            }],
+        }
+    });
+}
+
+/// 9335 (F160): the impl of `Block9335<u8>` for `Concrete9335`, whose `D` is the default.
+pub mod p9335 {
+    pub struct Concrete9335(pub type_leak_test_leaker::p9335::Inner9335);
+
+    type_leak_test_leaker::p9335::Block9335!(impl Block9335<u8> for Concrete9335 => 0);
 }

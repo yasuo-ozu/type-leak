@@ -1426,9 +1426,9 @@ fn unraw_segment(seg: &PathSegment) -> String {
 }
 
 /// The names of the generics of an item, and `Self`: a path that starts with one is no relative
-/// path.
+/// path. The second field is the depth in items: the outermost item declares no name.
 #[derive(Default)]
-struct DeclaredNames(BTreeSet<String>);
+struct DeclaredNames(BTreeSet<String>, usize);
 
 impl<'ast> syn::visit::Visit<'ast> for DeclaredNames {
     fn visit_generic_param(&mut self, param: &'ast GenericParam) {
@@ -1446,14 +1446,24 @@ impl<'ast> syn::visit::Visit<'ast> for DeclaredNames {
         syn::visit::visit_pat_ident(self, pat)
     }
 
-    fn visit_item_fn(&mut self, item: &'ast ItemFn) {
-        self.0.insert(unraw(&item.sig.ident));
-        syn::visit::visit_item_fn(self, item)
-    }
-
-    fn visit_item_const(&mut self, item: &'ast ItemConst) {
-        self.0.insert(unraw(&item.ident));
-        syn::visit::visit_item_const(self, item)
+    fn visit_item(&mut self, item: &'ast Item) {
+        let ident = match item {
+            Item::Fn(item) => Some(&item.sig.ident),
+            Item::Const(ItemConst { ident, .. })
+            | Item::Static(ItemStatic { ident, .. })
+            | Item::Struct(ItemStruct { ident, .. })
+            | Item::Enum(ItemEnum { ident, .. })
+            | Item::Union(ItemUnion { ident, .. })
+            | Item::Trait(ItemTrait { ident, .. })
+            | Item::Type(ItemType { ident, .. }) => Some(ident),
+            _ => None,
+        };
+        if self.1 > 0 {
+            self.0.extend(ident.map(unraw));
+        }
+        self.1 += 1;
+        syn::visit::visit_item(self, item);
+        self.1 -= 1;
     }
 }
 
