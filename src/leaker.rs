@@ -40,8 +40,8 @@ use syn::*;
 ///
 /// # Errors and recovery
 ///
-/// An error does not stop the analysis. The Leaker keeps each error once, in the order found. The
-/// copy writes the part of an error as written:
+/// An error does not stop the analysis. The Leaker keeps the errors in the order found. The copy
+/// writes the part of an error as written:
 ///
 /// - For a type whose own path cannot be leaked, the part is that path. The types in its
 ///   arguments are analyzed on their own: `MyType<'_, Rel>` gives an error for `MyType`, then the

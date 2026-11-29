@@ -1325,9 +1325,8 @@ impl Referrer {
     }
 
     /// Returns what `Self` is in a nested struct, enum or union of the copy that declares
-    /// `requirement`: the [`SelfRequirement::Public`] of the Leaker's item if it is of the same
-    /// type, so that a copy of the item in a module or a block finds its entries; else
-    /// `requirement`.
+    /// `requirement`: the [`SelfRequirement::Public`] of the Leaker's item of the same type, so a
+    /// copy of the item in a module or a block finds its entries; else `requirement`.
     fn public_self(&self, requirement: &SelfRequirement) -> SelfRequirement {
         let ty = match requirement {
             SelfRequirement::Type(ty) => ty,
@@ -1769,7 +1768,8 @@ where
 ///   ([`Leaker::check_values`](crate::Leaker::check_values),
 ///   [`Leaker::check_bodies`](crate::Leaker::check_bodies)).
 /// - Where the written types add lifetimes to the inputs of a `fn(..)` or `Fn(..)`, its elided
-///   output lifetime gets a fresh binder: `for<'__tl_e0> fn(&'__tl_e0 ..) -> &'__tl_e0 u8`.
+///   output lifetime gets a fresh binder: `for<'__tl_e0> fn(&'__tl_e0 ..) -> &'__tl_e0 u8`. In a
+///   method it gets a lifetime of the method (`fn g<'__tl_e0>(..)`).
 ///
 /// It records what the copy leaves as written, for [`Referrer::finish()`]. `P` is the type of the
 /// projection, and `N` that of the closure of [`with_nested_self()`](Visitor::with_nested_self).
@@ -1934,7 +1934,7 @@ where
     ///
     /// Use it where `Self` in the copy is not the type that the entries are for
     /// ([`SelfRequirement::Type`]). Parts copied as written get `self_ty` too. Receivers (`&self`),
-    /// `Self` in expressions (`Self::new()`) and the own `Self` of a nested item stay (see
+    /// `Self` in bodies (`Self::new()`) and the own `Self` of a nested item stay (see
     /// [`with_nested_self()`](Visitor::with_nested_self)). The entries of a `pub` item's own `Self`
     /// are written with `()` whatever `self_ty` is ([`SelfRequirement::Public`]); a bound of the
     /// copy that names `Self` still gets `self_ty`.

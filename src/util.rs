@@ -291,9 +291,8 @@ pub(crate) fn predicate_contains(predicate: &WherePredicate, part: &Type) -> boo
 }
 
 /// Collects the names by which `ty` can refer to a generic: the first segment of each relative
-/// path, the lifetimes, and the names in unparsed tokens, not those in an item of a block in `ty`,
-/// which names no generic around it (E0401). The Leaker finds the generics of a type the same way
-/// (`starts_with_generic()`), so the Referrer computes the same contexts by it.
+/// path, the lifetimes, and the names in unparsed tokens, not those in an item of a block in `ty`
+/// (E0401). The Leaker finds the generics of a type the same way (`starts_with_generic()`).
 pub(crate) fn type_names(ty: &Type, names: &mut HashSet<String>) {
     collect_names(ty, false, names)
 }
