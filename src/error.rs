@@ -74,10 +74,6 @@ impl Syntax {
         }))
     }
 
-    pub(crate) fn of_expr_path(path: &ExprPath) -> Self {
-        Syntax::Expr(Expr::Path(path.clone()))
-    }
-
     pub(crate) fn self_type() -> Self {
         Syntax::Type(syn::parse_quote!(Self))
     }
@@ -435,8 +431,8 @@ impl Hash for Assumption {
 /// - [`Assumption::Resolves`] of each relative path, and of each absolute path in a type (not
 ///   `::core::..` or `$crate::..`), without generic arguments. A path that the rule vouches for is
 ///   written as written, not leaked. A path that starts with `Self`, a generic in scope or a name
-///   that a block declares is not asked. For the help of a relative path `X` that it reports, it
-///   also asks about `crate::X`.
+///   that a block declares is not asked, nor is one in the self type of an impl. For the help of a
+///   relative path `X` that it reports, it also asks about `crate::X`.
 /// - [`Assumption::IsType`] of a relative name alone in generic arguments (`LEN` in `W<'_, LEN>`),
 ///   where it cannot leak the type that holds it ([`Reason::UnknownKind`]).
 /// - [`Assumption::NoLifetimes`] of a path that may hide a lifetime in a signature whose inputs name

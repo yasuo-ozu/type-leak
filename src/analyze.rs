@@ -4430,7 +4430,7 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
                 || asked.path().map_or(false, |path| self.is_free_path(path)))
             {
                 let paths = vec![asked.bare()];
-                let cause = Syntax::of_expr_path(i);
+                let cause = Syntax::Expr(Expr::Path(i.clone()));
                 self.push_relative_path(cause.clone(), cause, Reason::NotAType, paths);
             }
         }

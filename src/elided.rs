@@ -232,7 +232,7 @@ impl FnSig for TraitBound {
 
 /// The signature of a function or a method, whose elided lifetime the copy names as a lifetime of
 /// its own ([`MethodSig::declare()`]). Its inputs are the typed arguments. Not named where a
-/// receiver has a lifetime: the output takes it (`&self`), or it is one more input lifetime.
+/// receiver has a lifetime: the output takes it (`&self`).
 pub(crate) struct MethodSig<'a> {
     pub(crate) sig: &'a mut Signature,
     /// The lifetimes that the copy names, until [`MethodSig::declare()`].

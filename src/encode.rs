@@ -22,10 +22,9 @@ use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::quote;
 
-/// An error of writing a path through the Repeater, or the arguments of an impl. Returned by
-/// [`Projection::type_of()`](crate::Projection::type_of),
-/// [`Referrer::complete_args()`](crate::Referrer::complete_args) and [`substitute_args()`].
-/// `syn::Error::from()` puts it at the tokens that it holds.
+/// An error of writing a path through the Repeater, or the arguments of an impl. It is the
+/// [`Error`](crate::Projection::Error) of [`DigitProjection`](crate::DigitProjection), and
+/// [`substitute_args()`] returns it. `syn::Error::from()` puts it at the tokens that it holds.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum EncodeError {
@@ -102,10 +101,8 @@ impl From<EncodeError> for syn::Error {
 }
 
 /// The elements of `ARGS` for an entry of `context`, whose generics are `generics` (with `Self` as
-/// the impl writes it), and `self_ty` for `Self`; a const is in a slot of `slot_trait`: see
-/// [`DigitProjection::type_of()`](crate::DigitProjection#method.type_of). Fails with
-/// `UnboundedTraitObject` if `Self: 'a` needs a lifetime bound that `self_ty` lacks, and with
-/// `UnsupportedConstType` for a const whose type has no slot.
+/// the impl writes it), and `self_ty` for `Self`; a const is in a slot of `slot_trait`. Fails as
+/// [`DigitProjection::type_of()`](crate::DigitProjection#method.type_of) does.
 pub(crate) fn encode_entry_args(
     generics: &Generics,
     context: &Context,
@@ -418,10 +415,9 @@ pub(crate) fn defaulted_params<'g, 'a>(
         .collect()
 }
 
-/// Completes the arguments `given` for `generics` as declared (their leaked defaults are written
-/// already), as a [`Substitute`]: see
-/// [`Referrer::complete_args()`](crate::Referrer::complete_args). `recording` records each bound
-/// that the copy writes for `T::A`, here and in the [`Substitute`].
+/// Completes the arguments `given` for `generics` as declared (leaked defaults are written
+/// already) as a [`Substitute`]: see [`Referrer::complete_args()`](crate::Referrer::complete_args).
+/// `recording` records each bound that the copy writes for `T::A`, here and in the [`Substitute`].
 pub(crate) fn complete_params<'a>(
     generics: &Generics,
     given: impl IntoIterator<Item = &'a GenericArgument>,

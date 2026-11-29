@@ -106,7 +106,7 @@ pub trait Repeater {
     /// The projection of one Leaker through the module.
     type Projection: Projection;
 
-    /// Returns the module that crate A writes: its traits, and a check of its path.
+    /// Returns the module that crate A writes once.
     ///
     /// # Errors
     ///
@@ -446,7 +446,7 @@ impl Projection for DigitProjection {
                     (unit, self_in_impl, None)
                 }
                 // The impl of a struct, an enum or a union declares no parameter.
-                Some(SelfRequirement::Type(ty)) => (ty.clone(), parse_quote!(Self), None),
+                Some(SelfRequirement::Type(item)) => (item.clone(), parse_quote!(Self), None),
                 requirement => {
                     let ident = self_param(
                         ty,
@@ -586,23 +586,6 @@ fn module_check(path: &Path) -> ItemMod {
     .expect("an item")
 }
 
-/// The type that holds the const `value` of the primitive type `prim` (not `usize`) in a slot of
-/// the trait `slot_trait` (`Repeater0`): crate A and crate B write it with their paths of the
-/// trait, so both name the same type.
-fn slot_type(slot_trait: &TokenStream, prim: &str, value: &TokenStream) -> TokenStream {
-    if prim == "u128" {
-        return quote!(*const dyn #slot_trait<(), #value, Type = ()>);
-    }
-    let position = REPEATER_SLOTS
-        .iter()
-        .position(|(ty, _, _)| *ty == prim)
-        .expect("a primitive type with a slot");
-    let defaults = REPEATER_SLOTS[..position]
-        .iter()
-        .map(|(_, _, default)| -> Expr { parse_str(default).unwrap() });
-    quote!(*const dyn #slot_trait<(), 0, #(#defaults,)* #value, Type = ()>)
-}
-
 /// Whether `arguments` has arguments: an empty `<>` has none.
 fn has_arguments(arguments: &PathArguments) -> bool {
     match arguments {
@@ -637,8 +620,8 @@ fn check_definition_path(path: &Path) -> Result<&PathSegment> {
 }
 
 /// Encodes the const parameter `value` of type `ty`: `[(); N]` for a `usize`, else the type that
-/// holds it in a slot of `slot_trait` (`slot_type()`). Fails with
-/// [`EncodeError::UnsupportedConstType`] for a type that is no primitive, an alias too.
+/// holds it in a slot of `slot_trait` (`Repeater0`), which crate A and crate B write alike. Fails
+/// with [`EncodeError::UnsupportedConstType`] for a type that is no primitive, an alias too.
 pub(crate) fn slot_const(
     slot_trait: &Path,
     value: &Ident,
@@ -649,8 +632,17 @@ pub(crate) fn slot_const(
     if prim == "usize" {
         return Ok(parse_quote!([(); #value]));
     }
-    let tokens = slot_type(&quote!(#slot_trait), prim, &quote!(#value));
-    Ok(parse2(tokens).expect("a type"))
+    if prim == "u128" {
+        return Ok(parse_quote!(*const dyn #slot_trait<(), #value, Type = ()>));
+    }
+    let position = REPEATER_SLOTS
+        .iter()
+        .position(|(ty, _, _)| *ty == prim)
+        .expect("a primitive type with a slot");
+    let defaults = REPEATER_SLOTS[..position]
+        .iter()
+        .map(|(_, _, default)| -> Expr { parse_str(default).unwrap() });
+    Ok(parse_quote!(*const dyn #slot_trait<(), 0, #(#defaults,)* #value, Type = ()>))
 }
 
 /// Gives the type `written` the location of the type `original` that it replaces, so that an error

@@ -771,7 +771,7 @@ impl PendingType {
     }
 
     /// The effects of the types in it: `inside`, then `components`.
-    pub(crate) fn into_inner(self) -> Vec<Effect> {
+    fn into_inner(self) -> Vec<Effect> {
         let mut inner = self.inside;
         inner.extend(self.components);
         inner
@@ -1134,7 +1134,7 @@ fn each_pending(effects: &[Effect], visit: &mut impl FnMut(&PendingType)) {
     }
 }
 
-pub(crate) fn each_pending_mut(effects: &mut [Effect], visit: &mut impl FnMut(&mut PendingType)) {
+fn each_pending_mut(effects: &mut [Effect], visit: &mut impl FnMut(&mut PendingType)) {
     for effect in effects {
         if let Effect::Type(pending) = effect {
             visit(pending);
