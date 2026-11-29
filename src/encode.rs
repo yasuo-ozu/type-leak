@@ -827,6 +827,10 @@ impl syn::fold::Fold for ParamFold {
     fn fold_lifetime(&mut self, lifetime: Lifetime) -> Lifetime {
         self.lifetime(lifetime)
     }
+    // An item (in a block of a default) has its own scope: the parameters are not its (E0401).
+    fn fold_item(&mut self, i: Item) -> Item {
+        i
+    }
     // The elided lifetime of a signature is named where an argument adds lifetimes to its inputs.
     fn fold_type_bare_fn(&mut self, i: TypeBareFn) -> TypeBareFn {
         fold_bare_fn(self, i)

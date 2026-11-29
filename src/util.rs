@@ -1374,4 +1374,9 @@ impl<'a> syn::fold::Fold for ReplaceSelf<'a> {
             ..i
         }
     }
+
+    // An item (in a block of a type) has its own `Self`, or none (E0401).
+    fn fold_item(&mut self, i: Item) -> Item {
+        i
+    }
 }
