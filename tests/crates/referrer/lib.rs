@@ -1405,3 +1405,23 @@ pub mod p9338 {
             >;
     });
 }
+
+/// 9339 (F164): the copy writes the arrays through the impls (`Rel9339` is not in scope here).
+pub mod p9339 {
+    type_leak_test_leaker::__tl_type_S9339!(copy [] {
+        pub struct S9339<T, const N: usize> {
+            pub a: [u8; {
+                #[allow(dead_code)]
+                struct T;
+                Rel9339::<T>::N
+            }],
+            pub b: [u8; {
+                #[allow(non_snake_case)]
+                let mut N = 1;
+                N += Rel9339::<u8>::N;
+                N
+            }],
+            pub t: T,
+        }
+    });
+}

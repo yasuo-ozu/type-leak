@@ -4462,3 +4462,32 @@ pub mod p9338 {
             },
         >;
 }
+
+/// Fixture 9339 (F164): arrays whose length declares a local named like a generic of the item. The
+/// Visitor's context took the local for the generic and missed the entry, so the copy wrote the
+/// array as written: the Referrer's crate failed to build (E0433).
+pub mod p9339 {
+    use type_leak_test_macro::leak_type;
+
+    pub struct Rel9339<T>(pub T);
+
+    impl<T> Rel9339<T> {
+        pub const N: usize = 2;
+    }
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9339)]
+    pub struct S9339<T, const N: usize> {
+        pub a: [u8; {
+            #[allow(dead_code)]
+            struct T;
+            Rel9339::<T>::N
+        }],
+        pub b: [u8; {
+            #[allow(non_snake_case)]
+            let mut N = 1;
+            N += Rel9339::<u8>::N;
+            N
+        }],
+        pub t: T,
+    }
+}

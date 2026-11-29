@@ -3341,3 +3341,16 @@ fn an_item_in_a_block_of_a_predicate_names_no_generic_of_the_default() {
     let w: Wrap9338<u8> = d.1;
     assert_eq!((d.0, w.0), (1, 2));
 }
+
+/// Fixture 9339 (F164): the copy's arrays are the original's types.
+#[test]
+fn a_local_in_an_array_length_is_no_generic_of_the_item() {
+    use type_leak_test_referrer::p9339::S9339;
+    let copy: S9339<u8, 7> = S9339 {
+        a: [0; 2],
+        b: [0; 3],
+        t: 1,
+    };
+    let (a, b): ([u8; 2], [u8; 3]) = (copy.a, copy.b);
+    assert_eq!((a.len(), b.len(), copy.t), (2, 3, 1));
+}
