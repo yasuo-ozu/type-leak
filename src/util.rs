@@ -1195,6 +1195,12 @@ pub(crate) fn bound_mentions_self(bound: &TypeParamBound) -> bool {
         .is_empty()
 }
 
+pub(crate) fn generic_argument_mentions_self(arg: &GenericArgument) -> bool {
+    !find_self(|f| f.visit_generic_argument(arg))
+        .found
+        .is_empty()
+}
+
 pub(crate) fn first_self_in_generics(generics: &Generics) -> Option<Syntax> {
     find_self(|f| f.visit_generics(generics))
         .found

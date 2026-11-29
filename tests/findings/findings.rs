@@ -21907,3 +21907,141 @@ fn f159_an_entry_in_a_default_of_a_struct_takes_no_bound_that_names_self() {
     assert!(s(&copy).contains("U = < Self as"), "{}", s(&copy));
     referrer.finish().unwrap();
 }
+
+// ── F161 ─────────────────────────────────────────────────────────────────────
+
+/// F161 (fixed): the entry in a default of a struct, an enum or a union lost the whole bound that
+/// named `Self` in a binding, though the leaked type may need the rest.
+///
+/// Trigger: `pub struct S<T: Iterator<Item = Self>, U = W<T>>` with `struct W<T: Iterator>`: the
+/// entry `W<T>` had the context `<T>`, so the impl of crate A failed (E0277).
+/// Fix: a binding or constraint that names `Self` goes, and the rest of the bound stays, as the
+/// bound implies it (`T: Iterator`); a bound that names `Self` elsewhere goes whole (`AsRef<Self>`,
+/// and `Fn(u8) -> Self`, as `Fn(u8)` means `-> ()`). Fixture 9336.
+#[test]
+fn f161_a_default_keeps_a_bound_without_the_bindings_that_name_self() {
+    let rows: Vec<(Item, &str)> = vec![
+        (
+            parse_quote!(
+                pub struct S<T: Iterator<Item = Self>, U = W<T>>(pub T, pub U);
+            ),
+            "< T : Iterator >",
+        ),
+        (
+            parse_quote!(
+                pub struct S<T, U = W<T>>(pub T, pub U)
+                where
+                    T: Clone + Iterator<Item = Self>;
+            ),
+            "< T : Clone + Iterator >",
+        ),
+        (
+            parse_quote!(
+                pub enum E<T: Clone + Iterator<Item = (u8, Self)>, U = W<T>> {
+                    A(T),
+                    B(U),
+                }
+            ),
+            "< T : Clone + Iterator >",
+        ),
+        (
+            parse_quote!(
+                pub struct S<T: ::p::Tr<A = Vec<Self>, B = u8>, U = W<T>>(pub T, pub U);
+            ),
+            "< T : :: p :: Tr < B = u8 > >",
+        ),
+        // A generic associated type, a binder, a constraint.
+        (
+            parse_quote!(
+                pub struct S<T: ::p::G<A<'static> = Self>, U = W<T>>(pub T, pub U);
+            ),
+            "< T : :: p :: G >",
+        ),
+        (
+            parse_quote!(
+                pub struct S<T, U = W<T>>(pub T, pub U)
+                where
+                    for<'x> T: ::p::G<A<'x> = &'x Self>;
+            ),
+            "< T > where for < 'x > T : :: p :: G",
+        ),
+        (
+            parse_quote!(
+                pub struct S<T: ::p::H<A: Into<Self>>, U = W<T>>(pub T, pub U);
+            ),
+            "< T : :: p :: H >",
+        ),
+        // The controls: `Self` in a trait argument or in a parenthesized bound drops it whole.
+        (
+            parse_quote!(
+                pub struct S<T: Clone + AsRef<Self>, U = W<T>>(pub T, pub U);
+            ),
+            "< T : Clone >",
+        ),
+        (
+            parse_quote!(
+                pub struct S<T: ::p::Tr<Vec<Self>, B = u8>, U = W<T>>(pub T, pub U);
+            ),
+            "< T >",
+        ),
+        (
+            parse_quote!(
+                pub struct S<T: Fn(u8) -> Self, U = W<T>>(pub T, pub U);
+            ),
+            "< T >",
+        ),
+    ];
+    let projection = common::projection(repeater(), 7);
+    for (item, generics) in &rows {
+        let what = s(item);
+        // Analyzed as the item, and nested in a scope (F41): the same context.
+        let mut leaker = common::std_leaker();
+        let context = common::intern_item(&mut leaker, item);
+        let referrer = leaker.into_referrer();
+        let nested = nested_analysis(item).clean();
+        for referrer in [&referrer, &nested] {
+            assert_eq!(referrer.iter().count(), 1, "{}", what);
+            assert!(common::entry(referrer, 0).self_ty.is_none(), "{}", what);
+            assert_eq!(context_text_with_where(referrer, 0), *generics, "{}", what);
+            assert_eq!(impl_of(referrer, 0).self_ty, parse_quote!(()), "{}", what);
+        }
+        let again: Referrer = parse2(quote!(#referrer)).unwrap();
+        assert_eq!(again, referrer, "{}", what);
+        // The copies find the entry of the default.
+        let mut copy = item.clone();
+        referrer
+            .visitor(context, &projection)
+            .visit_item_mut(&mut copy);
+        assert!(s(&copy).contains("= < () as"), "{}: {}", what, s(&copy));
+        for nest in NESTS {
+            let (copy, _) = nested_copy(nest, item);
+            assert!(
+                s(&copy).contains("= P < 0usize >"),
+                "{}: {}",
+                what,
+                s(&copy)
+            );
+        }
+        // So does a use site.
+        let generics = match item {
+            Item::Struct(item) => &item.generics,
+            Item::Enum(item) => &item.generics,
+            _ => unreachable!(),
+        };
+        let args = common::completed_args_for(
+            &referrer,
+            context,
+            generics,
+            &[parse_quote!(X)],
+            &projection,
+        )
+        .unwrap();
+        assert!(
+            s(&args[1]).starts_with("< () as"),
+            "{}: {}",
+            what,
+            s(&args[1])
+        );
+        referrer.finish().unwrap();
+    }
+}

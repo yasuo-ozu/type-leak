@@ -603,9 +603,9 @@ enum Defaults {
     Plain,
     /// Without `Self` in the item's own scope, as the Leaker analyzes a default.
     WithoutSelf,
-    /// A default of `WithoutSelf`, with the index of the item's scope: the entry analyzed without
-    /// the bounds of that scope that name `Self` first (that of a struct, an enum or a union,
-    /// E0735), else the one with them (a trait's).
+    /// A default of `WithoutSelf`, with the index of the item's scope: the entry analyzed with
+    /// that scope [`Scope::without_self()`] first (that of a struct, an enum or a union, E0735),
+    /// else the one with `Self` (a trait's).
     OwnDefault(usize),
     /// The generics of a trait nested in the visited syntax: the Leaker analyzed a default without
     /// `Self`, or with the trait's `Self` if it names it (`Rhs = Self`).

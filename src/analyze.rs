@@ -740,9 +740,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Analyzes the default `ty` of a type parameter in a visitor of its own, with the parameters
-    /// before it as the root generics (without the bounds that name a `Self` the default cannot
-    /// write: [`Scope::without_self()`]). Returns the effects and the errors of the const
-    /// parameters without a slot.
+    /// before it as the root generics (without the `Self` that the default cannot write:
+    /// [`Scope::without_self()`]). Returns the effects and the errors of the const parameters
+    /// without a slot.
     fn analyze_default(
         &mut self,
         ty: &Type,
