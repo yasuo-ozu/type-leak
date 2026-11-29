@@ -3044,7 +3044,8 @@ const FORCED: &[Forced] = &[
         in_body: false,
         values: false,
     },
-    // With a bound of the generics that names a leaked type, the predicate is a cycle first.
+    // With a bound of the generics that names a leaked type, or that may hide a projection, the
+    // predicate is a cycle first.
     Forced {
         tag: gen::FORCED_SELF_IN_TRAIT_PRED,
         shape: gen::TAG_SELF_IN_TRAIT_PRED,
@@ -3053,6 +3054,9 @@ const FORCED: &[Forced] = &[
             Expect::reason("BoundCycle")
                 .tokens("<Self>")
                 .tag(gen::TAG_BOUND_CYCLE),
+            Expect::reason("BoundCycle")
+                .tokens("<Self>")
+                .note(HIDDEN_NOTE),
         ],
         in_body: false,
         values: false,
