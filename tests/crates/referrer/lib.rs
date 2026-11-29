@@ -1425,3 +1425,11 @@ pub mod p9339 {
         }
     });
 }
+
+/// 9340 (F165): the items copied together in a module (`Rel9340` is not in scope here).
+pub mod p9340 {
+    type_leak_test_leaker::__shared_apply_9340!(
+        path = ::type_leak_test_leaker::p9340,
+        nested(c, 0, 1)
+    );
+}

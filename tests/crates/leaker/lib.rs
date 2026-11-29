@@ -4491,3 +4491,32 @@ pub mod p9339 {
         pub t: T,
     }
 }
+
+/// Fixture 9340 (F165): an item beside the copy, named like a generic of a method of an item in a
+/// block of an entry. The entry was hidden, so the copy wrote `crate::p9340::Rel9340` as written:
+/// the Referrer's crate failed to build (E0433).
+pub mod p9340 {
+    pub struct Rel9340<T>(pub T);
+
+    impl<T> Rel9340<T> {
+        pub const N: usize = 2;
+    }
+
+    type_leak_test_macro::shared_leak! {
+        id = 9340;
+        items [
+            pub struct U9340;
+            pub struct S9340 {
+                pub a: [u8; {
+                    #[allow(dead_code)]
+                    struct L;
+                    impl L {
+                        #[allow(dead_code)]
+                        fn m<U9340>(_: U9340) {}
+                    }
+                    crate::p9340::Rel9340::<u8>::N
+                }],
+            }
+        ];
+    }
+}

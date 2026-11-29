@@ -3354,3 +3354,17 @@ fn a_local_in_an_array_length_is_no_generic_of_the_item() {
     let (a, b): ([u8; 2], [u8; 3]) = (copy.a, copy.b);
     assert_eq!((a.len(), b.len(), copy.t), (2, 3, 1));
 }
+
+/// Fixture 9340 (F165): the copy's array is the original's type.
+#[test]
+fn a_generic_of_a_method_in_a_block_hides_no_entry() {
+    use type_leak_test_referrer::p9340::c;
+    assert_eq!(
+        type_leak_test_leaker::__shared_report_9340!(),
+        "9340|entries=1|errors="
+    );
+    let copy = c::S9340 { a: [0; 2] };
+    let a: [u8; 2] = copy.a;
+    let _ = c::U9340;
+    assert_eq!(a.len(), 2);
+}
