@@ -2606,7 +2606,11 @@ fn counted(what: &str, id: u64, n: usize) {
 /// a failure: the Leaker neither leaked those paths nor reported them, and the copy relies on them.
 fn count_unlisted(what: &str, args: &Args, errors: &[ErrorItem], copy: &Item) {
     let fragments_only = args.scope == "impl";
-    let unlisted = crate::cut::unlisted_paths(copy, errors, &config_of(args, None), fragments_only);
+    let mut unlisted =
+        crate::cut::unlisted_paths(copy, errors, &config_of(args, None), fragments_only);
+    // The host `Host<'host>` that `with_self()` writes is the copy's own (`Args::host_lifetime`).
+    let host = format!("Host{}", args.id);
+    unlisted.retain(|path| !(args.host_lifetime && *path == host));
     counted(what, args.id, unlisted.len());
     if !unlisted.is_empty() {
         eprintln!(
