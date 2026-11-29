@@ -11,7 +11,7 @@ use crate::util::{
     ident_name, is_named, names_in, parenthesize_leading_qualified_path, same_name, tidy,
     unwrap_type_group, ReplaceSelf,
 };
-use proc_macro2::{Literal, Span, TokenStream, TokenTree};
+use proc_macro2::{Literal, Span, TokenStream};
 use syn::fold::Fold;
 use syn::parse::{Parse, ParseStream};
 use syn::spanned::Spanned;
@@ -643,62 +643,6 @@ pub(crate) fn slot_const(
         .iter()
         .map(|(_, _, default)| -> Expr { parse_str(default).unwrap() });
     Ok(parse_quote!(*const dyn #slot_trait<(), 0, #(#defaults,)* #value, Type = ()>))
-}
-
-/// Gives the type `written` the location of the type `original` that it replaces, so that an error
-/// of rustc at it points at `original`. Each token keeps its own name resolution
-/// (`Span::located_at()`): `T`, `'a`, `Self` and `$crate` mean what they meant. The first token
-/// takes the location of the first token of `original`, the last token that of its last, so the
-/// type spans `original`; the tokens between take the span of all of it (on stable Rust, its first
-/// token only). If the tokens do not parse back to a type, `written` is returned as it is. The
-/// spans of `written` and `original` are of one kind (`proc-macro2` decides once whether it is
-/// inside a proc macro), so `located_at()` cannot panic.
-pub(crate) fn located_at(written: Type, original: &Type) -> Type {
-    let tokens = original.to_token_stream();
-    let whole = tokens.span();
-    let mut trees = tokens.into_iter();
-    let first = match trees.next() {
-        Some(tree) => tree.span(),
-        None => return written,
-    };
-    let last = trees.last().map_or(first, |tree| tree.span());
-    let mut trees: Vec<TokenTree> = located_tokens(written.to_token_stream(), whole)
-        .into_iter()
-        .collect();
-    let n = trees.len();
-    for (at, place) in [(0, first), (n.saturating_sub(1), last)] {
-        if let Some(tree) = trees.get_mut(at) {
-            tree.set_span(tree.span().located_at(place));
-        }
-    }
-    parse2(trees.into_iter().collect()).unwrap_or(written)
-}
-
-/// `tokens` with the place of each token (and the delimiters of each group) that of `place`.
-fn located_tokens(tokens: TokenStream, place: Span) -> TokenStream {
-    use proc_macro2::Group;
-    tokens
-        .into_iter()
-        .map(|tree| match tree {
-            TokenTree::Group(group) => {
-                let mut new = Group::new(group.delimiter(), located_tokens(group.stream(), place));
-                new.set_span(group.span().located_at(place));
-                TokenTree::Group(new)
-            }
-            TokenTree::Ident(mut ident) => {
-                ident.set_span(ident.span().located_at(place));
-                TokenTree::Ident(ident)
-            }
-            TokenTree::Punct(mut punct) => {
-                punct.set_span(punct.span().located_at(place));
-                TokenTree::Punct(punct)
-            }
-            TokenTree::Literal(mut literal) => {
-                literal.set_span(literal.span().located_at(place));
-                TokenTree::Literal(literal)
-            }
-        })
-        .collect()
 }
 
 /// The item `type Type = #ty;` of a Repeater impl, with `type`, `Type`, `=` and `;` at the place of
