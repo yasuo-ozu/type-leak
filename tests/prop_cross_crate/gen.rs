@@ -4399,8 +4399,8 @@ impl Gen {
     /// - `visit`: an impl by `enter_impl` and the walk of syn, as `intern_impl` does it;
     /// - `view`: the same walk in `enter_generics(&Generics::default(), ..)` by `View::enter_trait`
     ///   for a trait (scope `trait`, not one with a parameter default) and by `View::enter_impl` for
-    ///   an impl (not one that names `Self`), as `View::visit_item()` analyzes them there (the
-    ///   generics are local, as for `nested`).
+    ///   an impl, as `View::visit_item()` analyzes them there (the generics are local, as for
+    ///   `nested`).
     ///
     /// The copy and the checks are those of the scope. The draw is by the hash of the state and
     /// of the number of the item, and it draws nothing, so the items are the same as without it.
@@ -4412,13 +4412,6 @@ impl Gen {
         let draw = (state.finish() % 100) as u32;
         let scope = self.last_scope;
         let adt = matches!(kind, "struct" | "enum" | "union");
-        // `Self` in a bound of an impl or of a method is for `intern_impl`: `enter_impl` cuts the
-        // self type at the end of its scope (F58), but the walk of syn visits it too, and that
-        // visit leaves its entries (one more entry than `intern_impl`, `VIA DIFFERS`).
-        let item_self = || {
-            let at = text.find("\nimpl").map_or(0, |at| at + 1);
-            has_word(&text[at..], "Self")
-        };
         // `View::visit_item()` analyzes the defaults of the parameters that do not name `Self`
         // before the walk, `View::enter_type()` and `View::enter_trait()` after it: the same
         // entries, in another order (`analyze_defaults_alone()`, `end_scope()`), so the items
@@ -4458,7 +4451,7 @@ impl Gen {
                 0..=39 => "some",
                 _ => "",
             },
-            ("impl-trait" | "impl-inherent", "") if !item_self() => match draw {
+            ("impl-trait" | "impl-inherent", "") => match draw {
                 0..=19 => "visit",
                 20..=34 => "view",
                 _ => "",
