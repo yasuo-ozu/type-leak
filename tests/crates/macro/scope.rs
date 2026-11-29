@@ -208,6 +208,7 @@ fn position(item: &ItemImpl, self_ty: &Type, ty: Type) -> Position {
             ty: self_ty.clone(),
             trait_ref: None,
             bound: false,
+            implied: false,
         }),
         ty,
     }

@@ -5967,6 +5967,21 @@ impl Gen {
             None => self_base,
         };
         self.self_prob = saved_prob;
+        // `impl_self_outlives` implements a trait whose generic associated type has `Self: 'c` for
+        // any self type: a method that names `Self::G<'x>` needs it of the self type, so the
+        // generics of the impl outlive `'c`.
+        if self.features.impl_self_outlives && tr.gat_where {
+            let c = "'c".to_string();
+            for t in sk.tys.iter_mut().filter(|t| !t.outlives.contains(&c)) {
+                t.outlives.push(c.clone());
+                t.bound_texts.push(c.clone());
+            }
+            for l in sk.lifetimes.clone().into_iter().filter(|l| *l != c) {
+                if !sk.outlives.contains(&(l.clone(), c.clone())) {
+                    sk.outlives.push((l, c.clone()));
+                }
+            }
+        }
         self.bound_by_self(&mut sk, &self_text);
 
         let mut tr_path = format!("::{}", self.cfg.krate);

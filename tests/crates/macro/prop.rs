@@ -1255,6 +1255,9 @@ pub(crate) struct SelfSub {
     pub(crate) trait_ref: Option<Path>,
     /// A trait: the witness has the implementor as a type parameter.
     pub(crate) bound: bool,
+    /// The self type of an impl: the function of the position has it in its type, so that the
+    /// bounds its well-formedness implies hold as in the impl (`U: 'a` of `S<'a, U>(&'a U)`).
+    pub(crate) implied: bool,
 }
 
 /// A type that the item copies: a field, a parameter, a return type, an associated type or const.
@@ -1398,6 +1401,7 @@ fn collect_item(
                 ty: adt_ty(&i.ident, &i.generics),
                 trait_ref: None,
                 bound: false,
+                implied: false,
             });
             for (before, ty) in default_positions(&i.generics) {
                 push(&[&before], &None, &ty);
@@ -1411,6 +1415,7 @@ fn collect_item(
                 ty: adt_ty(&i.ident, &i.generics),
                 trait_ref: None,
                 bound: false,
+                implied: false,
             });
             for (before, ty) in default_positions(&i.generics) {
                 push(&[&before], &None, &ty);
@@ -1426,6 +1431,7 @@ fn collect_item(
                 ty: adt_ty(&i.ident, &i.generics),
                 trait_ref: None,
                 bound: false,
+                implied: false,
             });
             for (before, ty) in default_positions(&i.generics) {
                 push(&[&before], &None, &ty);
@@ -1442,11 +1448,13 @@ fn collect_item(
                         ty: host_ty.clone(),
                         trait_ref: Some(parse_quote!(#leaker_path::#name<#(#args),*>)),
                         bound: true,
+                        implied: false,
                     },
                     None => SelfSub {
                         ty: parse_quote!(__Self),
                         trait_ref: Some(parse_quote!(#name<#(#args),*>)),
                         bound: true,
+                        implied: false,
                     },
                 }
             });
@@ -1490,6 +1498,7 @@ fn collect_item(
                 ty: (*i.self_ty).clone(),
                 trait_ref: i.trait_.as_ref().map(|(_, path, _)| path.clone()),
                 bound: false,
+                implied: true,
             });
             // The copy names the self type by crate A's alias of it: no position.
             if let Some((_, path, _)) = &i.trait_ {
@@ -1515,7 +1524,8 @@ fn collect_item(
             for impl_item in &i.items {
                 match impl_item {
                     ImplItem::Fn(f) => {
-                        let layers = [&i.generics, &f.sig.generics];
+                        let method = receiver_outlives(&f.sig);
+                        let layers = [&i.generics, &method];
                         for ty in sig_types(&f.sig) {
                             push(&layers, &sub, &ty);
                         }
@@ -1537,6 +1547,22 @@ fn collect_item(
         }
         _ => (),
     }
+}
+
+/// The generics of the method `sig`, with `Self: 'x` if its receiver is `&'x self`: a witness has
+/// no receiver to imply it, which the self type of an impl may need (`Self::G<'x>` of a generic
+/// associated type with `where Self: 'g`).
+fn receiver_outlives(sig: &Signature) -> Generics {
+    let mut generics = sig.generics.clone();
+    if let Some(FnArg::Receiver(Receiver {
+        reference: Some((_, Some(lifetime))),
+        ..
+    })) = sig.inputs.first()
+    {
+        let predicate: WherePredicate = parse_quote!(Self: #lifetime);
+        generics.make_where_clause().predicates.push(predicate);
+    }
+    generics
 }
 
 /// Whether `generics` name `Self`.
@@ -1758,6 +1784,10 @@ fn lowered(pos: &Position, implementor: Implementor) -> (Generics, Type) {
     if let Some(sub) = &pos.self_sub {
         SelfSubst(sub).visit_type_mut(&mut ty);
         SelfSubst(sub).visit_generics_mut(&mut generics);
+        if sub.implied {
+            let self_ty = &sub.ty;
+            ty = parse_quote!((::core::marker::PhantomData<#self_ty>, #ty));
+        }
         if sub.bound {
             let trait_ref = sub.trait_ref.as_ref().unwrap();
             match implementor {
@@ -3480,7 +3510,9 @@ impl VisitMut for SiteSubst<'_> {
 }
 
 /// The trait of the copy at the instantiation: the types of the signatures and the associated items
-/// written with the arguments. With `signatures`, the signatures are written by it.
+/// written with the arguments. With `signatures`, it writes each signature with an elided output
+/// that names no projection of a parameter (`T::Item`, which it writes `<V as Bound>::Item`, and a
+/// supertrait of `Bound` may declare `Item`).
 fn substituted_trait(
     copy: &ItemTrait,
     inst: &Instance,
@@ -3488,13 +3520,43 @@ fn substituted_trait(
 ) -> ItemTrait {
     let mut copy = copy.clone();
     let mut subst = SiteSubst::new(None, inst);
+    let params: Vec<Ident> = (copy.generics.type_params())
+        .map(|param| param.ident.clone())
+        .collect();
     for trait_item in copy.items.iter_mut() {
         match (trait_item, signatures.as_deref_mut()) {
-            (TraitItem::Fn(f), Some(signatures)) => signatures.visit_signature_mut(&mut f.sig),
+            (TraitItem::Fn(f), Some(signatures))
+                if matches!(&f.sig.output, ReturnType::Type(_, ty) if has_elided(ty))
+                    && !projects_param(&f.sig, &params) =>
+            {
+                signatures.visit_signature_mut(&mut f.sig)
+            }
             (trait_item, _) => subst.visit_trait_item_mut(trait_item),
         }
     }
     copy
+}
+
+/// Whether `sig` names a projection of one of `params` (`T::Item`, `<T as Tr>::Item`).
+fn projects_param(sig: &Signature, params: &[Ident]) -> bool {
+    struct Projects<'a>(&'a [Ident], bool);
+    impl<'ast> Visit<'ast> for Projects<'_> {
+        fn visit_type_path(&mut self, i: &'ast TypePath) {
+            let head = match &i.qself {
+                Some(qself) => match &*qself.ty {
+                    Type::Path(TypePath { qself: None, path }) => path.get_ident(),
+                    _ => None,
+                },
+                None if i.path.segments.len() > 1 => Some(&i.path.segments[0].ident),
+                None => None,
+            };
+            self.1 |= head.is_some_and(|head| self.0.contains(head));
+            syn::visit::visit_type_path(self, i)
+        }
+    }
+    let mut found = Projects(params, false);
+    found.visit_signature(sig);
+    found.1
 }
 
 /// Whether the argument is the parameter itself (`T`, or `N` as a type or as a const `{ N }`).
@@ -4495,6 +4557,7 @@ fn header_position(item: &Item, args: &Args) -> Option<Position> {
             ty: (*i.self_ty).clone(),
             trait_ref: Some(path.clone()),
             bound: false,
+            implied: false,
         }),
         ty: (*i.self_ty).clone(),
     })
