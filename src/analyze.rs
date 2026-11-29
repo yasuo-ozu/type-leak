@@ -27,7 +27,7 @@ use crate::util::{
     absolute_forms, binder_declares, binder_lifetimes, bound_cause, canonical_bounds,
     declared_names, first_associated_self_in_generics, first_self_in_generics, first_self_in_type,
     generic_param_mentions_self, generic_param_name, has_lifetime, has_lifetime_bound, ident_name,
-    is_bare_self, is_lifetime_param, is_named, is_self_projection, is_std_crate_path,
+    is_bare_self, is_binding, is_lifetime_param, is_named, is_self_projection, is_std_crate_path,
     is_type_param_named, is_whole_reference, lifetime_name, names_in, or_list, path_type,
     plain_self_head, predicate_contains, predicate_head, predicates_of, primitive_index, push_once,
     same_lifetime, self_head, tidy, tokens_text, trait_head, trait_object_of, type_mentions_self,
@@ -740,9 +740,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Analyzes the default `ty` of a type parameter in a visitor of its own, with the parameters
-    /// before it as the root generics (without the bounds that name a `Self` the default cannot
-    /// write: [`Scope::without_self()`]). Returns the effects and the errors of the const
-    /// parameters without a slot.
+    /// before it as the root generics (without the `Self` that the default cannot write:
+    /// [`Scope::without_self()`]). Returns the effects and the errors of the const parameters
+    /// without a slot.
     fn analyze_default(
         &mut self,
         ty: &Type,
@@ -6154,17 +6154,6 @@ impl<'ast> Visit<'ast> for Scan<'_> {
     fn visit_item(&mut self, _: &'ast Item) {
         self.unreadable = true;
     }
-}
-
-/// Returns `true` if the name of `i` is a binding, not a path to a constant, a unit struct or a
-/// variant. Those are written with a capital letter (the lint `non_snake_case` makes a binding with
-/// one a warning), and a `ref` or `mut` name or one with `@` is a binding for certain.
-pub(crate) fn is_binding(i: &PatIdent) -> bool {
-    let capital = ident_name(&i.ident)
-        .chars()
-        .next()
-        .map_or(false, char::is_uppercase);
-    i.by_ref.is_some() || i.mutability.is_some() || i.subpat.is_some() || !capital
 }
 
 /// Declares in `locals` the names of the `items` of a block or a module in a type, but those of an

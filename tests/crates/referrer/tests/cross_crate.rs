@@ -3301,3 +3301,70 @@ fn complete_args_keeps_the_generics_of_an_item_in_a_default() {
     let c = Concrete9335(Inner9335);
     assert_eq!(<Concrete9335 as Block9335<u8>>::rel(&c, Rel9335(1)), [7; 3]);
 }
+
+/// Fixture 9336 (F161): the copies' defaults are the Leaker's crate's `Wrap9336<T>`.
+#[test]
+fn a_default_keeps_a_bound_without_the_binding_that_names_self() {
+    use type_leak_test_leaker::p9336::Wrap9336;
+    use type_leak_test_referrer::p9336::{Def9336, Each9336, Pick9336, Picks9336};
+    let mut d: Def9336<Each9336> = Def9336(Each9336(1), Wrap9336(Each9336(2)));
+    let w: &mut Wrap9336<Each9336> = &mut d.1;
+    assert!(w.0.next().is_none());
+    assert_eq!((d.0).0, 1);
+    let p: Pick9336<Picks9336> = Pick9336::B(Wrap9336(Picks9336));
+    assert!(matches!(p, Pick9336::B(_)));
+}
+
+/// Fixture 9337 (F162): the defaults of the copied traits are the original types.
+#[test]
+fn the_default_of_a_nested_trait_is_found_inside_a_binder() {
+    use type_leak_test_leaker::p9337::Rel9337;
+    use type_leak_test_referrer::p9337::c0::Ptr9337;
+    use type_leak_test_referrer::p9337::c1::Dyn9337;
+    use type_leak_test_referrer::p9337::Local9337;
+    assert_eq!(
+        type_leak_test_leaker::__shared_report_9337!(),
+        "9337|entries=1|errors="
+    );
+    fn read(r: &Rel9337<u8>) -> u8 {
+        r.0
+    }
+    assert_eq!((Local9337.f(read), Local9337.g(&read)), (3, 4));
+}
+
+/// Fixture 9338 (F163): the copy's default is the Leaker's crate's `Wrap9338<T>`.
+#[test]
+fn an_item_in_a_block_of_a_predicate_names_no_generic_of_the_default() {
+    use type_leak_test_leaker::p9338::Wrap9338;
+    use type_leak_test_referrer::p9338::Def9338;
+    let d: Def9338<u8> = Def9338(1, Wrap9338(2));
+    let w: Wrap9338<u8> = d.1;
+    assert_eq!((d.0, w.0), (1, 2));
+}
+
+/// Fixture 9339 (F164): the copy's arrays are the original's types.
+#[test]
+fn a_local_in_an_array_length_is_no_generic_of_the_item() {
+    use type_leak_test_referrer::p9339::S9339;
+    let copy: S9339<u8, 7> = S9339 {
+        a: [0; 2],
+        b: [0; 3],
+        t: 1,
+    };
+    let (a, b): ([u8; 2], [u8; 3]) = (copy.a, copy.b);
+    assert_eq!((a.len(), b.len(), copy.t), (2, 3, 1));
+}
+
+/// Fixture 9340 (F165): the copy's array is the original's type.
+#[test]
+fn a_generic_of_a_method_in_a_block_hides_no_entry() {
+    use type_leak_test_referrer::p9340::c;
+    assert_eq!(
+        type_leak_test_leaker::__shared_report_9340!(),
+        "9340|entries=1|errors="
+    );
+    let copy = c::S9340 { a: [0; 2] };
+    let a: [u8; 2] = copy.a;
+    let _ = c::U9340;
+    assert_eq!(a.len(), 2);
+}

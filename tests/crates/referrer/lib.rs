@@ -1322,3 +1322,114 @@ pub mod p9335 {
 
     type_leak_test_leaker::p9335::Block9335!(impl Block9335<u8> for Concrete9335 => 0);
 }
+
+/// 9336 (F161): the copies write the defaults through the impls for `()` (`Wrap9336` is not in
+/// scope here).
+pub mod p9336 {
+    type_leak_test_leaker::__tl_type_Def9336!(copy [] {
+        pub struct Def9336<T: Iterator<Item = Self>, U = Wrap9336<T>>(pub T, pub U);
+    });
+    type_leak_test_leaker::__tl_type_Pick9336!(copy [] {
+        pub enum Pick9336<T, U = Wrap9336<T>>
+        where
+            T: Clone + Iterator<Item = Self>,
+        {
+            A(T),
+            B(U),
+        }
+    });
+
+    pub struct Each9336(pub u8);
+
+    impl Iterator for Each9336 {
+        type Item = Def9336<Each9336>;
+        fn next(&mut self) -> Option<Self::Item> {
+            None
+        }
+    }
+
+    #[derive(Clone)]
+    pub struct Picks9336;
+
+    impl Iterator for Picks9336 {
+        type Item = Pick9336<Picks9336>;
+        fn next(&mut self) -> Option<Self::Item> {
+            None
+        }
+    }
+}
+
+/// 9337 (F162): the traits copied nested in modules (`Rel9337` is not in scope here), and impls of
+/// them that take the defaults.
+pub mod p9337 {
+    use type_leak_test_leaker::p9337::Rel9337;
+
+    type_leak_test_leaker::__shared_apply_9337!(
+        path = ::type_leak_test_leaker::p9337,
+        nested(c0, 0),
+        nested(c1, 1)
+    );
+
+    pub struct Local9337;
+
+    impl AsRef<Local9337> for u8 {
+        fn as_ref(&self) -> &Local9337 {
+            &Local9337
+        }
+    }
+
+    impl c0::Ptr9337<u8> for Local9337 {
+        fn f(&self, u: for<'x> fn(&'x Rel9337<u8>) -> u8) -> u8 {
+            u(&Rel9337(3))
+        }
+    }
+
+    impl c1::Dyn9337<u8> for Local9337 {
+        fn g(&self, u: &dyn for<'x> Fn(&'x Rel9337<u8>) -> u8) -> u8 {
+            u(&Rel9337(4))
+        }
+    }
+}
+
+/// 9338 (F163): the copy writes the default through the impl (`Wrap9338` is not in scope here).
+pub mod p9338 {
+    type_leak_test_leaker::__tl_type_Def9338!(copy [] {
+        pub struct Def9338<T, U = Wrap9338<T>>(pub T, pub U)
+        where
+            T: ::type_leak_test_leaker::p9338::Len9338<
+                {
+                    #[allow(dead_code)]
+                    struct L<U>(U);
+                    3
+                },
+            >;
+    });
+}
+
+/// 9339 (F164): the copy writes the arrays through the impls (`Rel9339` is not in scope here).
+pub mod p9339 {
+    type_leak_test_leaker::__tl_type_S9339!(copy [] {
+        pub struct S9339<T, const N: usize> {
+            pub a: [u8; {
+                #[allow(dead_code)]
+                struct T;
+                Rel9339::<T>::N
+            }],
+            pub b: [u8; {
+                #[allow(non_snake_case)]
+                let mut N = 1;
+                N += Rel9339::<u8>::N;
+                N
+            }],
+            pub t: T,
+        }
+    });
+}
+
+/// 9340 (F165): the items copied together in a module (`Rel9340` is not in scope here).
+pub mod p9340 {
+    type_leak_test_leaker::__shared_apply_9340!(
+        path = ::type_leak_test_leaker::p9340,
+        nested(c, 0, 1)
+    );
+}

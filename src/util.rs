@@ -292,15 +292,24 @@ pub(crate) fn predicate_contains(predicate: &WherePredicate, part: &Type) -> boo
 
 /// Collects the names by which `ty` can refer to a generic: the first segment of each relative
 /// path, the lifetimes, and the names in unparsed tokens, not those in an item of a block in `ty`
-/// (E0401). The Leaker finds the generics of a type the same way (`starts_with_generic()`).
+/// (E0401), nor a label or a local of an expression. The Leaker finds the generics of a type the
+/// same way (`starts_with_generic()`).
 pub(crate) fn type_names(ty: &Type, names: &mut HashSet<String>) {
-    collect_names(ty, false, names)
+    Names::new(names, false, false).visit_type(ty)
 }
 
 /// Like [`type_names()`], with the names in the items of the blocks in `ty`, which may name the
-/// items around: not the generics that such an item declares, in it.
+/// items around: not the generics that such an item or a method of it declares, in it.
 pub(crate) fn type_names_with_items(ty: &Type, names: &mut HashSet<String>) {
-    collect_names(ty, true, names)
+    Names::new(names, false, true).visit_type(ty)
+}
+
+/// The names that `walk` meets, as [`names_in()`] finds them in the tokens (every identifier and
+/// lifetime), but not in an item of a block, which names no generic around it (E0401).
+pub(crate) fn outer_names(walk: impl FnOnce(&mut Names<'_>)) -> HashSet<String> {
+    let mut names = HashSet::new();
+    walk(&mut Names::new(&mut names, true, false));
+    names
 }
 
 /// The generics that `item` declares, if it can have any.
@@ -322,71 +331,238 @@ fn item_generics(item: &Item) -> Option<&Generics> {
     }
 }
 
-fn collect_names(ty: &Type, items: bool, names: &mut HashSet<String>) {
-    struct Names<'a>(&'a mut HashSet<String>, bool);
-    impl Names<'_> {
-        fn tokens(&mut self, tokens: &TokenStream) {
-            token_names(tokens.clone(), self.0);
+/// The walk of [`type_names()`] (`every`: of [`outer_names()`]); `items`: of
+/// [`type_names_with_items()`]. A label, and a local of an expression or a block, names no generic.
+pub(crate) struct Names<'a> {
+    names: &'a mut HashSet<String>,
+    every: bool,
+    items: bool,
+    /// The locals of the outermost expression or block: in valid Rust it names a generic only
+    /// alone (`N`, `{ N }`), so a local anywhere in it hides its name all through.
+    locals: Locals,
+    /// The outermost expression or block is not entered yet.
+    outside: bool,
+}
+
+/// The names that an expression declares ([`Names::locals`]).
+#[derive(Clone, Default)]
+struct Locals {
+    bindings: HashSet<String>,
+    /// The items of its blocks, and the lifetimes of the binders of its closures.
+    items: HashSet<String>,
+}
+
+impl<'ast> Visit<'ast> for Locals {
+    fn visit_pat_ident(&mut self, i: &'ast PatIdent) {
+        if is_binding(i) {
+            self.bindings.insert(ident_name(&i.ident));
+        }
+        syn::visit::visit_pat_ident(self, i)
+    }
+    fn visit_block(&mut self, i: &'ast Block) {
+        for stmt in &i.stmts {
+            match stmt {
+                Stmt::Item(Item::ExternCrate(_) | Item::Macro(_)) => (),
+                Stmt::Item(item) => self
+                    .items
+                    .extend(declared_names(item).iter().map(ident_name)),
+                _ => (),
+            }
+        }
+        syn::visit::visit_block(self, i)
+    }
+    fn visit_expr_closure(&mut self, i: &'ast ExprClosure) {
+        let binder = binder_lifetimes(i.lifetimes.as_ref());
+        self.items
+            .extend(binder.map(|lifetime| lifetime_name(&lifetime)));
+        syn::visit::visit_expr_closure(self, i)
+    }
+    // An item's bindings are its own.
+    fn visit_item(&mut self, _: &'ast Item) {}
+}
+
+impl<'a> Names<'a> {
+    fn new(names: &'a mut HashSet<String>, every: bool, items: bool) -> Self {
+        Self {
+            names,
+            every,
+            items,
+            locals: Locals::default(),
+            outside: true,
         }
     }
-    impl<'ast> Visit<'ast> for Names<'_> {
-        fn visit_path(&mut self, i: &'ast Path) {
-            // A later segment (`U` in `inner::U`) names an item, not a generic.
-            if i.leading_colon.is_none() {
-                if let Some(seg) = i.segments.first() {
-                    self.0.insert(ident_name(&seg.ident));
-                }
-            }
-            syn::visit::visit_path(self, i)
+
+    fn tokens(&mut self, tokens: &TokenStream) {
+        token_names(tokens.clone(), self.names);
+    }
+
+    /// Runs `walk` with the locals of `node` (see [`Names::locals`]).
+    fn outermost(&mut self, node: impl FnOnce(&mut Locals), walk: impl FnOnce(&mut Self)) {
+        if !self.outside {
+            return walk(self);
         }
-        fn visit_lifetime(&mut self, i: &'ast Lifetime) {
-            self.0.insert(lifetime_name(i));
+        let around = self.locals.clone();
+        node(&mut self.locals);
+        self.outside = false;
+        walk(self);
+        self.outside = true;
+        self.locals = around;
+    }
+
+    /// Runs `walk` on syntax that declares `generics`, which its names leave out: an item of a
+    /// block, a method or an associated type of one. It sees the items around, not the bindings.
+    fn declaring(&mut self, generics: Option<&Generics>, walk: impl FnOnce(&mut Names<'_>)) {
+        let mut inside = HashSet::new();
+        let mut inner = Names::new(&mut inside, self.every, true);
+        inner.locals.items = self.locals.items.clone();
+        walk(&mut inner);
+        for param in generics.into_iter().flat_map(|generics| &generics.params) {
+            inside.remove(&generic_param_name(param));
         }
-        fn visit_macro(&mut self, i: &'ast Macro) {
-            self.tokens(&i.tokens);
-            syn::visit::visit_macro(self, i)
-        }
-        fn visit_type(&mut self, i: &'ast Type) {
-            match i {
-                Type::Verbatim(tokens) => self.tokens(tokens),
-                _ => syn::visit::visit_type(self, i),
-            }
-        }
-        fn visit_expr(&mut self, i: &'ast Expr) {
-            match i {
-                Expr::Verbatim(tokens) => self.tokens(tokens),
-                _ => syn::visit::visit_expr(self, i),
-            }
-        }
-        fn visit_pat(&mut self, i: &'ast Pat) {
-            match i {
-                Pat::Verbatim(tokens) => self.tokens(tokens),
-                _ => syn::visit::visit_pat(self, i),
-            }
-        }
-        fn visit_type_param_bound(&mut self, i: &'ast TypeParamBound) {
-            match i {
-                TypeParamBound::Verbatim(tokens) => self.tokens(tokens),
-                _ => syn::visit::visit_type_param_bound(self, i),
-            }
-        }
-        fn visit_item(&mut self, i: &'ast Item) {
-            match i {
-                _ if !self.1 => (),
-                Item::Verbatim(tokens) => self.tokens(tokens),
-                _ => {
-                    let mut inside = HashSet::new();
-                    syn::visit::visit_item(&mut Names(&mut inside, true), i);
-                    let own = item_generics(i).into_iter().flat_map(|g| &g.params);
-                    for name in own.map(generic_param_name) {
-                        inside.remove(&name);
-                    }
-                    self.0.extend(inside);
-                }
-            }
+        self.names.extend(inside);
+    }
+
+    /// `path` starts with a local: an item (a path of any length) or a binding (a name alone).
+    fn is_local(&self, path: &Path) -> bool {
+        let first = match path.segments.first() {
+            Some(first) if path.leading_colon.is_none() => ident_name(&first.ident),
+            _ => return false,
+        };
+        self.locals.items.contains(&first)
+            || (path.get_ident().is_some() && self.locals.bindings.contains(&first))
+    }
+}
+
+impl<'ast> Visit<'ast> for Names<'_> {
+    fn visit_ident(&mut self, i: &'ast Ident) {
+        if self.every {
+            self.names.insert(ident_name(i));
         }
     }
-    Names(names, items).visit_type(ty)
+    fn visit_path(&mut self, i: &'ast Path) {
+        if self.is_local(i) {
+            for seg in &i.segments {
+                self.visit_path_arguments(&seg.arguments);
+            }
+            return;
+        }
+        // A later segment (`U` in `inner::U`) names an item, not a generic.
+        if i.leading_colon.is_none() {
+            if let Some(seg) = i.segments.first() {
+                self.names.insert(ident_name(&seg.ident));
+            }
+        }
+        syn::visit::visit_path(self, i)
+    }
+    fn visit_lifetime(&mut self, i: &'ast Lifetime) {
+        let name = lifetime_name(i);
+        if !self.locals.items.contains(&name) {
+            self.names.insert(name);
+        }
+    }
+    fn visit_label(&mut self, _: &'ast Label) {}
+    fn visit_expr_break(&mut self, i: &'ast ExprBreak) {
+        i.attrs.iter().for_each(|attr| self.visit_attribute(attr));
+        if let Some(expr) = &i.expr {
+            self.visit_expr(expr);
+        }
+    }
+    fn visit_expr_continue(&mut self, i: &'ast ExprContinue) {
+        i.attrs.iter().for_each(|attr| self.visit_attribute(attr));
+    }
+    fn visit_pat_ident(&mut self, i: &'ast PatIdent) {
+        i.attrs.iter().for_each(|attr| self.visit_attribute(attr));
+        // A name that is no binding is read as a path.
+        if !is_binding(i) {
+            self.visit_ident(&i.ident);
+        }
+        if let Some((_, pat)) = &i.subpat {
+            self.visit_pat(pat);
+        }
+    }
+    fn visit_attribute(&mut self, i: &'ast Attribute) {
+        if self.every {
+            self.tokens(&i.to_token_stream());
+        } else {
+            syn::visit::visit_attribute(self, i)
+        }
+    }
+    fn visit_macro(&mut self, i: &'ast Macro) {
+        self.tokens(&i.tokens);
+        syn::visit::visit_macro(self, i)
+    }
+    fn visit_type(&mut self, i: &'ast Type) {
+        match i {
+            Type::Verbatim(tokens) => self.tokens(tokens),
+            _ => syn::visit::visit_type(self, i),
+        }
+    }
+    fn visit_expr(&mut self, i: &'ast Expr) {
+        match i {
+            Expr::Verbatim(tokens) => self.tokens(tokens),
+            _ => self.outermost(
+                |locals| locals.visit_expr(i),
+                |v| syn::visit::visit_expr(v, i),
+            ),
+        }
+    }
+    fn visit_block(&mut self, i: &'ast Block) {
+        self.outermost(
+            |locals| locals.visit_block(i),
+            |v| syn::visit::visit_block(v, i),
+        )
+    }
+    fn visit_pat(&mut self, i: &'ast Pat) {
+        match i {
+            Pat::Verbatim(tokens) => self.tokens(tokens),
+            _ => syn::visit::visit_pat(self, i),
+        }
+    }
+    fn visit_type_param_bound(&mut self, i: &'ast TypeParamBound) {
+        match i {
+            TypeParamBound::Verbatim(tokens) => self.tokens(tokens),
+            _ => syn::visit::visit_type_param_bound(self, i),
+        }
+    }
+    fn visit_item(&mut self, i: &'ast Item) {
+        match i {
+            _ if !self.items => (),
+            Item::Verbatim(tokens) => self.tokens(tokens),
+            // An item sees the items around it, not the bindings.
+            _ => self.declaring(item_generics(i), |v| syn::visit::visit_item(v, i)),
+        }
+    }
+    fn visit_impl_item_fn(&mut self, i: &'ast ImplItemFn) {
+        self.declaring(Some(&i.sig.generics), |v| {
+            syn::visit::visit_impl_item_fn(v, i)
+        })
+    }
+    fn visit_trait_item_fn(&mut self, i: &'ast TraitItemFn) {
+        self.declaring(Some(&i.sig.generics), |v| {
+            syn::visit::visit_trait_item_fn(v, i)
+        })
+    }
+    fn visit_impl_item_type(&mut self, i: &'ast ImplItemType) {
+        self.declaring(Some(&i.generics), |v| {
+            syn::visit::visit_impl_item_type(v, i)
+        })
+    }
+    fn visit_trait_item_type(&mut self, i: &'ast TraitItemType) {
+        self.declaring(Some(&i.generics), |v| {
+            syn::visit::visit_trait_item_type(v, i)
+        })
+    }
+}
+
+/// Returns `true` if the name of `i` is a binding, not a path to a constant, a unit struct or a
+/// variant. Those are written with a capital letter (the lint `non_snake_case` makes a binding with
+/// one a warning), and a `ref` or `mut` name or one with `@` is a binding for certain.
+pub(crate) fn is_binding(i: &PatIdent) -> bool {
+    let capital = ident_name(&i.ident)
+        .chars()
+        .next()
+        .map_or(false, char::is_uppercase);
+    i.by_ref.is_some() || i.mutability.is_some() || i.subpat.is_some() || !capital
 }
 
 /// Returns the name of `ident` without `r#`, by which names are compared: its text, made once.
@@ -1195,6 +1371,12 @@ pub(crate) fn bound_mentions_self(bound: &TypeParamBound) -> bool {
         .is_empty()
 }
 
+pub(crate) fn generic_argument_mentions_self(arg: &GenericArgument) -> bool {
+    !find_self(|f| f.visit_generic_argument(arg))
+        .found
+        .is_empty()
+}
+
 pub(crate) fn first_self_in_generics(generics: &Generics) -> Option<Syntax> {
     find_self(|f| f.visit_generics(generics))
         .found
@@ -1257,7 +1439,9 @@ pub(crate) fn without_defaults(generics: &Generics, n: usize) -> Generics {
         .map(generic_param_name)
         .collect();
     let predicates = predicates_of(generics)
-        .filter(|predicate| names_in(predicate).is_disjoint(&later))
+        .filter(|predicate| {
+            outer_names(|names| names.visit_where_predicate(predicate)).is_disjoint(&later)
+        })
         .cloned();
     let has_params = !params.is_empty();
     Generics {

@@ -5,12 +5,12 @@ use crate::repeater::is_const_param_ty;
 use crate::unstable::{hiding_bounds, trait_bounds};
 use crate::util::{
     binder_lifetimes, bound_mentions_self, bounded_ident, canonical_bounds, first_self_in_generics,
-    generic_param_mentions_self, generic_param_name, has_lifetime, ident_name, is_bare_self,
-    is_lifetime_param, is_named, is_self_projection, is_type_param_named, lifetime_name, names_in,
-    path_type, plain_self_head, predicate_head, predicates_of, projection, projection_head,
-    push_once, reference, same_lifetime, same_name, sorted_by_tokens, tokens_text, type_contains,
-    type_mentions_self, type_names, unwrap_type_group, where_clause, where_predicate_mentions_self,
-    without_default,
+    generic_argument_mentions_self, generic_param_mentions_self, generic_param_name, has_lifetime,
+    ident_name, is_bare_self, is_lifetime_param, is_named, is_self_projection, is_type_param_named,
+    lifetime_name, outer_names, path_type, plain_self_head, predicate_head, predicates_of,
+    projection, projection_head, push_once, reference, same_lifetime, same_name, sorted_by_tokens,
+    tokens_text, type_contains, type_mentions_self, type_names, unwrap_type_group, where_clause,
+    where_predicate_mentions_self, without_default,
 };
 use proc_macro2::{Literal, TokenStream};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -106,18 +106,13 @@ impl Scope {
         self.self_ty = self_ty;
     }
 
-    /// Drops the bounds and where predicates that mention `Self`, and `Self` itself: what the
-    /// default of a parameter of a struct, an enum or a union has, whose entries do not depend on
-    /// the bounds that its copy proves for its own type.
+    /// Drops `Self` and what names it from the bounds and where predicates
+    /// ([`without_self_bound()`]): what the default of a parameter of a struct, an enum or a union
+    /// has, whose entries do not depend on what its copy proves for its own type.
     pub(crate) fn without_self(&mut self) {
         for param in &mut self.params {
             if let GenericParam::Type(param) = param {
-                param.bounds = param
-                    .bounds
-                    .iter()
-                    .filter(|bound| !bound_mentions_self(bound))
-                    .cloned()
-                    .collect();
+                param.bounds = param.bounds.iter().filter_map(without_self_bound).collect();
             }
         }
         self.predicates = self
@@ -179,7 +174,7 @@ impl Scope {
     }
 }
 
-/// Returns `predicate` without the bounds that mention `Self`, or `None` if nothing is left: a
+/// Returns `predicate` with its bounds [`without_self_bound()`], or `None` if nothing is left: a
 /// predicate on a type that mentions `Self` (`Self: Sized`, `Vec<Self>: Clone`) goes whole.
 fn without_self_bounds(predicate: &WherePredicate) -> Option<WherePredicate> {
     match predicate {
@@ -190,8 +185,7 @@ fn without_self_bounds(predicate: &WherePredicate) -> Option<WherePredicate> {
             let bounds: Punctuated<TypeParamBound, Token![+]> = predicate
                 .bounds
                 .iter()
-                .filter(|bound| !bound_mentions_self(bound))
-                .cloned()
+                .filter_map(without_self_bound)
                 .collect();
             (!bounds.is_empty()).then(|| {
                 WherePredicate::Type(PredicateType {
@@ -202,6 +196,38 @@ fn without_self_bounds(predicate: &WherePredicate) -> Option<WherePredicate> {
         }
         other => Some(other.clone()),
     }
+}
+
+/// Returns `bound` without the bindings that name `Self` (`Iterator<Item = Self>` is `Iterator`),
+/// which it implies; `None` if `Self` is elsewhere in it (`AsRef<Self>`, `Fn() -> Self`, as `Fn()`
+/// means `-> ()`).
+fn without_self_bound(bound: &TypeParamBound) -> Option<TypeParamBound> {
+    if !bound_mentions_self(bound) {
+        return Some(bound.clone());
+    }
+    let mut bound = bound.clone();
+    if let TypeParamBound::Trait(TraitBound { path, .. }) = &mut bound {
+        if let Some(segment) = path.segments.last_mut() {
+            if let PathArguments::AngleBracketed(args) = &mut segment.arguments {
+                args.args = (args.args.iter())
+                    .filter(|arg| {
+                        let binding = matches!(
+                            arg,
+                            GenericArgument::AssocType(_)
+                                | GenericArgument::AssocConst(_)
+                                | GenericArgument::Constraint(_)
+                        );
+                        !(binding && generic_argument_mentions_self(arg))
+                    })
+                    .cloned()
+                    .collect();
+                if args.args.is_empty() {
+                    segment.arguments = PathArguments::None;
+                }
+            }
+        }
+    }
+    (!bound_mentions_self(&bound)).then(|| bound)
 }
 
 /// What `Self` means for an entry ([`Context::self_ty`]).
@@ -375,8 +401,8 @@ impl SelfRequirement {
 
     fn names(&self) -> HashSet<String> {
         match self {
-            Self::Bound(path) => names_in(path),
-            Self::Type(ty) | Self::Public(ty) => names_in(ty),
+            Self::Bound(path) => outer_names(|names| names.visit_path(path)),
+            Self::Type(ty) | Self::Public(ty) => outer_names(|names| names.visit_type(ty)),
             Self::Any => HashSet::new(),
         }
     }
@@ -1123,7 +1149,7 @@ impl Context {
         mine.iter()
             .all(|(text, _)| theirs.iter().any(|(other, _)| other == text))
             && theirs.iter().all(|(text, predicate)| {
-                let used = names_in(predicate);
+                let used = outer_names(|names| names.visit_where_predicate(predicate));
                 mine.iter().any(|(other, _)| other == text)
                     || !used.iter().any(|name| names.contains(name))
             })
@@ -1350,7 +1376,7 @@ impl<'a> Gather<'a> {
             }
             for (k, predicate) in scope.predicates.iter().enumerate() {
                 if bounds_self(predicate) && !self.predicates.contains_key(&(ix, k)) {
-                    let names = names_in(predicate);
+                    let names = outer_names(|names| names.visit_where_predicate(predicate));
                     self.predicates.insert((ix, k), predicate.clone());
                     push_names(&mut self.work, scopes, ix, names);
                 }
@@ -1407,7 +1433,7 @@ impl<'a> Gather<'a> {
         if self.foreign(ix).is_some() && generic_param_mentions_self(&param) {
             return None;
         }
-        let names = names_in(&param);
+        let names = outer_names(|names| names.visit_generic_param(&param));
         push_names(&mut self.work, scopes, ix, names);
         let mut found_self = generic_param_mentions_self(&param);
         self.params.insert((ix, pos), param);
@@ -1432,7 +1458,7 @@ impl<'a> Gather<'a> {
                     Some(predicate) => predicate,
                     None => continue,
                 };
-                let names = names_in(predicate);
+                let names = outer_names(|names| names.visit_where_predicate(predicate));
                 // A predicate on a generic is a bound of it, as `canonicalize()` makes it: it is in
                 // the context of what uses that generic, not of what its arguments name. A
                 // predicate on `Self` belongs to what names `Self` (`sweep_self()`), unless it is

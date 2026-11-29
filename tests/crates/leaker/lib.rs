@@ -4398,3 +4398,125 @@ pub mod p9335 {
         }
     }
 }
+
+/// Fixture 9336 (F161): defaults whose entry needs a bound that names `Self` in a binding. The
+/// entry lost the whole bound, so its impl failed: this crate failed to build (E0277).
+pub mod p9336 {
+    use type_leak_test_macro::leak_type;
+
+    pub struct Wrap9336<T: Iterator>(pub T);
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9336)]
+    pub struct Def9336<T: Iterator<Item = Self>, U = Wrap9336<T>>(pub T, pub U);
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9336)]
+    pub enum Pick9336<T, U = Wrap9336<T>>
+    where
+        T: Clone + Iterator<Item = Self>,
+    {
+        A(T),
+        B(U),
+    }
+}
+
+/// Fixture 9337 (F162): traits whose default has a binder and uses a parameter with a bound that
+/// names `Self`, copied nested in a module. The copy looked the default up with the trait's `Self`
+/// and kept `Rel9337<T>` as written, which the Referrer's crate cannot name (E0412).
+pub mod p9337 {
+    pub struct Rel9337<T>(pub T);
+
+    type_leak_test_macro::shared_leak! {
+        id = 9337;
+        items [
+            pub trait Ptr9337<T: AsRef<Self>, U = for<'x> fn(&'x Rel9337<T>) -> u8> {
+                fn f(&self, u: U) -> u8;
+            }
+            pub trait Dyn9337<T: AsRef<Self>, U: ?Sized = dyn for<'x> Fn(&'x Rel9337<T>) -> u8> {
+                fn g(&self, u: &U) -> u8;
+            }
+        ];
+    }
+}
+
+/// Fixture 9338 (F163): a default, and a predicate whose block declares an item with a generic
+/// named like the defaulted parameter. The Leaker left the predicate out of the default's entry and
+/// the Visitor did not, so the copy wrote `Wrap9338<T>` as written: the Referrer's crate failed to
+/// build (E0425).
+pub mod p9338 {
+    use type_leak_test_macro::leak_type;
+
+    pub trait Len9338<const N: usize> {}
+
+    impl<T, const N: usize> Len9338<N> for T {}
+
+    pub struct Wrap9338<T>(pub T);
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9338)]
+    pub struct Def9338<T, U = Wrap9338<T>>(pub T, pub U)
+    where
+        T: ::type_leak_test_leaker::p9338::Len9338<
+            {
+                #[allow(dead_code)]
+                struct L<U>(U);
+                3
+            },
+        >;
+}
+
+/// Fixture 9339 (F164): arrays whose length declares a local named like a generic of the item. The
+/// Visitor's context took the local for the generic and missed the entry, so the copy wrote the
+/// array as written: the Referrer's crate failed to build (E0433).
+pub mod p9339 {
+    use type_leak_test_macro::leak_type;
+
+    pub struct Rel9339<T>(pub T);
+
+    impl<T> Rel9339<T> {
+        pub const N: usize = 2;
+    }
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9339)]
+    pub struct S9339<T, const N: usize> {
+        pub a: [u8; {
+            #[allow(dead_code)]
+            struct T;
+            Rel9339::<T>::N
+        }],
+        pub b: [u8; {
+            #[allow(non_snake_case)]
+            let mut N = 1;
+            N += Rel9339::<u8>::N;
+            N
+        }],
+        pub t: T,
+    }
+}
+
+/// Fixture 9340 (F165): an item beside the copy, named like a generic of a method of an item in a
+/// block of an entry. The entry was hidden, so the copy wrote `crate::p9340::Rel9340` as written:
+/// the Referrer's crate failed to build (E0433).
+pub mod p9340 {
+    pub struct Rel9340<T>(pub T);
+
+    impl<T> Rel9340<T> {
+        pub const N: usize = 2;
+    }
+
+    type_leak_test_macro::shared_leak! {
+        id = 9340;
+        items [
+            pub struct U9340;
+            pub struct S9340 {
+                pub a: [u8; {
+                    #[allow(dead_code)]
+                    struct L;
+                    impl L {
+                        #[allow(dead_code)]
+                        fn m<U9340>(_: U9340) {}
+                    }
+                    crate::p9340::Rel9340::<u8>::N
+                }],
+            }
+        ];
+    }
+}

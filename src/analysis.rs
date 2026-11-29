@@ -14,7 +14,7 @@ use crate::leaker::Leaker;
 use crate::referrer::Referrer;
 use crate::util::{
     binder_declares, has_lifetime, has_lifetime_bound, ident_name, is_named, is_whole_reference,
-    lifetime_name, names_in, push_once, same_lifetime, token_names, tokens_text, trait_object_of,
+    lifetime_name, outer_names, push_once, same_lifetime, tokens_text, trait_object_of,
 };
 #[cfg(doc)]
 use crate::view::View;
@@ -638,27 +638,36 @@ pub(crate) fn kept_lifetimes(
 pub(crate) fn unconstrained_in_output(sig: &Signature) -> Vec<Lifetime> {
     // A lifetime in a bound is early-bound: `'b: 'c` (both), `T: 'b` and `T: Tr<'b>`.
     let generics = &sig.generics;
-    let mut bounded = names_in(&generics.where_clause);
+    fn bound_names<'b>(bounds: impl IntoIterator<Item = &'b TypeParamBound>) -> HashSet<String> {
+        outer_names(|names| {
+            bounds
+                .into_iter()
+                .for_each(|b| names.visit_type_param_bound(b))
+        })
+    }
+    let mut bounded = outer_names(|names| {
+        (generics.where_clause.iter()).for_each(|w| names.visit_where_clause(w))
+    });
     for param in generics
         .lifetimes()
         .filter(|param| !param.bounds.is_empty())
     {
-        token_names(param.to_token_stream(), &mut bounded);
+        bounded.extend(outer_names(|names| names.visit_lifetime_param(param)));
     }
     for param in generics.type_params() {
-        token_names(param.bounds.to_token_stream(), &mut bounded);
+        bounded.extend(bound_names(&param.bounds));
     }
     // The bounds of an `impl Trait` argument are those of a type parameter.
     struct ImplBounds<'n>(&'n mut HashSet<String>);
     impl<'ast> Visit<'ast> for ImplBounds<'_> {
         fn visit_type_impl_trait(&mut self, i: &'ast TypeImplTrait) {
-            token_names(i.bounds.to_token_stream(), self.0);
+            self.0.extend(bound_names(&i.bounds));
         }
     }
     for input in &sig.inputs {
         ImplBounds(&mut bounded).visit_fn_arg(input);
     }
-    let mut output = names_in(&sig.output);
+    let mut output = outer_names(|names| names.visit_return_type(&sig.output));
     if let Some(kept) = Elision::of_signature(sig, &[]).and_then(|elision| elision.kept) {
         output.insert(lifetime_name(&kept));
     }
