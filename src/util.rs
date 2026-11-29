@@ -291,10 +291,40 @@ pub(crate) fn predicate_contains(predicate: &WherePredicate, part: &Type) -> boo
 }
 
 /// Collects the names by which `ty` can refer to a generic: the first segment of each relative
-/// path, the lifetimes, and the names in unparsed tokens. The Leaker finds the generics of a type
-/// the same way (`starts_with_generic()`), so the Referrer computes the same contexts by it.
+/// path, the lifetimes, and the names in unparsed tokens, not those in an item of a block in `ty`,
+/// which names no generic around it (E0401). The Leaker finds the generics of a type the same way
+/// (`starts_with_generic()`), so the Referrer computes the same contexts by it.
 pub(crate) fn type_names(ty: &Type, names: &mut HashSet<String>) {
-    struct Names<'a>(&'a mut HashSet<String>);
+    collect_names(ty, false, names)
+}
+
+/// Like [`type_names()`], with the names in the items of the blocks in `ty`, which may name the
+/// items around: not the generics that such an item declares, in it.
+pub(crate) fn type_names_with_items(ty: &Type, names: &mut HashSet<String>) {
+    collect_names(ty, true, names)
+}
+
+/// The generics that `item` declares, if it can have any.
+fn item_generics(item: &Item) -> Option<&Generics> {
+    match item {
+        Item::Struct(ItemStruct { generics, .. })
+        | Item::Enum(ItemEnum { generics, .. })
+        | Item::Union(ItemUnion { generics, .. })
+        | Item::Trait(ItemTrait { generics, .. })
+        | Item::TraitAlias(ItemTraitAlias { generics, .. })
+        | Item::Type(ItemType { generics, .. })
+        | Item::Impl(ItemImpl { generics, .. })
+        | Item::Const(ItemConst { generics, .. })
+        | Item::Fn(ItemFn {
+            sig: Signature { generics, .. },
+            ..
+        }) => Some(generics),
+        _ => None,
+    }
+}
+
+fn collect_names(ty: &Type, items: bool, names: &mut HashSet<String>) {
+    struct Names<'a>(&'a mut HashSet<String>, bool);
     impl Names<'_> {
         fn tokens(&mut self, tokens: &TokenStream) {
             token_names(tokens.clone(), self.0);
@@ -343,12 +373,21 @@ pub(crate) fn type_names(ty: &Type, names: &mut HashSet<String>) {
         }
         fn visit_item(&mut self, i: &'ast Item) {
             match i {
+                _ if !self.1 => (),
                 Item::Verbatim(tokens) => self.tokens(tokens),
-                _ => syn::visit::visit_item(self, i),
+                _ => {
+                    let mut inside = HashSet::new();
+                    syn::visit::visit_item(&mut Names(&mut inside, true), i);
+                    let own = item_generics(i).into_iter().flat_map(|g| &g.params);
+                    for name in own.map(generic_param_name) {
+                        inside.remove(&name);
+                    }
+                    self.0.extend(inside);
+                }
             }
         }
     }
-    Names(names).visit_type(ty)
+    Names(names, items).visit_type(ty)
 }
 
 /// Returns the name of `ident` without `r#`, by which names are compared: its text, made once.
@@ -1127,6 +1166,8 @@ impl<'ast> Visit<'ast> for SelfFinder {
         }
         syn::visit::visit_type(self, i)
     }
+    // An item (in a block of a type) has its own `Self`, or none (E0401).
+    fn visit_item(&mut self, _: &'ast Item) {}
 }
 
 fn find_self(visit: impl FnOnce(&mut SelfFinder)) -> SelfFinder {

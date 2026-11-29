@@ -18,7 +18,7 @@ use crate::repeater::{located_at, DigitProjection, Projection};
 use crate::util::{
     bound_cause, declared_names, generic_param_name, has_lifetime, ident_name,
     parenthesize_bounded, parenthesize_leading_qualified_path, path_type, same_name, tidy,
-    trait_head, type_mentions_self, type_names, ReplaceSelf, Sorted,
+    trait_head, type_mentions_self, type_names_with_items, ReplaceSelf, Sorted,
 };
 use proc_macro2::{Literal, Punct, Spacing, Span, TokenStream, TokenTree};
 use std::borrow::Cow;
@@ -1340,7 +1340,7 @@ impl Referrer {
         let mut hidden = Vec::new();
         for (key, entries) in self.by_tokens.iter() {
             let mut mentioned = HashSet::new();
-            type_names(key.ty(), &mut mentioned);
+            type_names_with_items(key.ty(), &mut mentioned);
             for &ix in entries {
                 let (_, context) = self.entry(ix);
                 // A generic of the entry's context is that name wherever the entry is found, and it
