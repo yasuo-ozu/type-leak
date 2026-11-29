@@ -34,9 +34,11 @@ fn the_trait_of_an_entry_is_its_key_modulo_m() {
     assert_eq!(referrer.iter().count(), 4);
     let mut used = std::collections::BTreeSet::new();
     for m in [1, 2, 3, 16, 17, 64] {
-        let module = DigitRepeater::new(parse_quote!(crate::__repeater), m)
-            .define()
-            .unwrap();
+        let module = common::module_of(
+            DigitRepeater::new(parse_quote!(crate::__repeater), m)
+                .define()
+                .unwrap(),
+        );
         let traits: Vec<String> = module
             .content
             .unwrap()
@@ -79,7 +81,7 @@ fn the_trait_of_an_entry_is_its_key_modulo_m() {
 fn the_module_is_named_after_the_last_name_of_its_path() {
     for path in ["crate::__repeater", "crate::detail::m", "crate::a::b::c::m"] {
         let path: Path = parse_str(path).unwrap();
-        let module = DigitRepeater::new(path.clone(), 3).define().unwrap();
+        let module = common::module_of(DigitRepeater::new(path.clone(), 3).define().unwrap());
         assert_eq!(
             module.ident,
             path.segments.last().unwrap().ident,

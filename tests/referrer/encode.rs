@@ -12,7 +12,7 @@
 use crate::common;
 use crate::common::Clean;
 
-use common::{arguments, repeater, s, t, Kept, Recovered};
+use common::{arguments, module_of, repeater, s, t, Kept, Recovered};
 
 use proc_macro2::TokenStream;
 use syn::parse::Parser;
@@ -28,9 +28,11 @@ use type_leak::*;
 /// and the unsized `Type` are also pinned by the fixture crates compiling.
 #[test]
 fn the_repeater_definition_has_the_documented_shape() {
-    let module = DigitRepeater::new(parse_quote!(crate::__repeater), 17)
-        .define()
-        .unwrap();
+    let module = module_of(
+        DigitRepeater::new(parse_quote!(crate::__repeater), 17)
+            .define()
+            .unwrap(),
+    );
     assert_eq!(module.ident, "__repeater");
     assert_eq!(module.vis, parse_quote!(pub));
     // Hidden, so a crate that denies `missing_docs` builds it.
@@ -227,7 +229,7 @@ fn a_path_that_is_not_a_module_of_crate_a_is_refused_by_the_definition() {
     }
     // An empty `<>` is no argument: it is dropped, and the check names the path without it.
     let empty: Path = parse_str("crate::detail::__repeater<>").unwrap();
-    let module = DigitRepeater::new(empty, 17).define().unwrap();
+    let module = module_of(DigitRepeater::new(empty, 17).define().unwrap());
     assert_eq!(module.ident, "__repeater");
     let check = module.content.unwrap().1.pop().unwrap();
     assert!(s(&check).contains("crate :: detail :: __repeater :: Repeater0"));

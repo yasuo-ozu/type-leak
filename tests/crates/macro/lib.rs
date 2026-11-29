@@ -147,7 +147,8 @@ pub fn define_repeater(input: proc_macro::TokenStream) -> proc_macro::TokenStrea
         Err(error) => return error.to_compile_error().into(),
     };
     let mut def = match repeater.define() {
-        Ok(def) => def,
+        Ok(Item::Mod(def)) => def,
+        Ok(_) => unreachable!("a DigitRepeater defines a module"),
         Err(error) => return error.to_compile_error().into(),
     };
     def.vis = vis;

@@ -111,7 +111,7 @@ pub trait Repeater {
     /// # Errors
     ///
     /// If crate A cannot write the module at its path. The macro of crate A reports the error.
-    fn define(&self) -> Result<ItemMod>;
+    fn define(&self) -> Result<Item>;
 
     /// Returns the projection of the Leaker `id` through the module, in the crate whose path it
     /// holds. Both crates must give the same `id`, and each Leaker of crate A its own.
@@ -133,7 +133,7 @@ pub trait Repeater {
 /// # use syn::*;
 /// // In crate a: `pub mod detail { <the module> }`.
 /// let repeater = DigitRepeater::new(parse_quote!(crate::detail::__repeater), 17);
-/// let module = repeater.define().unwrap();
+/// let module = match repeater.define().unwrap() { Item::Mod(m) => m, _ => panic!() };
 /// assert_eq!(module.ident, "__repeater");
 /// let items = module.content.unwrap().1;
 /// // 17 traits, then a check of the path.
@@ -213,7 +213,7 @@ impl Repeater for DigitRepeater {
     ///
     /// If the path has a leading `::`, does not start with `crate` or `$crate`, or is only `crate`.
     /// The error is at the path.
-    fn define(&self) -> Result<ItemMod> {
+    fn define(&self) -> Result<Item> {
         let module = &check_definition_path(&self.path)?.ident;
         let slots: Vec<GenericParam> = REPEATER_SLOTS
             .iter()
@@ -237,13 +237,13 @@ impl Repeater for DigitRepeater {
             }
         });
         let check = module_check(&self.path);
-        Ok(parse_quote! {
+        Ok(Item::Mod(parse_quote! {
             #[doc(hidden)]
             pub mod #module {
                 #(#traits)*
                 #check
             }
-        })
+        }))
     }
 
     fn projection(&self, id: u64) -> DigitProjection {

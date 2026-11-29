@@ -127,6 +127,14 @@ pub fn repeater() -> Path {
     parse_quote!(crate::__repeater)
 }
 
+/// The module that `Repeater::define()` returns.
+pub fn module_of(item: Item) -> ItemMod {
+    match item {
+        Item::Mod(module) => module,
+        other => panic!("not a module: {}", s(&other)),
+    }
+}
+
 /// The path of the trait that the impl `r` is in (`MODULE::Repeater{N}`, `N` = `KEY % M`):
 /// `r.path` without its arguments.
 pub fn repeater_trait(r: &Impl) -> Path {
