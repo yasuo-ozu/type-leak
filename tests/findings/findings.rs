@@ -21359,3 +21359,36 @@ fn f153_only_the_where_predicate_being_visited_holds_its_type() {
         copy
     );
 }
+
+// ── F154 ─────────────────────────────────────────────────────────────────────
+
+/// F154 (fixed): `View::visit_item_impl()` in the `enter_impl()` scope entered for the impl reported
+/// a relative trait path twice.
+///
+/// Trigger: `enter_impl(&g, &self_ty, Some(&RelTr<Rel<T>>), |v| v.visit_item_impl(&item))`: the
+/// scope checked the trait, and the impl, visited as a nested item, checked it again.
+/// Fix: the impl that the scope was entered for (same `Self`, generics and trait) is not checked
+/// again (more in `the_impl_that_enter_impl_is_for_gives_the_result_of_intern_impl`).
+#[test]
+fn f154_the_trait_of_the_impl_of_the_scope_is_checked_once() {
+    use syn::visit::Visit;
+    let item: ItemImpl = parse_quote!(
+        impl<T> RelTr<Rel<T>> for ::p::S<T> {}
+    );
+    let trait_path = item.trait_.as_ref().map(|(_, path, _)| path);
+    let mut leaker = common::std_leaker();
+    leaker.enter_impl(&item.generics, &item.self_ty, trait_path, |view| {
+        view.visit_item_impl(&item)
+    });
+    let referrer = leaker.into_referrer();
+    assert_eq!(
+        messages(referrer.errors()),
+        "`RelTr<Rel<T>>` is a trait path, and a Repeater carries types only"
+    );
+    // Another trait is checked.
+    let mut leaker = common::std_leaker();
+    leaker.enter_impl(&item.generics, &item.self_ty, None, |view| {
+        view.visit_item_impl(&item)
+    });
+    assert_eq!(leaker.into_referrer().errors().len(), 1);
+}

@@ -1124,6 +1124,40 @@ fn an_impl_checks_the_path_of_its_trait_on_entering_the_scope() {
     assert_eq!(entries(&leaker.into_referrer().clean()), [e("Rel", "")]);
 }
 
+/// `Visit::visit_item_impl()` of the view of `enter_impl()`, entered for the impl, gives the result
+/// of `intern_impl()`: the trait that the scope checked is not checked again.
+#[test]
+fn the_impl_that_enter_impl_is_for_gives_the_result_of_intern_impl() {
+    use syn::visit::Visit;
+    let items: Vec<ItemImpl> = vec![
+        parse_quote!(
+            impl<T, const N: usize> RelTr<N, Rel<T>> for ::p::S<T> {
+                fn f(&self) -> Rel2<T> {
+                    loop {}
+                }
+            }
+        ),
+        parse_quote!(
+            impl<T> RelTr<Rel<T>> for ::p::S<T> {}
+        ),
+        parse_quote!(
+            impl<T, const N: usize> ::p::Tr<N> for ::p::S<T> where T: RelB {}
+        ),
+    ];
+    for item in &items {
+        let mut leaker = common::std_leaker();
+        leaker.intern_impl(item);
+        let interned = leaker.into_referrer();
+        let mut leaker = common::std_leaker();
+        let trait_path = item.trait_.as_ref().map(|(_, path, _)| path);
+        leaker.enter_impl(&item.generics, &item.self_ty, trait_path, |view| {
+            view.visit_item_impl(item)
+        });
+        let visited = leaker.into_referrer();
+        assert_eq!(s(&visited), s(&interned), "{}", s(item));
+    }
+}
+
 // ── the layers of the item scopes ────────────────────────────────────────────────────────────
 //
 // `enter_type()`, `enter_impl()` and `enter_trait()` are the scope of the item around

@@ -2635,21 +2635,25 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         })
     }
 
-    /// The parameters with a default, if the scope that the walk is directly in was entered for the
-    /// item that declares `Self` as `self_ty` with `generics`: the walk visits that item again, as
-    /// a nested item.
-    fn own_alone_defaults(
-        &self,
-        self_ty: &SelfRequirement,
-        generics: &Generics,
-    ) -> Option<Vec<Ident>> {
+    /// The scope that the walk is directly in, if it was entered for the item that declares `Self`
+    /// as `self_ty` with `generics`: the walk visits that item again, as a nested item.
+    fn own_scope(&self, self_ty: &SelfRequirement, generics: &Generics) -> Option<&AloneDefaults> {
         let alone = self.alone_defaults.last()?;
         let spec = alone.declared.as_deref()?;
         (alone.scopes == self.scopes.len()
             && alone.item_depth == self.item_depth
             && spec.declared_self() == Some(self_ty)
             && spec.generics == *generics)
-            .then(|| alone.idents.clone())
+            .then(|| alone)
+    }
+
+    /// The parameters with a default of the [`own_scope()`](Self::own_scope).
+    fn own_alone_defaults(
+        &self,
+        self_ty: &SelfRequirement,
+        generics: &Generics,
+    ) -> Option<Vec<Ident>> {
+        (self.own_scope(self_ty, generics)).map(|alone| alone.idents.clone())
     }
 
     fn with_scope(&mut self, scope: Scope, f: impl FnOnce(&mut Self)) {
@@ -3920,9 +3924,14 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
 
     fn visit_item_impl(&mut self, i: &ItemImpl) {
         let self_ty = SelfRequirement::Type((*i.self_ty).clone());
+        let trait_path = i.trait_.as_ref().map(|(_, path, _)| path);
+        // The scope entered for this impl has checked its trait.
+        let checked = (self.own_scope(&self_ty, &i.generics)).map_or(false, |alone| {
+            (alone.declared.as_deref()).and_then(|spec| spec.trait_path.as_deref()) == trait_path
+        });
         self.with_item(&i.generics, Some(self_ty), true, Vec::new(), |visitor| {
             // The trait is checked like a trait bound, but its arguments are analyzed in any case.
-            if let Some((_, path, _)) = &i.trait_ {
+            if let Some(path) = trait_path.filter(|_| !checked) {
                 visitor.check_bound_path(path, Syntax::Trait(path.clone()));
             }
             visitor.walk_item_impl(i)
