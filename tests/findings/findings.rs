@@ -18123,8 +18123,8 @@ fn f122_a_type_leaked_whole_for_a_bare_identifier_that_keeps_a_method_lifetime_i
         error.help.as_ref().map(|(_, help)| help.as_str()),
         Some(
             "keep `'x` in another argument of the method (for example `&'x self`), or write \
-             `Local` with an absolute path (`crate::Local` for this crate, `::other::Local` for \
-             another crate; a const needs braces, `{ crate::Local }`)"
+             `Local` with an absolute path (`::other::Local` for another crate; a const needs \
+             braces, `{ ::other::Local }`)"
         )
     );
     assert!(

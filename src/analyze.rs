@@ -1519,7 +1519,13 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         // too.
         if let (Some(idents), Some(Err(conflict))) = (&bare, &own) {
             if !conflict.left_to_rustc() {
-                own = Some(Err(bare_conflict(conflict.clone(), Some(ty), idents)));
+                let this_crate = |path: &Path| self.call_rule(path);
+                own = Some(Err(bare_conflict(
+                    conflict.clone(),
+                    Some(ty),
+                    idents,
+                    this_crate,
+                )));
             }
         }
         let bare = bare.is_some();
@@ -2438,7 +2444,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             return;
         }
         let conflict = Checked::conflict(Vec::new(), Vec::new(), Reason::UnknownKind);
-        let mut conflict = bare_conflict(conflict, None, &idents);
+        let mut conflict = bare_conflict(conflict, None, &idents, |path| self.call_rule(path));
         let inside = self.frame.effects.split_off(start);
         let inside = match trait_ {
             Some((cause, path)) => {
@@ -2951,7 +2957,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                     let elided = self.by_elision(lifetime);
                     unconstrained_advice(&mut conflict, lifetime, keeper, elided);
                     if let Some(bare) = owner {
-                        conflict = bare_conflict(conflict, Some(&bare.ty), &bare.idents);
+                        let this_crate = |path: &Path| self.call_rule(path);
+                        conflict =
+                            bare_conflict(conflict, Some(&bare.ty), &bare.idents, this_crate);
                     }
                     for path in bare.iter().flat_map(|bare| &bare.paths) {
                         push_once(&mut conflict.paths, path.clone());
@@ -4861,8 +4869,13 @@ fn self_elision_advice(added: &[Lifetime], elision: &Elision, owned: bool) -> Ad
 
 /// Returns the conflict of `ty`, which cannot be leaked whole (`conflict`) and holds the bare
 /// identifiers `idents`, which may be consts; `None` for the path of a trait or a value. The advice
-/// says what a const needs.
-fn bare_conflict(mut conflict: Checked, ty: Option<&Type>, idents: &[Type]) -> Checked {
+/// says what a const needs, in the form for this crate if `this_crate` vouches for it.
+fn bare_conflict(
+    mut conflict: Checked,
+    ty: Option<&Type>,
+    idents: &[Type],
+    this_crate: impl FnOnce(&Path) -> bool,
+) -> Checked {
     let names: Vec<Syntax> = idents.iter().cloned().map(Syntax::Type).collect();
     let name = names
         .first()
@@ -4879,11 +4892,27 @@ fn bare_conflict(mut conflict: Checked, ty: Option<&Type>, idents: &[Type]) -> C
         seen.push(cause.clone());
         true
     });
-    let absolute = format!(
-        "write `{0}` with an absolute path (`crate::{0}` for this crate, `::other::{0}` for another \
-         crate; a const needs braces, `{{ crate::{0} }}`)",
-        name
-    );
+    // The form for this crate where the rule vouches for it, as `absolute_forms()` writes it.
+    let in_crate = match idents.first() {
+        Some(Type::Path(TypePath { qself: None, path })) => {
+            let mut in_crate: Path = parse_quote!(crate);
+            in_crate.segments.extend(path.segments.iter().cloned());
+            this_crate(&in_crate)
+        }
+        _ => false,
+    };
+    let absolute = match in_crate {
+        true => format!(
+            "write `{0}` with an absolute path (`crate::{0}` for this crate, `::other::{0}` for \
+             another crate; a const needs braces, `{{ crate::{0} }}`)",
+            name
+        ),
+        false => format!(
+            "write `{0}` with an absolute path (`::other::{0}` for another crate; a const needs \
+             braces, `{{ ::other::{0} }}`)",
+            name
+        ),
+    };
     conflict.help = Some(match conflict.help.take() {
         // The advice of the cause may name the path already: a const needs braces.
         Some(help) => {

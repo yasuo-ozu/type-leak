@@ -71,11 +71,12 @@ fn headline(name: &str) -> String {
     )
 }
 
-/// The first way to fix it: an absolute path, which a const needs in braces.
+/// The first way to fix it: an absolute path, which a const needs in braces. The rules here do not
+/// vouch for `crate::` paths: the help has no form for this crate.
 fn absolute(name: &str) -> String {
     format!(
-        "write `{0}` with an absolute path (`crate::{0}` for this crate, `::other::{0}` for another \
-         crate; a const needs braces, `{{ crate::{0} }}`)",
+        "write `{0}` with an absolute path (`::other::{0}` for another crate; a const needs braces, \
+         `{{ ::other::{0} }}`)",
         name
     )
 }
@@ -411,6 +412,16 @@ fn hard_causes_are_errors() {
     assert_eq!(
         shown(&err),
         [error("ILEN", &[&because_of("::l::V")], &absolute("ILEN"))]
+    );
+    // A rule that vouches for `crate::ILEN` gets that form, in braces for a const.
+    let config = Rules::new().primitive().external_crates().crate_paths();
+    let err = analyze_with(Leaker::with_rule(config), &item)
+        .err()
+        .unwrap();
+    assert_eq!(
+        shown(&err)[0].help,
+        "write `ILEN` with an absolute path (`crate::ILEN` for this crate, `::other::ILEN` for \
+         another crate; a const needs braces, `{ crate::ILEN }`)"
     );
 }
 
