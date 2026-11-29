@@ -4109,7 +4109,11 @@ fn f125_summary(cases: &[(usize, &Case)], build: &Build) -> String {
             counts.len()
         )
         .unwrap();
-        for listed in build.lists.iter().filter(|l| l.what == what) {
+        // In the order of the crates and the items, not of the build, which runs in parallel.
+        let mut listed_items: Vec<&Listed> =
+            build.lists.iter().filter(|l| l.what == what).collect();
+        listed_items.sort_by(|a, b| (&a.krate, a.id, &a.text).cmp(&(&b.krate, b.id, &b.text)));
+        for listed in listed_items {
             let case = listed
                 .krate
                 .strip_prefix("tlp_l_")
