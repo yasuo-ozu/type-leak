@@ -547,7 +547,6 @@ impl Features {
             nested_self_entries: true,
             impl_self_outlives: true,
             inferred_outlives: true,
-            ..Features::default()
         };
         for word in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
             let (name, on) = match word.strip_prefix('-') {
