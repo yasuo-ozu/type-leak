@@ -245,7 +245,7 @@ pub enum SelfRequirement {
     /// |---|---|
     /// | `struct S<'a, T: Clone, const N: usize = 3> { .. }` | `S<'a, T, N>` |
     /// | `impl<T> MyType<T, u8> { .. }` | `MyType<T, u8>`, as written |
-    /// | `impl<T> ::a::W<T> { .. }` | `::a::W<T>`, as written |
+    /// | `impl<T> Tr for ::a::W<T> { .. }` | `::a::W<T>`, as written |
     ///
     /// ```ignore
     /// // In crate a: the entry `Rel<Self>` of a struct that is not `pub`.
@@ -772,9 +772,9 @@ pub struct Context {
     /// context of a scope. Part of the identity: equal `generics` declared otherwise are two
     /// contexts.
     pub(crate) declared: Option<Generics>,
-    /// The `Self` whose item's bounds this context keeps, as the type writes out its self type (`S<T>`
-    /// for the entry `Wrap<S<T>>` of `struct S<T: Fn(T::Item) + Iterator<Item = u8>>`), so that the scope
-    /// that declares it records it in its `self_ty`. Not part of the identity, not kept in tokens.
+    /// The `Self` whose item's bounds this context keeps: the type writes out its self type
+    /// (`Wrap<S<T>>` in `struct S<T: Fn(T::Item) + Iterator<Item = u8>>`), or `Self: 'a` bounds its
+    /// generics. The declaring scope records it in `self_ty`. Not part of the identity or tokens.
     substituted: Option<SelfRequirement>,
     /// The outlives bounds that rustc infers for a [`SelfRequirement::Public`] type from its fields
     /// (`T: 'a` for a field `&'a T`), sorted: the impl has no type in its header to imply them, so
@@ -825,8 +825,8 @@ impl Context {
         self
     }
 
-    /// Returns `true` if this context keeps the bounds of the item whose `Self` is `declared`, as
-    /// its type writes out the self type.
+    /// Returns `true` if this context keeps the bounds of the item whose `Self` is `declared` (see
+    /// `substituted`).
     pub(crate) fn substitutes(&self, declared: &SelfRequirement) -> bool {
         self.substituted.as_ref() == Some(declared)
     }
@@ -1287,7 +1287,8 @@ fn written_self_outlives(
 }
 
 /// The name of the generic that `predicate` bounds, if it is one that `canonicalize()` moves to the
-/// generic: `T: Tr`, `(T): Tr` and `'a: 'b`, but not `Vec<T>: Tr`, `for<'x> T: Tr<'x>` or `Self: Tr`.
+/// generic: `T: Tr`, `(T): Tr` and `'a: 'b`, but not `Vec<T>: Tr` or `for<'x> T: Tr<'x>`.
+/// `Self: Tr` gives `Self`: no generic has that name.
 fn bounded_generic(predicate: &WherePredicate) -> Option<String> {
     match predicate {
         WherePredicate::Type(PredicateType {
@@ -2154,41 +2155,21 @@ fn add_implied_outlives(
     self_outlives: &mut Vec<Lifetime>,
 ) {
     let env = Binding::of(params, predicates);
+    let mut found = Vec::new();
     for (bounded, lifetime) in implied_outlives(ty, scopes, params, &env, self_req, ancestors) {
         match bounded {
             // A where predicate, as a written `Self: 'static` stays.
             Bounded::SelfTy if is_named(&lifetime.ident, "static") => {
-                predicates.push(parse_quote!(Self: #lifetime));
-                continue;
+                predicates.push(parse_quote!(Self: #lifetime))
             }
-            Bounded::SelfTy => {
-                self_outlives.push(lifetime);
-                continue;
-            }
+            Bounded::SelfTy => self_outlives.push(lifetime),
             Bounded::Projection(projection) => {
-                predicates.push(parse_quote!(#projection: #lifetime));
-                continue;
+                predicates.push(parse_quote!(#projection: #lifetime))
             }
-            _ => (),
-        }
-        for param in params.iter_mut() {
-            match (param, &bounded) {
-                (GenericParam::Type(param), Bounded::Type(name))
-                    if &ident_name(&param.ident) == name =>
-                {
-                    param
-                        .bounds
-                        .push(TypeParamBound::Lifetime(lifetime.clone()))
-                }
-                (GenericParam::Lifetime(param), Bounded::Lifetime(name))
-                    if same_lifetime(&param.lifetime, name) =>
-                {
-                    param.bounds.push(lifetime.clone())
-                }
-                _ => (),
-            }
+            bounded => found.push((bounded, lifetime)),
         }
     }
+    add_outlives(params, found);
 }
 
 /// Adds to `params` the bounds that `self_ty: 'a` gives them, for each lifetime `'a` of `outlived`
@@ -2246,9 +2227,8 @@ fn add_outlives(params: &mut [GenericParam], found: Vec<(Bounded, Lifetime)>) ->
 }
 
 /// The outlives bounds that rustc infers for the ADT with `generics` (`Self` is `self_req`) from
-/// its field types `fields`: each `&'a X` makes what `X` mentions outlive `'a`
-/// ([`implied_outlives()`]). Sorted where predicates not in `generics`. `None` if
-/// [`hides_outlives()`].
+/// its fields `fields`: each `&'a X` makes what `X` mentions outlive `'a` ([`implied_outlives()`]).
+/// Sorted where predicates not in `generics`. `None` if a field [`hides_outlives()`].
 fn inferred_outlives<'a>(
     generics: &Generics,
     self_req: &SelfRequirement,

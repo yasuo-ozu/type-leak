@@ -79,7 +79,6 @@ impl<'a> Fast<'a> {
     fn kind(&self) -> Kind {
         match self {
             Fast::Trait(_) => Kind::Trait,
-            Fast::Impl(_) => Kind::Impl,
             _ => Kind::Type,
         }
     }
@@ -424,9 +423,9 @@ impl Members {
 /// What `Self` is in the item.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
+    /// A struct, enum, union or impl.
     Type,
     Trait,
-    Impl,
     /// A type that is an entry of a Referrer: it has no `Self`.
     Entry,
 }
