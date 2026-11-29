@@ -1,6 +1,4 @@
-//! The Repeater module and both ends of a path through it. A [`Repeater`] writes the module and
-//! gives the [`Projection`] of each Leaker: the type that a copy writes for an entry, and the entry's
-//! impl. [`DigitRepeater`] and [`DigitProjection`] are those of this crate.
+//! The Repeater module that crate A writes, and the projection of each Leaker through it.
 
 use crate::context::{Context, SelfRequirement};
 use crate::encode::{encode_entry_args, with_trailing_comma, without_encoded_bounds, EncodeError};
@@ -130,6 +128,7 @@ pub trait Repeater {
 ///
 /// ```
 /// # use type_leak::*;
+/// # use type_leak::repeater::*;
 /// # use syn::*;
 /// // In crate a: `pub mod detail { <the module> }`.
 /// let repeater = DigitRepeater::new(parse_quote!(crate::detail::__repeater), 17);
@@ -267,6 +266,7 @@ impl Repeater for DigitRepeater {
 ///
 /// ```
 /// # use type_leak::*;
+/// # use type_leak::repeater::*;
 /// # use syn::*;
 /// let mut leaker = Leaker::new();
 /// leaker.intern_trait(&parse_quote!(trait Tr { fn f(&self) -> Rel; }));
@@ -360,6 +360,7 @@ impl Projection for DigitProjection {
     ///
     /// ```
     /// # use type_leak::*;
+    /// # use type_leak::repeater::*;
     /// # use syn::*;
     /// let mut leaker = Leaker::new();
     /// leaker.intern_trait(&parse_quote! {

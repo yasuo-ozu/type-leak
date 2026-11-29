@@ -25,6 +25,7 @@ use syn::visit::Visit;
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::quote;
+use type_leak::repeater::{DigitRepeater, Projection};
 use type_leak::*;
 
 // ── helpers ──────────────────────────────────────────────────────────────────

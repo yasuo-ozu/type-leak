@@ -73,6 +73,7 @@ use syn::visit::Visit;
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::{quote, ToTokens};
+use type_leak::repeater::{DigitProjection, Projection};
 use type_leak::*;
 
 use crate::Finished;

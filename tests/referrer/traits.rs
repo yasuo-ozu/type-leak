@@ -6,6 +6,7 @@ use crate::common::Clean;
 
 use common::s;
 use syn::*;
+use type_leak::repeater::{DigitRepeater, Projection, Repeater};
 use type_leak::*;
 
 /// The trait (`Repeater{N}`) that `ty`, a path through the Repeater, is through.

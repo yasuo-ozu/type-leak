@@ -19,6 +19,7 @@ use syn::spanned::Spanned;
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::ToTokens;
+use type_leak::repeater::{DigitProjection, DigitRepeater, Repeater};
 use type_leak::*;
 
 fn projection() -> DigitProjection {

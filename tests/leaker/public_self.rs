@@ -10,7 +10,8 @@ use common::{compact, s};
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::quote;
-use type_leak::{ContextId, Leaker, Projection, Referrer, Rules, SelfRequirement};
+use type_leak::repeater::Projection;
+use type_leak::{ContextId, Leaker, Referrer, Rules, SelfRequirement};
 
 /// Analyzes the struct, enum or union `item` with `intern_*`, with the primitive and prelude names
 /// allowed.

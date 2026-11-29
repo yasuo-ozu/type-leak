@@ -8,9 +8,9 @@ use std::collections::HashSet;
 use std::result::Result;
 use syn::punctuated::Punctuated;
 use syn::*;
+use type_leak::repeater::Projection;
 use type_leak::{
-    substitute_args, Assumption, EncodeError, EntryId, ErrorItem, Projection, Reason, Referrer,
-    ReferrerError,
+    substitute_args, Assumption, EncodeError, EntryId, ErrorItem, Reason, Referrer, ReferrerError,
 };
 
 /// The messages of the errors, one per line.

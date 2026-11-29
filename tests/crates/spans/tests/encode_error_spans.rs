@@ -9,6 +9,7 @@ mod support;
 
 use support::assert_span_at;
 use syn::*;
+use type_leak::repeater::{DigitProjection, DigitRepeater, Projection, Repeater};
 use type_leak::*;
 
 fn projection() -> DigitProjection {

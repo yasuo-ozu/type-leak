@@ -14,7 +14,8 @@
 //! The tests here read what the macros reported and what they wrote.
 
 use syn::parse_quote;
-use type_leak::{DigitRepeater, EntryId, Repeater};
+use type_leak::repeater::{DigitRepeater, Repeater};
+use type_leak::EntryId;
 use type_leak_test_leaker::m::{
     Braced9246, Consts, Defaulted, Defaults, DollarCrate, Edge, Holder, Inner, Plain, RelDefault,
     RelType, Shadowed9303,

@@ -52,7 +52,8 @@ use syn::{
     parse_macro_input, parse_quote, GenericArgument, GenericParam, Ident, ImplItem, ItemStruct,
     ItemTrait, Path, PathArguments, Token, TraitItem,
 };
-use type_leak::{ContextId, DigitProjection, DigitRepeater, Leaker, Referrer, Repeater, Rules};
+use type_leak::repeater::{DigitProjection, DigitRepeater, Repeater};
+use type_leak::{ContextId, Leaker, Referrer, Rules};
 
 /// The number of traits of the Repeater module.
 const TRAITS: usize = 17;

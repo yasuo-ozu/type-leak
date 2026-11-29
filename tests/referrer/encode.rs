@@ -19,6 +19,7 @@ use syn::parse::Parser;
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::{quote, ToTokens};
+use type_leak::repeater::{DigitProjection, DigitRepeater, Projection, Repeater};
 use type_leak::*;
 
 /// `DigitRepeater::define()` docs: the module has `M` traits, each with `T` (which may be unsized),

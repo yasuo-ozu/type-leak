@@ -23,7 +23,7 @@ use syn::*;
 use template_quote::quote;
 
 /// An error of writing a path through the Repeater, or the arguments of an impl. It is the
-/// [`Error`](crate::Projection::Error) of [`DigitProjection`](crate::DigitProjection), and
+/// [`Error`](crate::repeater::Projection::Error) of [`DigitProjection`](crate::repeater::DigitProjection), and
 /// [`substitute_args()`] returns it. `syn::Error::from()` puts it at the tokens that it holds.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -102,7 +102,7 @@ impl From<EncodeError> for syn::Error {
 
 /// The elements of `ARGS` for an entry of `context`, whose generics are `generics` (with `Self` as
 /// the impl writes it), and `self_ty` for `Self`; a const is in a slot of `slot_trait`. Fails as
-/// [`DigitProjection::type_of()`](crate::DigitProjection#method.type_of) does.
+/// [`DigitProjection::type_of()`](crate::repeater::DigitProjection#method.type_of) does.
 pub(crate) fn encode_entry_args(
     generics: &Generics,
     context: &Context,
@@ -996,6 +996,7 @@ fn substitute_in<F: FnMut(&Ident, Kind) -> Option<GenericArgument>>(
 ///
 /// ```
 /// # use type_leak::*;
+/// # use type_leak::repeater::*;
 /// # use syn::*;
 /// # use syn::visit_mut::VisitMut;
 /// let item: ItemTrait = parse_quote! {

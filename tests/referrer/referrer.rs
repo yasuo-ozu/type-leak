@@ -10,9 +10,10 @@ use common::{leak_traits_in, s, Recovered};
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::{quote, ToTokens};
+use type_leak::repeater::{DigitProjection, Projection};
 use type_leak::{
-    Assumption, Context, ContextId, DigitProjection, EncodeError, EntryId, Leaker, Projection,
-    Reason, Referrer, Rules, SelfRequirement,
+    Assumption, Context, ContextId, EncodeError, EntryId, Leaker, Reason, Referrer, Rules,
+    SelfRequirement,
 };
 
 /// Rewrites `item` with the Referrer of the leaked types `types` (in its serialized form, without

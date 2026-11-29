@@ -10,10 +10,10 @@ use syn::parse::{ParseStream, Parser};
 use syn::punctuated::Punctuated;
 use syn::*;
 use template_quote::{quote, ToTokens};
+use type_leak::repeater::{DigitProjection, DigitRepeater, Projection, Repeater};
 use type_leak::{
-    substitute_args, Allow, Assumption, CheckResult, Context, ContextId, DigitProjection,
-    DigitRepeater, EncodeError, EntryId, ErrorItem, Leaker, Projection, Reason, Referrer, Repeater,
-    Rules, SelfRequirement, Substitute, View, Visitor,
+    substitute_args, Allow, Assumption, CheckResult, Context, ContextId, EncodeError, EntryId,
+    ErrorItem, Leaker, Reason, Referrer, Rules, SelfRequirement, Substitute, View, Visitor,
 };
 
 /// The tokens of `x`, as text.

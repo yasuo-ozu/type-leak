@@ -73,7 +73,8 @@ crate B, `type-leak` rewrites the copy to reach each type through that trait:
 use quote::ToTokens;
 use syn::visit_mut::VisitMut;
 use syn::{parse2, parse_quote, ItemImpl, ItemTrait};
-use type_leak::{DigitRepeater, Leaker, Referrer, Repeater, Rules};
+use type_leak::repeater::{DigitRepeater, Repeater};
+use type_leak::{Leaker, Referrer, Rules};
 
 let item: ItemTrait = parse_quote! {
     pub trait MyTrait<T> {
@@ -221,7 +222,8 @@ give.
   a rule vouches for.
 - [`Referrer`]: [`repeater_impls()`] in crate A; its [`Visitor`] rewrites the copy;
   [`complete_args()`], [`Substitute`] and [`substitute_args()`] write the impl's arguments.
-- [`DigitRepeater`] ([`Repeater`]) and [`DigitProjection`] ([`Projection`]): the Repeater module.
+- The module `type_leak::repeater`: [`DigitRepeater`] ([`Repeater`]) and [`DigitProjection`]
+  ([`Projection`]), the Repeater module.
 - [`ErrorItem`] and [`ReferrerError`]: the errors.
 
 [`Leaker`]: https://docs.rs/type-leak/latest/type_leak/struct.Leaker.html
@@ -250,10 +252,10 @@ give.
 [`Substitute`]: https://docs.rs/type-leak/latest/type_leak/struct.Substitute.html
 [`substitute_args()`]: https://docs.rs/type-leak/latest/type_leak/fn.substitute_args.html
 [`EntryId`]: https://docs.rs/type-leak/latest/type_leak/struct.EntryId.html
-[`Projection`]: https://docs.rs/type-leak/latest/type_leak/trait.Projection.html
-[`Repeater`]: https://docs.rs/type-leak/latest/type_leak/trait.Repeater.html
-[`Repeater::define()`]: https://docs.rs/type-leak/latest/type_leak/trait.Repeater.html#tymethod.define
-[`Repeater::projection()`]: https://docs.rs/type-leak/latest/type_leak/trait.Repeater.html#tymethod.projection
-[`DigitRepeater`]: https://docs.rs/type-leak/latest/type_leak/struct.DigitRepeater.html
-[`DigitProjection`]: https://docs.rs/type-leak/latest/type_leak/struct.DigitProjection.html
+[`Projection`]: https://docs.rs/type-leak/latest/type_leak/repeater/trait.Projection.html
+[`Repeater`]: https://docs.rs/type-leak/latest/type_leak/repeater/trait.Repeater.html
+[`Repeater::define()`]: https://docs.rs/type-leak/latest/type_leak/repeater/trait.Repeater.html#tymethod.define
+[`Repeater::projection()`]: https://docs.rs/type-leak/latest/type_leak/repeater/trait.Repeater.html#tymethod.projection
+[`DigitRepeater`]: https://docs.rs/type-leak/latest/type_leak/repeater/struct.DigitRepeater.html
+[`DigitProjection`]: https://docs.rs/type-leak/latest/type_leak/repeater/struct.DigitProjection.html
 [`examples/two-macros`]: https://github.com/yasuo-ozu/type-leak/tree/main/examples/two-macros

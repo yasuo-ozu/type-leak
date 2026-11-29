@@ -208,9 +208,9 @@ fn without_self_bounds(predicate: &WherePredicate) -> Option<WherePredicate> {
 ///
 /// The Repeater impl of an entry that needs `Self` must be for the type that `Self` means, and the
 /// copy writes that type as the host
-/// ([`DigitProjection::type_of()`](crate::DigitProjection#method.type_of)). The impl of a `pub`
-/// struct, enum or union names its type itself ([`Public`](SelfRequirement::Public)), so the copy
-/// needs no host.
+/// ([`DigitProjection::type_of()`](crate::repeater::DigitProjection#method.type_of)). The impl of
+/// a `pub` struct, enum or union names its type itself ([`Public`](SelfRequirement::Public)), so
+/// the copy needs no host.
 ///
 /// ```
 /// # use type_leak::*;

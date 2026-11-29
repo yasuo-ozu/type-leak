@@ -48,6 +48,7 @@ use syn::spanned::Spanned;
 use syn::visit_mut::VisitMut;
 use syn::*;
 use template_quote::{quote, ToTokens};
+use type_leak::repeater::{DigitProjection, DigitRepeater, Projection, Repeater};
 use type_leak::*;
 
 pub(crate) use helpers::*;

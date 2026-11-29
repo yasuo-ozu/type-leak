@@ -43,7 +43,7 @@ use template_quote::{quote, quote_spanned, ToTokens};
 ///   ([`repeater_impls()`](Referrer::repeater_impls)).
 /// - Crate B rewrites its copy of the item with [`visitor()`](Referrer::visitor): each entry
 ///   becomes a path through the Repeater module of crate A
-///   ([`Projection::type_of()`](crate::Projection::type_of)).
+///   ([`Projection::type_of()`](crate::repeater::Projection::type_of)).
 /// - [`assume()`](Referrer::assume) drops the errors that a rule vouches for, and removes the
 ///   entries that it vouches for. [`finish()`](Referrer::finish) reports the other errors that the
 ///   copy writes ([`errors()`](Referrer::errors) lists all that remain).
@@ -941,7 +941,7 @@ impl Referrer {
     /// called. A macro that gives up after visiting calls `let _ = referrer.finish();`.
     ///
     /// ```
-    /// # use {syn::*, type_leak::*};
+    /// # use {syn::*, type_leak::{repeater::*, *}};
     /// # use syn::visit_mut::VisitMut;
     /// let item: ItemTrait = parse_quote!(trait Tr { fn f(&self) { rel::f(); } });
     /// let mut leaker = Leaker::new();
@@ -1102,6 +1102,7 @@ impl Referrer {
     ///
     /// ```
     /// # use type_leak::*;
+    /// # use type_leak::repeater::*;
     /// # use syn::*;
     /// # use syn::visit_mut::VisitMut;
     /// let item: ItemTrait = parse_quote! {
@@ -1422,6 +1423,7 @@ impl Referrer {
     ///
     /// ```
     /// # use type_leak::*;
+    /// # use type_leak::repeater::*;
     /// # use syn::*;
     /// let mut leaker = Leaker::new();
     /// leaker.intern_struct(&parse_quote!(struct S<T>(Wrap<T>);));
@@ -1819,6 +1821,7 @@ where
 ///
 /// ```
 /// # use type_leak::*;
+/// # use type_leak::repeater::*;
 /// # use syn::*;
 /// use syn::visit_mut::VisitMut;
 /// let mut item: ItemTrait = parse_quote!(trait Tr { fn f(&self) -> Rel<Self>; });
@@ -2006,6 +2009,7 @@ where
     ///
     /// ```
     /// # use type_leak::*;
+    /// # use type_leak::repeater::*;
     /// # use syn::*;
     /// # use syn::visit::Visit;
     /// # use syn::visit_mut::VisitMut;

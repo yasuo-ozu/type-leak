@@ -13,6 +13,7 @@ use common::{messages, repeater, s, t, with_where};
 
 use syn::*;
 use template_quote::{quote, ToTokens};
+use type_leak::repeater::Projection;
 use type_leak::*;
 
 /// The Repeater impl of the `ix`-th entry for the Leaker 7 and the Repeater module
