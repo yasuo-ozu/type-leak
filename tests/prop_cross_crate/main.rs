@@ -2882,6 +2882,16 @@ const SHAPE_TAGS: &[(&str, &str)] = &[
         "an entry with `'a` beside an elided output",
     ),
     (gen::TAG_HOST_LIFETIME, "a trait copied for `Host<'host>`"),
+    (
+        gen::TAG_GAP_IMPL_TRAIT,
+        "an `impl Trait` argument with a lifetime",
+    ),
+    (
+        gen::FORCED_ELIDED_METHOD_LIFETIME,
+        "a method lifetime only a leaked type keeps, elided output",
+    ),
+    (gen::TAG_GAP_CONST_PATH, "`<R0>::N` in an array length"),
+    (gen::TAG_GAP_BLOCK_ITEM, "an item in a block of a type"),
 ];
 
 /// A shape that the generator writes so that the Leaker must reject the item, under the settings
@@ -3101,6 +3111,14 @@ const FORCED: &[Forced] = &[
         tag: gen::TAG_HIDDEN_OUTPUT_HIDES,
         shape: gen::TAG_HIDDEN_OUTPUT_HIDES,
         expect: &[Expect::reason("ElidedLifetime").tokens("Self")],
+        in_body: false,
+        values: false,
+    },
+    // F148: the elided output of a method takes a lifetime that only a leaked type keeps.
+    Forced {
+        tag: gen::FORCED_ELIDED_METHOD_LIFETIME,
+        shape: gen::FORCED_ELIDED_METHOD_LIFETIME,
+        expect: &[Expect::reason("UnconstrainedLifetime")],
         in_body: false,
         values: false,
     },

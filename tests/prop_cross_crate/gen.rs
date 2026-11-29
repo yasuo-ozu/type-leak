@@ -799,6 +799,19 @@ pub const TAG_HIDDEN_FIELD: &str = "hidden_field";
 /// the host, [`TAG_HOST_LIFETIME`]), so the copy names the output's lifetime as one of the method,
 /// and the Leaker accepts it (F140, F141).
 pub const TAG_ELIDED_ENTRY_METHOD: &str = "elided_entry_method";
+/// `gap_impl_trait`: a trait method with an `impl Trait` argument with a lifetime, or one in its
+/// bound ([`Gen::gap_methods()`], F150, F151). The Leaker accepts it.
+pub const TAG_GAP_IMPL_TRAIT: &str = "gap_impl_trait";
+/// `forced:elided_method_lifetime`: `fn m_lt<'x>(y: RL<'x, u8>) -> &u8` in a trait or its impl: the
+/// output takes `'x` by elision, which only the leaked type keeps, so the Leaker must reject it
+/// (`UnconstrainedLifetime`, F148).
+pub const FORCED_ELIDED_METHOD_LIFETIME: &str = "forced:elided_method_lifetime";
+/// `gap_const_path`: a field `[u8; <R0>::N]`, an inherent const in an array length, which is leaked
+/// with the type that owns it (F156). The Leaker accepts it.
+pub const TAG_GAP_CONST_PATH: &str = "gap_const_path";
+/// `gap_block_item`: a field `R1<T>` and a field `[u8; { struct L<T>(R1<T>); 3 }]`, an item in a
+/// block of a type with a generic named like the item's (F160). The Leaker accepts it.
+pub const TAG_GAP_BLOCK_ITEM: &str = "gap_block_item";
 /// `host_lifetime`: the copy of the trait is an impl for `Host<'host>`, which the Visitor writes for
 /// `Self` (`host_lifetime = true` in the attribute, `with_self()`): an entry that names `Self` adds
 /// `'host` to the inputs of a signature, whose elided output the copy names (F140).
@@ -1001,6 +1014,13 @@ const IMPL_SELF_CUT_PERCENT: u32 = 25;
 /// The share of the traits that get the method `fn m_el(x: &u8, y: R1<T>) -> &u8` (`T: 'a`) or
 /// `.. y: R1<Self> ..` ([`TAG_ELIDED_ENTRY_METHOD`]), by the hash after the draws.
 const ELIDED_ENTRY_METHOD_PERCENT: u32 = 50;
+/// The share of the traits that get each method of [`Gen::gap_methods()`] but `m_lt`.
+const GAP_METHOD_PERCENT: u32 = 20;
+/// ... and `m_lt`, which the Leaker must reject ([`FORCED_ELIDED_METHOD_LIFETIME`]).
+const GAP_FORCED_PERCENT: u32 = 8;
+/// The share of the structs, enums and unions analyzed by themselves that get each field of the gap
+/// shapes ([`TAG_GAP_CONST_PATH`], [`TAG_GAP_BLOCK_ITEM`]).
+const GAP_FIELD_PERCENT: u32 = 15;
 /// The share of the traits analyzed as the item itself (`scope = ""` or `"trait"`) whose copy is an
 /// impl for a host with a lifetime ([`TAG_HOST_LIFETIME`]), by the hash after the draws.
 const HOST_LIFETIME_PERCENT: u32 = 40;
@@ -1357,6 +1377,8 @@ fn types_template(p: &str) -> String {
     let mut s = String::new();
     let phantom = "::core::marker::PhantomData";
     s += &format!("#[derive(Debug, Clone, Copy, Default, PartialEq)] pub struct {p}0;\n");
+    // An inherent const, for `[u8; <R0>::N]` (`TAG_GAP_CONST_PATH`).
+    s += &format!("impl {p}0 {{ pub const N: usize = 2; }}\n");
     s += &format!("pub struct {p}1<T: ?::core::marker::Sized>({phantom}<*const T>);\n");
     s += &format!("pub struct {p}2<T: ?::core::marker::Sized, U: ?::core::marker::Sized>({phantom}<(*const T, *const U)>);\n");
     s += &format!("pub struct {p}L<'a, T: ?::core::marker::Sized + 'a>({phantom}<&'a T>);\n");
@@ -1652,8 +1674,9 @@ struct TraitInfo {
     preds_leakable: bool,
     /// An elided `fn(&Self) -> &R` or `Fn(..)` is in it (`self_elision`).
     elided_self: bool,
-    /// The method of [`TAG_ELIDED_ENTRY_METHOD`]: an impl writes it with a body that draws nothing.
-    elided_method: Option<String>,
+    /// The methods of [`TAG_ELIDED_ENTRY_METHOD`] and [`Gen::gap_methods()`]: an impl writes them
+    /// with a body that draws nothing.
+    extra_methods: Vec<String>,
 }
 
 pub struct Gen {
@@ -4948,6 +4971,49 @@ impl Gen {
             }
         }
 
+        // The fields of the gap shapes (`GAP_FIELD_PERCENT`), by the hash after the draws: an inherent
+        // const in an array length (F156), and an item in a block of an array length with a generic
+        // named like the item's, beside the field of the same type outside (F160).
+        if scope.is_empty() {
+            let mut extra: Vec<String> = Vec::new();
+            if self.hash_percent(
+                format!("gap_const_path {}", name).as_bytes(),
+                GAP_FIELD_PERCENT,
+            ) {
+                extra.push("[u8; <R0>::N]".to_string());
+                self.tags.insert(TAG_GAP_CONST_PATH.to_string());
+            }
+            let block_tag = format!("gap_block_item {}", name);
+            let bounded: Vec<&TyParam> = (sk.tys.iter())
+                .filter(|t| !t.bound_texts.is_empty())
+                .collect();
+            let t1: Vec<&Head> = (self.env.heads.iter())
+                .filter(|head| head.shape == Shape::T1 && !head.name.starts_with("::"))
+                .filter(|head| !is_shadow_name(&head.name))
+                .collect();
+            if !bounded.is_empty()
+                && !t1.is_empty()
+                && self.hash_percent(block_tag.as_bytes(), GAP_FIELD_PERCENT)
+            {
+                let draw = self.hash_draw(format!("{} shape", block_tag).as_bytes()) as usize;
+                let (param, head) = (
+                    &bounded[draw % bounded.len()].name,
+                    &t1[draw / 7 % t1.len()],
+                );
+                extra.push(format!("{}<{}>", head.name, param));
+                extra.push(format!(
+                    "[u8; {{ struct L<{}>({}<{}>); 3 }}]",
+                    param, head.name, param
+                ));
+                self.tags.insert(TAG_GAP_BLOCK_ITEM.to_string());
+            }
+            if let Some(fields) =
+                (variants.iter_mut()).find(|fields| kind != AdtKind::Enum || !fields.is_empty())
+            {
+                fields.extend(extra);
+            }
+        }
+
         // `T: ::krate::base::BTC<RLEN>` for a free parameter (`BARE_CONST_BOUND_PERCENT`), by the hash
         // after the draws. `RLEN` may be a type to the Leaker, and it is asked in a trait bound.
         let const_tag = format!("bare_const_bound {}", name);
@@ -5707,8 +5773,9 @@ impl Gen {
                 None => format!("{};", m),
             });
         }
-        let elided_method = self.elided_entry_method(&sk);
-        method_texts.extend(elided_method.iter().map(|m| format!("{};", m)));
+        let mut extra_methods: Vec<String> = self.elided_entry_method(&sk).into_iter().collect();
+        extra_methods.extend(self.gap_methods(&sk, in_mod));
+        method_texts.extend(extra_methods.iter().map(|m| format!("{};", m)));
         self.self_prob = saved_prob;
         self.no_self = saved_no_self;
 
@@ -5784,7 +5851,7 @@ impl Gen {
             self_assoc_in_pred,
             preds_leakable,
             elided_self: self.elided_self,
-            elided_method,
+            extra_methods,
             uses_self_outlives: body.iter().any(|item| {
                 item.contains("Self: '")
                     || ((item.contains("(&'x self") || item.contains("(&'y self"))
@@ -5824,6 +5891,64 @@ impl Gen {
         let head = &heads[(draw / 100) % heads.len()];
         self.tags.insert(TAG_ELIDED_ENTRY_METHOD.to_string());
         Some(format!("fn m_el(x: &u8, y: {}<{}>) -> &u8", head, arg))
+    }
+
+    /// The methods of a trait for the fixes that no other shape reaches, each in
+    /// `GAP_METHOD_PERCENT` of the traits by the hash (`m_lt` in `GAP_FORCED_PERCENT`):
+    ///
+    /// - `fn m_it<'q>(x: impl Sized + 'q, y: &u8, z: R1<T>) -> &u8` with `T: 'a`: the lifetime of the
+    ///   `impl Trait` does not count for elision, and the copy names the output (F150, F140);
+    /// - `fn m_ib<'x>(a: impl AsRef<&'x u8>, y: RL<'x, u8>) -> &'x u8`: the bound of the `impl
+    ///   Trait` keeps `'x`, which is no unconstrained lifetime (F151) ([`TAG_GAP_IMPL_TRAIT`]);
+    /// - `fn m_lt<'x>(y: RL<'x, u8>) -> &u8`: the output takes `'x`, which only the leaked type
+    ///   keeps, an `UnconstrainedLifetime` (F148, [`FORCED_ELIDED_METHOD_LIFETIME`]).
+    ///
+    /// Not under `relative_std`, whose pass would draw for the paths of `::core`.
+    fn gap_methods(&mut self, sk: &Skeleton, in_mod: bool) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.flags.relative_std {
+            return out;
+        }
+        let heads = |g: &Gen, shape: Shape| -> Vec<String> {
+            (g.env.heads.iter())
+                .filter(|head| head.shape == shape && !head.name.starts_with("::"))
+                .filter(|head| !is_shadow_name(&head.name))
+                .map(|head| head.name.clone())
+                .collect()
+        };
+        let (t1, lt) = (heads(self, Shape::T1), heads(self, Shape::Lt));
+        let draw = self.hash_draw(b"gap_methods shape") as usize;
+        let outliving: Vec<&TyParam> = (sk.tys.iter()).filter(|t| !t.outlives.is_empty()).collect();
+        if !outliving.is_empty()
+            && !t1.is_empty()
+            && self.hash_percent(b"gap m_it", GAP_METHOD_PERCENT)
+        {
+            let (param, head) = (
+                &outliving[draw % outliving.len()].name,
+                &t1[draw / 7 % t1.len()],
+            );
+            out.push(format!(
+                "fn m_it<'q>(x: impl ::core::marker::Sized + 'q, y: &u8, z: {}<{}>) -> &u8",
+                head, param
+            ));
+            self.tags.insert(TAG_GAP_IMPL_TRAIT.to_string());
+        }
+        if !lt.is_empty() && self.hash_percent(b"gap m_ib", GAP_METHOD_PERCENT) {
+            let head = &lt[draw / 11 % lt.len()];
+            out.push(format!(
+                "fn m_ib<'x>(a: impl ::core::convert::AsRef<&'x u8>, y: {}<'x, u8>) -> &'x u8",
+                head
+            ));
+            self.tags.insert(TAG_GAP_IMPL_TRAIT.to_string());
+        }
+        if !in_mod && !lt.is_empty() && self.hash_percent(b"gap m_lt", GAP_FORCED_PERCENT) {
+            let head = &lt[draw / 13 % lt.len()];
+            let ty = format!("{}<'x, u8>", head);
+            out.push(format!("fn m_lt<'x>(y: {}) -> &u8", ty));
+            self.tags
+                .insert(format!("{}{}", TAG_LIFETIME_AT, norm(&ty)));
+        }
+        out
     }
 
     /// An impl of a trait of this module that is not implemented yet.
@@ -6016,7 +6141,7 @@ impl Gen {
             body.push(format!("{} {}", m, value));
         }
         body.extend(
-            tr.elided_method
+            tr.extra_methods
                 .iter()
                 .map(|m| format!("{} {{ loop {{}} }}", m)),
         );
@@ -7212,6 +7337,9 @@ pub fn forced_in(text: &str) -> Vec<&'static str> {
     }
     if hidden_output_hides(text) {
         out.push(TAG_HIDDEN_OUTPUT_HIDES);
+    }
+    if text.contains("fn m_lt<'x>(") {
+        out.push(FORCED_ELIDED_METHOD_LIFETIME);
     }
     out
 }
