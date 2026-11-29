@@ -2042,55 +2042,48 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// is in a predicate and a bound of its generics is unstable ([`crate::unstable`]), it names
     /// `Self` in a predicate of its trait, or `self_predicate()` or `type_predicate()` finds it.
     fn env_cycle(&mut self, ty: &Type, context: &Context) -> Option<Checked> {
-        match self.env_unstable_bound(context, false) {
-            Some(unstable) => {
-                let why = match &unstable.why {
-                    Instability::Leaked => format!(
-                        "the bound `{}` of its generics names a type that is leaked too: the copy \
-                         writes both as paths through the Repeater, and rustc cannot normalize the \
-                         one in a bound or where predicate while it checks the bounds (E0277, \
-                         E0275)",
-                        tidy(&unstable.bound)
-                    ),
-                    Instability::Named(named) => format!(
-                        "the bound `{}` of its generics {}",
-                        tidy(&unstable.bound),
-                        named.explain()
-                    ),
-                };
-                Some(unstable_error(ty, &unstable, why))
-            }
-            None => {
-                if let Some(predicate) = self.self_predicate(ty, context) {
-                    return Some(self_predicate_error(ty, &predicate));
-                }
-                let bound = match self.trait_cycle(context) {
-                    Some(bound) => bound,
-                    None => {
-                        return (self.type_predicate(ty, context))
-                            .map(|predicate| type_predicate_error(ty, &predicate))
-                    }
-                };
-                let why = format!(
-                    "the copy writes it as a path through the Repeater, whose impl is for the \
-                     implementors of the trait (`{}`), and rustc cannot prove that the host \
-                     implements the trait while it checks this predicate (E0275)",
-                    tidy(&bound)
-                );
-                let mut error = cycle_error(ty, why);
-                error.headline = Some(format!(
-                    "`{}` names `Self` in a bound or where predicate of its trait",
-                    tidy(&quote!(#ty))
-                ));
-                // The type names `Self`, so an absolute path is no fix.
-                error.help = Some(format!(
-                    "write the predicate of the trait without `{0}`, or use `{0}` outside the \
-                     predicates of the trait (in a method, a field or a signature)",
-                    tidy(&quote!(#ty))
-                ));
-                Some(error)
-            }
+        if let Some(unstable) = self.env_unstable_bound(context, false) {
+            let why = match &unstable.why {
+                Instability::Leaked => format!(
+                    "the bound `{}` of its generics names a type that is leaked too: the copy \
+                     writes both as paths through the Repeater, and rustc cannot normalize the \
+                     one in a bound or where predicate while it checks the bounds (E0277, \
+                     E0275)",
+                    tidy(&unstable.bound)
+                ),
+                Instability::Named(named) => format!(
+                    "the bound `{}` of its generics {}",
+                    tidy(&unstable.bound),
+                    named.explain()
+                ),
+            };
+            return Some(unstable_error(ty, &unstable, why));
         }
+        if let Some(predicate) = self.self_predicate(ty, context) {
+            return Some(self_predicate_error(ty, &predicate));
+        }
+        if let Some(bound) = self.trait_cycle(context) {
+            let why = format!(
+                "the copy writes it as a path through the Repeater, whose impl is for the \
+                 implementors of the trait (`{}`), and rustc cannot prove that the host \
+                 implements the trait while it checks this predicate (E0275)",
+                tidy(&bound)
+            );
+            let mut error = cycle_error(ty, why);
+            error.headline = Some(format!(
+                "`{}` names `Self` in a bound or where predicate of its trait",
+                tidy(&quote!(#ty))
+            ));
+            // The type names `Self`, so an absolute path is no fix.
+            error.help = Some(format!(
+                "write the predicate of the trait without `{0}`, or use `{0}` outside the \
+                 predicates of the trait (in a method, a field or a signature)",
+                tidy(&quote!(#ty))
+            ));
+            return Some(error);
+        }
+        let predicate = self.type_predicate(ty, context)?;
+        Some(type_predicate_error(ty, &predicate))
     }
 
     /// Returns `true` if `ty`, an entry for any type in `context`, names a nested item's `Self`
@@ -2175,14 +2168,13 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// the item (or a method) and its context is for the item's own `Self` and has a type or const
     /// generic: the copy can state it only through the Repeater (E0277), even a redundant one.
     fn self_predicate(&self, ty: &Type, context: &Context) -> Option<WherePredicate> {
-        let generic = |param: &GenericParam| !matches!(param, GenericParam::Lifetime(_));
         if !self.checks_env()
             || self.self_scope.nested
             || !matches!(
                 context.self_ty,
                 Some(SelfRequirement::Type(_) | SelfRequirement::Public(_))
             )
-            || !context.generics.params.iter().any(generic)
+            || !has_type_or_const_generic(context)
         {
             return None;
         }
@@ -2197,12 +2189,11 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     /// type that is no generic (`Pair<T, T>: Clone`): the impl that proves it may need it (E0277).
     /// Not `Sized` only, naming `Self`, or in a context with no type or const generic.
     fn type_predicate(&mut self, ty: &Type, context: &Context) -> Option<WherePredicate> {
-        let generic = |param: &GenericParam| !matches!(param, GenericParam::Lifetime(_));
         let parameter_self = matches!(
             context.self_ty,
             Some(SelfRequirement::Bound(_) | SelfRequirement::Any)
         );
-        if !self.checks_env() || !(context.generics.params.iter().any(generic) || parameter_self) {
+        if !self.checks_env() || !(has_type_or_const_generic(context) || parameter_self) {
             return None;
         }
         let visited = self.position.predicate.clone()?;
@@ -3254,6 +3245,11 @@ fn needs_environment(predicate: &WherePredicate, context: &Context) -> bool {
             .any(|param| is_type_param_named(param, &head)),
         None => false,
     }
+}
+
+/// Returns `true` if `context` has a type or const generic.
+fn has_type_or_const_generic(context: &Context) -> bool {
+    (context.generics.params.iter()).any(|param| !matches!(param, GenericParam::Lifetime(_)))
 }
 
 /// Returns `true` if `predicate` bounds a type by `Sized` only.
