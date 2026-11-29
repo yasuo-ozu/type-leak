@@ -1033,3 +1033,31 @@ pub mod p9315 {
         }
     });
 }
+
+/// 9316 (F147): the copies of the impls on `Local9316<T>`, with the host `Held9316<T>` for `me`
+/// (`Rel9316` and `RelS9316` are not in scope here).
+pub mod p9316 {
+    pub struct Local9316<T>(pub T);
+
+    type_leak_test_leaker::__tl_type_Held9316!(copy [::type_leak_test_leaker::p9316::Held9316<T>] {
+        impl<T> Local9316<T> {
+            pub fn pin(x: Rel9316<&'static T>) -> Rel9316<&'static T> {
+                x
+            }
+            pub fn me(&self) -> Rel9316<&'static Self> {
+                ::type_leak_test_leaker::p9316::Rel9316(::core::marker::PhantomData)
+            }
+        }
+    });
+
+    type_leak_test_leaker::__tl_type_Pinned9316!(copy [] {
+        impl<T> Local9316<T>
+        where
+            Self: 'static,
+        {
+            pub fn get(x: RelS9316<T>) -> RelS9316<T> {
+                x
+            }
+        }
+    });
+}

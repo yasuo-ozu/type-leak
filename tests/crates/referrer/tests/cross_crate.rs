@@ -3131,3 +3131,14 @@ fn the_self_type_gives_the_outlives_bound_of_a_projection_to_the_entries_of_self
     type Iter = core::option::IntoIter<u8>;
     let _: Rel9315<MyType9315<&u8, Iter>> = same::<Iter>(Rel9315(core::marker::PhantomData));
 }
+
+/// Fixture 9316 (F147): the copies' methods take and return the original types.
+#[test]
+fn static_bounds_what_it_refers_to_in_the_context() {
+    use core::marker::PhantomData;
+    use type_leak_test_leaker::p9316::{Held9316, Rel9316, RelS9316};
+    use type_leak_test_referrer::p9316::Local9316;
+    let _: Rel9316<&'static u8> = Local9316::<u8>::pin(Rel9316(PhantomData));
+    let _: Rel9316<&'static Held9316<u8>> = Local9316(1u8).me();
+    let _: RelS9316<u8> = Local9316::<u8>::get(RelS9316(PhantomData));
+}

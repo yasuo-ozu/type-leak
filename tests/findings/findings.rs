@@ -20870,3 +20870,104 @@ fn f146_the_outlives_bound_of_a_projection_that_the_self_type_implies_is_in_the_
         .visit_item_impl_mut(&mut copy);
     assert!(s(&copy).contains("type O = P < 0usize >"), "{}", s(&copy));
 }
+
+// ── F147 ─────────────────────────────────────────────────────────────────────
+
+/// F147 (fixed): `'static` bounded nothing in the context of an entry.
+///
+/// Trigger: `impl<T> S<T> { fn f(x: Rel<&'static T>) {} }`: the signature implies `T: 'static`, but
+/// the context was `<T>`, so the Repeater's impl was E0310 in the Leaker's crate. Also a trait
+/// method, `Rel<&'static Self>` (`Self: 'static`), and `where Self: 'static` on an impl whose entry
+/// needs the bound of the self type's generic (`struct RelS<X: 'static>`).
+/// Fix: `'static` bounds what it refers to as a lifetime of the context does; it is never a
+/// parameter, so the impl declares the bound, and `Self: 'static` is a where predicate, as written
+/// (fixture 9316).
+#[test]
+fn f147_static_bounds_what_it_refers_to_in_the_context() {
+    let rows: Vec<(Item, Vec<(&str, &str)>)> = vec![
+        (
+            parse_quote!(
+                impl<T> S<T> {
+                    fn f(x: Rel<&'static T>) {}
+                }
+            ),
+            vec![("Rel < & 'static T >", "< T : 'static >")],
+        ),
+        (
+            parse_quote!(
+                trait Tr<T> {
+                    fn f(&self, x: Rel<&'static T>);
+                }
+            ),
+            vec![("Rel < & 'static T >", "< T : 'static >")],
+        ),
+        (
+            parse_quote!(
+                trait Tr {
+                    fn f(&self) -> Rel<&'static Self>;
+                }
+            ),
+            vec![("Rel < & 'static Self >", "where Self : 'static")],
+        ),
+        (
+            parse_quote!(
+                impl<T> S<T>
+                where
+                    Self: 'static,
+                {
+                    fn f(x: RelS<T>) {}
+                }
+            ),
+            vec![("RelS < T >", "< T : 'static >")],
+        ),
+        // A lifetime and a projection.
+        (
+            parse_quote!(
+                impl<'a, T: Iterator> S<'a, T> {
+                    fn f(x: Rel<&'static &'a T>, y: Rel2<&'static T::Item>) {}
+                }
+            ),
+            vec![
+                (
+                    "Rel < & 'static & 'a T >",
+                    "< 'a : 'static , T : 'a + 'static + Iterator >",
+                ),
+                (
+                    "Rel2 < & 'static T :: Item >",
+                    "< T : Iterator > where T :: Item : 'static",
+                ),
+            ],
+        ),
+    ];
+    for (item, entries) in &rows {
+        let mut leaker = common::p_leaker();
+        common::intern_item(&mut leaker, item);
+        let found = common::entries_with_generics(&leaker.into_referrer().clean());
+        let entries: Vec<(String, String)> = (entries.iter())
+            .map(|(ty, generics)| common::e(ty, generics))
+            .collect();
+        assert_eq!(found, entries, "{}", s(item));
+    }
+    // The impls declare the bounds.
+    let mut leaker = common::p_leaker();
+    common::intern_item(
+        &mut leaker,
+        &parse_quote!(
+            trait Tr<T> {
+                fn f(&self, x: Rel<&'static T>) -> Rel2<&'static Self>;
+            }
+        ),
+    );
+    let referrer = leaker.into_referrer().clean();
+    let impls = common::impls(&referrer, &common::projection(repeater(), 7));
+    let headers: Vec<String> = (impls.iter())
+        .map(|r| s(&quote!(#{&r.generics} #{&r.generics.where_clause})))
+        .collect();
+    assert_eq!(
+        headers,
+        [
+            "< T : 'static >",
+            "< T , __S : ? :: core :: marker :: Sized + Tr < T > > where __S : 'static"
+        ]
+    );
+}

@@ -753,8 +753,9 @@ pub struct Context {
     pub generics: Generics,
     /// What `Self` means for the entries ([`SelfRequirement`]), or `None` if they do not need `Self`.
     pub self_ty: Option<SelfRequirement>,
-    /// The lifetimes `'a` for which the entries need `Self: 'a`, sorted; empty if `self_ty` is `None`.
-    /// `Self` is not a generic, so these bounds are not in `generics`.
+    /// The lifetime parameters `'a` for which the entries need `Self: 'a`, sorted; empty if `self_ty`
+    /// is `None`. `Self` is not a generic, so these bounds are not in `generics` (`Self: 'static`
+    /// is a where predicate there).
     ///
     /// ```ignore
     /// // In crate a: `&'a Self` in the entry needs `Self: 'a`, as does `where Self: 'a` on the trait
@@ -1865,8 +1866,11 @@ struct Finder<'a> {
 }
 
 impl<'a> Finder<'a> {
+    /// `'static` is a bound too, never a parameter.
     fn require(&mut self, lifetime: &Lifetime, referent: &Type) {
-        if !is_generic_lifetime(self.scopes, &self.binders, lifetime) {
+        if !is_named(&lifetime.ident, "static")
+            && !is_generic_lifetime(self.scopes, &self.binders, lifetime)
+        {
             return;
         }
         self.require_generic(lifetime, referent)
@@ -2152,6 +2156,11 @@ fn add_implied_outlives(
     let env = Binding::of(params, predicates);
     for (bounded, lifetime) in implied_outlives(ty, scopes, params, &env, self_req, ancestors) {
         match bounded {
+            // A where predicate, as a written `Self: 'static` stays.
+            Bounded::SelfTy if is_named(&lifetime.ident, "static") => {
+                predicates.push(parse_quote!(Self: #lifetime));
+                continue;
+            }
             Bounded::SelfTy => {
                 self_outlives.push(lifetime);
                 continue;
@@ -2194,9 +2203,10 @@ fn self_type_outlives(
     let env = Binding::of(params, predicates);
     let mut found = Vec::new();
     for lifetime in outlived {
-        if params
-            .iter()
-            .any(|param| is_lifetime_param(param, lifetime))
+        if is_named(&lifetime.ident, "static")
+            || params
+                .iter()
+                .any(|param| is_lifetime_param(param, lifetime))
         {
             let referent = reference(lifetime, self_ty.clone());
             found.extend(implied_outlives(&referent, scopes, params, &env, None, &[]));

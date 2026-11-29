@@ -151,10 +151,10 @@ fn a_reference_in_the_arguments_bounds_what_it_mentions_only() {
         leaked(parse_quote! { trait Tr { fn f<'a, 'b, T>(&self, x: Rel<'a, &'b T>); } }),
         [e("Rel < 'a , & 'b T >", "< 'a , 'b , T : 'b >")]
     );
-    // The lifetimes in an argument which are `'static`, elided or not generic are not bounded.
+    // `'static` bounds what it refers to, as a lifetime of the context does.
     assert_eq!(
         leaked(parse_quote! { trait Tr { fn f<'a, T>(&self, x: Rel<'a, &'static T>); } }),
-        [e("Rel < 'a , & 'static T >", "< 'a , T >")]
+        [e("Rel < 'a , & 'static T >", "< 'a , T : 'static >")]
     );
     // A reference around the path bounds everything in it: the lifetimes and the types in the
     // arguments of the path, and in the reference inside.

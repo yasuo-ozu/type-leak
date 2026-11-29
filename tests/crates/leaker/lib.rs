@@ -3990,3 +3990,45 @@ pub mod p9315 {
         type O = Rel9315<Self>;
     }
 }
+
+/// Fixture 9316 (F147): `'static` in the entries of methods, of a trait, and in `where Self:
+/// 'static`. The Repeater's impls had no `T: 'static` (or `Self: 'static`), so this crate failed to
+/// build (E0310) on the code before the fix.
+pub mod p9316 {
+    use core::marker::PhantomData;
+    use type_leak_test_macro::{leak, leak_type};
+
+    pub struct Rel9316<T: ?Sized>(pub PhantomData<*const T>);
+
+    pub struct RelS9316<T: 'static>(pub PhantomData<T>);
+
+    pub struct Held9316<T>(pub T);
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9316)]
+    impl<T> Held9316<T> {
+        pub fn pin(x: Rel9316<&'static T>) -> Rel9316<&'static T> {
+            x
+        }
+        pub fn me(&self) -> Rel9316<&'static Self> {
+            Rel9316(PhantomData)
+        }
+    }
+
+    pub struct Pinned9316<T>(pub T);
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9316)]
+    impl<T> Pinned9316<T>
+    where
+        Self: 'static,
+    {
+        pub fn get(x: RelS9316<T>) -> RelS9316<T> {
+            x
+        }
+    }
+
+    #[leak(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9316)]
+    pub trait Tr9316<T> {
+        fn take(&self, x: Rel9316<&'static T>);
+        fn me(&self) -> Rel9316<&'static Self>;
+    }
+}
