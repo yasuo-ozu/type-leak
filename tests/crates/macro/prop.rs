@@ -140,6 +140,9 @@ pub(crate) struct Args {
     /// The Leaker vouches that every bare name in generic arguments is a type
     /// (`Rules::bare_types()`), unless `bare_types = false`.
     bare_types: bool,
+    /// A trait (not nested, not declared again): the host of the copy has a lifetime, `Host<'host>`,
+    /// which the copy's impl declares, and the Visitor writes it for `Self` (`with_self()`).
+    host_lifetime: bool,
     /// `TYPE_LEAK_PROP_CUT`: the copy is that of the item with what crate B's macro cuts taken out
     /// ([`crate::cut::cut_item()`]); the Leaker's analysis is that of the whole item, and the macro
     /// carries it with its errors. The copy is made in the Referrer's crate where the Leaker's names
@@ -166,6 +169,7 @@ impl Parse for Args {
             fast: false,
             cut: false,
             bare_types: true,
+            host_lifetime: false,
         };
         for kv in Punctuated::<MetaNameValue, Token![,]>::parse_terminated(input)? {
             let key = kv
@@ -193,6 +197,7 @@ impl Parse for Args {
                 ("fast", Lit::Bool(b)) => args.fast = b.value,
                 ("cut", Lit::Bool(b)) => args.cut = b.value,
                 ("bare_types", Lit::Bool(b)) => args.bare_types = b.value,
+                ("host_lifetime", Lit::Bool(b)) => args.host_lifetime = b.value,
                 ("allow", Lit::Str(s)) => {
                     for path in s.value().split(',').filter(|p| !p.trim().is_empty()) {
                         args.allow.push(parse_str(path.trim())?);
@@ -215,7 +220,7 @@ impl Args {
         let (stages, stage) = (self.stages, self.stage);
         let via = &self.via;
         let cut = self.cut;
-        let bare_types = self.bare_types;
+        let (bare_types, host_lifetime) = (self.bare_types, self.host_lifetime);
         let marker = self.marker.as_ref().map(|marker| {
             let marker = quote!(#marker).to_string().replace(' ', "");
             quote!(marker = #marker,)
@@ -227,7 +232,7 @@ impl Args {
             .map(|p| quote!(#p).to_string().replace(' ', ""))
             .collect::<Vec<_>>()
             .join(",");
-        quote!(id = #id, prelude = #prelude, scope = #scope, allow = #allow, #marker primitive = #primitive, redeclare = #redeclare, values = #values, bodies = #bodies, stages = #stages, accepted = #accepted, stage = #stage, via = #via, cut = #cut, bare_types = #bare_types)
+        quote!(id = #id, prelude = #prelude, scope = #scope, allow = #allow, #marker primitive = #primitive, redeclare = #redeclare, values = #values, bodies = #bodies, stages = #stages, accepted = #accepted, stage = #stage, via = #via, cut = #cut, bare_types = #bare_types, host_lifetime = #host_lifetime)
     }
 
     /// The item is nested in `enter_generics` and has a `Self` of its own: the copy is wrapped in a
@@ -2283,14 +2288,19 @@ struct Rewritten {
     host: Option<Ident>,
     /// The host is `dyn <host>`, an unsized type (the implementor of the trait is not `Sized`).
     dyn_host: bool,
+    /// The host is `<host><'host>` (`Args::host_lifetime`).
+    host_lifetime: bool,
     /// The entries that the copy replaced through the Repeater.
     used: std::collections::BTreeSet<EntryId>,
 }
 
-/// The host type: a unit struct `Host`, or `dyn Host + 'static` if the implementor must be unsized.
-fn host_type(host: &Ident, dyn_host: bool) -> Type {
+/// The host type: a unit struct `Host`, `Host<'host>` with `lifetime`, or `dyn Host + 'static` if
+/// the implementor must be unsized.
+fn host_type(host: &Ident, dyn_host: bool, lifetime: bool) -> Type {
     if dyn_host {
         parse_quote!(dyn #host + 'static)
+    } else if lifetime {
+        parse_quote!(#host<'host>)
     } else {
         parse_quote!(#host)
     }
@@ -2400,6 +2410,8 @@ fn rewrite_with(
         None if instance_host => ident(&format!("Host{}I", args.id)),
         None => ident(&format!("Host{}", args.id)),
     });
+    // The host of an instantiation is its own, with no lifetime.
+    let host_lifetime = args.host_lifetime && inst.is_none() && !instance_host && !args.nested();
     let mut self_ty = None;
     match item {
         Item::Struct(_) | Item::Enum(_) | Item::Union(_) => {
@@ -2419,7 +2431,10 @@ fn rewrite_with(
         }
         Item::Trait(_) => {
             // `Self` is the host in the copy, which is an impl for it.
-            projector.bound_self = Some(host_type(host.as_ref().unwrap(), dyn_host));
+            let ty = host_type(host.as_ref().unwrap(), dyn_host, host_lifetime);
+            projector.bound_self = Some(ty.clone());
+            // A host with a lifetime is given to the Visitor, which writes it for `Self`.
+            self_ty = host_lifetime.then_some(ty);
         }
         Item::Impl(i) => {
             // The Leaker leaks no self type: the copy names the Leaker's by its alias.
@@ -2503,6 +2518,7 @@ fn rewrite_with(
         item: rewritten,
         host,
         dyn_host,
+        host_lifetime,
         used: projector.used.into_inner(),
     })
 }
@@ -3464,12 +3480,19 @@ impl VisitMut for SiteSubst<'_> {
 }
 
 /// The trait of the copy at the instantiation: the types of the signatures and the associated items
-/// written with the arguments.
-fn substituted_trait(copy: &ItemTrait, inst: &Instance) -> ItemTrait {
+/// written with the arguments. With `signatures`, the signatures are written by it.
+fn substituted_trait(
+    copy: &ItemTrait,
+    inst: &Instance,
+    mut signatures: Option<&mut Substitute>,
+) -> ItemTrait {
     let mut copy = copy.clone();
     let mut subst = SiteSubst::new(None, inst);
     for trait_item in copy.items.iter_mut() {
-        subst.visit_trait_item_mut(trait_item);
+        match (trait_item, signatures.as_deref_mut()) {
+            (TraitItem::Fn(f), Some(signatures)) => signatures.visit_signature_mut(&mut f.sig),
+            (trait_item, _) => subst.visit_trait_item_mut(trait_item),
+        }
     }
     copy
 }
@@ -4107,12 +4130,22 @@ fn instance_part(
     if let (Item::Trait(copy), Item::Trait(original), Some(host)) =
         (&rewritten.item, item, rewritten.host.as_ref())
     {
-        let copy = substituted_trait(copy, &inst);
+        // The signatures of a trait analyzed as the item itself are written by the `Substitute` of
+        // `complete_args()`, which names an elided output that an argument breaks (F142).
+        let mut substitute = match args.nested() {
+            false => {
+                let projection = crate::projection(repeater_path(path), args.repeater_id());
+                let given = &inst.given;
+                let substitute = referrer.complete_args(context, given, &projection);
+                Some(substitute.map_err(|e| Error::new(Span::call_site(), e.to_string()))?)
+            }
+            true => None,
+        };
+        let copy = substituted_trait(copy, &inst, substitute.as_mut());
         out.extend(host_impl(
             &copy,
             original,
-            host,
-            dyn_host,
+            (host, dyn_host, false),
             path,
             false,
             Some(&inst),
@@ -4235,7 +4268,12 @@ fn const_value(ty: &Type) -> Expr {
 /// (`Visitor::with_self()`).
 fn host_arg(rewritten: &Rewritten, args: &Args, leaker_path: &Path) -> Option<Host> {
     if let Some(host) = &rewritten.host {
-        return Some((host_type(host, rewritten.dyn_host), leaker_path.clone()));
+        // The checks have no `'host`: they compare the copy for `Host<'static>`.
+        let ty = match host_type(host, rewritten.dyn_host, false) {
+            _ if rewritten.host_lifetime => parse_quote!(#host<'static>),
+            ty => ty,
+        };
+        return Some((ty, leaker_path.clone()));
     }
     if !args.nested() {
         return None;
@@ -4254,12 +4292,12 @@ fn host_arg(rewritten: &Rewritten, args: &Args, leaker_path: &Path) -> Option<Ho
 /// An implementation of the Leaker's trait for the host, with the signatures of the copy.
 ///
 /// `original` is the trait as the Leaker has it: the value of a constant depends on its type, which
-/// the copy may have replaced.
+/// the copy may have replaced. `host` is its name, and whether it is unsized or has a lifetime
+/// ([`host_type()`]).
 fn host_impl(
     item: &ItemTrait,
     original: &ItemTrait,
-    host: &Ident,
-    dyn_host: bool,
+    (host, dyn_host, lifetime): (&Ident, bool, bool),
     leaker_path: &Path,
     bodies: bool,
     at: Option<&Instance>,
@@ -4274,7 +4312,13 @@ fn host_impl(
             (quote!(#impl_generics), quote!(#args), quote!(#where_clause))
         }
         None => {
-            let (impl_generics, ty_generics, where_clause) = item.generics.split_for_impl();
+            let (_, ty_generics, where_clause) = item.generics.split_for_impl();
+            // The lifetime of the host is the impl's.
+            let mut generics = item.generics.clone();
+            if lifetime {
+                generics.params.insert(0, parse_quote!('host));
+            }
+            let (impl_generics, _, _) = generics.split_for_impl();
             (
                 quote!(#impl_generics),
                 quote!(#ty_generics),
@@ -4314,11 +4358,16 @@ fn host_impl(
             _ => (),
         }
     }
-    let host_ty = host_type(host, dyn_host);
+    let host_ty = host_type(host, dyn_host, lifetime);
     // An unsized host is a trait object of a trait of its own: a local type, so that the impl of
     // the Leaker's trait for it is allowed in the Referrer's crate.
     let declaration = if dyn_host {
         quote!(pub trait #host {})
+    } else if lifetime {
+        quote! {
+            #[derive(Debug, Clone, Default)]
+            pub struct #host<'host>(::core::marker::PhantomData<&'host ()>);
+        }
     } else {
         quote! {
             #[derive(Debug, Clone, Default)]
@@ -4578,11 +4627,17 @@ fn comparable(copy: &Item, item: &Item, args: &Args, host: Option<&Host>) -> Vec
         _ => None,
     };
     let mut out = Vec::new();
+    // The host `Host<'host>` that the Visitor wrote is the checks' `Host<'static>` ([`host_arg()`]).
+    let host_lifetime = [(parse_quote!('host), parse_quote!('static))];
     for (j, (mut pos, orig)) in copied.into_iter().zip(original).enumerate() {
         if has_no_witness(&orig) {
             continue;
         }
         without_added_lifetimes(&mut pos, &orig);
+        MapLifetimes(&host_lifetime).visit_type_mut(&mut pos.ty);
+        for layer in &mut pos.layers {
+            MapLifetimes(&host_lifetime).visit_generics_mut(layer);
+        }
         let impl_self = matches!(item, Item::Impl(_)) && projects_self(&orig);
         out.push(Check {
             j,
@@ -6704,8 +6759,8 @@ pub(crate) fn apply(input: TokenStream) -> Result<TokenStream> {
             let import = args.nested().then(|| quote!(use #path::#name;));
             match &item {
                 Item::Trait(original) => {
-                    let host_impl =
-                        host_impl(t, original, host, dyn_host, &path, args.bodies, None);
+                    let host = (host, dyn_host, rewritten.host_lifetime);
+                    let host_impl = host_impl(t, original, host, &path, args.bodies, None);
                     // The Referrer's crate declares the copy, which has the defaults of the
                     // parameters rewritten (`rewrite_defaults()`).
                     let declared = args.redeclare.then(|| {
@@ -7061,7 +7116,7 @@ mod tests {
             let item: ItemTrait = parse_quote!(
                 trait Tr<T: for<'h> ::core::ops::Fn(&'h u8) -> &'h Self, U = D<T>> {}
             );
-            let host: Type = host_type(&ident("Host7I"), dyn_host);
+            let host: Type = host_type(&ident("Host7I"), dyn_host, false);
             let entry: Type = parse_quote!(<#host as ::k::Repeater::Repeater5<(T,), 5u128>>::Type);
             let mut inst = Instance {
                 id: 7,

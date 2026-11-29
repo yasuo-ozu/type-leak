@@ -2881,6 +2881,7 @@ const SHAPE_TAGS: &[(&str, &str)] = &[
         gen::TAG_ELIDED_ENTRY_METHOD,
         "an entry with `'a` beside an elided output",
     ),
+    (gen::TAG_HOST_LIFETIME, "a trait copied for `Host<'host>`"),
 ];
 
 /// A shape that the generator writes so that the Leaker must reject the item, under the settings

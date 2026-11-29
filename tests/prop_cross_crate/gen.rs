@@ -794,10 +794,15 @@ pub const TAG_HIDDEN_OUTPUT_HIDES: &str = "forced:hidden_output_hides";
 /// which the Leaker accepts; the host that the copy writes for `Self` would break the elision.
 pub const TAG_HIDDEN_FIELD: &str = "hidden_field";
 /// `elided_entry_method`: a trait method without a receiver whose output takes the elided lifetime
-/// of an input, beside an entry whose context has `T: 'a` (`fn m_el(x: &u8, y: R1<T>) -> &u8`): the
-/// path through the Repeater names `'a`, so the copy names the output's lifetime as one of the
-/// method, and the Leaker accepts it (F140, F141).
+/// of an input, beside an entry whose context has `T: 'a` (`fn m_el(x: &u8, y: R1<T>) -> &u8`) or
+/// the trait's generics (`R1<Self>`): the path through the Repeater names `'a` (or the lifetime of
+/// the host, [`TAG_HOST_LIFETIME`]), so the copy names the output's lifetime as one of the method,
+/// and the Leaker accepts it (F140, F141).
 pub const TAG_ELIDED_ENTRY_METHOD: &str = "elided_entry_method";
+/// `host_lifetime`: the copy of the trait is an impl for `Host<'host>`, which the Visitor writes for
+/// `Self` (`host_lifetime = true` in the attribute, `with_self()`): an entry that names `Self` adds
+/// `'host` to the inputs of a signature, whose elided output the copy names (F140).
+pub const TAG_HOST_LIFETIME: &str = "host_lifetime";
 /// The shapes the Leaker must reject, under the settings of every item (`main.rs`, `FORCED`, which
 /// says which `Reason` rejects each). Of the tags above `nested_self_in_bounds`,
 /// `self_in_default` and `unreadable_value` are such shapes. The others are
@@ -993,10 +998,12 @@ const HIDDEN_FIELD_PERCENT: u32 = 25;
 /// Into<self::R0>` and a method with the predicate `Y: AsRef<Self>` ([`TAG_IMPL_SELF_CUT`]). Not
 /// under `relative_std`, whose pass would draw for the paths of `::core`.
 const IMPL_SELF_CUT_PERCENT: u32 = 25;
-/// The share of the traits with a type parameter that outlives a lifetime (`T: 'a`) that get the
-/// method `fn m_el(x: &u8, y: R1<T>) -> &u8` ([`TAG_ELIDED_ENTRY_METHOD`]), by the hash after the
-/// draws.
+/// The share of the traits that get the method `fn m_el(x: &u8, y: R1<T>) -> &u8` (`T: 'a`) or
+/// `.. y: R1<Self> ..` ([`TAG_ELIDED_ENTRY_METHOD`]), by the hash after the draws.
 const ELIDED_ENTRY_METHOD_PERCENT: u32 = 50;
+/// The share of the traits analyzed as the item itself (`scope = ""` or `"trait"`) whose copy is an
+/// impl for a host with a lifetime ([`TAG_HOST_LIFETIME`]), by the hash after the draws.
+const HOST_LIFETIME_PERCENT: u32 = 40;
 
 // ---------------------------------------------------------------------------------------------
 // The model: bounds, types, the generics in scope.
@@ -1703,6 +1710,8 @@ pub struct Gen {
     /// The attribute of the item being generated says `redeclare = true`: the Referrer's crate
     /// declares the trait again (`trait_self_defaults`).
     redeclare: bool,
+    /// The attribute says `host_lifetime = true` ([`TAG_HOST_LIFETIME`]).
+    host_lifetime: bool,
     /// The `use`s of each module whose items are analyzed one by one, by its path (the imports that
     /// the names `I1`, `J1`, `ILEN` come from), for `accept_referrer()`. They draw no random number.
     mod_uses: Vec<(Vec<String>, String)>,
@@ -1774,6 +1783,7 @@ impl Gen {
             assoc_self_types: Vec::new(),
             in_default: false,
             redeclare: false,
+            host_lifetime: false,
             mod_uses: Vec::new(),
             values_used: false,
             nested_entries: false,
@@ -4202,6 +4212,7 @@ impl Gen {
             TAG_NESTED_SELF_OPTION,
             TAG_DISCRIMINANT,
             TAG_UNREADABLE,
+            TAG_HOST_LIFETIME,
         ];
         self.tags.extend(
             tags.iter()
@@ -4399,6 +4410,8 @@ impl Gen {
             },
             if self.redeclare {
                 "redeclare = true, "
+            } else if self.host_lifetime {
+                "host_lifetime = true, "
             } else {
                 ""
             },
@@ -5701,7 +5714,26 @@ impl Gen {
             (false, 0..=11) if !gat => "trait",
             _ => "",
         };
+        // Not a trait that names `Self::A`: `with_self()` writes `<Host<'host>>::A` for it (E0223).
+        let header = format!(
+            "{}{}{}",
+            sk.params_decl(),
+            super_texts.join(" + "),
+            sk.where_clause()
+        );
+        let names_assoc = (std::iter::once(&header))
+            .chain(&assoc_texts)
+            .chain(&const_texts)
+            .chain(&method_texts)
+            .any(|text| text.contains("Self::") || text.contains("<Self as "));
+        self.host_lifetime = scope != "nested"
+            && !names_assoc
+            && self.hash_percent(b"host_lifetime", HOST_LIFETIME_PERCENT);
+        if self.host_lifetime {
+            self.tags.insert(TAG_HOST_LIFETIME.to_string());
+        }
         let attr = self.attr_with(ann, scope);
+        self.host_lifetime = false;
         let supers_text = if super_texts.is_empty() {
             String::new()
         } else {
@@ -5756,26 +5788,34 @@ impl Gen {
         text
     }
 
-    /// The method of [`TAG_ELIDED_ENTRY_METHOD`] for a trait with the generics `sk`, if it has a
-    /// type parameter that outlives a lifetime (`ELIDED_ENTRY_METHOD_PERCENT`, by the hash).
+    /// The method of [`TAG_ELIDED_ENTRY_METHOD`] for a trait with the generics `sk`
+    /// (`ELIDED_ENTRY_METHOD_PERCENT`, by the hash): `R1<T>` for a type parameter that outlives a
+    /// lifetime, or `R1<Self>`, whose context has the trait's generics, and which a host with a
+    /// lifetime adds one to ([`TAG_HOST_LIFETIME`]).
     fn elided_entry_method(&mut self, sk: &Skeleton) -> Option<String> {
-        let params: Vec<&TyParam> = (sk.tys.iter()).filter(|t| !t.outlives.is_empty()).collect();
+        let mut args: Vec<&str> = (sk.tys.iter())
+            .filter(|t| !t.outlives.is_empty())
+            .map(|t| t.name.as_str())
+            .collect();
+        if !self.no_self {
+            args.push("Self");
+        }
         let heads: Vec<String> = (self.env.heads.iter())
             .filter(|head| head.shape == Shape::T1 && !head.name.starts_with("::"))
             .filter(|head| !is_shadow_name(&head.name))
             .map(|head| head.name.clone())
             .collect();
-        if params.is_empty()
+        if args.is_empty()
             || heads.is_empty()
             || !self.hash_percent(b"elided_entry_method", ELIDED_ENTRY_METHOD_PERCENT)
         {
             return None;
         }
         let draw = self.hash_draw(b"elided_entry_method shape") as usize;
-        let param = &params[draw % params.len()].name;
+        let arg = args[draw % args.len()];
         let head = &heads[(draw / 100) % heads.len()];
         self.tags.insert(TAG_ELIDED_ENTRY_METHOD.to_string());
-        Some(format!("fn m_el(x: &u8, y: {}<{}>) -> &u8", head, param))
+        Some(format!("fn m_el(x: &u8, y: {}<{}>) -> &u8", head, arg))
     }
 
     /// An impl of a trait of this module that is not implemented yet.
