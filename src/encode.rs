@@ -1457,10 +1457,11 @@ impl<F: FnMut(&Ident, Kind) -> Option<GenericArgument>> syn::fold::Fold for Site
         }
         syn::fold::fold_expr(self, expr)
     }
-    // A statement and an arm that start with a block end at it: a const written as one needs
-    // parentheses.
+    // An item has its own scope: the outer generics are not its (E0401). A statement and an arm
+    // that start with a block end at it: a const written as one needs parentheses.
     fn fold_stmt(&mut self, stmt: Stmt) -> Stmt {
         match stmt {
+            Stmt::Item(item) => Stmt::Item(item),
             Stmt::Expr(mut expr, semi) => {
                 let had_block = leading_block(&mut expr).is_some();
                 let mut expr = self.fold_expr(expr);

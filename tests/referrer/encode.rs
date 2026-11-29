@@ -925,7 +925,7 @@ fn substitute_writes_the_arguments_of_a_trait_with_a_lifetime_parameter() {
 
 /// A whole impl or trait is visited by its items: the header declares the generics itself (the
 /// generics, the trait path, the self type, the supertraits), and an item in a body has a scope of
-/// its own (E0401).
+/// its own (E0401), also in a block of an expression.
 #[test]
 fn substitute_leaves_the_header_and_the_items_in_a_body_alone() {
     let imp: ItemImpl = parse_quote! {
@@ -935,6 +935,8 @@ fn substitute_leaves_the_header_and_the_items_in_a_body_alone() {
                 fn inner(x: T) -> T { x }
                 struct S(T);
                 let y: T = t;
+                if true { struct Local<T>(T); }
+                let n: T = { fn deep<T: Default>() -> T { T::default() } t };
                 todo!()
             }
         }
@@ -946,6 +948,8 @@ fn substitute_leaves_the_header_and_the_items_in_a_body_alone() {
                 fn inner(x: T) -> T { x }
                 struct S(T);
                 let y: Vec<T> = t;
+                if true { struct Local<T>(T); }
+                let n: Vec<T> = { fn deep<T: Default>() -> T { T::default() } t };
                 todo!()
             }
         }
