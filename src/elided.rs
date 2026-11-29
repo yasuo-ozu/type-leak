@@ -1321,7 +1321,7 @@ impl Elision {
     }
 
     /// Names the elided lifetime of `sig`, which the copy has written (what the paths through the
-    /// Repeater are in it), if its inputs show more than their one lifetime.
+    /// Repeater are in it), unless its inputs show the original's one lifetime alone.
     fn name_written(&self, fresh: &mut impl Fresh, sig: &mut impl FnSig) {
         let (binder, inputs, output) = match sig.parts() {
             Some(parts) => parts,
@@ -1332,11 +1332,14 @@ impl Elision {
         let with_lifetimes = (inputs.iter())
             .filter(|input| !InputLifetimes::of(Some(&***input)).is_empty())
             .count();
-        // rustc before about 1.65 leaves a lifetime only in a projection unconstrained (E0581),
-        // unless the output names it.
-        let in_projection = |kept: &Lifetime| only_in_projections(&inputs, kept);
-        if shown.is_one() && with_lifetimes == 1 && !self.kept.as_ref().map_or(false, in_projection)
-        {
+        // The one lifetime shown must be the original's: an entry writes the lifetimes of its
+        // context in place of `'static`. rustc before about 1.65 leaves a lifetime only in a
+        // projection unconstrained (E0581), unless the output names it.
+        let original = match &self.kept {
+            Some(kept) => has_lifetime(&shown.named, kept) && !only_in_projections(&inputs, kept),
+            None => shown.elided == 1,
+        };
+        if shown.is_one() && with_lifetimes == 1 && original {
             return;
         }
         match &self.kept {

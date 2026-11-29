@@ -1182,6 +1182,34 @@ pub mod p9326 {
     });
 }
 
+/// 9327 (F158): the copies implement the traits for `Local9327` (`Rel9327` is not in scope here).
+#[allow(unknown_lints, mismatched_lifetime_syntaxes)]
+pub mod p9327 {
+    pub struct Local9327;
+
+    type_leak_test_leaker::p9327::Tr9327!(copy [Local9327] {
+        impl<'a> ::type_leak_test_leaker::p9327::Tr9327<'a> for Local9327 {
+            fn m(x: Rel9327<&'static Self>) -> &u8 {
+                let _ = x;
+                &1
+            }
+        }
+    });
+
+    type_leak_test_leaker::p9327::Gen9327!(copy [] {
+        impl<'a, T: 'a> ::type_leak_test_leaker::p9327::Gen9327<'a, T> for Local9327 {
+            fn m(x: Rel9327<&'static T>) -> &u8 {
+                let _ = x;
+                &2
+            }
+            fn x<'x, U: 'x>(x: Rel9327<&'static U>) -> &u8 {
+                let _ = x;
+                &3
+            }
+        }
+    });
+}
+
 /// 9330 (F160): the copy of `S9330`, whose array is one entry (`Rel9330` is not in scope here).
 pub mod p9330 {
     type_leak_test_leaker::__tl_type_S9330!(copy [] {

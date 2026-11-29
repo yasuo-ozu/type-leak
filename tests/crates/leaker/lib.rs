@@ -4232,6 +4232,30 @@ pub mod p9326 {
     }
 }
 
+/// Fixture 9327 (F158): elided outputs that take `'static` from an entry, in traits whose copies
+/// show another lifetime in the inputs: the trait's `'a` (with `Self` or with `T: 'a`), or the
+/// method's `'x`. The copy kept `-> &u8`, which took it (E0308 in the Referrer's crate) on the code
+/// before the fix.
+// The output elides the lifetime that the input names, on purpose.
+#[allow(unknown_lints, mismatched_lifetime_syntaxes)]
+pub mod p9327 {
+    use core::marker::PhantomData;
+    use type_leak_test_macro::leak;
+
+    pub struct Rel9327<T: ?Sized>(pub PhantomData<*const T>);
+
+    #[leak(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9327)]
+    pub trait Tr9327<'a> {
+        fn m(x: Rel9327<&'static Self>) -> &u8;
+    }
+
+    #[leak(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9327)]
+    pub trait Gen9327<'a, T: 'a> {
+        fn m(x: Rel9327<&'static T>) -> &u8;
+        fn x<'x, U: 'x>(x: Rel9327<&'static U>) -> &u8;
+    }
+}
+
 /// Fixture 9330 (F160): an item in a block of a type, with a generic named like one of the type.
 /// The copy wrote `struct L<T>(..)` with the entry of `a`, whose impl needs `T: Clone`: the
 /// Referrer's crate failed to build (E0277).

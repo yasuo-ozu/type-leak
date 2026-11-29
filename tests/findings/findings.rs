@@ -21498,6 +21498,141 @@ fn f157_a_trait_object_host_is_written_as_given_where_no_entry_needs_self_outliv
     }
 }
 
+// ── F158 ─────────────────────────────────────────────────────────────────────
+
+/// The outputs of the functions of `item` (a trait or an impl), each as `name -> output`.
+fn f158_outputs(item: &Item) -> Vec<String> {
+    let sigs: Vec<&Signature> = match item {
+        Item::Trait(item) => (item.items.iter())
+            .filter_map(|member| match member {
+                TraitItem::Fn(f) => Some(&f.sig),
+                _ => None,
+            })
+            .collect(),
+        Item::Impl(item) => (item.items.iter())
+            .filter_map(|member| match member {
+                ImplItem::Fn(f) => Some(&f.sig),
+                _ => None,
+            })
+            .collect(),
+        _ => unreachable!("a trait or an impl"),
+    };
+    (sigs.iter())
+        .map(|sig| format!("{} {}", sig.ident, s(&sig.output)))
+        .collect()
+}
+
+/// F158 (fixed): the copy of an elided output took the lifetime that an entry wrote in place of
+/// the original's `'static`.
+///
+/// Trigger: `trait Tr<'a> { fn m(x: Rel<&'static Self>) -> &u8; }`: the output takes `'static`.
+/// The entry writes `'static` as a bound, so the copy's inputs show only the trait's `'a`, and
+/// `-> &u8` took it (E0308 against the trait, `finish()` Ok). Also with `T: 'a` (the context has
+/// `'a`) and with a lifetime of the method (`fn m<'x, U: 'x>`).
+/// Fix: the copy keeps `-> &u8` only where its inputs show the original's lifetime alone; else it
+/// writes that lifetime in the output (`-> &'static u8`), which `Substitute` keeps (fixture 9327).
+#[test]
+fn f158_the_copy_keeps_an_elided_output_only_where_its_inputs_show_the_original_lifetime() {
+    let rows: Vec<(Item, Vec<&str>)> = vec![
+        (
+            parse_quote!(
+                trait Tr<'a> {
+                    fn m(x: Rel<&'static Self>) -> &u8;
+                }
+            ),
+            vec!["m -> & 'static u8"],
+        ),
+        (
+            parse_quote!(
+                trait Tr<'a, T: 'a> {
+                    fn m(x: Rel<&'static T>) -> &u8;
+                }
+            ),
+            vec!["m -> & 'static u8"],
+        ),
+        // A lifetime of the method.
+        (
+            parse_quote!(
+                trait Tr {
+                    fn m<'x, U: 'x>(x: Rel<&'static U>) -> &u8;
+                }
+            ),
+            vec!["m -> & 'static u8"],
+        ),
+        (
+            parse_quote!(
+                impl<'a, T: 'a> S<'a, T> {
+                    pub fn m(x: Rel<&'static T>) -> &u8 {
+                        &0
+                    }
+                }
+            ),
+            vec!["m -> & 'static u8"],
+        ),
+        // Controls: no `'a` (the inputs show none), and a second entry that adds `'a` (two inputs).
+        (
+            parse_quote!(
+                trait Tr {
+                    fn m(x: Rel<&'static Self>) -> &u8;
+                }
+            ),
+            vec!["m -> & 'static u8"],
+        ),
+        (
+            parse_quote!(
+                trait Tr<'a, T: 'a> {
+                    fn m(x: Rel<&'static T>, y: Rel2<T>) -> &u8;
+                }
+            ),
+            vec!["m -> & 'static u8"],
+        ),
+        // The original's lifetime alone in the copy's inputs: kept.
+        (
+            parse_quote!(
+                trait Tr<'a, T> {
+                    fn m(x: &'a u8, y: Rel2<T>) -> &u8;
+                }
+            ),
+            vec!["m -> & u8"],
+        ),
+    ];
+    let projection = common::projection(repeater(), 7);
+    // The copy of `item`, for `host` if any, with the Referrer and the top-level context.
+    let copy_of = |item: &Item, host: Option<Type>| {
+        let mut leaker = common::std_leaker();
+        let context = common::intern_item(&mut leaker, item);
+        let referrer = leaker.into_referrer();
+        assert!(referrer.errors().is_empty(), "{}", s(item));
+        let mut copy = item.clone();
+        let mut visitor = referrer.visitor(context, &projection);
+        match host {
+            Some(host) => visitor.with_self(host).unwrap().visit_item_mut(&mut copy),
+            None => visitor.visit_item_mut(&mut copy),
+        }
+        (copy, referrer, context)
+    };
+    for (item, outputs) in &rows {
+        let (copy, referrer, _) = copy_of(item, None);
+        assert_eq!(f158_outputs(&copy), *outputs, "{}", s(item));
+        referrer.finish().unwrap();
+    }
+    // A host with no lifetime.
+    let (copy, referrer, _) = copy_of(&rows[0].0, Some(parse_quote!(Host)));
+    assert_eq!(f158_outputs(&copy), ["m -> & 'static u8"]);
+    referrer.finish().unwrap();
+    // A use site with an argument that has a lifetime.
+    let (mut copy, referrer, context) = copy_of(&rows[1].0, None);
+    let given: Vec<GenericArgument> = vec![parse_quote!('q), parse_quote!(&'q u8)];
+    let mut substitute = referrer
+        .complete_args(context, &given, &projection)
+        .unwrap();
+    substitute.visit_item_mut(&mut copy);
+    assert_eq!(f158_outputs(&copy), ["m -> & 'static u8"]);
+    let args = "(& 'q () , & 'q u8 , & 'q & 'q u8)";
+    assert!(s(&copy).contains(args), "{}", s(&copy));
+    referrer.finish().unwrap();
+}
+
 // ── F160 ─────────────────────────────────────────────────────────────────────
 
 /// F160 (fixed): an item in a block of a type was read with the scopes around it.

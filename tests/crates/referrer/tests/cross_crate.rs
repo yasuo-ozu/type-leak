@@ -3211,6 +3211,19 @@ fn a_trait_object_host_of_a_trait_with_a_lifetime_bound_is_written_as_given() {
     let _ = r;
 }
 
+/// Fixture 9327 (F158): the copies implement the traits, and the methods give `'static`
+/// references.
+#[test]
+fn the_copy_writes_the_static_lifetime_that_an_elided_output_takes() {
+    use core::marker::PhantomData;
+    use type_leak_test_leaker::p9327::{Gen9327, Rel9327, Tr9327};
+    use type_leak_test_referrer::p9327::Local9327;
+    let m: &'static u8 = <Local9327 as Tr9327<'_>>::m(Rel9327(PhantomData));
+    let g: &'static u8 = <Local9327 as Gen9327<'_, u8>>::m(Rel9327(PhantomData));
+    let x: &'static u8 = <Local9327 as Gen9327<'_, u8>>::x::<u16>(Rel9327(PhantomData));
+    assert_eq!((*m, *g, *x), (1, 2, 3));
+}
+
 /// Fixture 9330 (F160): the copy's array is the original's type.
 #[test]
 fn an_item_in_a_block_of_a_type_names_no_generic_of_the_type() {
