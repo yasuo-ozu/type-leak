@@ -142,8 +142,9 @@ use syn::*;
 ///
 /// ## Method lifetimes
 ///
-/// A lifetime that the return type of a method names and only a leaked type keeps is an error in
-/// traits and trait impls, not in an inherent impl ([`Reason::UnconstrainedLifetime`]).
+/// A lifetime that the return type of a method names, or takes by elision, and only a leaked type
+/// keeps is an error in traits and trait impls, not in an inherent impl
+/// ([`Reason::UnconstrainedLifetime`]).
 ///
 /// ## Bounds that name leaked types
 ///

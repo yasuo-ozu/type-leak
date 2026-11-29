@@ -870,11 +870,11 @@ pub enum Reason {
     ///
     /// Write `<Self as Tr>::A`.
     UnknownTrait,
-    /// A lifetime that the output of a method names would be unconstrained in the copy (E0195): it is
-    /// late-bound in the trait, but early-bound in the copy, because only a leaked type keeps it in the
-    /// inputs, or a trait object takes it by default. This is an error in the methods of traits and
-    /// trait impls. Also a `for<'x>` lifetime of an output that only a leaked type would keep (E0581,
-    /// E0582).
+    /// A lifetime that the output of a method names, or takes by elision, would be unconstrained in
+    /// the copy (E0195): it is late-bound in the trait, but early-bound in the copy, because only a
+    /// leaked type keeps it in the inputs, or a trait object takes it by default. This is an error
+    /// in the methods of traits and trait impls. Also a `for<'x>` lifetime of an output that only a
+    /// leaked type would keep (E0581, E0582).
     ///
     /// ```ignore
     /// trait Tr { fn f<'x>(&self, a: Wrap<'x>) -> &'x u8; }  // `Wrap<'x>`: Resolves(Wrap)
