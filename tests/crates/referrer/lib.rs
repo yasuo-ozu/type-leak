@@ -1358,3 +1358,35 @@ pub mod p9336 {
         }
     }
 }
+
+/// 9337 (F162): the traits copied nested in modules (`Rel9337` is not in scope here), and impls of
+/// them that take the defaults.
+pub mod p9337 {
+    use type_leak_test_leaker::p9337::Rel9337;
+
+    type_leak_test_leaker::__shared_apply_9337!(
+        path = ::type_leak_test_leaker::p9337,
+        nested(c0, 0),
+        nested(c1, 1)
+    );
+
+    pub struct Local9337;
+
+    impl AsRef<Local9337> for u8 {
+        fn as_ref(&self) -> &Local9337 {
+            &Local9337
+        }
+    }
+
+    impl c0::Ptr9337<u8> for Local9337 {
+        fn f(&self, u: for<'x> fn(&'x Rel9337<u8>) -> u8) -> u8 {
+            u(&Rel9337(3))
+        }
+    }
+
+    impl c1::Dyn9337<u8> for Local9337 {
+        fn g(&self, u: &dyn for<'x> Fn(&'x Rel9337<u8>) -> u8) -> u8 {
+            u(&Rel9337(4))
+        }
+    }
+}

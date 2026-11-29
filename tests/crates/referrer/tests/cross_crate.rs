@@ -3314,3 +3314,20 @@ fn a_default_keeps_a_bound_without_the_binding_that_names_self() {
     let p: Pick9336<Picks9336> = Pick9336::B(Wrap9336(Picks9336));
     assert!(matches!(p, Pick9336::B(_)));
 }
+
+/// Fixture 9337 (F162): the defaults of the copied traits are the original types.
+#[test]
+fn the_default_of_a_nested_trait_is_found_inside_a_binder() {
+    use type_leak_test_leaker::p9337::Rel9337;
+    use type_leak_test_referrer::p9337::c0::Ptr9337;
+    use type_leak_test_referrer::p9337::c1::Dyn9337;
+    use type_leak_test_referrer::p9337::Local9337;
+    assert_eq!(
+        type_leak_test_leaker::__shared_report_9337!(),
+        "9337|entries=1|errors="
+    );
+    fn read(r: &Rel9337<u8>) -> u8 {
+        r.0
+    }
+    assert_eq!((Local9337.f(read), Local9337.g(&read)), (3, 4));
+}

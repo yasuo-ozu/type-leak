@@ -4418,3 +4418,22 @@ pub mod p9336 {
         B(U),
     }
 }
+
+/// Fixture 9337 (F162): traits whose default has a binder and uses a parameter with a bound that
+/// names `Self`, copied nested in a module. The copy looked the default up with the trait's `Self`
+/// and kept `Rel9337<T>` as written, which the Referrer's crate cannot name (E0412).
+pub mod p9337 {
+    pub struct Rel9337<T>(pub T);
+
+    type_leak_test_macro::shared_leak! {
+        id = 9337;
+        items [
+            pub trait Ptr9337<T: AsRef<Self>, U = for<'x> fn(&'x Rel9337<T>) -> u8> {
+                fn f(&self, u: U) -> u8;
+            }
+            pub trait Dyn9337<T: AsRef<Self>, U: ?Sized = dyn for<'x> Fn(&'x Rel9337<T>) -> u8> {
+                fn g(&self, u: &U) -> u8;
+            }
+        ];
+    }
+}
