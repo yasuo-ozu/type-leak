@@ -4255,6 +4255,31 @@ pub mod p9327 {
     }
 }
 
+/// Fixture 9328 (F159): defaults whose entry has a generic with a bound that names `Self`. The
+/// entry kept the bound, so its impl was for any type with it and the copy wrote the host `Self` in
+/// the default: the Referrer's crate failed to build on the code before the fix (E0735).
+pub mod p9328 {
+    use core::marker::PhantomData;
+    use type_leak_test_macro::leak_type;
+
+    pub struct Rel9328<T: ?Sized>(pub PhantomData<*const T>);
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9328)]
+    pub struct Def9328<'a, U: 'a, V: ?Sized = Rel9328<U>>
+    where
+        U: Fn(&Self) -> &u8,
+    {
+        pub a: U,
+        pub b: &'a V,
+    }
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9328)]
+    pub enum Pick9328<T: PartialEq<Self>, U = Rel9328<T>> {
+        A(T),
+        B(U),
+    }
+}
+
 /// Fixture 9330 (F160): an item in a block of a type, with a generic named like one of the type.
 /// The copy wrote `struct L<T>(..)` with the entry of `a`, whose impl needs `T: Clone`: the
 /// Referrer's crate failed to build (E0277).

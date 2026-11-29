@@ -601,9 +601,12 @@ impl Parse for EntryId {
 enum Defaults {
     /// Not in such generics: a type is looked up as anywhere.
     Plain,
-    /// Without `Self` in the item's own scope, as the Leaker analyzes a default. A nested struct,
-    /// enum or union also drops its bounds that name its `Self` (E0735).
+    /// Without `Self` in the item's own scope, as the Leaker analyzes a default.
     WithoutSelf,
+    /// A default of `WithoutSelf`, with the index of the item's scope: the entry analyzed without
+    /// the bounds of that scope that name `Self` first (that of a struct, an enum or a union,
+    /// E0735), else the one with them (a trait's).
+    OwnDefault(usize),
     /// The generics of a trait nested in the visited syntax: the Leaker analyzed a default without
     /// `Self`, or with the trait's `Self` if it names it (`Rhs = Self`).
     OwnTrait,
@@ -665,6 +668,8 @@ struct Lookup<'a> {
     /// The type is the default of a parameter of a nested trait, whose entry is the one analyzed
     /// without `Self` if there is one (see [`Defaults::OwnTrait`]).
     without_self_first: bool,
+    /// The type is in a default of [`Defaults::OwnDefault`]: the index of the item's scope.
+    without_bounds_first: Option<usize>,
     /// The entries that a visited item hides (see `Visitor::shadow_items()`).
     hidden: &'a HashSet<usize>,
     /// Where the visited syntax is among the predicates of the item.
@@ -1378,11 +1383,15 @@ impl Referrer {
             self_ty,
             nested_type,
             without_self_first,
+            without_bounds_first,
             ..
         } = at;
-        if without_self_first {
+        let first = without_self_first || without_bounds_first.is_some();
+        if first {
             let mut scopes = scopes.to_vec();
-            if let Some(last) = scopes.last_mut() {
+            if let Some(own) = without_bounds_first {
+                scopes[own].without_self();
+            } else if let Some(last) = scopes.last_mut() {
                 last.set_self(None);
             }
             let without_self = Context::of(ty, &scopes, None, false, enclosing);
@@ -1395,7 +1404,7 @@ impl Referrer {
         // names it.
         let any = nested_type && matches!(entry.self_ty, Some(SelfRequirement::Any));
         let context = Context::of_as(ty, scopes, self_ty, nested_type, any, enclosing)?;
-        let after = usize::from(without_self_first);
+        let after = usize::from(first);
         if context == *entry {
             Some(after)
         } else if context.is_entry_with_extra_self_predicates(entry) {
@@ -2081,6 +2090,10 @@ where
             no_self: matches!(self.state.own_self, OwnSelf::InMod),
             nested_type: self.nested_type(),
             without_self_first: self.state.defaults == Defaults::OwnTraitDefault,
+            without_bounds_first: match self.state.defaults {
+                Defaults::OwnDefault(own) => Some(own),
+                _ => None,
+            },
             hidden: &self.state.shadows.hidden,
             place: self.state.place,
             signature: self.state.signature.as_deref(),
@@ -2340,7 +2353,10 @@ where
     }
     fn visit_type_param_mut(&mut self, i: &mut TypeParam) {
         let defaults = self.state.defaults;
-        if matches!(defaults, Defaults::Plain | Defaults::OwnTraitDefault) {
+        if matches!(
+            defaults,
+            Defaults::Plain | Defaults::OwnTraitDefault | Defaults::OwnDefault(_)
+        ) {
             return syn::visit_mut::visit_type_param_mut(self, i);
         }
         // The default is looked up apart from the bounds, which keep `self.defaults`.
@@ -2358,17 +2374,15 @@ where
             self.visit_type_mut(default);
             self.state.defaults = Defaults::OwnTrait;
         } else {
-            // The default is looked up without `Self`: see `Defaults::WithoutSelf`.
-            let nested_type = self.nested_type();
+            // The default is looked up without `Self`: see `Defaults::OwnDefault`.
             let self_req = self.state.self_req.take();
             let own = self.state.scopes.last().cloned();
             if let Some(scope) = self.state.scopes.last_mut() {
                 scope.set_self(None);
-                if nested_type {
-                    scope.without_self();
-                }
             }
+            self.state.defaults = Defaults::OwnDefault(self.state.scopes.len() - 1);
             self.visit_type_mut(default);
+            self.state.defaults = defaults;
             if let (Some(scope), Some(own)) = (self.state.scopes.last_mut(), own) {
                 *scope = own;
             }

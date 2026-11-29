@@ -740,8 +740,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Analyzes the default `ty` of a type parameter in a visitor of its own, with the parameters
-    /// before it as the root generics. Returns the effects and the errors of the const parameters
-    /// without a slot.
+    /// before it as the root generics (without the bounds that name a `Self` the default cannot
+    /// write: [`Scope::without_self()`]). Returns the effects and the errors of the const
+    /// parameters without a slot.
     fn analyze_default(
         &mut self,
         ty: &Type,
@@ -759,6 +760,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
                 // Inside the scope, as after `enter_scope()`: an item in the default is nested.
                 visitor.item_depth = 1;
                 visitor.position.in_default = Some(declared);
+                if declared == DefaultSelf::Type {
+                    visitor.scopes[0].without_self();
+                }
                 visitor.visit_type(ty);
                 let effects = std::mem::take(&mut visitor.frame.effects);
                 (effects, std::mem::take(&mut visitor.records))
@@ -1282,11 +1286,17 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         alone
     }
 
+    /// Like [`AnalyzeVisitor::analyze_default()`], in this visitor's innermost scope.
     fn analyze_default_inline(&mut self, ty: &Type, before: &Generics) {
         let at = self.scopes.len() - 1;
-        let scope = std::mem::replace(&mut self.scopes[at], Scope::new(before, None));
         let self_ty = self.self_scope.ty.take();
-        let in_default = (self.position.in_default).replace(DefaultSelf::of(self_ty.as_ref()));
+        let declared = DefaultSelf::of(self_ty.as_ref());
+        let mut own = Scope::new(before, None);
+        if declared == DefaultSelf::Type {
+            own.without_self();
+        }
+        let scope = std::mem::replace(&mut self.scopes[at], own);
+        let in_default = (self.position.in_default).replace(declared);
         self.visit_type(ty);
         self.position.in_default = in_default;
         self.self_scope.ty = self_ty;

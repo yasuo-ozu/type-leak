@@ -3224,6 +3224,18 @@ fn the_copy_writes_the_static_lifetime_that_an_elided_output_takes() {
     assert_eq!((*m, *g, *x), (1, 2, 3));
 }
 
+/// Fixture 9328 (F159): the copy's default is the Leaker's crate's `Rel9328<T>`.
+#[test]
+fn a_default_whose_generic_has_a_bound_that_names_self_is_the_original() {
+    use core::marker::PhantomData;
+    use type_leak_test_leaker::p9328::Rel9328;
+    use type_leak_test_referrer::p9328::{Local9328, Pick9328};
+    let a: Pick9328<Local9328> = Pick9328::A(Local9328(3));
+    let b: Pick9328<Local9328> = Pick9328::B(Rel9328(PhantomData));
+    assert!(Local9328(3) == a);
+    assert!(Local9328(3) != b);
+}
+
 /// Fixture 9330 (F160): the copy's array is the original's type.
 #[test]
 fn an_item_in_a_block_of_a_type_names_no_generic_of_the_type() {

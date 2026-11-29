@@ -1210,6 +1210,41 @@ pub mod p9327 {
     });
 }
 
+/// 9328 (F159): the copies write the defaults through the impls for `()` (`Rel9328` is not in scope
+/// here); `rel9328()` reads the default of `Def9328`.
+pub mod p9328 {
+    type_leak_test_leaker::__tl_type_Def9328!(copy [] {
+        pub struct Def9328<'a, U: 'a, V: ?Sized = Rel9328<U>>
+        where
+            U: Fn(&Self) -> &u8,
+        {
+            pub a: U,
+            pub b: &'a V,
+        }
+    });
+    type_leak_test_leaker::__tl_type_Pick9328!(copy [] {
+        pub enum Pick9328<T: PartialEq<Self>, U = Rel9328<T>> {
+            A(T),
+            B(U),
+        }
+    });
+
+    pub struct Local9328(pub u8);
+
+    impl PartialEq<Pick9328<Local9328>> for Local9328 {
+        fn eq(&self, other: &Pick9328<Local9328>) -> bool {
+            matches!(other, Pick9328::A(Local9328(x)) if *x == self.0)
+        }
+    }
+
+    pub fn rel9328<'a, U>(d: &Def9328<'a, U>) -> &'a ::type_leak_test_leaker::p9328::Rel9328<U>
+    where
+        U: for<'e> Fn(&'e Def9328<'a, U>) -> &'e u8,
+    {
+        d.b
+    }
+}
+
 /// 9330 (F160): the copy of `S9330`, whose array is one entry (`Rel9330` is not in scope here).
 pub mod p9330 {
     type_leak_test_leaker::__tl_type_S9330!(copy [] {

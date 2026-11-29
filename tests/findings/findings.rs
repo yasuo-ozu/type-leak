@@ -6514,9 +6514,9 @@ fn f39_the_default_of_the_trait_itself_is_looked_up_without_self() {
     assert!(matches!(rel2[..], [(_, false)]), "{:?}", rel2);
 }
 
-/// F39, the contrast: the same default in a nested struct has an entry without `Self` and without
-/// the bound that names it (E0735), whereas a trait's keeps the bound (F65), as does the struct
-/// analyzed as itself.
+/// F39, the contrast: the same default in a struct has an entry without `Self` and without the
+/// bound that names it (E0735), nested or analyzed as itself (F159), whereas a trait's keeps the
+/// bound (F65).
 #[test]
 fn f39_a_nested_struct_has_no_self_in_the_entry_of_the_default() {
     let item: Item = parse_quote!(
@@ -6526,13 +6526,10 @@ fn f39_a_nested_struct_has_no_self_in_the_entry_of_the_default() {
     assert_eq!(entries_of(&referrer, "Rel < T >"), [(0, false)],);
     // The bound that names `Self` is not in the context.
     assert_eq!(context_text(&referrer, 0), "< T >");
-    // The item itself keeps the bound: its default is analyzed alone, with the generics before it.
+    // The item itself: its default is analyzed alone, with the generics before it, and the same.
     let (_, referrer) = analyze_in(common::std_leaker(), &item).unwrap();
     assert_eq!(entries_of(&referrer, "Rel < T >"), [(0, false)]);
-    assert_eq!(
-        context_text(&referrer, 0),
-        "< T : :: core :: convert :: AsRef < Self > >"
-    );
+    assert_eq!(context_text(&referrer, 0), "< T >");
 }
 
 // ── F40 ──────────────────────────────────────────────────────────────────────
@@ -21753,5 +21750,150 @@ fn f160_an_item_in_a_block_of_a_type_is_left_alone() {
          Iter < '__tl_h0 , u8 > , Host < 'a , T > , [u8 ; { fn g (a : & u8) -> & u8 { a } 3 }] ,) \
          -> & '__tl_h0 u8 ;"
     );
+    referrer.finish().unwrap();
+}
+
+// ── F159 ─────────────────────────────────────────────────────────────────────
+
+/// F159 (fixed): the entry in a default of a struct, an enum or a union kept the bounds that name
+/// `Self`, though it had no `Self`.
+///
+/// Trigger: `pub struct S<'a, U: 'a, V: ?Sized = Rel<U>> where U: Fn(&Self) -> &u8 { .. }`: the
+/// impl of `Rel<U>` was for any `__S` with `U: Fn(&__S) -> &u8`, so the copy wrote a host in the
+/// default: its own type names `V` there (E0128), `()` needs `U: Fn(&()) -> &u8` (E0277).
+/// Fix: as F41 for a nested item: the entry takes none of the bounds that name `Self` (rustc reads
+/// a default without them: `T::A` is E0220 there, `<T as Tr<Self>>::A` E0735), so its impl is for
+/// `()`. A trait's default keeps them: the copy writes `Self` there (F65). Fixture 9328.
+#[test]
+fn f159_an_entry_in_a_default_of_a_struct_takes_no_bound_that_names_self() {
+    let rows: Vec<(Item, &str)> = vec![
+        (
+            parse_quote!(
+                pub struct S<'a, U: 'a, V: ?Sized = Rel<U>>
+                where
+                    U: ::core::ops::Fn(&Self) -> &u8,
+                {
+                    a: U,
+                    b: &'a V,
+                }
+            ),
+            "< 'a , U : 'a >",
+        ),
+        (
+            parse_quote!(
+                pub enum E<T: Clone + ::core::convert::AsRef<Self>, U = Rel<T>> {
+                    A(T),
+                    B(U),
+                }
+            ),
+            "< T : Clone >",
+        ),
+        (
+            parse_quote!(
+                pub union Un<T: Copy + ::core::convert::AsRef<Self>, U: Copy = Rel<T>> {
+                    a: ::core::mem::ManuallyDrop<T>,
+                    b: ::core::mem::ManuallyDrop<U>,
+                }
+            ),
+            "< T : Copy >",
+        ),
+        // `Self: 'a` goes too.
+        (
+            parse_quote!(
+                pub struct S<'a, T: ::core::convert::AsRef<Self>, U = Rel<&'a T>>(&'a T, U)
+                where
+                    Self: 'a;
+            ),
+            "< 'a , T : 'a >",
+        ),
+    ];
+    let projection = common::projection(repeater(), 7);
+    for (item, generics) in &rows {
+        let what = s(item);
+        let mut leaker = common::std_leaker();
+        let context = common::intern_item(&mut leaker, item);
+        let referrer = leaker.into_referrer();
+        assert_eq!(referrer.iter().count(), 1, "{}", what);
+        assert!(common::entry(&referrer, 0).self_ty.is_none(), "{}", what);
+        assert_eq!(context_text_with_where(&referrer, 0), *generics, "{}", what);
+        let r = impl_of(&referrer, 0);
+        assert_eq!(r.self_ty, parse_quote!(()), "{}", what);
+        assert!(
+            !s(&r.item).contains("Self") && !s(&r.item).contains("__S"),
+            "{}",
+            what
+        );
+        // The copy writes the default with the host `()`, whatever host it is given.
+        let mut copy = item.clone();
+        let host: Type = parse_quote!(::l::S);
+        let mut visitor = referrer
+            .visitor(context, &projection)
+            .with_self(host)
+            .unwrap();
+        visitor.visit_item_mut(&mut copy);
+        drop(visitor);
+        let default = common::projection(repeater(), 7)
+            .type_of(
+                &parse_quote!(()),
+                common::entry(&referrer, 0),
+                common::entry_id_at(&referrer, 0),
+            )
+            .unwrap();
+        assert!(
+            s(&copy).contains(&format!("= {}", s(&default))),
+            "{}: {}",
+            what,
+            s(&copy)
+        );
+        referrer.finish().unwrap();
+    }
+
+    // A struct entered with `enter_type()`, as the outermost scope or nested in one: the same.
+    let (generics, ident) = match &rows[0].0 {
+        Item::Struct(item) => (item.generics.clone(), item.ident.clone()),
+        _ => unreachable!(),
+    };
+    let mut leaker = common::std_leaker();
+    leaker.enter_type(&ident, &generics, |_| ());
+    leaker.enter_generics(&Generics::default(), |view| {
+        view.enter_type(&ident, &generics, |_| ());
+    });
+    let referrer = leaker.into_referrer();
+    assert_eq!(referrer.iter().count(), 1);
+    assert_eq!(context_text_with_where(&referrer, 0), rows[0].1);
+
+    // A use site writes the default through `()` too.
+    let item = &rows[0].0;
+    let mut leaker = common::std_leaker();
+    let context = common::intern_item(&mut leaker, item);
+    let referrer = leaker.into_referrer();
+    let args = common::completed_args_for(
+        &referrer,
+        context,
+        &generics,
+        &[parse_quote!('q), parse_quote!(X)],
+        &projection,
+    )
+    .unwrap();
+    assert!(s(&args[2]).starts_with("< () as"), "{}", s(&args[2]));
+
+    // The control: a trait keeps the bound, and its copy writes `Self` in the default.
+    let item: Item = parse_quote!(
+        pub trait Tr<T: ::core::convert::AsRef<Self>, U = Rel<T>> {
+            fn f(&self, u: U);
+        }
+    );
+    let mut leaker = common::std_leaker();
+    let context = common::intern_item(&mut leaker, &item);
+    let referrer = leaker.into_referrer();
+    assert_eq!(
+        context_text(&referrer, 0),
+        "< T : :: core :: convert :: AsRef < Self > >"
+    );
+    let mut copy = item.clone();
+    referrer
+        .visitor(context, &projection)
+        .visit_item_mut(&mut copy);
+    assert!(s(&copy).contains("U = < Self as"), "{}", s(&copy));
     referrer.finish().unwrap();
 }
