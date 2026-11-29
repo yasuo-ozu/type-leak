@@ -4056,3 +4056,30 @@ pub mod p9317 {
         }
     }
 }
+
+/// Fixture 9318 (F149): elided outputs whose lifetime the copy has only in a projection (`get`:
+/// rustc before about 1.65 leaves it unconstrained, E0581) or not at all (`pin`, `'static`: E0106
+/// in the Referrer's crate on the code before the fix).
+// The output elides the lifetime that the input names, on purpose.
+#[allow(unknown_lints, mismatched_lifetime_syntaxes)]
+pub mod p9318 {
+    use core::marker::PhantomData;
+    use type_leak_test_macro::leak_type;
+
+    pub struct Rel9318<T: ?Sized>(pub PhantomData<*const T>);
+
+    pub struct Wrap9318<'x>(pub &'x u8);
+
+    pub struct Held9318<T>(pub T);
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9318)]
+    impl<T> Held9318<T> {
+        pub fn get<'x>(y: Wrap9318<'x>) -> &u8 {
+            y.0
+        }
+        pub fn pin(x: Rel9318<&'static T>) -> &u8 {
+            let _ = x;
+            &7
+        }
+    }
+}

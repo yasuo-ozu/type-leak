@@ -14,9 +14,9 @@ use crate::analyze::AnalyzeVisitor;
 use crate::context::{Context, Scope};
 use crate::error::{Key, Syntax};
 use crate::util::{
-    binder_declares, binder_lifetimes, has_lifetime, ident_name, is_bare_self, is_std_crate_path,
-    lifetime_name, names_in, primitive_index, same_lifetime, tidy, token_names, tokens_text,
-    type_mentions_self, unwrap_type_group, without_arguments, ReplaceSelf,
+    binder_declares, binder_lifetimes, has_lifetime, ident_name, is_bare_self, is_named,
+    is_std_crate_path, lifetime_name, names_in, primitive_index, same_lifetime, tidy, token_names,
+    tokens_text, type_mentions_self, unwrap_type_group, without_arguments, ReplaceSelf,
 };
 use proc_macro2::{Span, TokenStream};
 use std::collections::HashSet;
@@ -1332,13 +1332,19 @@ impl Elision {
         let with_lifetimes = (inputs.iter())
             .filter(|input| !InputLifetimes::of(Some(&***input)).is_empty())
             .count();
-        if shown.is_one() && with_lifetimes == 1 {
+        // rustc before about 1.65 leaves a lifetime only in a projection unconstrained (E0581),
+        // unless the output names it.
+        let in_projection = |kept: &Lifetime| only_in_projections(&inputs, kept);
+        if shown.is_one() && with_lifetimes == 1 && !self.kept.as_ref().map_or(false, in_projection)
+        {
             return;
         }
         match &self.kept {
             // The lifetime that the inputs named is in what the Visitor wrote (the entry held it),
-            // as the site writes it: what the output takes is not known.
-            Some(kept) if !has_lifetime(&shown.named, kept) => return,
+            // as the site writes it: what the output takes is not known, but for `'static`.
+            Some(kept) if !has_lifetime(&shown.named, kept) && !is_named(&kept.ident, "static") => {
+                return
+            }
             // Only the one elided lifetime that the original had can be named: what was written
             // may have an elided lifetime of its own (`&str` in an argument), which cannot be told
             // from it, and naming both would make them one.
@@ -1526,6 +1532,30 @@ impl<'ast> Visit<'ast> for InputLifetimes {
     }
     fn visit_type_bare_fn(&mut self, _: &'ast TypeBareFn) {}
     fn visit_parenthesized_generic_arguments(&mut self, _: &'ast ParenthesizedGenericArguments) {}
+}
+
+/// Returns `true` if `inputs` name `lifetime`, and only in qualified paths (`<X as Tr<'a>>::A`).
+fn only_in_projections(inputs: &[&mut Type], lifetime: &Lifetime) -> bool {
+    struct Outside<'a>(&'a Lifetime, bool);
+    impl<'ast> Visit<'ast> for Outside<'_> {
+        fn visit_type_path(&mut self, i: &'ast TypePath) {
+            if i.qself.is_none() {
+                syn::visit::visit_type_path(self, i)
+            }
+        }
+        fn visit_lifetime(&mut self, i: &'ast Lifetime) {
+            self.1 |= same_lifetime(i, self.0);
+        }
+    }
+    let mut outside = Outside(lifetime, false);
+    for input in inputs {
+        outside.visit_type(input);
+    }
+    !outside.1
+        && has_lifetime(
+            &InputLifetimes::of(inputs.iter().map(|i| &**i)).named,
+            lifetime,
+        )
 }
 
 /// `true` if the type of a receiver has a reference to `Self` (`self: Pin<&mut Self>`), or to

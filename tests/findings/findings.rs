@@ -8188,7 +8188,8 @@ fn f49_a_lifetime_that_another_input_keeps_breaks_elision() {
     let (referrer, contexts, reasons) = f48_leak(&[Item::Trait(item.clone())]);
     assert!(reasons.is_empty(), "{:?}", reasons);
     assert!(parts_of(&referrer).is_empty());
-    // The copy of `f` and `g` names the output with `'a`, which `x` keeps.
+    // The copy of `f` and `g` names the output with `'a`, which `x` keeps, and so does that of `h`,
+    // which has `'a` only in a projection.
     let referrer = referrer.clone();
     let mut copy = item.clone();
     let projection = common::projection(repeater(), 7);
@@ -8205,7 +8206,7 @@ fn f49_a_lifetime_that_another_input_keeps_breaks_elision() {
         [
             "f -> & 'a u8",
             "g -> & 'a u8",
-            "h -> & u8",
+            "h -> & 'a u8",
             "i -> & u8",
             "j -> & 'a u8",
             "k -> & u8",
@@ -8250,7 +8251,7 @@ fn f49_a_function_pointer_and_fn_sugar_count_each_input() {
     assert_eq!(
         f48_copies(&referrer, &contexts, &items),
         [
-            "struct S < 'a , T : 'a > { f : P < 3usize > , g : fn (P < 0usize >) -> & u8 , \
+            "struct S < 'a , T : 'a > { f : P < 3usize > , g : fn (P < 0usize >) -> & 'a u8 , \
              h : fn ((& 'a u8 , P < 1usize >)) -> & u8 , i : fn (& 'a u8 , P < 1usize >) -> & 'a u8 , }",
             "trait Tr < 'a , T : 'a > { fn m (& self , f : Box < P < 2usize > >) ; \
              fn n (& self , f : Box < dyn Fn (& 'a u8 , P < 1usize >) -> & 'a u8 >) ; }",
@@ -21067,4 +21068,54 @@ fn f148_a_lifetime_that_an_elided_output_takes_is_one_that_it_names() {
         "{:?}",
         referrer.errors()[0].notes
     );
+}
+
+// ── F149 ─────────────────────────────────────────────────────────────────────
+
+/// F149 (fixed): the copy of an elided output kept `-> &u8` where the inputs' one lifetime was only
+/// in a projection, or nowhere (`'static`).
+///
+/// Trigger: `impl S { pub fn m<'x>(y: Rel<'x>) -> &u8 { .. } }`: the copy has `'x` only in the path
+/// through the Repeater, which rustc before about 1.65 leaves unconstrained (E0581). And `fn f(x:
+/// Rel<&'static T>) -> &u8`: the copy's inputs have no lifetime (E0106).
+/// Fix: the Visitor writes the lifetime in the output (`-> &'x u8`, `-> &'static u8`), which
+/// `Substitute` keeps (fixture 9318).
+#[test]
+fn f149_the_copy_writes_the_lifetime_that_an_elided_output_takes_from_a_projection() {
+    let item: ItemImpl = parse_quote!(
+        impl<T> S<T> {
+            pub fn m<'x>(y: Rel<'x>) -> &u8 {
+                y.0
+            }
+            pub fn f(x: Rel2<&'static T>) -> &u8 {
+                &0
+            }
+        }
+    );
+    let mut leaker = common::std_leaker();
+    let context = leaker.intern_impl(&item);
+    let referrer = leaker.into_referrer();
+    let projection = common::projection(repeater(), 7);
+    let mut copy = item.clone();
+    referrer
+        .visitor(context, &projection)
+        .visit_item_impl_mut(&mut copy);
+    let outputs = |copy: &ItemImpl| -> Vec<String> {
+        (copy.items.iter())
+            .filter_map(|member| match member {
+                ImplItem::Fn(f) => Some(format!("{} {}", f.sig.ident, s(&f.sig.output))),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(outputs(&copy), ["m -> & 'x u8", "f -> & 'static u8"]);
+    // A use site with an argument that has a lifetime.
+    let given: Vec<GenericArgument> = vec![parse_quote!(&'q u8)];
+    let mut substitute = referrer
+        .complete_args(context, &given, &projection)
+        .unwrap();
+    substitute.visit_item_impl_mut(&mut copy);
+    assert_eq!(outputs(&copy), ["m -> & 'x u8", "f -> & 'static u8"]);
+    assert!(s(&copy).contains("(& 'q u8 ,)"), "{}", s(&copy));
+    referrer.finish().unwrap();
 }

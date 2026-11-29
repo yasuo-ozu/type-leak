@@ -3151,3 +3151,13 @@ fn a_lifetime_that_an_elided_output_takes_is_kept_by_the_copy() {
     let x = 3u8;
     assert_eq!(*<Local9317 as Tr9317>::m(Rel9317(&x)), 3);
 }
+
+/// Fixture 9318 (F149): the copy's methods return what the originals do.
+#[test]
+fn the_copy_writes_the_lifetime_that_an_elided_output_takes_from_a_projection() {
+    use type_leak_test_leaker::p9318::{Rel9318, Wrap9318};
+    use type_leak_test_referrer::p9318::Local9318;
+    let x = 4u8;
+    assert_eq!(*Local9318::<u8>::get(Wrap9318(&x)), 4);
+    assert_eq!(*Local9318::<u8>::pin(Rel9318(core::marker::PhantomData)), 7);
+}

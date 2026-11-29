@@ -1078,3 +1078,22 @@ pub mod p9317 {
         }
     });
 }
+
+/// 9318 (F149): the copy of the impl on `Local9318<T>` (`Wrap9318` and `Rel9318` are not in scope
+/// here).
+#[allow(unknown_lints, mismatched_lifetime_syntaxes)]
+pub mod p9318 {
+    pub struct Local9318<T>(pub T);
+
+    type_leak_test_leaker::__tl_type_Held9318!(copy [] {
+        impl<T> Local9318<T> {
+            pub fn get<'x>(y: Wrap9318<'x>) -> &u8 {
+                y.0
+            }
+            pub fn pin(x: Rel9318<&'static T>) -> &u8 {
+                let _ = x;
+                &7
+            }
+        }
+    });
+}
