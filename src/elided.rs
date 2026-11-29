@@ -1587,8 +1587,8 @@ impl<'ast> Visit<'ast> for RefersToSelf {
 }
 
 /// Replaces the elided lifetimes that elision counts for the signature around (`&` with none,
-/// `'_`) with a name. A function pointer or `Fn(..)` inside has its own, and an expression is a body
-/// of its own.
+/// `'_`) with a name. A function pointer or `Fn(..)` inside has its own, and an expression is a
+/// body of its own.
 struct Name<'a>(&'a Lifetime);
 
 impl<'a> VisitMut for Name<'a> {
