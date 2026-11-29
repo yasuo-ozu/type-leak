@@ -6,7 +6,7 @@ use crate::elided::{
 use crate::referrer::BoundRecording;
 use crate::repeater::DigitProjectionError;
 use crate::util::{
-    after_head, has_lifetime_bound, is_named, lifetime_name, names_in, parenthesize_bounded,
+    after_head, has_lifetime_bound, is_named, names_in, parenthesize_bounded,
     parenthesize_leading_qualified_path, parenthesize_pointee, predicates_of, projection,
     projection_head, qself_of, same_name, unwrap_type_group, ReplaceSelf, Sorted,
 };
@@ -58,11 +58,23 @@ pub(crate) fn complete_params<'a>(
     given: impl IntoIterator<Item = &'a GenericArgument>,
     recording: Option<BoundRecording>,
 ) -> std::result::Result<Substitute, DigitProjectionError> {
-    let mut substitute = ParamFold::new(generics, recording);
+    let bounds = (generics.type_params())
+        .filter_map(|param| Some((param.ident.unraw(), single_bound(param, generics)?)))
+        .collect();
+    let mut substitute = Substitute {
+        lifetimes: Sorted(HashMap::new()),
+        others: Sorted(HashMap::new()),
+        bounds: Sorted(bounds),
+        recording,
+    };
+    // The lifetimes that a default may bind: none that the generics or the arguments name.
+    let mut names = FreshLifetimes::default();
+    names.reserve(generics);
+    names.reserve(&generics.where_clause);
     let mut lifetime_args = Vec::new();
     let mut other_args = Vec::new();
     for arg in given {
-        substitute.names.reserve(arg);
+        names.reserve(arg);
         match arg {
             GenericArgument::Lifetime(_) => lifetime_args.push(arg),
             GenericArgument::Type(_) | GenericArgument::Const(_) => other_args.push(arg),
@@ -71,17 +83,13 @@ pub(crate) fn complete_params<'a>(
     }
     let mut lifetime_args = lifetime_args.into_iter();
     let mut other_args = other_args.into_iter();
-    let (mut lifetimes, mut others) = (HashMap::new(), HashMap::new());
     for param in &generics.params {
         let missing = || DigitProjectionError::MissingArgument(Box::new(param.clone()));
         match param {
             GenericParam::Lifetime(LifetimeParam { lifetime, .. }) => match lifetime_args.next() {
                 Some(GenericArgument::Lifetime(arg)) => {
-                    substitute
-                        .lifetimes
-                        .insert(lifetime_name(lifetime), arg.clone());
                     let arg = GenericArgument::Lifetime(arg.clone());
-                    lifetimes.insert(lifetime.ident.unraw(), arg);
+                    substitute.lifetimes.insert(lifetime.ident.unraw(), arg);
                 }
                 _ => return Err(missing()),
             },
@@ -93,11 +101,12 @@ pub(crate) fn complete_params<'a>(
                             arg.clone(),
                         )))
                     }
-                    (None, Some(default)) => substitute.default_of(default, Fold::fold_type)?,
+                    (None, Some(default)) => {
+                        substitute.default_of(default, &names, Fold::fold_type)?
+                    }
                     (None, None) => return Err(missing()),
                 };
-                substitute.types.insert(tp.ident.unraw(), ty.clone());
-                others.insert(tp.ident.unraw(), GenericArgument::Type(ty));
+                (substitute.others).insert(tp.ident.unraw(), GenericArgument::Type(ty));
             }
             GenericParam::Const(cp) => {
                 let value: Expr = match (other_args.next(), &cp.default) {
@@ -109,12 +118,13 @@ pub(crate) fn complete_params<'a>(
                             )))
                         }
                     },
-                    (None, Some(default)) => substitute.default_of(default, Fold::fold_expr)?,
+                    (None, Some(default)) => {
+                        substitute.default_of(default, &names, Fold::fold_expr)?
+                    }
                     (None, None) => return Err(missing()),
                 };
                 let arg = GenericArgument::Const(normalize_const_arg(&value));
-                others.insert(cp.ident.unraw(), arg);
-                substitute.consts.insert(cp.ident.unraw(), value);
+                substitute.others.insert(cp.ident.unraw(), arg);
             }
         }
     }
@@ -123,12 +133,7 @@ pub(crate) fn complete_params<'a>(
             arg.clone(),
         )));
     }
-    Ok(Substitute {
-        lifetimes: Sorted(lifetimes),
-        others: Sorted(others),
-        bounds: Sorted(substitute.bounds),
-        recording: substitute.recording,
-    })
+    Ok(substitute)
 }
 
 /// Records `bound`, the bound of the parameter `T` of `T::A`: [`projected()`] writes
@@ -327,69 +332,27 @@ fn unwrap_block(expr: &Expr) -> &Expr {
     }
 }
 
-/// The fold of [`complete_params()`]: it writes the default of a parameter with the arguments of the
-/// parameters before it.
-struct ParamFold {
-    types: HashMap<Ident, Type>,
-    /// The one trait bound of each type parameter that has exactly one, without its associated type
-    /// bindings (`Iterator` for `T: Iterator<Item = u8>`).
-    bounds: HashMap<Ident, Path>,
-    /// The first associated type that could not be written.
-    error: Option<DigitProjectionError>,
-    consts: HashMap<Ident, Expr>,
-    lifetimes: HashMap<String, Lifetime>,
+/// The fold that writes the arguments of a [`Substitute`]: into the items of a copy, and, in
+/// [`complete_params()`], into the default of a parameter with the arguments before it.
+struct ParamFold<'s> {
+    args: &'s Substitute,
     /// The lifetimes that the copy of a signature binds, if the arguments add lifetimes to its inputs.
     names: FreshLifetimes,
-    /// What records the bounds that the defaults write ([`complete_params()`]).
-    recording: Option<BoundRecording>,
+    /// The first associated type that could not be written through a bound.
+    error: Option<DigitProjectionError>,
 }
 
-impl ParamFold {
-    fn new(generics: &Generics, recording: Option<BoundRecording>) -> Self {
-        let mut names = FreshLifetimes::default();
-        names.reserve(generics);
-        names.reserve(&generics.where_clause);
-        let bounds = generics
-            .params
-            .iter()
-            .filter_map(|param| match param {
-                GenericParam::Type(param) => {
-                    let bound = single_bound(param, generics)?;
-                    Some((param.ident.unraw(), bound))
-                }
-                _ => None,
-            })
-            .collect();
-        ParamFold {
-            types: HashMap::new(),
-            bounds,
-            error: None,
-            consts: HashMap::new(),
-            lifetimes: HashMap::new(),
-            names,
-            recording,
-        }
-    }
-
-    /// The `default` of a parameter written by `fold` with the arguments so far, or the first
-    /// associated type in it that could not be written.
-    fn default_of<T: Clone>(
-        &mut self,
-        default: &T,
-        fold: impl FnOnce(&mut Self, T) -> T,
-    ) -> std::result::Result<T, DigitProjectionError> {
-        let value = fold(self, default.clone());
-        match self.error.take() {
-            Some(error) => Err(error),
-            None => Ok(value),
+impl ParamFold<'_> {
+    fn type_of(&self, name: &Ident) -> Option<&Type> {
+        match self.args.others.get(&name.unraw()) {
+            Some(GenericArgument::Type(ty)) => Some(ty),
+            _ => None,
         }
     }
 
     fn type_argument(&self, ty: &Type) -> Option<Type> {
         match ty {
-            Type::Path(TypePath { qself: None, path }) => {
-                self.types.get(&path.get_ident()?.unraw()).cloned()
-            }
+            Type::Path(TypePath { qself: None, path }) => self.type_of(path.get_ident()?).cloned(),
             _ => None,
         }
     }
@@ -397,34 +360,28 @@ impl ParamFold {
     /// The value that `expr` is the const parameter of, in braces (`expr` and the value may be braced
     /// already: see [`braced_const()`]).
     fn const_value(&self, expr: &Expr) -> Option<Expr> {
-        match unwrap_block(expr) {
+        let name = match unwrap_block(expr) {
             Expr::Path(ExprPath {
                 qself: None, path, ..
-            }) => Some(braced_const(self.consts.get(&path.get_ident()?.unraw())?)),
+            }) => path.get_ident()?,
+            _ => return None,
+        };
+        match self.args.others.get(&name.unraw())? {
+            GenericArgument::Const(value) => Some(braced_const(value)),
             _ => None,
         }
-    }
-
-    /// The argument for a bare const parameter, which is parsed as a type argument (`N` in `Foo<N>`).
-    fn const_argument_of(&self, arg: &GenericArgument) -> Option<GenericArgument> {
-        match arg {
-            GenericArgument::Type(Type::Path(TypePath { qself: None, path })) => {
-                let value = self.consts.get(&path.get_ident()?.unraw())?;
-                Some(GenericArgument::Const(normalize_const_arg(value)))
-            }
-            _ => None,
-        }
-    }
-
-    fn lifetime(&self, lifetime: Lifetime) -> Lifetime {
-        self.lifetimes
-            .get(&lifetime_name(&lifetime))
-            .cloned()
-            .unwrap_or(lifetime)
     }
 }
 
-impl syn::fold::Fold for ParamFold {
+impl syn::fold::Fold for ParamFold<'_> {
+    // A bare const parameter is parsed as a type argument (`N` in `Foo<N>`), and becomes a const.
+    fn fold_generic_argument(&mut self, arg: GenericArgument) -> GenericArgument {
+        let name = argument_name(&arg).map(IdentExt::unraw);
+        match name.and_then(|name| self.args.others.get(&name)) {
+            Some(value) => value.clone(),
+            None => syn::fold::fold_generic_argument(self, arg),
+        }
+    }
     fn fold_type(&mut self, ty: Type) -> Type {
         if let Some(arg) = self.type_argument(&ty) {
             return arg;
@@ -432,16 +389,17 @@ impl syn::fold::Fold for ParamFold {
         if let Type::Path(path) = &ty {
             if let Some((name, rest)) = parameter_projection(path) {
                 let name = name.clone();
-                if let Some(value) = self.types.get(&name.unraw()).cloned() {
-                    let bound = self.bounds.get(&name.unraw()).cloned();
-                    record_bound(self.recording.as_ref(), bound.as_ref());
+                if let Some(value) = self.type_of(&name).cloned() {
+                    let bound = self.args.bounds.get(&name.unraw()).cloned();
+                    record_bound(self.args.recording.as_ref(), bound.as_ref());
                     return match projected(self, &name, value, rest, bound) {
                         Ok(projected) => projected,
-                        // `ty` stays, and the error is kept.
+                        // Written for rustc to report; a default fails with the error.
                         Err(ambiguous) => {
+                            let written = (*ambiguous).clone();
                             let error = DigitProjectionError::AmbiguousAssociatedType(ambiguous);
                             self.error.get_or_insert(error);
-                            ty
+                            written
                         }
                     };
                 }
@@ -452,21 +410,56 @@ impl syn::fold::Fold for ParamFold {
         parenthesize_pointee(syn::fold::fold_type(self, ty))
     }
     fn fold_expr(&mut self, expr: Expr) -> Expr {
-        match self.const_value(&expr) {
-            Some(value) => value,
-            None => syn::fold::fold_expr(self, expr),
+        if let Some(value) = self.const_value(&expr) {
+            return value;
+        }
+        // `T::A`: the head of a path is a type in an expression, as `<T>::A` has one.
+        if let Expr::Path(ExprPath {
+            qself: None, path, ..
+        }) = &expr
+        {
+            if let Some(value) = projection_head(path).and_then(|name| self.type_of(name)) {
+                let TypePath { qself, path } =
+                    projection(value.clone(), path, |rest| self.fold_path(rest));
+                return Expr::Path(ExprPath {
+                    attrs: Vec::new(),
+                    qself,
+                    path,
+                });
+            }
+        }
+        syn::fold::fold_expr(self, expr)
+    }
+    // A statement and an arm that start with a block end at it: a const written as one needs
+    // parentheses.
+    fn fold_stmt(&mut self, stmt: Stmt) -> Stmt {
+        match stmt {
+            Stmt::Expr(mut expr, semi) => {
+                let had_block = leading_block(&mut expr).is_some();
+                let mut expr = self.fold_expr(expr);
+                parenthesize_new_leading_block(&mut expr, had_block);
+                Stmt::Expr(expr, semi)
+            }
+            stmt => syn::fold::fold_stmt(self, stmt),
         }
     }
-    fn fold_generic_argument(&mut self, arg: GenericArgument) -> GenericArgument {
-        match self.const_argument_of(&arg) {
-            Some(arg) => arg,
-            None => syn::fold::fold_generic_argument(self, arg),
-        }
+    fn fold_arm(&mut self, mut arm: Arm) -> Arm {
+        let had_block = leading_block(&mut arm.body).is_some();
+        let mut arm = syn::fold::fold_arm(self, arm);
+        parenthesize_new_leading_block(&mut arm.body, had_block);
+        arm
     }
+    // The binder that it made for a signature is its own name.
     fn fold_lifetime(&mut self, lifetime: Lifetime) -> Lifetime {
-        self.lifetime(lifetime)
+        if self.names.made(&lifetime) {
+            return lifetime;
+        }
+        match self.args.lifetimes.get(&lifetime.ident.unraw()) {
+            Some(GenericArgument::Lifetime(value)) => value.clone(),
+            _ => lifetime,
+        }
     }
-    // An item (in a block of a default) has its own scope: the parameters are not its (E0401).
+    // An item (in a block) has its own scope: the parameters are not its (E0401).
     fn fold_item(&mut self, i: Item) -> Item {
         i
     }
@@ -479,7 +472,7 @@ impl syn::fold::Fold for ParamFold {
     }
 }
 
-impl Site for ParamFold {
+impl Site for ParamFold<'_> {
     fn names(&mut self) -> &mut FreshLifetimes {
         &mut self.names
     }
@@ -492,136 +485,7 @@ fn braced_const(value: &Expr) -> Expr {
     parse_quote!({ #value })
 }
 
-/// Writes the arguments of a use site into `args`: each name becomes what `f` returns for it.
-///
-/// `f` gets a name and returns the argument for it, or `None` to keep the name (a generic that the
-/// copy declares itself). It is called once for each name, in order, before anything is replaced; a
-/// returned value is not substituted again. It is asked for:
-///
-/// - a type `T`, also in `T::A` and `<T>::A`;
-/// - the first segment of a longer path in an expression (`T::LEN`, `T::f()`);
-/// - a const `N`, in an expression (`[u8; N]`, `{ N }`) or as an argument;
-/// - a lifetime `'a`, as `a` (never `'static` or `'_`);
-/// - `Self` in a type, as the first segment in an expression (`Self::A`), and in the tokens of a
-///   macro. `Self` alone in an expression is a value, and is not asked.
-///
-/// `f` is also asked for names that are not parameters: a type of one identifier (`u8`, `String`)
-/// and the first segment of a longer path (`std`, `crate`). Return `None` for them. The names that
-/// this crate writes (the binder `'__tl_s0`) are not asked.
-///
-/// It also:
-///
-/// - writes `T::LEN` in an expression as `<value>::LEN` for a `Type` value (another kind of value
-///   keeps the path);
-/// - braces a const once (`[u8; { N }]` with `M` is `[u8; { M }]`);
-/// - parenthesizes a trait object with several bounds behind a reference or a pointer;
-/// - keeps the elided output lifetime of a `fn(..)` or `Fn(..)` when a value adds lifetimes to its
-///   inputs, with a `for<'__tl_s0>` binder: `fn(&U) -> &u8` with `&'static str` is
-///   `for<'__tl_s0> fn(&'__tl_s0 &'static str) -> &'__tl_s0 u8`. A lifetime that a path hides
-///   cannot be named.
-///
-/// [`Substitute`] does the same for the items of an impl.
-///
-/// # Errors
-///
-/// On an error, `args` stay as they were.
-///
-/// - [`DigitProjectionError::UnexpectedArgument`]: a value does not fit the place of its name.
-///   A whole argument (`T` in `Vec<T>`) takes a `Type` or a `Const`. A part of a type (`&T`,
-///   `T::A`) and `Self` in a macro take a `Type`. An expression takes a `Const`, or a `Type` that
-///   is one identifier. A lifetime takes a `Lifetime`.
-/// - [`DigitProjectionError::AmbiguousAssociatedType`]: `T::A` in a type, and the value of `T` is
-///   not one identifier. rustc would refuse `<value>::A` (E0223), and this function knows no
-///   bounds. Write the trait in the copy (`<T as Iterator>::A`): `T` is replaced in it as usual.
-///
-/// ```
-/// # use type_leak::{repeater::DigitProjectionError, *};
-/// # use syn::*;
-/// // `impl Tr<u8> for Host`, for `trait Tr<T> { fn f(&self) -> Option<(T, Self)>; }`.
-/// let mut args: Vec<GenericArgument> = vec![parse_quote!(Option<(T, Self)>)];
-/// substitute_args(args.iter_mut(), |name: &Ident| match name.to_string().as_str() {
-///     "T" => Some(parse_quote!(u8)),
-///     "Self" => Some(parse_quote!(Host)),
-///     _ => None,
-/// })
-/// .unwrap();
-/// assert_eq!(args, [parse_quote!(Option<(u8, Host)>)]);
-///
-/// // `T::Item` for `T` as `IntoIter<u8>` needs its trait: the copy writes it.
-/// let into_iter = |_: &Ident| Some(parse_quote!(IntoIter<u8>));
-/// let mut args: Vec<GenericArgument> = vec![parse_quote!(Option<T::Item>)];
-/// let err = substitute_args(args.iter_mut(), into_iter).unwrap_err();
-/// assert!(matches!(err, DigitProjectionError::AmbiguousAssociatedType(_)));
-/// let mut args: Vec<GenericArgument> = vec![parse_quote!(Option<<T as Iterator>::Item>)];
-/// substitute_args(args.iter_mut(), into_iter).unwrap();
-/// assert_eq!(args, [parse_quote!(Option<<IntoIter<u8> as Iterator>::Item>)]);
-/// ```
-pub fn substitute_args<'a>(
-    args: impl IntoIterator<Item = &'a mut GenericArgument>,
-    mut f: impl FnMut(&Ident) -> Option<GenericArgument>,
-) -> std::result::Result<(), DigitProjectionError> {
-    let answer = |name: &Ident, _: Kind| f(name);
-    substitute_in(answer, args.into_iter().collect(), Mode::Args)
-}
-
-#[derive(Clone, Copy)]
-enum Mode<'b> {
-    /// The arguments of [`substitute_args()`]: a name is asked once whatever its kind, and what does not
-    /// fit is an error.
-    Args,
-    /// The items of an impl, for a [`Substitute`]: a lifetime and a type of one name are two questions,
-    /// `T::A` is written through the one trait bound of `T` (the map), and nothing fails. The second
-    /// field records the bounds written ([`complete_params()`]).
-    Impl(&'b HashMap<Ident, Path>, Option<&'b BoundRecording>),
-}
-
-fn substitute_in<F: FnMut(&Ident, Kind) -> Option<GenericArgument>>(
-    answer: F,
-    mut args: Vec<&mut GenericArgument>,
-    mode: Mode,
-) -> std::result::Result<(), DigitProjectionError> {
-    let mut answers = SiteAnswers::new(answer, matches!(mode, Mode::Impl(..)));
-    // The first pass asks for the names; what it writes is dropped.
-    let mut asking = SiteFold {
-        answers: &mut answers,
-        names: FreshLifetimes::default(),
-        naming: false,
-        mode,
-        error: None,
-    };
-    for arg in &args {
-        asking.fold_generic_argument((**arg).clone());
-    }
-    // The second writes the arguments, with no lifetime of theirs or of a value taken for a name.
-    let mut names = FreshLifetimes::default();
-    for arg in &args {
-        names.reserve(&**arg);
-    }
-    for value in answers.known.values().flatten() {
-        names.reserve(value);
-    }
-    let mut writing = SiteFold {
-        answers: &mut answers,
-        names,
-        naming: true,
-        mode,
-        error: None,
-    };
-    let written: Vec<GenericArgument> = args
-        .iter()
-        .map(|arg| writing.fold_generic_argument((**arg).clone()))
-        .collect();
-    // A `Substitute` leaves what does not fit as it is: rustc reports it.
-    if let Some(error) = writing.error.filter(|_| matches!(mode, Mode::Args)) {
-        return Err(error);
-    }
-    for (arg, written) in args.iter_mut().zip(written) {
-        **arg = written;
-    }
-    Ok(())
-}
-
-/// Writes the arguments of an impl into the items of the copy, as [`substitute_args()`] does.
+/// Writes the arguments of an impl into the items of the copy.
 /// [`Referrer::complete_args()`](crate::Referrer::complete_args) returns it.
 ///
 /// Visit an impl or a trait with it: it writes the items, not the header (generics, trait path, self
@@ -629,9 +493,13 @@ fn substitute_in<F: FnMut(&Ident, Kind) -> Option<GenericArgument>>(
 /// has its own scope. A signature or a type can be visited alone.
 ///
 /// It writes the types and the lifetimes outside types (`&'a self`, `T: 'a`, `where Self: 'a`). It
-/// finds a parameter by name and kind (`'T` and `T` are two). `Self` and other names stay. Where an
-/// argument adds lifetimes to the inputs of a signature, its elided output gets a lifetime of the
-/// function (`fn m<'__tl_s0>(x: L<'b>, y: &'__tl_s0 u8) -> &'__tl_s0 u8`), unless a receiver has one.
+/// finds a parameter by name and kind (`'T` and `T` are two). `Self` and other names stay. A visited
+/// type is written at once, so a written argument is not written again. A const in an expression is
+/// braced once (`[u8; { 3 }]`), and a trait object with several bounds is parenthesized behind a
+/// reference or a pointer. Where an argument adds lifetimes to the inputs of a signature, its elided
+/// output is named: `for<'__tl_s0>` in a function pointer or `Fn(..)`, a lifetime of the function in
+/// a signature (`fn m<'__tl_s0>(x: L<'b>, y: &'__tl_s0 u8) -> &'__tl_s0 u8`), unless a receiver has
+/// one.
 ///
 /// `T::A` becomes `<V as Trait>::A` with the one trait bound of `T` (inline or in the where clause);
 /// without exactly one bound it is `<V>::A`, which rustc refuses (E0223) unless `V` is a type
@@ -681,16 +549,41 @@ pub struct Substitute {
 }
 
 impl Substitute {
-    fn write(&self, arg: &mut GenericArgument) {
-        let answer = |name: &Ident, kind: Kind| {
-            let found = match kind {
-                Kind::Lifetime => &self.lifetimes,
-                Kind::TypeOrConst => &self.others,
-            };
-            found.get(&name.unraw()).cloned()
+    /// The `default` of a parameter written by `fold` with the arguments so far, or the first
+    /// associated type in it that could not be written. `names`: what a binder must not take.
+    fn default_of<'s, T: Clone>(
+        &'s self,
+        default: &T,
+        names: &FreshLifetimes,
+        fold: impl FnOnce(&mut ParamFold<'s>, T) -> T,
+    ) -> std::result::Result<T, DigitProjectionError> {
+        let mut folder = ParamFold {
+            args: self,
+            names: names.clone(),
+            error: None,
         };
-        let mode = Mode::Impl(&self.bounds, self.recording.as_ref());
-        let _ = substitute_in(answer, vec![arg], mode);
+        let value = fold(&mut folder, default.clone());
+        folder.error.map_or(Ok(value), Err)
+    }
+
+    /// Writes `arg` as one unit. A binder takes no lifetime that `arg` or a value written in it names.
+    fn write(&self, arg: &mut GenericArgument) {
+        let mut names = FreshLifetimes::default();
+        names.reserve(&*arg);
+        let named = names_in(&*arg);
+        let lifetimes = (self.lifetimes.iter()).map(|(name, value)| (format!("'{}", name), value));
+        let others = (self.others.iter()).map(|(name, value)| (name.to_string(), value));
+        for (name, value) in lifetimes.chain(others) {
+            if named.contains(&name) {
+                names.reserve(value);
+            }
+        }
+        let mut folder = ParamFold {
+            args: self,
+            names,
+            error: None,
+        };
+        *arg = folder.fold_generic_argument(arg.clone());
     }
 
     fn visit_leading_mut(&mut self, expr: &mut Expr) {
@@ -840,115 +733,6 @@ impl VisitMut for Substitute {
     }
 }
 
-/// What a name is: a lifetime has a name of its own, apart from a type or a const.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Kind {
-    Lifetime,
-    TypeOrConst,
-}
-
-struct SiteAnswers<F> {
-    answer: F,
-    /// Whether a lifetime and a type of one name are two questions, each asked once.
-    by_kind: bool,
-    known: HashMap<(Kind, Ident), Option<GenericArgument>>,
-}
-
-impl<F: FnMut(&Ident, Kind) -> Option<GenericArgument>> SiteAnswers<F> {
-    fn new(answer: F, by_kind: bool) -> Self {
-        SiteAnswers {
-            answer,
-            by_kind,
-            known: HashMap::new(),
-        }
-    }
-
-    fn of(&mut self, name: &Ident, kind: Kind) -> Option<GenericArgument> {
-        let key = (
-            if self.by_kind {
-                kind
-            } else {
-                Kind::TypeOrConst
-            },
-            name.unraw(),
-        );
-        if let Some(answer) = self.known.get(&key) {
-            return answer.clone();
-        }
-        let answer = (self.answer)(name, kind);
-        self.known.insert(key, answer.clone());
-        answer
-    }
-}
-
-struct SiteFold<'f, F> {
-    answers: &'f mut SiteAnswers<F>,
-    names: FreshLifetimes,
-    /// Whether it names the elided lifetime of a signature. The first pass writes nothing.
-    naming: bool,
-    mode: Mode<'f>,
-    /// The first value that did not fit its place, or associated type that could not be written.
-    error: Option<DigitProjectionError>,
-}
-
-impl<F: FnMut(&Ident, Kind) -> Option<GenericArgument>> SiteFold<'_, F> {
-    fn misfit(&mut self, value: GenericArgument) {
-        self.error
-            .get_or_insert(DigitProjectionError::UnexpectedArgument(Box::new(value)));
-    }
-
-    /// The type for `name`, if there is an answer: only a type fits.
-    fn type_for(&mut self, name: &Ident) -> Option<Type> {
-        match self.answers.of(name, Kind::TypeOrConst)? {
-            GenericArgument::Type(ty) => Some(ty),
-            value => {
-                self.misfit(value);
-                None
-            }
-        }
-    }
-
-    /// The type for `name`, the head of a path in an expression. An answer that is no type leaves the
-    /// path and is no error (a module `a` may share its name with a lifetime), except for `Self`.
-    fn head_type_for(&mut self, name: &Ident) -> Option<Type> {
-        if name == "Self" {
-            return self.type_for(name);
-        }
-        match self.answers.of(name, Kind::TypeOrConst)? {
-            GenericArgument::Type(ty) => Some(ty),
-            _ => None,
-        }
-    }
-
-    /// The const for `name`, if there is an answer, written as the expression `{ value }`: a const,
-    /// or for `substitute_args()` a type that is one identifier (a bare const argument is parsed as
-    /// a type). A `Substitute` keeps the name for a type: there it is a local.
-    fn braced_const_for(&mut self, name: &Ident) -> Option<Expr> {
-        let answer = self.answers.of(name, Kind::TypeOrConst)?;
-        if let (GenericArgument::Type(_), Mode::Impl(..)) = (&answer, self.mode) {
-            return None;
-        }
-        match const_argument(&answer) {
-            Some(value) => Some(braced_const(&value)),
-            None => {
-                self.misfit(answer);
-                None
-            }
-        }
-    }
-
-    /// The tokens of a macro, or of a type `syn` does not parse, with `Self` replaced.
-    fn tokens(&mut self, tokens: TokenStream) -> TokenStream {
-        if !names_in(&tokens).contains("Self") {
-            return tokens;
-        }
-        match self.type_for(&Ident::new("Self", Span::call_site())) {
-            Some(self_ty) => ReplaceSelf { self_ty: &self_ty }.replace_tokens(tokens),
-            None => tokens,
-        }
-    }
-}
-
 fn argument_name(arg: &GenericArgument) -> Option<&Ident> {
     match arg {
         GenericArgument::Type(Type::Path(TypePath { qself: None, path })) => path.get_ident(),
@@ -957,16 +741,6 @@ fn argument_name(arg: &GenericArgument) -> Option<&Ident> {
             qself: None,
             path,
         })) if attrs.is_empty() => path.get_ident(),
-        _ => None,
-    }
-}
-
-/// The name that an expression is, alone or in braces. `Self` is a value there.
-fn expression_name(expr: &Expr) -> Option<&Ident> {
-    match unwrap_block(expr) {
-        Expr::Path(ExprPath {
-            qself: None, path, ..
-        }) => path.get_ident().filter(|ident| *ident != "Self"),
         _ => None,
     }
 }
@@ -1015,6 +789,235 @@ fn parenthesize_new_leading_block(expr: &mut Expr, had_block: bool) {
     }
 }
 
+/// Writes the arguments of a use site into `args`: each name becomes what `f` returns for it.
+///
+/// `f` gets a name and returns the argument for it, or `None` to keep the name (a generic that the
+/// copy declares itself). It is called once for each name, in order, before anything is replaced; a
+/// returned value is not substituted again. It is asked for:
+///
+/// - a type `T`, also in `T::A` and `<T>::A`;
+/// - the first segment of a longer path in an expression (`T::LEN`, `T::f()`);
+/// - a const `N`, in an expression (`[u8; N]`, `{ N }`) or as an argument;
+/// - a lifetime `'a`, as `a` (never `'static` or `'_`);
+/// - `Self` in a type, as the first segment in an expression (`Self::A`), and in the tokens of a
+///   macro. `Self` alone in an expression is a value, and is not asked.
+///
+/// `f` is also asked for names that are not parameters: a type of one identifier (`u8`, `String`)
+/// and the first segment of a longer path (`std`, `crate`). Return `None` for them. The names that
+/// this crate writes (the binder `'__tl_s0`) are not asked.
+///
+/// It also:
+///
+/// - writes `T::LEN` in an expression as `<value>::LEN` for a `Type` value (another kind of value
+///   keeps the path);
+/// - braces a const once (`[u8; { N }]` with `M` is `[u8; { M }]`);
+/// - parenthesizes a trait object with several bounds behind a reference or a pointer;
+/// - keeps the elided output lifetime of a `fn(..)` or `Fn(..)` when a value adds lifetimes to its
+///   inputs, with a `for<'__tl_s0>` binder: `fn(&U) -> &u8` with `&'static str` is
+///   `for<'__tl_s0> fn(&'__tl_s0 &'static str) -> &'__tl_s0 u8`. A lifetime that a path hides
+///   cannot be named.
+///
+/// [`Substitute`] does the same for the items of an impl.
+///
+/// # Errors
+///
+/// On an error, `args` stay as they were.
+///
+/// - [`DigitProjectionError::UnexpectedArgument`]: a value does not fit the place of its name.
+///   A whole argument (`T` in `Vec<T>`) takes a `Type` or a `Const`. A part of a type (`&T`,
+///   `T::A`) and `Self` in a macro take a `Type`. An expression takes a `Const`, or a `Type` that
+///   is one identifier. A lifetime takes a `Lifetime`.
+/// - [`DigitProjectionError::AmbiguousAssociatedType`]: `T::A` in a type, and the value of `T` is
+///   not one identifier. rustc would refuse `<value>::A` (E0223), and this function knows no
+///   bounds. Write the trait in the copy (`<T as Iterator>::A`): `T` is replaced in it as usual.
+///
+/// ```
+/// # use type_leak::{repeater::DigitProjectionError, *};
+/// # use syn::*;
+/// // `impl Tr<u8> for Host`, for `trait Tr<T> { fn f(&self) -> Option<(T, Self)>; }`.
+/// let mut args: Vec<GenericArgument> = vec![parse_quote!(Option<(T, Self)>)];
+/// substitute_args(args.iter_mut(), |name: &Ident| match name.to_string().as_str() {
+///     "T" => Some(parse_quote!(u8)),
+///     "Self" => Some(parse_quote!(Host)),
+///     _ => None,
+/// })
+/// .unwrap();
+/// assert_eq!(args, [parse_quote!(Option<(u8, Host)>)]);
+///
+/// // `T::Item` for `T` as `IntoIter<u8>` needs its trait: the copy writes it.
+/// let into_iter = |_: &Ident| Some(parse_quote!(IntoIter<u8>));
+/// let mut args: Vec<GenericArgument> = vec![parse_quote!(Option<T::Item>)];
+/// let err = substitute_args(args.iter_mut(), into_iter).unwrap_err();
+/// assert!(matches!(err, DigitProjectionError::AmbiguousAssociatedType(_)));
+/// let mut args: Vec<GenericArgument> = vec![parse_quote!(Option<<T as Iterator>::Item>)];
+/// substitute_args(args.iter_mut(), into_iter).unwrap();
+/// assert_eq!(args, [parse_quote!(Option<<IntoIter<u8> as Iterator>::Item>)]);
+/// ```
+pub fn substitute_args<'a>(
+    args: impl IntoIterator<Item = &'a mut GenericArgument>,
+    mut f: impl FnMut(&Ident) -> Option<GenericArgument>,
+) -> std::result::Result<(), DigitProjectionError> {
+    let answer = |name: &Ident, _: Kind| f(name);
+    substitute_in(answer, args.into_iter().collect())
+}
+
+fn substitute_in<F: FnMut(&Ident, Kind) -> Option<GenericArgument>>(
+    answer: F,
+    mut args: Vec<&mut GenericArgument>,
+) -> std::result::Result<(), DigitProjectionError> {
+    let mut answers = SiteAnswers::new(answer, false);
+    // The first pass asks for the names; what it writes is dropped.
+    let mut asking = SiteFold {
+        answers: &mut answers,
+        names: FreshLifetimes::default(),
+        naming: false,
+        error: None,
+    };
+    for arg in &args {
+        asking.fold_generic_argument((**arg).clone());
+    }
+    // The second writes the arguments, with no lifetime of theirs or of a value taken for a name.
+    let mut names = FreshLifetimes::default();
+    for arg in &args {
+        names.reserve(&**arg);
+    }
+    for value in answers.known.values().flatten() {
+        names.reserve(value);
+    }
+    let mut writing = SiteFold {
+        answers: &mut answers,
+        names,
+        naming: true,
+        error: None,
+    };
+    let written: Vec<GenericArgument> = args
+        .iter()
+        .map(|arg| writing.fold_generic_argument((**arg).clone()))
+        .collect();
+    if let Some(error) = writing.error {
+        return Err(error);
+    }
+    for (arg, written) in args.iter_mut().zip(written) {
+        **arg = written;
+    }
+    Ok(())
+}
+
+/// What a name is: a lifetime has a name of its own, apart from a type or a const.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Kind {
+    Lifetime,
+    TypeOrConst,
+}
+
+struct SiteAnswers<F> {
+    answer: F,
+    /// Whether a lifetime and a type of one name are two questions, each asked once.
+    by_kind: bool,
+    known: HashMap<(Kind, Ident), Option<GenericArgument>>,
+}
+
+impl<F: FnMut(&Ident, Kind) -> Option<GenericArgument>> SiteAnswers<F> {
+    fn new(answer: F, by_kind: bool) -> Self {
+        SiteAnswers {
+            answer,
+            by_kind,
+            known: HashMap::new(),
+        }
+    }
+
+    fn of(&mut self, name: &Ident, kind: Kind) -> Option<GenericArgument> {
+        let key = (
+            if self.by_kind {
+                kind
+            } else {
+                Kind::TypeOrConst
+            },
+            name.unraw(),
+        );
+        if let Some(answer) = self.known.get(&key) {
+            return answer.clone();
+        }
+        let answer = (self.answer)(name, kind);
+        self.known.insert(key, answer.clone());
+        answer
+    }
+}
+
+struct SiteFold<'f, F> {
+    answers: &'f mut SiteAnswers<F>,
+    names: FreshLifetimes,
+    /// Whether it names the elided lifetime of a signature. The first pass writes nothing.
+    naming: bool,
+    /// The first value that did not fit its place, or associated type that could not be written.
+    error: Option<DigitProjectionError>,
+}
+
+impl<F: FnMut(&Ident, Kind) -> Option<GenericArgument>> SiteFold<'_, F> {
+    fn misfit(&mut self, value: GenericArgument) {
+        self.error
+            .get_or_insert(DigitProjectionError::UnexpectedArgument(Box::new(value)));
+    }
+
+    /// The type for `name`, if there is an answer: only a type fits.
+    fn type_for(&mut self, name: &Ident) -> Option<Type> {
+        match self.answers.of(name, Kind::TypeOrConst)? {
+            GenericArgument::Type(ty) => Some(ty),
+            value => {
+                self.misfit(value);
+                None
+            }
+        }
+    }
+
+    /// The type for `name`, the head of a path in an expression. An answer that is no type leaves the
+    /// path and is no error (a module `a` may share its name with a lifetime), except for `Self`.
+    fn head_type_for(&mut self, name: &Ident) -> Option<Type> {
+        if name == "Self" {
+            return self.type_for(name);
+        }
+        match self.answers.of(name, Kind::TypeOrConst)? {
+            GenericArgument::Type(ty) => Some(ty),
+            _ => None,
+        }
+    }
+
+    /// The const for `name`, if there is an answer, written as the expression `{ value }`: a const,
+    /// or for `substitute_args()` a type that is one identifier (a bare const argument is parsed as
+    /// a type). A `Substitute` keeps the name for a type: there it is a local.
+    fn braced_const_for(&mut self, name: &Ident) -> Option<Expr> {
+        let answer = self.answers.of(name, Kind::TypeOrConst)?;
+        match const_argument(&answer) {
+            Some(value) => Some(braced_const(&value)),
+            None => {
+                self.misfit(answer);
+                None
+            }
+        }
+    }
+
+    /// The tokens of a macro, or of a type `syn` does not parse, with `Self` replaced.
+    fn tokens(&mut self, tokens: TokenStream) -> TokenStream {
+        if !names_in(&tokens).contains("Self") {
+            return tokens;
+        }
+        match self.type_for(&Ident::new("Self", Span::call_site())) {
+            Some(self_ty) => ReplaceSelf { self_ty: &self_ty }.replace_tokens(tokens),
+            None => tokens,
+        }
+    }
+}
+
+/// The name that an expression is, alone or in braces. `Self` is a value there.
+fn expression_name(expr: &Expr) -> Option<&Ident> {
+    match unwrap_block(expr) {
+        Expr::Path(ExprPath {
+            qself: None, path, ..
+        }) => path.get_ident().filter(|ident| *ident != "Self"),
+        _ => None,
+    }
+}
+
 impl<F: FnMut(&Ident, Kind) -> Option<GenericArgument>> syn::fold::Fold for SiteFold<'_, F> {
     fn fold_generic_argument(&mut self, arg: GenericArgument) -> GenericArgument {
         let name = match argument_name(&arg) {
@@ -1041,18 +1044,8 @@ impl<F: FnMut(&Ident, Kind) -> Option<GenericArgument>> syn::fold::Fold for Site
             if let Some((name, rest)) = parameter_projection(path_ty) {
                 let name = name.clone();
                 if let Some(value) = self.type_for(&name) {
-                    let bound = match self.mode {
-                        Mode::Impl(bounds, recording) => {
-                            let bound = bounds.get(&name.unraw()).cloned();
-                            record_bound(recording, bound.as_ref());
-                            bound
-                        }
-                        Mode::Args => None,
-                    };
-                    return match projected(self, &name, value, rest, bound) {
+                    return match projected(self, &name, value, rest, None) {
                         Ok(projected) => projected,
-                        // A `Substitute` writes it, and leaves the failure to rustc.
-                        Err(ambiguous) if matches!(self.mode, Mode::Impl(..)) => *ambiguous,
                         // The bounds of `T` are not known: `ty` stays, and the error is kept.
                         Err(ambiguous) => {
                             let error = DigitProjectionError::AmbiguousAssociatedType(ambiguous);

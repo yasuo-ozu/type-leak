@@ -97,7 +97,7 @@ impl Fresh for WrittenNames<'_> {
 /// The fresh lifetimes `'__tl_s<n>` of a copy at a use site: the first `n` that nothing
 /// [reserved](FreshLifetimes::reserve) takes. It counts the signatures around, so a signature in
 /// the binder of another gets another name (E0496).
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct FreshLifetimes {
     taken: HashSet<String>,
     next: usize,
