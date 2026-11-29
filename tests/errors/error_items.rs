@@ -1709,7 +1709,7 @@ const ROWS: &[Row] = &[
             ),
             (
                 "`super::Other` is a trait path, and a Repeater carries types only",
-                "write `super::Other` with an absolute path (`::<crate>::Other`, with the name of this crate)",
+                "write `super::Other` with an absolute path (`::<crate>::<module>::Other`, with the name of this crate and the path of the module that `super` names)",
             ),
         ],
     },

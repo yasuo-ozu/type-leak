@@ -125,8 +125,9 @@ fn a_relative_trait_of_the_impl_is_written_as_an_absolute_path() {
              (`crate::Tr` for this crate, `::other::Tr` for another crate)",
         )
     );
-    // A longer path, with arguments, and one from the crate: it needs the name of the crate, and a
-    // path of a standard crate has its real absolute path.
+    // A longer path, with arguments, and one from the crate: it needs the name of the crate (and
+    // the path of a module for `self` and `super`), and a path of a standard crate has its real
+    // absolute path.
     for (written, forms) in [
         (
             "m::Tr<u8>",
@@ -136,7 +137,16 @@ fn a_relative_trait_of_the_impl_is_written_as_an_absolute_path() {
             "crate::m::Tr",
             "`::<crate>::m::Tr`, with the name of this crate",
         ),
-        ("super::Tr", "`::<crate>::Tr`, with the name of this crate"),
+        (
+            "super::Tr",
+            "`::<crate>::<module>::Tr`, with the name of this crate and the path of the module that \
+             `super` names",
+        ),
+        (
+            "self::m::Tr",
+            "`::<crate>::<module>::m::Tr`, with the name of this crate and the path of the module \
+             that `self` names",
+        ),
         ("core::ops::Add<u8>", "`::core::ops::Add<u8>`"),
         ("std::fmt::Display", "`::std::fmt::Display`"),
     ] {

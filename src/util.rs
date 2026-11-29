@@ -950,11 +950,9 @@ fn without_crate_prefix(path: &Path) -> Path {
     }
 }
 
-/// The absolute forms of the relative `path`, for a help (`write `Base` with an absolute path (..)`):
-/// a path of `std`, `core` or `alloc` has its real one (`core::fmt::Debug` is `::core::fmt::Debug`); a
-/// path that starts with `crate`, `self` or `super` needs the name of its crate; any other has the
-/// form for this crate and the form for another crate. The arguments stay. `mark` follows the path
-/// (`!` for a macro).
+/// The absolute forms of the relative `path` for a help, `mark` after each (`!` for a macro): the
+/// real one of a `std` path, `::<crate>::..` for one from `crate`, `self` or `super`, else those of
+/// this crate and of another crate. The arguments stay.
 pub(crate) fn absolute_forms(path: &Path, mark: &str) -> String {
     let show = |path: &str| format!("`{}{}`", path, mark);
     if path.leading_colon.is_none() && path.segments.len() > 1 && is_std_crate_path(path) {
@@ -966,10 +964,22 @@ pub(crate) fn absolute_forms(path: &Path, mark: &str) -> String {
     }
     let rest = without_crate_prefix(path);
     let text = tidy(&quote!(#rest));
-    if rest.segments.len() < path.segments.len() {
+    let skipped = path.segments.len() - rest.segments.len();
+    if skipped > 0 {
+        let prefix: Vec<String> = (path.segments.iter().take(skipped))
+            .map(|seg| seg.ident.to_string())
+            .collect();
+        if prefix[0] == "crate" {
+            return format!(
+                "{}, with the name of this crate",
+                show(&format!("::<crate>::{}", text))
+            );
+        }
+        // `self` and `super` name a module, whose path the absolute one needs.
         return format!(
-            "{}, with the name of this crate",
-            show(&format!("::<crate>::{}", text))
+            "{}, with the name of this crate and the path of the module that `{}` names",
+            show(&format!("::<crate>::<module>::{}", text)),
+            prefix.join("::")
         );
     }
     // A path of several segments may start with the name of a crate (`serde::Value`).

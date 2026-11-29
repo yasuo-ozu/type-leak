@@ -14298,7 +14298,8 @@ fn f98_the_example_of_an_absolute_path_is_the_same_for_every_help() {
         ),
         (
             "super::m!()",
-            "write `super::m!` with an absolute path (`::<crate>::m!`, with the name of this crate)",
+            "write `super::m!` with an absolute path (`::<crate>::<module>::m!`, with the name of this \
+             crate and the path of the module that `super` names)",
         ),
         (
             "m::n!()",
