@@ -18949,6 +18949,26 @@ fn f133_a_path_in_the_output_that_a_rule_vouches_for_hides_no_lifetime() {
         "{:?}",
         errors
     );
+    // A std type without a lifetime parameter needs no promise (written as written by a rule that
+    // vouches no `NoLifetimes`); one with a lifetime parameter does.
+    let rule = || Rules::new().primitive().prelude().external_crates();
+    let outputs: [(Type, &[&str]); 5] = [
+        (parse_quote!(::std::collections::HashMap<u8, u8>), &[]),
+        (parse_quote!(::alloc::collections::BTreeMap<u8, u8>), &[]),
+        (parse_quote!(::std::sync::Mutex<u8>), &[]),
+        (parse_quote!(::std::time::Instant), &[]),
+        (
+            parse_quote!(::std::sync::MutexGuard<u8>),
+            &["Self [\":: std :: sync :: MutexGuard\"]"],
+        ),
+    ];
+    for (output, expected) in &outputs {
+        let item: ItemStruct = parse_quote!(
+            pub struct S<'a, T>(pub T, pub &'a u8) where T: Fn(&u8, Self) -> #output;
+        );
+        let (_, errors, _, _) = copied_under(rule(), &item, None);
+        assert_eq!(errors, *expected, "{}", s(output));
+    }
     // The paths that a rule vouched for are written after the removed entries; the parser refuses
     // an empty list and a path with arguments.
     let mut leaker = Leaker::with_rule(hosted_rule().or_if(vouch));
@@ -19482,6 +19502,27 @@ fn f137_a_path_that_may_hide_the_lifetime_of_an_output_counts_for_a_leaked_type(
             ),
             &["Rel<T>"],
             &[],
+        ),
+        // A std type without a lifetime parameter hides none, one with a lifetime parameter may.
+        (
+            parse_quote!(
+                pub trait M<'a, T: 'a> {
+                    fn m(x: &u8, y: Rel<T>) -> ::std::collections::HashMap<u8, Rel<T>>;
+                    fn n(x: &u8, y: Rel<T>) -> ::alloc::collections::BTreeMap<u8, u8>;
+                    fn o(x: &u8, y: Rel<T>) -> ::std::rc::Weak<::core::cell::RefCell<u8>>;
+                }
+            ),
+            &["Rel<T>"],
+            &[],
+        ),
+        (
+            parse_quote!(
+                pub trait M<'a, T: 'a> {
+                    fn m(x: &u8, y: Rel<T>) -> ::std::sync::MutexGuard<u8>;
+                }
+            ),
+            &[],
+            &["ElidedLifetime Rel < T >"],
         ),
         (
             parse_quote!(
