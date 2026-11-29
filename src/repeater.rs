@@ -193,9 +193,9 @@ impl DigitRepeater {
 impl Repeater for DigitRepeater {
     type Projection = DigitProjection;
 
-    /// Returns `pub mod NAME { .. }`, where `NAME` is the last name of the path: the traits, then a
-    /// `const _` that checks that the path names this module (if not, rustc reports E0433 or E0308
-    /// at its last name).
+    /// Returns `#[doc(hidden)] pub mod NAME { .. }`, where `NAME` is the last name of the path: the
+    /// traits, then a private module that checks that the path names this module (if not, rustc
+    /// reports E0433 or E0308 at its last name).
     ///
     /// Write it once, in crate A, the crate that defines the item and has the impls. Do not put it
     /// in the proc-macro crate: the impls are for `()` or for any type, which Rust allows only for a
@@ -238,6 +238,7 @@ impl Repeater for DigitRepeater {
         });
         let check = module_check(&self.path);
         Ok(parse_quote! {
+            #[doc(hidden)]
             pub mod #module {
                 #(#traits)*
                 #check
@@ -565,10 +566,10 @@ impl Parse for DigitProjection {
     }
 }
 
-/// A `const _` that compiles only if `path` is the module it stands in: a function from a trait
-/// object of this module to the same trait at `path`. No module there is E0433, another Repeater
-/// module E0308, both at the last name of `path`.
-fn module_check(path: &Path) -> ItemConst {
+/// A private module that compiles only if `path` is the module it stands in: a function from a
+/// trait object of this module to the same trait at `path`, which needs no lint allowed. No module
+/// there is E0433, another Repeater module E0308, both at the last name of `path`.
+fn module_check(path: &Path) -> ItemMod {
     let at = path
         .segments
         .last()
@@ -576,14 +577,11 @@ fn module_check(path: &Path) -> ItemConst {
         .ident
         .span();
     parse2(quote_spanned! {at =>
-        const _: () = {
-            #[allow(dead_code, unused_qualifications)]
-            fn __type_leak_is_here(
-                x: &dyn self::Repeater0<(), 0, Type = ()>,
-            ) -> &dyn #path::Repeater0<(), 0, Type = ()> {
-                x
-            }
-        };
+        mod __type_leak_check {
+            const _: fn(
+                &dyn super::Repeater0<(), 0, Type = ()>,
+            ) -> &dyn #path::Repeater0<(), 0, Type = ()> = |x| x;
+        }
     })
     .expect("an item")
 }

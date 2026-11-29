@@ -260,6 +260,23 @@ pub mod deny_unused_qualifications {
     type_leak_ui_shim::macros::define_repeater!(pub crate::Repeater);
 }
 
+/// A crate that denies `missing_docs` builds the Repeater module: the module is `#[doc(hidden)]`.
+#[subcrate(::type_leak_ui_shim)]
+pub mod deny_missing_docs {
+    #![deny(missing_docs)]
+    //! A crate with docs.
+    type_leak_ui_shim::macros::define_repeater!(pub crate::Repeater);
+}
+
+/// A crate that forbids the lints of unused code builds the Repeater module: the check in it allows
+/// no lint (an `#[allow]` under `forbid` is E0453).
+#[subcrate(::type_leak_ui_shim)]
+pub mod forbid_unused {
+    #![forbid(dead_code, unused_qualifications, unused, missing_docs)]
+    //! A crate with docs.
+    type_leak_ui_shim::macros::define_repeater!(pub crate::Repeater);
+}
+
 /// The UI checks are made when the package is built; this test shows only that the Leaker's crate of
 /// the copies is a real crate, usable from here, and gives `cargo test` something to build and run.
 #[cfg(test)]

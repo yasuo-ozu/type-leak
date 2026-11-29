@@ -33,6 +33,8 @@ fn the_repeater_definition_has_the_documented_shape() {
         .unwrap();
     assert_eq!(module.ident, "__repeater");
     assert_eq!(module.vis, parse_quote!(pub));
+    // Hidden, so a crate that denies `missing_docs` builds it.
+    assert_eq!(module.attrs, [parse_quote!(#[doc(hidden)])]);
     let items = module.content.expect("the module has items").1;
     assert_eq!(items.len(), 17 + 1);
     for (n, item) in items[..17].iter().enumerate() {
@@ -60,16 +62,13 @@ fn the_repeater_definition_has_the_documented_shape() {
         assert_eq!(*item, Item::Trait(expected), "Repeater{}", n);
     }
     // Then the check that the path names this module: a function from a trait object of the module
-    // to the same trait at the path.
+    // to the same trait at the path, in a private module that needs no lint allowed.
     let check: Item = parse_quote! {
-        const _: () = {
-            #[allow(dead_code, unused_qualifications)]
-            fn __type_leak_is_here(
-                x: &dyn self::Repeater0<(), 0, Type = ()>,
-            ) -> &dyn crate::__repeater::Repeater0<(), 0, Type = ()> {
-                x
-            }
-        };
+        mod __type_leak_check {
+            const _: fn(
+                &dyn super::Repeater0<(), 0, Type = ()>,
+            ) -> &dyn crate::__repeater::Repeater0<(), 0, Type = ()> = |x| x;
+        }
     };
     assert_eq!(items[17], check);
 
