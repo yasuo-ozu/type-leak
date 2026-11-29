@@ -998,8 +998,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Returns the signature whose elision the copy of a type with `context` would break, with the
-    /// lifetimes it adds: the innermost one that has the type in its inputs ([`Elision`]). A path in
-    /// its output that may hide the lifetime counts unless the rule vouches for it.
+    /// lifetimes it adds: the innermost one that has the type in its inputs ([`Elision`]). A path
+    /// in its output that may hide the lifetime counts unless the rule vouches for it.
     fn elision_broken(&mut self, context: &Context) -> Option<(Elision, Vec<Lifetime>)> {
         let elision = self.elisions.last()?.as_ref()?;
         let added = elision.added(context);
@@ -1016,9 +1016,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         broken.then(|| (elision, added))
     }
 
-    /// Returns `true` if `path` in a signature hides no lifetime that a leaked type breaks: the copy
-    /// leaks it too (crate A's impl writes it alone, where that is E0106), or the rule vouches for it.
-    /// `in_predicate`: the signature is in a predicate, where an optional type is written as written.
+    /// Returns `true` if `path` in a signature hides no lifetime that a leaked type breaks: the
+    /// copy leaks it too (crate A's impl writes it alone: E0106), or the rule vouches for it. In a
+    /// predicate (`in_predicate`) an optional type is written as written.
     fn hides_none(&mut self, path: &Path, in_predicate: bool) -> bool {
         let leaked = match path.leading_colon {
             None => !self.is_free_path(path),
@@ -1027,8 +1027,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         leaked || self.answers.no_lifetimes(&*self.rule, path)
     }
 
-    /// The only lifetime of `inputs`, if the binder `lifetimes` declares it and `output` takes it by
-    /// elision ([`Elision::output_elided()`]): the output uses it.
+    /// The only lifetime of `inputs`, if the binder `lifetimes` declares it and `output` takes it
+    /// by elision ([`Elision::output_elided()`]): the output uses it.
     fn elided_in_binder<'t>(
         &mut self,
         lifetimes: Option<&BoundLifetimes>,
@@ -1058,9 +1058,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Like `elision_broken()` for `ty` if it is `Self` or `Self::A`, which `Visitor::with_self()`
-    /// writes as the Leaker's type. Not for the `Self` of an impl or a receiver, nor where the
-    /// Visitor names the lifetime (`Elision::binder`) or the original has none
-    /// (`Elision::lifetimeless`).
+    /// writes as the Leaker's type. Not for an impl's `Self`, a receiver, or where the Visitor
+    /// names the lifetime (`Elision::binder`) or the original has none (`Elision::lifetimeless`).
     fn self_elision_broken(&self, ty: &Type) -> Option<(Elision, Vec<Lifetime>)> {
         if self.position.in_receiver || self.self_scope.written || !is_self_path(ty) {
             return None;
@@ -2041,8 +2040,7 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
 
     /// Returns the conflict if `ty`, leaked whole in `context`, would make a cycle in the copy: it
     /// is in a predicate and a bound of its generics is unstable ([`crate::unstable`]), it names
-    /// `Self` in a predicate of its trait, or [`AnalyzeVisitor::self_predicate()`] or
-    /// [`AnalyzeVisitor::type_predicate()`] finds it.
+    /// `Self` in a predicate of its trait, or `self_predicate()` or `type_predicate()` finds it.
     fn env_cycle(&mut self, ty: &Type, context: &Context) -> Option<Checked> {
         match self.env_unstable_bound(context, false) {
             Some(unstable) => {
@@ -2195,14 +2193,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
             .cloned()
     }
 
-    /// Returns the where predicate of `context` that holds `ty`, is on a type that is no generic and
-    /// holds a type that must be leaked (`Pair<T, T>: Clone`), if it is the predicate being
-    /// visited: the copy writes it with a path through the Repeater, whose impl needs the
-    /// predicate, and the impl that proves it may need it too (a derived `Clone` needs `T: Clone`;
-    /// E0277). Not one of `Sized` only, which rustc proves by the fields, nor one that names `Self`
-    /// (`self_predicate()`, `trait_cycle()`), nor in a context without a type or const generic,
-    /// where an impl proves it for its types. A type outside the predicate is not concerned: the
-    /// copy writes the leaked types in it as written.
+    /// Returns the visited where predicate of `context` that holds `ty` and a leaked type, on a
+    /// type that is no generic (`Pair<T, T>: Clone`): the impl that proves it may need it (E0277).
+    /// Not `Sized` only, naming `Self`, or in a context with no type or const generic.
     fn type_predicate(&mut self, ty: &Type, context: &Context) -> Option<WherePredicate> {
         let generic = |param: &GenericParam| !matches!(param, GenericParam::Lifetime(_));
         let parameter_self = matches!(
@@ -2311,8 +2304,8 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     /// Like `env_unstable_bound()`, and with `all` every unstable bound, not the first: the one
-    /// that names a leaked type, then each that names `Self::A` or a projection. What one blames does
-    /// not hide another.
+    /// that names a leaked type, then each that names `Self::A` or a projection. What one blames
+    /// does not hide another.
     fn env_unstable_bounds(
         &mut self,
         context: &Context,
@@ -4610,8 +4603,7 @@ impl AssocSelf {
 
 /// The types to report for a method lifetime that the copy would leave unconstrained: while every
 /// way in `anchors` (types by address, from an input down to an occurrence) meets a type that
-/// `leaked` tells (`Some(whole)`), the next such type on each way. A `whole` one keeps the
-/// lifetime.
+/// `leaked` tells (`Some(whole)`), the next such one on each way. A `whole` one keeps the lifetime.
 fn unconstraining_types(
     anchors: &[Vec<usize>],
     leaked: impl Fn(usize) -> Option<bool>,
