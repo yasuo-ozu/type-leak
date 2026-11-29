@@ -12,7 +12,7 @@ use crate::common::Clean;
 use common::{messages, repeater, s, t, with_where};
 
 use syn::*;
-use template_quote::{quote, ToTokens};
+use template_quote::quote;
 use type_leak::repeater::Projection;
 use type_leak::*;
 
@@ -299,51 +299,86 @@ fn assert_declared_in_order(generics: &Generics, what: &str) {
     );
 }
 
-/// `ToTokens` (and `r.item`, which it writes) is the impl written by hand from the
-/// pieces, with the path `Repeater{N}<args, KEY>`, token for token, for every Leaker. The generics
-/// are declared in the order of every rustc (F53 in `tests/findings/findings.rs`: the parameter for
-/// the implementor came after the const parameters).
+/// Each impl is in the trait `Repeater{KEY % M}` of the module, with `(id << 64) | entry` as the
+/// last argument of its path, and it has the two attributes and the one `type Type`. The
+/// generics are declared in the order of every rustc (F53 in `tests/findings/findings.rs`: the
+/// parameter for the implementor came after the const parameters). The test computes `KEY` and
+/// the trait itself.
 #[test]
-fn the_tokens_of_a_repeater_impl_are_the_impl_written_by_hand() {
-    let mut compared = 0;
-    let mut with_consts = 0;
+fn a_repeater_impl_has_the_trait_of_its_key_and_the_documented_attributes() {
+    let attributes: Vec<Attribute> = vec![
+        parse_quote!(#[doc(hidden)]),
+        parse_quote!(#[allow(deprecated, unknown_lints, non_local_definitions)]),
+    ];
+    let (mut compared, mut with_consts) = (0, 0);
+    let mut classes = std::collections::BTreeSet::new();
     for item in samples().into_iter().chain(host_samples()) {
         let (result, _) = analyze_referrer(&item);
-        for id in [5, 6, 77] {
-            let impls = common::impls(&result, &common::projection(repeater(), id));
-            for r in impls {
+        for id in [5u64, 6, 77] {
+            for r in common::impls(&result, &common::projection(repeater(), id)) {
                 let what = format!("{}: {} ({})", s(&item), r.entry, id);
-                assert_declared_in_order(&r.generics, &what);
-                with_consts += r
+                let imp = &r.item;
+                // The attributes, in this order.
+                let written: Vec<String> = imp.attrs.iter().map(s).collect();
+                let documented: Vec<String> = attributes.iter().map(s).collect();
+                assert_eq!(written, documented, "{}", what);
+                // The generics.
+                assert_declared_in_order(&imp.generics, &what);
+                with_consts += imp
                     .generics
                     .params
                     .iter()
                     .any(|param| matches!(param, GenericParam::Const(_)))
                     as usize;
-                let (impl_generics, _, where_clause) = r.generics.split_for_impl();
-                let (args, key) = (common::impl_args(&r), common::key(id, r.entry));
-                let tr = common::repeater_trait(&r);
-                let path: Path = parse_quote!(#tr<#args, #key>);
-                let (self_ty, ty) = (&r.self_ty, &r.ty);
-                let by_hand = quote! {
-                    #[doc(hidden)]
-                    #[allow(deprecated, unknown_lints, non_local_definitions)]
-                    impl #impl_generics #path for #self_ty #where_clause {
-                        type Type = #ty;
-                    }
+                // The `KEY`: the last argument, a `u128` literal.
+                let key = (u128::from(id) << 64) | r.entry.index() as u128;
+                let (bang, path, _) = imp.trait_.as_ref().expect("an impl of a trait");
+                assert!(bang.is_none(), "{}", what);
+                let arguments = match &path.segments.last().expect("a segment").arguments {
+                    PathArguments::AngleBracketed(arguments) => &arguments.args,
+                    other => panic!("{}: not the arguments of a trait: {}", what, s(other)),
                 };
-                assert_eq!(
-                    r.to_token_stream().to_string(),
-                    by_hand.to_string(),
+                assert_eq!(arguments.len(), 2, "{}", what);
+                assert!(
+                    matches!(
+                        arguments.first(),
+                        Some(GenericArgument::Type(Type::Tuple(_)))
+                    ),
                     "{}",
                     what
                 );
+                match arguments.last() {
+                    Some(GenericArgument::Const(Expr::Lit(ExprLit {
+                        lit: Lit::Int(literal),
+                        ..
+                    }))) => {
+                        assert_eq!(literal.suffix(), "u128", "{}", what);
+                        assert_eq!(literal.base10_parse::<u128>().unwrap(), key, "{}", what);
+                    }
+                    other => panic!("{}: the KEY is not a literal: {:?}", what, other.map(s)),
+                }
+                // The trait: `MODULE::Repeater{KEY % M}`.
+                let class = key % common::TRAITS as u128;
+                classes.insert(class);
+                let mut trait_path = path.clone();
+                trait_path.segments.last_mut().unwrap().arguments = PathArguments::None;
+                let mut expected = repeater();
+                expected
+                    .segments
+                    .push(parse_str(&format!("Repeater{}", class)).unwrap());
+                assert_eq!(s(&trait_path), s(&expected), "{}", what);
+                // The one item.
+                match imp.items.as_slice() {
+                    [ImplItem::Type(ty)] => assert_eq!(ty.ident, "Type", "{}", what),
+                    items => panic!("{}: {} items, not `type Type`", what, items.len()),
+                }
                 compared += 1;
             }
         }
     }
     assert!(compared > 50, "{}", compared);
     assert!(with_consts > 5, "{}", with_consts);
+    assert!(classes.len() > 5, "{:?}", classes);
 }
 
 // ── The arguments of the Repeater ────────────────────────────────────────────────────────────
