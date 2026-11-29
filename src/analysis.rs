@@ -25,7 +25,7 @@ use std::hash::{Hash, Hasher};
 use syn::visit::Visit;
 use syn::{
     FnArg, GenericArgument, Ident, Lifetime, Path, PathArguments, ReturnType, Signature, Type,
-    TypeGroup, TypeParamBound, TypeParen, TypePath, TypePtr, TypeSlice,
+    TypeGroup, TypeImplTrait, TypeParamBound, TypeParen, TypePath, TypePtr, TypeSlice,
 };
 use template_quote::ToTokens;
 
@@ -646,6 +646,16 @@ pub(crate) fn unconstrained_in_output(sig: &Signature) -> Vec<Lifetime> {
     }
     for param in generics.type_params() {
         token_names(param.bounds.to_token_stream(), &mut bounded);
+    }
+    // The bounds of an `impl Trait` argument are those of a type parameter.
+    struct ImplBounds<'n>(&'n mut HashSet<String>);
+    impl<'ast> Visit<'ast> for ImplBounds<'_> {
+        fn visit_type_impl_trait(&mut self, i: &'ast TypeImplTrait) {
+            token_names(i.bounds.to_token_stream(), self.0);
+        }
+    }
+    for input in &sig.inputs {
+        ImplBounds(&mut bounded).visit_fn_arg(input);
     }
     let mut output = names_in(&sig.output);
     if let Some(kept) = Elision::of_signature(sig, &[]).and_then(|elision| elision.kept) {

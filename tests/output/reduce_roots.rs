@@ -805,9 +805,9 @@ fn assert_unconstrained(item: &ItemTrait, lifetime: &str) {
 /// Methods whose input `x: {x}` holds a trait object that defaults to `'b`, and where the copy
 /// still has `'b` late-bound as the trait has it, or early-bound in both: an input keeps `'b`
 /// where it is written (the receiver, a reference, also in a tuple, an array, a slice, a pointer or
-/// parentheses), a bound or a where predicate names it, the return type does not mention it, or
-/// another lifetime is the one of the return type.
-const CONSTRAINED: [&str; 15] = [
+/// parentheses), a bound (also of an `impl Trait` argument) or a where predicate names it, the
+/// return type does not mention it, or another lifetime is the one of the return type.
+const CONSTRAINED: [&str; 16] = [
     "fn f<'b>(&'b self, x: {x}) -> &'b ();",
     "fn f<'b>(&'b mut self, x: {x}) -> &'b ();",
     "fn f<'b>(self: &'b Self, x: {x}) -> &'b ();",
@@ -821,6 +821,7 @@ const CONSTRAINED: [&str; 15] = [
     "fn f<'b, T: 'b>(&self, x: {x}, y: T) -> &'b ();",
     "fn f<'b>(&self, x: {x}) -> &'b () where Self: 'b;",
     "fn f<'b, T>(&self, x: {x}, t: T) -> &'b () where T: ::p::Bound<'b>;",
+    "fn f<'b>(&self, x: {x}, t: impl ::p::Bound<'b>) -> &'b ();",
     "fn f<'b>(&self, x: {x}) -> ();",
     "fn f<'b, 'c>(&self, x: {x}, y: &'c ()) -> &'c ();",
 ];

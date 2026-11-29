@@ -3171,3 +3171,12 @@ fn the_lifetimes_of_an_impl_trait_argument_do_not_count_for_elision() {
     let z = Rel9319::<u8>(core::marker::PhantomData);
     assert_eq!(*LocalW9319::<u8>::m(1u8, &y, z), 5);
 }
+
+/// Fixture 9320 (F151): the copy implements the trait.
+#[test]
+fn a_lifetime_in_the_bounds_of_an_impl_trait_argument_is_bounded() {
+    use type_leak_test_leaker::p9320::{Rel9320, Tr9320};
+    use type_leak_test_referrer::p9320::Local9320;
+    let x = 6u8;
+    assert_eq!(*<Local9320 as Tr9320>::m(0u8, Rel9320(&x)), 6);
+}

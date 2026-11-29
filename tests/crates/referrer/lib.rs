@@ -1111,3 +1111,17 @@ pub mod p9319 {
         }
     });
 }
+
+/// 9320 (F151): the copy of the impl for `Local9320` (`Rel9320` is not in scope here).
+pub mod p9320 {
+    pub struct Local9320;
+
+    type_leak_test_leaker::__tl_type_S9320!(copy [] {
+        impl ::type_leak_test_leaker::p9320::Tr9320 for Local9320 {
+            fn m<'x>(a: impl ::type_leak_test_leaker::p9320::Q9320<'x>, y: Rel9320<'x>) -> &'x u8 {
+                let _ = a;
+                y.0
+            }
+        }
+    });
+}

@@ -21184,3 +21184,56 @@ fn f150_the_lifetimes_of_an_impl_trait_argument_do_not_count_for_elision() {
         referrer.finish().unwrap();
     }
 }
+
+// ── F151 ─────────────────────────────────────────────────────────────────────
+
+/// F151 (fixed): a lifetime in the bounds of an `impl Trait` argument did not bound it.
+///
+/// Trigger: `impl ::p::Tr for S { fn m<'x>(a: impl ::p::Q<'x>, y: Rel<'x>) -> &'x u8 { .. } }`: the
+/// bound makes `'x` early-bound, in the trait and in the copy, so the copy builds, but the Leaker
+/// gave `UnconstrainedLifetime` at `Rel<'x>`, as it did not for `fn m<'x, A: ::p::Q<'x>>(a: A, ..)`.
+/// Fix: the bounds of an `impl Trait` argument count as those of a type parameter (fixture 9320).
+#[test]
+fn f151_a_lifetime_in_the_bounds_of_an_impl_trait_argument_is_bounded() {
+    let rows: Vec<(Item, Vec<String>, Vec<&str>)> = vec![
+        (
+            parse_quote!(
+                impl ::p::Tr for S {
+                    fn m<'x>(a: impl ::p::Q<'x>, y: Rel<'x>) -> &'x u8 {
+                        y.0
+                    }
+                }
+            ),
+            vec![],
+            vec!["Rel < 'x >"],
+        ),
+        (
+            parse_quote!(
+                impl ::p::Tr for S {
+                    fn m<'x>(a: impl Sized + 'x, y: Rel<'x>) -> &'x u8 {
+                        y.0
+                    }
+                }
+            ),
+            vec![],
+            vec!["Rel < 'x >"],
+        ),
+        // A bound without `'x` does not bound it.
+        (
+            parse_quote!(
+                impl ::p::Tr for S {
+                    fn m<'x>(a: impl Sized, y: Rel<'x>) -> &'x u8 {
+                        y.0
+                    }
+                }
+            ),
+            vec!["UnconstrainedLifetime Rel < 'x >".to_string()],
+            vec![],
+        ),
+    ];
+    for (item, errors, entries) in &rows {
+        let (found_errors, found_entries, _) = f148_leak(item);
+        assert_eq!(found_errors, *errors, "{}", s(item));
+        assert_eq!(found_entries, *entries, "{}", s(item));
+    }
+}

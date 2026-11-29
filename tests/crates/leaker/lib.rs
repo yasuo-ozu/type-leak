@@ -4103,3 +4103,30 @@ pub mod p9319 {
         }
     }
 }
+
+/// Fixture 9320 (F151): a method lifetime in the bound of an `impl Trait` argument, beside a leaked
+/// type that names it. The Leaker reported `UnconstrainedLifetime`, so this crate failed to build on
+/// the code before the fix.
+pub mod p9320 {
+    use type_leak_test_macro::leak_type;
+
+    pub struct Rel9320<'x>(pub &'x u8);
+
+    pub trait Q9320<'x> {}
+
+    impl<'x> Q9320<'x> for u8 {}
+
+    pub trait Tr9320 {
+        fn m<'x>(a: impl Q9320<'x>, y: Rel9320<'x>) -> &'x u8;
+    }
+
+    pub struct S9320;
+
+    #[leak_type(helper = crate::__macro, repeater = crate::Repeater, module = crate::p9320)]
+    impl ::type_leak_test_leaker::p9320::Tr9320 for S9320 {
+        fn m<'x>(a: impl ::type_leak_test_leaker::p9320::Q9320<'x>, y: Rel9320<'x>) -> &'x u8 {
+            let _ = a;
+            y.0
+        }
+    }
+}
