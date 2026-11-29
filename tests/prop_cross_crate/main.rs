@@ -272,6 +272,10 @@
 //!   pairs of a parameter and a signature (`inst_elided`), and those with a replaced entry in the
 //!   inputs (`inst_elided_entry`), each with the pairs the instantiation could have made
 //!   (`*_candidates`).
+//! - **A host with a lifetime** (`host_lifetime = true`, `gen::TAG_HOST_LIFETIME`): the copy of a
+//!   trait is an impl for `Host<'host>`, which `Visitor::with_self()` writes for `Self`, so an entry
+//!   that names `Self` adds `'host` to the inputs of a method whose elided output the copy names
+//!   (F140). The checks compare the copy for `Host<'static>`.
 //! - **Shadowing** (`shadow(N)`, `prop.rs: shadow_check()`): the item is copied inside a module and a
 //!   block that declare names its entries start with: the visitor must leave those entries.
 //! - **Unique names**: each copy is in a module of its own (`c<id>`), so a relative path that it keeps by
@@ -317,14 +321,17 @@
 //!
 //! What the macro analyzes besides `intern_*`: a fifth of the structs, enums and unions are
 //! analyzed nested in `enter_generics` (`View::visit_item`, its generics are local) or in
-//! `enter_generics` (no `Self`), a tenth of the traits nested in `enter_generics`, another tenth with
-//! `enter_trait`, and a third of the impls whose generics name no leaked type with `enter_impl`,
-//! where only the arguments of the trait are visited (the shape of a macro that resolves the trait
-//! by its name), and only those and the self type are compared. What it cannot express: the
-//! impls nested in `enter_generics` (the rewritten self type is the `Self` of the entries, which the nested
-//! contexts do not give; the macro cannot write a nested impl's own `Self`), and `enter_trait` for a
-//! trait with a generic associated type (the scope does not know its items). A struct, an enum, a
-//! union or a trait nested in `enter_generics` names its own `Self` (`nested_self` below): the macro
+//! `enter_generics` (no `Self`), a tenth of the traits nested in `enter_generics`, another tenth
+//! with `enter_trait`, and a third of the trait impls whose generics name no leaked type with
+//! `enter_impl`, where only the arguments of the trait are visited (the shape of a macro that
+//! resolves the trait by its name), and only those are compared (an inherent impl has none: its
+//! draw goes to `intern_impl`). An impl's self type is no position: the copy names it by crate A's
+//! alias. What it cannot express: the impls nested in `enter_generics` (the macro cannot write a
+//! nested impl's own `Self`), `enter_trait` for a trait with a generic associated type (the scope
+//! does not know its items), and a copy on another self type: the copy's header is crate A's own
+//! self type, so what the header implies holds in the copy, and the fixes of the context of `Self`
+//! (F143, F144, F146) are seen only by the fixtures (9311, 9313, 9315). A struct, an enum, a union
+//! or a trait nested in `enter_generics` names its own `Self` (`nested_self` below): the macro
 //! writes its entries for the Leaker's type with the closure of `Visitor::with_nested_self()`, and
 //! the check writes the Leaker's type for a `Self` that no entry has.
 //!
@@ -3001,29 +3008,28 @@ impl Expect {
     }
 }
 
-/// The forced shapes. The classification of `SHAPE_TAGS` (measured over the seeds 1 to 16, 60 cases;
-/// accepted/rejected of the items with the tag): forced, with no accepted item of the tag,
-/// `self_in_default` (0/56) and
-/// `unreadable_value` (with `values`) and `forced:value_path` (with `values`, 0/1420: the shape is
-/// the tag that the text of the item gives, `gen::forced_value_path()`, so it is on no item that
-/// the Leaker accepts; the plain tag `value_path`, with the discriminants, `Vec::new()` where the
-/// prelude is allowed, `enter_impl` and the impls of an item with such a body, is on 186 accepted
-/// and 1596 rejected); forced in part, where the tag of the shape is also on items that are
-/// accepted and the shape is the tag `gen::FORCED_*` that the text gives:
-/// `self_in_trait_predicate` (741/565: a bound `T: AsRef<Self>` has it too), `impl_header_self`
-/// (71/177: a self type that no leaked type of names the generic), `macro_path` (22/207: an impl
-/// takes the tag of its type, `enter_impl` does not read signatures), `elided_arg` (44/314: a type of
-/// another crate is written as it is) and `discriminant` (189/85: the constants of the Leaker's crate
-/// by an absolute path are written as they are); not forced, `self_without_meaning` (a `Self` that
-/// `enter_generics` gives no meaning is no error of the Leaker's: it was forced, 0/211, while it was
-/// the reason `SelfWithoutMeaning`, and a relative path around it was an error until the reasons
-/// named the obstacle; now neither is, unless another fault keeps the type around it from being
-/// leaked whole), `nested_self_in_bounds` (it was forced, 0/319, while it was the reason
+/// The forced shapes. The classification of `SHAPE_TAGS` (measured over the seeds 1 to 16, 60
+/// cases; accepted/rejected of the items with the tag): forced, with no accepted item of the tag,
+/// `self_in_default` (0/56) and `unreadable_value` (with `values`) and `forced:value_path` (with
+/// `values`, 0/1420: the shape is the tag that the text of the item gives,
+/// `gen::forced_value_path()`, so it is on no item that the Leaker accepts; the plain tag
+/// `value_path`, with the discriminants, `Vec::new()` where the prelude is allowed, `enter_impl`
+/// and the impls of an item with such a body, is on 186 accepted and 1596 rejected); forced in
+/// part, where the tag of the shape is also on items that are accepted and the shape is the tag
+/// `gen::FORCED_*` that the text gives: `self_in_trait_predicate` (741/565: a bound `T:
+/// AsRef<Self>` has it too), `macro_path` (22/207: an impl takes the tag of its type, `enter_impl`
+/// does not read signatures), `elided_arg` (44/314: a type of another crate is written as it is)
+/// and `discriminant` (189/85: the constants of the Leaker's crate by an absolute path are written
+/// as they are); not forced, `self_without_meaning` (a `Self` that `enter_generics` gives no
+/// meaning is no error of the Leaker's: it was forced, 0/211, while it was the reason
+/// `SelfWithoutMeaning`, and a relative path around it was an error until the reasons named the
+/// obstacle; now neither is, unless another fault keeps the type around it from being leaked
+/// whole), `nested_self_in_bounds` (it was forced, 0/319, while it was the reason
 /// `NestedSelfInBounds`: an entry for any type now, which the Leaker must accept) and
 /// `nested_self_in_bounds_option` (315/11: the macro option that took the risk is gone, the draw
-/// stays; the Leaker must accept it), `macro_call` (429/312: the Leaker's own macro by an absolute path is
-/// written as it is), `qualified_path` (509/174: `<T>::Item` is a generic's) and `wide_const`
-/// (6600/1947, no shape of its own that rejects).
+/// stays; the Leaker must accept it), `macro_call` (429/312: the Leaker's own macro by an absolute
+/// path is written as it is), `qualified_path` (509/174: `<T>::Item` is a generic's) and
+/// `wide_const` (6600/1947, no shape of its own that rejects).
 const FORCED: &[Forced] = &[
     Forced {
         tag: gen::TAG_SELF_IN_DEFAULT,

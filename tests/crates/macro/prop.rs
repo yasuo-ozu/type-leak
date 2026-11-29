@@ -140,8 +140,9 @@ pub(crate) struct Args {
     /// The Leaker vouches that every bare name in generic arguments is a type
     /// (`Rules::bare_types()`), unless `bare_types = false`.
     bare_types: bool,
-    /// A trait (not nested, not declared again): the host of the copy has a lifetime, `Host<'host>`,
-    /// which the copy's impl declares, and the Visitor writes it for `Self` (`with_self()`).
+    /// A trait (not nested, not declared again): the host of the copy has a lifetime,
+    /// `Host<'host>`, which the copy's impl declares, and the Visitor writes it for `Self`
+    /// (`with_self()`).
     host_lifetime: bool,
     /// `TYPE_LEAK_PROP_CUT`: the copy is that of the item with what crate B's macro cuts taken out
     /// ([`crate::cut::cut_item()`]); the Leaker's analysis is that of the whole item, and the macro
@@ -4690,7 +4691,8 @@ fn comparable(copy: &Item, item: &Item, args: &Args, host: Option<&Host>) -> Vec
         _ => None,
     };
     let mut out = Vec::new();
-    // The host `Host<'host>` that the Visitor wrote is the checks' `Host<'static>` ([`host_arg()`]).
+    // The host `Host<'host>` that the Visitor wrote is the checks' `Host<'static>`
+    // ([`host_arg()`]).
     let host_lifetime = [(parse_quote!('host), parse_quote!('static))];
     for (j, (mut pos, orig)) in copied.into_iter().zip(original).enumerate() {
         if has_no_witness(&orig) {

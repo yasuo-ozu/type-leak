@@ -70,21 +70,21 @@
 //! (`Config::primitive`).
 //!
 //! Shapes made for the reasons and the causes that random types rarely reach (each a small share of
-//! the items, decided by the hash of the state, which draws nothing, and put as a tag on what the item
-//! writes: `TAG_NESTED_SELF_BOUNDS` and the tags after it, `main.rs` `SHAPE_TAGS` counts them):
-//! `Self` in a struct, an enum or a union analyzed in `enter_generics` (no error: rustc reports it),
-//! in the default of a parameter of a trait (`DefaultNeedsItself`), in a where predicate of a trait
-//! on a type of the module (a `BoundCycle`) and in the generics of an impl whose self type uses
-//! them (a `BoundCycle`); a field that names `Self` next to a generic whose bound does, in the items
-//! nested in `enter_generics` (an entry for any type, no error); with `values`, a glob
-//! import or a `macro_rules!` in a body (`Unreadable`) and a relative `use`; a macro that expands
-//! to an array length (`two!()`, by its bare name: a cause of the kind `Macro`, or by an absolute
-//! path), macro calls in values; `Rl<'_>` as an argument; an enum with discriminants that are
-//! constants, types and macros; `<T>::Item`; and const parameters of the types that are not
-//! `usize`, `bool`, `i32`, `u8` and `char`. Not reachable: `ConstWithoutSlot` (a const parameter of
-//! an alias type) and a cause of the kind `Lifetime` (a lifetime that no scope declares). The paths
-//! of kind `Unknown` (the root of a `use`, `<T>::X`) are in the `paths` of the
-//! errors, which the report of the macro does not carry.
+//! the items, decided by the hash of the state, which draws nothing, and put as a tag on what the
+//! item writes: `TAG_NESTED_SELF_BOUNDS` and the tags after it, `main.rs` `SHAPE_TAGS` counts
+//! them): `Self` in a struct, an enum or a union analyzed in `enter_generics` (no error: rustc
+//! reports it), in the default of a parameter of a trait (`DefaultNeedsItself`), in a where
+//! predicate of a trait on a type of the module (a `BoundCycle`) and in the generics of an impl
+//! whose self type uses them (accepted: the self type is no entry); a field that names `Self` next
+//! to a generic whose bound does, in the items nested in `enter_generics` (an entry for any type,
+//! no error); with `values`, a glob import or a `macro_rules!` in a body (`Unreadable`) and a
+//! relative `use`; a macro that expands to an array length (`two!()`, by its bare name: a cause of
+//! the kind `Macro`, or by an absolute path), macro calls in values; `Rl<'_>` as an argument; an
+//! enum with discriminants that are constants, types and macros; `<T>::Item`; and const parameters
+//! of the types that are not `usize`, `bool`, `i32`, `u8` and `char`. Not reachable:
+//! `ConstWithoutSlot` (a const parameter of an alias type) and a cause of the kind `Lifetime` (a
+//! lifetime that no scope declares). The paths of kind `Unknown` (the root of a `use`, `<T>::X`)
+//! are in the `paths` of the errors, which the report of the macro does not carry.
 //!
 //! The shapes that the Leaker must reject under every setting are forced (`FORCED_*` and some of the
 //! tags above, `main.rs` `FORCED`): an item that has one is left out of the acceptance floors, and
@@ -225,7 +225,9 @@ pub struct Features {
     /// predicates to the parameter, and prints `T: Fn(A) -> (&'static dyn X) + Y` (F8, fixed: on by
     /// default). Off, the generator parenthesizes the return type itself.
     pub bound_merge_syntax: bool,
-    /// `Self: 'y` in a method of an impl or a struct: the copy lacks `T: 'y` of `Self = S<T>` (E0309).
+    /// `Self: 'y` in a method of an impl or a struct, and the impls of a trait that uses `Self: 'x`
+    /// for any self type, not only a function pointer (with a generic associated type's `Self: 'c`,
+    /// the generics of the impl outlive `'c`).
     pub impl_self_outlives: bool,
     /// An impl for a function pointer (`impl Tr for &fn()`) with `where Self: 'y`: type-leak prints
     /// the predicate `(&fn()): 'y`, parenthesized because rustc reads `&fn(): 'y` as the start of
@@ -239,9 +241,8 @@ pub struct Features {
     pub method_lifetime_paths: bool,
 
     /// A bound of the generics of an impl that names `Self` (`impl<T: AsRef<Option<Self>>> W<T>`):
-    /// the self type is an entry that depends on `Self`, which is the self type itself, so the
-    /// copy cannot write it (F13, fixed: the Leaker rejects it, and the rejections are counted, so
-    /// it is on by default).
+    /// the self type was an entry that depended on itself (F13); it is no entry now, so the Leaker
+    /// accepts it. On by default.
     pub impl_self_bounds: bool,
     /// An impl of a trait whose where clause names a leaked type (`impl<T> Tr<T> for S where T:
     /// Fn(Rel)`), and a method of it with a predicate that names `Self::A`
@@ -280,11 +281,10 @@ pub struct Features {
     /// is early-bound, where it is late-bound in the trait (E0195, F18, fixed: the Leaker copies
     /// the type as written, on by default). Off, the shape is not generated on purpose.
     pub strict_anchors: bool,
-    /// In an impl whose self type is leaked, a method with a bound of a generic that names `Self`
-    /// (`X: Fn(&Self) -> u8`) and a leaked type in another predicate that uses the generic
-    /// (`Rel<X>: Default`): the entry's Repeater impl has the bound with the Leaker's self type,
-    /// and the copy has it with `Self` = the unnormalized projection that replaces the self type
-    /// (E0277, E0271, F19, fixed: on by default, the Leaker rejects it). Off, the other predicates
+    /// In an impl, a method with a bound of a generic that names `Self` (`X: Fn(&Self) -> u8`) and
+    /// a leaked type in another predicate that uses the generic (`Rel<X>: Default`): while the self
+    /// type was leaked, the copy had `Self` = the projection that replaced it (E0277, E0271, F19).
+    /// On by default; the self type is no entry now. Off, the other predicates
     /// that use the generic are dropped, and a trait whose where clause has such a bound
     /// (`impl_self_bounds`) is not implemented where a method predicate uses the generic.
     pub impl_self_bound_cycle: bool,
@@ -816,9 +816,9 @@ pub const TAG_GAP_CONST_PATH: &str = "gap_const_path";
 /// `gap_block_item`: a field `R1<T>` and a field `[u8; { struct L<T>(R1<T>); 3 }]`, an item in a
 /// block of a type with a generic named like the item's (F160). The Leaker accepts it.
 pub const TAG_GAP_BLOCK_ITEM: &str = "gap_block_item";
-/// `host_lifetime`: the copy of the trait is an impl for `Host<'host>`, which the Visitor writes for
-/// `Self` (`host_lifetime = true` in the attribute, `with_self()`): an entry that names `Self` adds
-/// `'host` to the inputs of a signature, whose elided output the copy names (F140).
+/// `host_lifetime`: the copy of the trait is an impl for `Host<'host>`, which the Visitor writes
+/// for `Self` (`host_lifetime = true` in the attribute, `with_self()`): an entry that names `Self`
+/// adds `'host` to the inputs of a signature, whose elided output the copy names (F140).
 pub const TAG_HOST_LIFETIME: &str = "host_lifetime";
 /// The shapes the Leaker must reject, under the settings of every item (`main.rs`, `FORCED`, which
 /// says which `Reason` rejects each). Of the tags above `nested_self_in_bounds`,
@@ -4975,9 +4975,9 @@ impl Gen {
             }
         }
 
-        // The fields of the gap shapes (`GAP_FIELD_PERCENT`), by the hash after the draws: an inherent
-        // const in an array length (F156), and an item in a block of an array length with a generic
-        // named like the item's, beside the field of the same type outside (F160).
+        // The fields of the gap shapes (`GAP_FIELD_PERCENT`), by the hash after the draws: an
+        // inherent const in an array length (F156), and an item in a block of an array length with
+        // a generic named like the item's, beside the field of the same type outside (F160).
         if scope.is_empty() {
             let mut extra: Vec<String> = Vec::new();
             if self.hash_percent(
@@ -5902,8 +5902,8 @@ impl Gen {
     ///
     /// - `fn m_st(x: R1<&'static Self>) -> &u8`: the entry's impl needs `Self: 'static` (F147), and
     ///   the copy writes the output `&'static u8` (F149) ([`TAG_GAP_STATIC`]);
-    /// - `fn m_it<'q>(x: impl Sized + 'q, y: &u8, z: R1<T>) -> &u8` with `T: 'a`: the lifetime of the
-    ///   `impl Trait` does not count for elision, and the copy names the output (F150, F140);
+    /// - `fn m_it<'q>(x: impl Sized + 'q, y: &u8, z: R1<T>) -> &u8` with `T: 'a`: the lifetime of
+    ///   the `impl Trait` does not count for elision, and the copy names the output (F150, F140);
     /// - `fn m_ib<'x>(a: impl AsRef<&'x u8>, y: RL<'x, u8>) -> &'x u8`: the bound of the `impl
     ///   Trait` keeps `'x`, which is no unconstrained lifetime (F151) ([`TAG_GAP_IMPL_TRAIT`]);
     /// - `fn m_lt<'x>(y: RL<'x, u8>) -> &u8`: the output takes `'x`, which only the leaked type
@@ -5988,8 +5988,7 @@ impl Gen {
                         .any(|p| names_self_in_bound(p))
             })
             // A generic whose bound names `Self`, which another predicate or a where clause of a
-            // method uses in a leaked type, is F19 in an impl whose self type is leaked
-            // (`impl_self_bound_cycle`).
+            // method uses in a leaked type (`impl_self_bound_cycle`, F19).
             .filter(|&i| {
                 let tr = &self.traits[i];
                 let names: Vec<String> = tr.sk.tys.iter().map(|t| t.name.clone()).collect();
@@ -6196,10 +6195,9 @@ impl Gen {
         }
     }
 
-    /// Bounds a generic of an impl by `Self` (`impl<T: AsRef<Self>> Rel<T>`), in its generics or its
-    /// where clause, if the self type uses it: the self type is an entry whose context depends on
-    /// `Self`, which is the self type itself (a `Reason::BoundCycle`). Decided by the hash of
-    /// the state, which draws nothing.
+    /// Bounds a generic of an impl by `Self` (`impl<T: AsRef<Self>> Rel<T>`), in its generics or
+    /// its where clause, if the self type uses it (`impl_header_self`; the self type is no entry,
+    /// so the Leaker accepts it). Decided by the hash of the state, which draws nothing.
     fn bound_by_self(&mut self, sk: &mut Skeleton, self_text: &str) {
         if !self.features.impl_self_bounds
             || self.no_self
@@ -7401,7 +7399,7 @@ fn analyzed_alone_with(text: &str, tokens: &str) -> bool {
 /// module has none, and the attribute of the module is read when the module is):
 ///
 /// - the Leaker reads the values (`values = true`), and not through `enter_impl` (`scope = "impl"`),
-///   which analyzes the self type and the trait's arguments only;
+///   which analyzes the trait's arguments only;
 /// - no rule of the analysis allows what is written: not `crate::..`, `super::..`, `self::..` and the
 ///   constants of the module (the rules allow `::std`, the Leaker's crate by `::`, the primitive
 ///   types, and the names of the prelude where the attribute says `prelude = true`).
@@ -7952,13 +7950,14 @@ fn under_relative_head(before: &str) -> bool {
     false
 }
 
-/// The bounds that make the Leaker reject an entry in a predicate because it cannot tell a path from
-/// an alias of a projection: `(generic, bound)` for each bound of a generic of the text (`norm()`
-/// writes the bound) that names the generic in the arguments of a path (`hides_generic()`), if a
-/// bound of the generic fixes an associated type (`fixes_assoc()`, in any scope of the text: a
-/// where predicate of a method equates the generic of its trait too), and the text has an entry
-/// that keeps the bound: a bound or where predicate that names `Self` or the self type of the impl,
-/// or `Self: 'x`.
+/// The bounds that make the Leaker reject an entry in a predicate because it cannot tell a path
+/// from an alias of a projection: `(generic, bound)` for each bound of a generic of the text
+/// (`norm()` writes the bound) that names the generic in the arguments of a path
+/// (`hides_generic()`), if a bound of the generic fixes an associated type (`fixes_assoc()`, in any
+/// scope of the text: a where predicate of a method equates the generic of its trait too), and the
+/// text has an entry that keeps the bound: a bound or where predicate that names `Self`, or `Self:
+/// 'x`. (One that names the self type of the impl counts too: the Leaker gives the general note of
+/// a bound cycle there, which another tag explains, so it only loosens the check.)
 pub fn hidden_bounds_in(text: &str) -> BTreeSet<(String, String)> {
     let generics = declared_generics(text);
     let clauses = bound_clauses(text);
