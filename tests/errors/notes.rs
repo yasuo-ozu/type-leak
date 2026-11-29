@@ -122,7 +122,7 @@ fn a_relative_trait_of_the_impl_is_written_as_an_absolute_path() {
                 "it cannot be leaked as a whole because of `Self::A`",
             ],
             "replace `Self::A` with `<Self as Tr>::A`, with `Tr` written as an absolute path \
-             (`crate::Tr` for this crate, `::other::Tr` for another crate)",
+             (`::other::Tr` for another crate)",
         )
     );
     // A longer path, with arguments, and one from the crate: it needs the name of the crate (and
@@ -131,7 +131,7 @@ fn a_relative_trait_of_the_impl_is_written_as_an_absolute_path() {
     for (written, forms) in [
         (
             "m::Tr<u8>",
-            "`crate::m::Tr<u8>` for this crate, `::m::Tr<u8>` for another crate",
+            "`::m::Tr<u8>` for another crate",
         ),
         (
             "crate::m::Tr",
@@ -170,6 +170,26 @@ fn a_relative_trait_of_the_impl_is_written_as_an_absolute_path() {
             written
         );
     }
+    // The form for this crate is shown where the rule vouches for it (`crate_paths()`), as the trait
+    // path's own error shows.
+    let item: ItemImpl = parse_quote!(
+        impl Tr for S {
+            type A = u8;
+            fn f(&self, x: Wrap<Self::A>) {}
+        }
+    );
+    let rule = common::p_config().crate_paths();
+    let errors = common::errors_in(Leaker::with_rule(rule), |leaker| leaker.intern_impl(&item));
+    let helps: Vec<String> = shown(&errors).into_iter().map(|item| item.help).collect();
+    assert_eq!(
+        helps,
+        [
+            "write `Tr` with an absolute path (`crate::Tr` for this crate, `::other::Tr` for another \
+             crate)",
+            "replace `Self::A` with `<Self as Tr>::A`, with `Tr` written as an absolute path \
+             (`crate::Tr` for this crate, `::other::Tr` for another crate)",
+        ]
+    );
     // An absolute path of an allowed crate is named as it is.
     let item: ItemImpl = parse_quote!(
         impl ::p::Tr for ::p::S {

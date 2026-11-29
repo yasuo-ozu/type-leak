@@ -979,15 +979,19 @@ impl<'e> Analysis<'e> {
 
 /// Returns the errors of an analysis in the order found: the conflicts among `effects`, then the
 /// cycles in `conflicts`. A conflict with no cause that depends on the context, or whose every
-/// fault rustc reports, gives none.
-pub(crate) fn scope_errors(effects: &[Effect], conflicts: &[Checked]) -> Vec<ErrorItem> {
+/// fault rustc reports, gives none. `this_crate`: see [`report()`].
+pub(crate) fn scope_errors(
+    effects: &[Effect],
+    conflicts: &[Checked],
+    this_crate: &mut impl FnMut(&Path) -> bool,
+) -> Vec<ErrorItem> {
     let mut errors = Vec::new();
     collect_errors(effects, &mut errors);
     errors.extend(conflicts.iter().cloned());
     errors
         .iter()
         .flat_map(split_hosted)
-        .filter_map(|conflict| report(&conflict))
+        .filter_map(|conflict| report(&conflict, this_crate))
         .collect()
 }
 

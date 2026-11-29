@@ -435,7 +435,8 @@ impl Hash for Assumption {
 /// - [`Assumption::Resolves`] of each relative path, and of each absolute path in a type (not
 ///   `::core::..` or `$crate::..`), without generic arguments. A path that the rule vouches for is
 ///   written as written, not leaked. A path that starts with `Self`, a generic in scope or a name
-///   that a block declares is not asked.
+///   that a block declares is not asked. For the help of a relative path `X` that it reports, it
+///   also asks about `crate::X`.
 /// - [`Assumption::IsType`] of a relative name alone in generic arguments (`LEN` in `W<'_, LEN>`),
 ///   where it cannot leak the type that holds it ([`Reason::UnknownKind`]).
 /// - [`Assumption::NoLifetimes`] of a path that may hide a lifetime in a signature whose inputs name
@@ -1008,7 +1009,7 @@ impl Reason {
 /// assert_eq!(item.syntax.to_string(), "MyType < '_ >"); // the whole `MyType<'_>`
 /// assert_eq!(item.assumptions, [Assumption::Resolves(parse_quote!(MyType))]);
 /// assert_eq!(item.notes[0].1, "it cannot be leaked as a whole because of `'_`");
-/// let help = "write `MyType` with an absolute path (`crate::MyType` for this crate, `::other::MyType` for another crate)";
+/// let help = "write `MyType` with an absolute path (`::other::MyType` for another crate)";
 /// assert_eq!(item.help_text(), Some(help));
 /// assert_eq!(format!("{}", item), item.message);
 /// assert!(format!("{:#}", item).ends_with(&format!("\n  = help: {}", help)));
@@ -1425,8 +1426,11 @@ pub(crate) fn split_hosted(conflict: &Checked) -> Vec<Checked> {
 }
 
 /// The error of a conflict, reported at the first of its causes that depend on the context. A
-/// conflict without any is no error.
-pub(crate) fn report(conflict: &Checked) -> Option<ErrorItem> {
+/// conflict without any is no error. `this_crate` says if the rule vouches for a path of the help.
+pub(crate) fn report(
+    conflict: &Checked,
+    this_crate: &mut impl FnMut(&Path) -> bool,
+) -> Option<ErrorItem> {
     let (first, others) = conflict.must.split_first()?;
     let reason = conflict.reason()?;
     let tokens = first.shown();
@@ -1461,7 +1465,7 @@ pub(crate) fn report(conflict: &Checked) -> Option<ErrorItem> {
     }
     let help = match &conflict.help {
         Some(help) => (tokens.clone(), help.clone()),
-        None => absolute_path_help(first, default_object),
+        None => absolute_path_help(first, default_object, this_crate),
     };
     notes.extend(others.iter().map(|other| {
         let shown = other.shown();
@@ -1632,9 +1636,13 @@ fn prelude_help(path: &Path) -> Option<String> {
 }
 
 /// The help for the path of `cause`: the absolute path of a prelude item, else how to write the path
-/// in full at its first segment. `default_object`: a trait object takes its lifetime from the path
-/// around it.
-fn absolute_path_help(cause: &Syntax, default_object: bool) -> (TokenStream, String) {
+/// in full at its first segment ([`absolute_forms()`]). `default_object`: a trait object takes its
+/// lifetime from the path around it.
+fn absolute_path_help(
+    cause: &Syntax,
+    default_object: bool,
+    this_crate: impl FnOnce(&Path) -> bool,
+) -> (TokenStream, String) {
     let tokens = cause.shown();
     let path = offending_path(cause);
     let at = path
@@ -1664,7 +1672,7 @@ fn absolute_path_help(cause: &Syntax, default_object: bool) -> (TokenStream, Str
                     "write `{}{}` with an absolute path ({})",
                     tidy(&path.to_token_stream()),
                     mark,
-                    absolute_forms(&path, mark)
+                    absolute_forms(&path, mark, this_crate)
                 ));
             }
             Some(path) => {

@@ -236,7 +236,8 @@ fn a_rule_is_asked_each_question_once_in_a_call() {
 /// a type, a value and a macro of the same path are one question. A row is one call about the name `Foo` and a rule that says yes to the `allowed`
 /// questions only: the rule is asked each of the `asked` ones (the questions about other names are
 /// left out), a type that is denied is an entry, and a path that is denied and cannot be an entry
-/// is an error. The same item is in several rows, with the rule allowing another question.
+/// is an error. The same item is in several rows, with the rule allowing another question. For the
+/// help of an error at a path, the rule is also asked about its `crate::` form.
 #[test]
 fn a_rule_is_asked_apart_the_questions_that_differ_in_spelling() {
     struct Row {
@@ -302,7 +303,7 @@ fn a_rule_is_asked_apart_the_questions_that_differ_in_spelling() {
             item: "struct S<T: r#Foo, U: Foo> { a: T, b: U }",
             values: false,
             allowed: &["resolves(Foo)"],
-            asked: &["resolves(Foo)", "resolves(r#Foo)"],
+            asked: &["resolves(Foo)", "resolves(crate :: r#Foo)", "resolves(r#Foo)"],
             entries: &[],
             errors: &["resolves(r#Foo)"],
         },
@@ -311,7 +312,7 @@ fn a_rule_is_asked_apart_the_questions_that_differ_in_spelling() {
             item: "struct S<T: r#Foo, U: Foo> { a: T, b: U }",
             values: false,
             allowed: &["resolves(r#Foo)"],
-            asked: &["resolves(Foo)", "resolves(r#Foo)"],
+            asked: &["resolves(Foo)", "resolves(crate :: Foo)", "resolves(r#Foo)"],
             entries: &[],
             errors: &["resolves(Foo)"],
         },
@@ -405,7 +406,7 @@ fn a_rule_is_asked_apart_the_questions_that_differ_in_spelling() {
             item: "struct S<T: Foo> { a: Foo, b: T }",
             values: false,
             allowed: &[],
-            asked: &["resolves(Foo)"],
+            asked: &["resolves(Foo)", "resolves(crate :: Foo)"],
             entries: &["Foo"],
             errors: &["resolves(Foo)"],
         },
@@ -441,7 +442,7 @@ fn a_rule_is_asked_apart_the_questions_that_differ_in_spelling() {
             item: "trait Tr { fn g(&self) { let _: Foo = Foo; Foo!(); } }",
             values: true,
             allowed: &[],
-            asked: &["resolves(Foo)"],
+            asked: &["resolves(Foo)", "resolves(crate :: Foo)"],
             entries: &["Foo"],
             errors: &["resolves(Foo)", "resolves(Foo)"],
         },

@@ -7862,7 +7862,7 @@ fn f46_the_help_for_a_relative_std_path_suggests_the_crate_itself() {
                 trait Tr: m::core::Bound {}
             ),
             "m::core::Bound",
-            "`crate::m::core::Bound` for this crate, `::m::core::Bound` for another crate",
+            "`::m::core::Bound` for another crate",
         ),
         (
             parse_quote!(
@@ -7876,7 +7876,7 @@ fn f46_the_help_for_a_relative_std_path_suggests_the_crate_itself() {
                 trait Tr: stdx::Bound {}
             ),
             "stdx::Bound",
-            "`crate::stdx::Bound` for this crate, `::stdx::Bound` for another crate",
+            "`::stdx::Bound` for another crate",
         ),
     ] {
         assert_eq!(help_of(item), [help(path, forms)], "{}", path);
@@ -14304,7 +14304,7 @@ fn f98_the_example_of_an_absolute_path_is_the_same_for_every_help() {
         ),
         (
             "m::n!()",
-            "write `m::n!` with an absolute path (`crate::m::n!` for this crate, `::m::n!` for another crate)",
+            "write `m::n!` with an absolute path (`::m::n!` for another crate)",
         ),
         (
             "std::line!()",
@@ -14361,7 +14361,7 @@ fn f98_the_example_of_an_absolute_path_is_the_same_for_every_help() {
     ));
     assert_eq!(
         all_helps(leaker.into_referrer().errors()),
-        ["write `m!` with an absolute path (`crate::m!` for this crate, `::other::m!` for another crate)"]
+        ["write `m!` with an absolute path (`::other::m!` for another crate)"]
     );
 }
 
@@ -16366,7 +16366,10 @@ fn f115_a_relative_macro_in_a_const_argument_of_a_bound_is_an_error() {
                 vec![m("m")],
                 "`m!` is a macro, and a Repeater carries types only".to_string(),
                 vec![],
-                Some("write `m!` with an absolute path (`crate::m!` for this crate, `::other::m!` for another crate)".to_string()),
+                Some(
+                    "write `m!` with an absolute path (`::other::m!` for another crate)"
+                        .to_string()
+                ),
             )]
         );
         assert_eq!(
@@ -16608,7 +16611,9 @@ fn f120_a_derive_of_the_prelude_is_read_like_any_other_name() {
         let copy = s(&copied(&referrer, context, item)).replace(' ', "");
         (errors, entries_text(&referrer), copy)
     };
-    let custom = "write `MyDerive` with an absolute path (`crate::MyDerive` for this crate, `::other::MyDerive` for another crate)";
+    // `crate_paths()` vouches for `crate::MyDerive`.
+    let custom = "write `MyDerive` with an absolute path (`crate::MyDerive` for this crate, \
+                  `::other::MyDerive` for another crate)";
     let names: Vec<(&str, String)> = (PRELUDE_DERIVES.iter())
         .map(|(name, absolute)| (*name, format!("use `{}` instead of `{}`", absolute, name)))
         .chain(Some(("MyDerive", custom.to_string())))
@@ -16741,7 +16746,7 @@ fn f120_a_derive_of_the_prelude_is_read_like_any_other_name() {
             .collect::<Vec<_>>(),
         [(
             "`Debug` is a trait path, and a Repeater carries types only",
-            "write `Debug` with an absolute path (`crate::Debug` for this crate, `::other::Debug` for another crate)"
+            "write `Debug` with an absolute path (`::other::Debug` for another crate)"
         )]
     );
 }
@@ -16780,7 +16785,7 @@ fn f120_the_attributes_in_a_value_and_in_a_body_are_read() {
         (
             Reason::NotAType,
             path.to_string(),
-            common::absolute_help(&path.replace(' ', "")),
+            common::absolute_help(&path.replace(' ', ""), true),
         )
     };
     // Each block with the errors that it has under `prelude()`.
@@ -17011,7 +17016,7 @@ fn f120_the_attributes_in_a_const_argument_of_a_bound_are_read() {
         (
             Reason::NotAType,
             path.to_string(),
-            common::absolute_help(&path.replace(' ', "")),
+            common::absolute_help(&path.replace(' ', ""), true),
             vec![path.to_string()],
         )
     };

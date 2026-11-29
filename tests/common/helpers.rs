@@ -22,17 +22,22 @@ pub fn messages(errors: &[ErrorItem]) -> String {
         .join("\n")
 }
 
-/// The help for the relative `path` (without arguments; a macro has its `!`): the form for this crate
-/// and the form for another crate. A path of several segments may start with the name of the crate.
-pub fn absolute_help(path: &str) -> String {
+/// The help for the relative `path` (without arguments; a macro has its `!`): the form for another
+/// crate, after the form for this crate if the rule vouches for it (`this_crate`). A path of several
+/// segments may start with the name of the crate.
+pub fn absolute_help(path: &str, this_crate: bool) -> String {
     let other = if path.contains("::") {
         format!("::{}", path)
     } else {
         format!("::other::{}", path)
     };
+    let in_crate = match this_crate {
+        true => format!("`crate::{}` for this crate, ", path),
+        false => String::new(),
+    };
     format!(
-        "write `{0}` with an absolute path (`crate::{0}` for this crate, `{1}` for another crate)",
-        path, other
+        "write `{}` with an absolute path ({}`{}` for another crate)",
+        path, in_crate, other
     )
 }
 

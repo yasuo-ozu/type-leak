@@ -961,9 +961,13 @@ fn without_crate_prefix(path: &Path) -> Path {
 }
 
 /// The absolute forms of the relative `path` for a help, `mark` after each (`!` for a macro): the
-/// real one of a `std` path, `::<crate>::..` for one from `crate`, `self` or `super`, else those of
-/// this crate and of another crate. The arguments stay.
-pub(crate) fn absolute_forms(path: &Path, mark: &str) -> String {
+/// real one of a `std` path, `::<crate>::..` for one from `crate`, `self` or `super`, else that of
+/// another crate, after `crate::..` if `this_crate` vouches for it. The arguments stay.
+pub(crate) fn absolute_forms(
+    path: &Path,
+    mark: &str,
+    this_crate: impl FnOnce(&Path) -> bool,
+) -> String {
     let show = |path: &str| format!("`{}{}`", path, mark);
     if path.leading_colon.is_none() && path.segments.len() > 1 && is_std_crate_path(path) {
         let absolute = Path {
@@ -998,11 +1002,17 @@ pub(crate) fn absolute_forms(path: &Path, mark: &str) -> String {
     } else {
         format!("::other::{}", text)
     };
-    format!(
-        "{} for this crate, {} for another crate",
-        show(&format!("crate::{}", text)),
-        show(&other)
-    )
+    let mut in_crate: Path = parse_quote!(crate);
+    in_crate.segments.extend(rest.segments.iter().cloned());
+    if this_crate(&in_crate) {
+        format!(
+            "{} for this crate, {} for another crate",
+            show(&format!("crate::{}", text)),
+            show(&other)
+        )
+    } else {
+        format!("{} for another crate", show(&other))
+    }
 }
 
 /// Joins the ways to fix an error: `a`, `a, or b`, `a, b, or c`.

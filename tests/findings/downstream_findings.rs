@@ -825,7 +825,7 @@ pub(crate) fn value_errors(source: &str) -> Vec<(String, String, String)> {
 }
 
 fn help_for(path: &str) -> String {
-    common::absolute_help(&path.replace(' ', ""))
+    common::absolute_help(&path.replace(' ', ""), false)
 }
 
 /// 14: with `check_values`, a relative path in the default of an associated const that is no

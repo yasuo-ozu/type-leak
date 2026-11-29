@@ -369,7 +369,7 @@ fn a_relative_macro_path_says_what_to_write() {
     let err = result.errors();
     assert_eq!(
         err[0].help_text(),
-        Some("write `my_mac!` with an absolute path (`crate::my_mac!` for this crate, `::other::my_mac!` for another crate)")
+        Some("write `my_mac!` with an absolute path (`::other::my_mac!` for another crate)")
     );
 }
 

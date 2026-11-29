@@ -1105,7 +1105,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
         let mut conflicts = std::mem::take(&mut self.records.env_errors);
         let slot_errors = std::mem::take(&mut self.records.slot_errors);
         conflicts.extend(slot_errors.into_iter().map(|(_, error)| error));
-        let errors = scope_errors(&effects, &conflicts);
+        let errors = scope_errors(&effects, &conflicts, &mut |path: &Path| {
+            self.call_rule(path)
+        });
         // The types that a cycle left without an entry are parts too: the Referrer leaves them as
         // written.
         effects.extend(
@@ -2533,9 +2535,13 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     }
 
     fn impl_trait(&mut self, path: &Path) -> ImplTrait {
+        let forms = match self.is_free_path(path) {
+            true => None,
+            false => Some(absolute_forms(path, "", |path| self.call_rule(path))),
+        };
         ImplTrait {
             path: path.clone(),
-            absolute: self.is_free_path(path),
+            forms,
         }
     }
 
@@ -2969,7 +2975,9 @@ impl<'a, A: Allow + 'a> AnalyzeVisitor<'a, A> {
     ) {
         let corrected: HashSet<usize> = conflicts
             .iter()
-            .filter(|(ty, conflict)| leaked[ty].silent || report(conflict).is_some())
+            .filter(|(ty, conflict)| {
+                leaked[ty].silent || report(conflict, &mut |_| false).is_some()
+            })
             .map(|(ty, _)| *ty)
             .collect();
         if corrected.is_empty() {
@@ -4264,8 +4272,9 @@ impl<'ast, A: Allow> Visit<'ast> for AnalyzeVisitor<'_, A> {
             && !declares
             && self.is_relative_path(&cause)
         {
+            let help = macro_help(&i.path, |path| self.call_rule(path));
             self.push_error(Checked {
-                help: Some(macro_help(&i.path)),
+                help: Some(help),
                 paths: vec![cause.bare()],
                 ..Checked::conflict(vec![cause.clone()], vec![cause.clone()], Reason::NotAType)
             });
@@ -4497,9 +4506,9 @@ impl<'ast, F: FnMut(&Path) -> bool> Visit<'ast> for AnyPath<F> {
 #[derive(Clone)]
 struct ImplTrait {
     path: Path,
-    /// The path does not depend on the context ([`AnalyzeVisitor::is_free_path()`]): the copy can
-    /// name the trait with it.
-    absolute: bool,
+    /// The absolute forms of the path for a help, or `None` if it does not depend on the context
+    /// ([`AnalyzeVisitor::is_free_path()`]): the copy can name the trait with it.
+    forms: Option<String>,
 }
 
 /// A `Self::A` that the Repeater's impl for the type `Self` cannot write (see
@@ -4554,14 +4563,12 @@ impl AssocSelf {
             Some(trait_) => {
                 let written = &trait_.path;
                 let written_text = tidy(&quote!(#written));
-                let how = if trait_.absolute {
-                    String::new()
-                } else {
-                    format!(
+                let how = match &trait_.forms {
+                    None => String::new(),
+                    Some(forms) => format!(
                         ", with `{}` written as an absolute path ({})",
-                        written_text,
-                        absolute_forms(written, "")
-                    )
+                        written_text, forms
+                    ),
                 };
                 (
                     qualified(&written_text),
@@ -5778,7 +5785,7 @@ impl<'a, 'r, A: Allow> ValueWalk<'a, 'r, A> {
             && self.visitor.is_free_path(path)
             && !self.is_local(path);
         if !self.is_known(&cause) {
-            let help = macro_help(path);
+            let help = macro_help(path, |path| self.visitor.call_rule(path));
             self.reject(cause, Some(help));
         }
         self.reads += 1;
@@ -6444,8 +6451,8 @@ fn captured_names(format: &str) -> Vec<String> {
 }
 
 /// What to write for the relative macro `path`: the absolute path of a macro of the standard
-/// library, else how to write it.
-fn macro_help(path: &Path) -> String {
+/// library, else how to write it ([`absolute_forms()`]).
+fn macro_help(path: &Path, this_crate: impl FnOnce(&Path) -> bool) -> String {
     let name = tidy(&quote!(#path));
     if path.leading_colon.is_none() && path.segments.len() == 1 {
         let ident = ident_name(&path.segments[0].ident);
@@ -6458,6 +6465,6 @@ fn macro_help(path: &Path) -> String {
     format!(
         "write `{}!` with an absolute path ({})",
         name,
-        absolute_forms(path, "!")
+        absolute_forms(path, "!", this_crate)
     )
 }

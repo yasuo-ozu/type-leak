@@ -1150,7 +1150,7 @@ fn the_serialized_form_is_one_brace_group_for_each_item() {
         items[1].to_token_stream().to_string(),
         "{ (MyType < '_ >) ElidedLifetime \"`MyType<'_>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name\" \
          [('_) \"it cannot be leaked as a whole because of `'_`\"] \
-         (MyType) \"write `MyType` with an absolute path (`crate::MyType` for this crate, `::other::MyType` for another crate)\" assumptions [resolves (MyType)] }"
+         (MyType) \"write `MyType` with an absolute path (`::other::MyType` for another crate)\" assumptions [resolves (MyType)] }"
     );
     // A serialization is not a report: it is no `compile_error!`.
     let all: proc_macro2::TokenStream = items.iter().map(ToTokens::to_token_stream).collect();
@@ -1690,7 +1690,7 @@ const ROWS: &[Row] = &[
         },
         items: &[(
             "`MyBound` is a trait path, and a Repeater carries types only",
-            "write `MyBound` with an absolute path (`crate::MyBound` for this crate, `::other::MyBound` for another crate)",
+            "write `MyBound` with an absolute path (`::other::MyBound` for another crate)",
         )],
     },
     Row {
@@ -1723,7 +1723,7 @@ const ROWS: &[Row] = &[
         },
         items: &[(
             "`my_mod::Clone` is a trait path, and a Repeater carries types only",
-            "write `my_mod::Clone` with an absolute path (`crate::my_mod::Clone` for this crate, `::my_mod::Clone` for another crate)",
+            "write `my_mod::Clone` with an absolute path (`::my_mod::Clone` for another crate)",
         )],
     },
     Row {
@@ -1809,7 +1809,7 @@ const ROWS: &[Row] = &[
         },
         items: &[(
             "`MyType<'_>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name",
-            "write `MyType` with an absolute path (`crate::MyType` for this crate, `::other::MyType` for another crate)",
+            "write `MyType` with an absolute path (`::other::MyType` for another crate)",
         )],
     },
     Row {
@@ -1822,7 +1822,7 @@ const ROWS: &[Row] = &[
         },
         items: &[(
             "`Idx` cannot be leaked because of a const parameter of a non-primitive type, which a Repeater cannot pass",
-            "write `Idx` with an absolute path (`crate::Idx` for this crate, `::other::Idx` for another crate)",
+            "write `Idx` with an absolute path (`::other::Idx` for another crate)",
         )],
     },
     Row {
@@ -1843,7 +1843,7 @@ const ROWS: &[Row] = &[
             ),
             (
                 "`RelA` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name",
-                "write `RelA` with an absolute path (`crate::RelA` for this crate, `::other::RelA` for another crate)",
+                "write `RelA` with an absolute path (`::other::RelA` for another crate)",
             ),
         ],
     },
@@ -1859,7 +1859,7 @@ const ROWS: &[Row] = &[
         },
         items: &[(
             "`RelTr` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name",
-            "write `RelTr` with an absolute path (`crate::RelTr` for this crate, `::other::RelTr` for another crate), or name the lifetime of the trait object (e.g. \
+            "write `RelTr` with an absolute path (`::other::RelTr` for another crate), or name the lifetime of the trait object (e.g. \
              `&'a dyn Trait` or `dyn Trait + 'a`)",
         )],
     },
@@ -1871,7 +1871,7 @@ const ROWS: &[Row] = &[
         error: || errors(self_without_meaning),
         items: &[(
             "`Other<'_, Self>` cannot be leaked because of an elided lifetime, which a Repeater impl cannot name",
-            "write `Other` with an absolute path (`crate::Other` for this crate, `::other::Other` for another crate)",
+            "write `Other` with an absolute path (`::other::Other` for another crate)",
         )],
     },
     // (`Self::A` in an impl of a trait written relative, in a struct and in an inherent impl, and
